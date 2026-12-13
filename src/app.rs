@@ -30,11 +30,13 @@ impl App {
 }
 
 fn next(tab: Tab) -> Tab {
-    match tab {
-        Tab::Overview => Tab::Nodes,
-        Tab::Nodes => Tab::Pods,
-        Tab::Pods => Tab::Overview,
-    }
+    let i = TABS.iter().position(|&t| t == tab).unwrap_or(0);
+    TABS[(i + 1) % TABS.len()]
+}
+
+fn numbered(c: char) -> Option<Tab> {
+    let n = c.to_digit(10)?.checked_sub(1)?;
+    TABS.get(usize::try_from(n).ok()?).copied()
 }
 
 // --- START FEATURE: key-map ---
@@ -48,9 +50,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => app.help = false,
         _ if app.help => {}
-        KeyCode::Char('1') => app.tab = Tab::Overview,
-        KeyCode::Char('2') => app.tab = Tab::Nodes,
-        KeyCode::Char('3') => app.tab = Tab::Pods,
+        KeyCode::Char(c) => app.tab = numbered(c).unwrap_or(app.tab),
         KeyCode::Tab => app.tab = next(app.tab),
         _ => {}
     }
@@ -81,6 +81,9 @@ mod tests {
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Nodes);
         press(&mut a, KeyCode::Char('1'));
+        assert_eq!(a.tab, Tab::Overview);
+        press(&mut a, KeyCode::Char('0'));
+        press(&mut a, KeyCode::Char('4'));
         assert_eq!(a.tab, Tab::Overview);
     }
 

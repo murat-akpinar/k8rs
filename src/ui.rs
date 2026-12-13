@@ -131,19 +131,21 @@ fn help_lines(wide: bool, t: &Theme) -> Vec<Line<'static>> {
         "  The $ line shows the same view as kubectl.",
     ]
     .map(|s| Line::styled(s, t.muted));
-    let pad = wide.then(Line::default);
-    pad.clone()
-        .into_iter()
-        .chain(keys)
-        .chain([Line::default()])
-        .chain(note)
-        .chain(pad)
-        .collect()
+    let mut lines: Vec<Line> = keys.chain([Line::default()]).chain(note).collect();
+    if wide {
+        lines.insert(0, Line::default());
+        lines.push(Line::default());
+    }
+    lines
+}
+
+fn height(lines: &[Line]) -> u16 {
+    u16::try_from(lines.len()).unwrap_or(u16::MAX)
 }
 
 fn draw_help(frame: &mut Frame, body: Rect, t: &Theme) {
     let lines = help_lines(body.width >= WIDE, t);
-    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    let height = height(&lines).saturating_add(2);
     let area = body.centered(Constraint::Length(HELP_WIDTH), Constraint::Length(height));
     frame.render_widget(Clear, area);
     let popup = Paragraph::new(lines)
@@ -155,10 +157,8 @@ fn draw_help(frame: &mut Frame, body: Rect, t: &Theme) {
 fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
     let area = inset(area);
     let line = Line::from(vec![Span::styled("$ ", t.muted), Span::styled(cmd, t.text)]);
-    let room = usize::from(area.width);
-    let fits_parity = line.width() + 1 + PARITY.len() <= room;
-    frame.render_widget(line, area);
-    if fits_parity {
+    frame.render_widget(&line, area);
+    if line.width() + 1 + PARITY.len() <= usize::from(area.width) {
         frame.render_widget(
             Line::from(Span::styled(PARITY, t.muted)).right_aligned(),
             area,
@@ -195,7 +195,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
             Span::styled("  quit", t.muted),
         ]),
     ];
-    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let height = height(&lines);
     let text = Paragraph::new(lines).alignment(Alignment::Center);
     frame.render_widget(text, area.centered_vertically(Constraint::Length(height)));
 }

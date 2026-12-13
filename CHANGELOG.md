@@ -26,4 +26,8 @@
 - Start from the RuleForge template
 - Keep .claude out of git
 
+### Refactoring
+
+- Simplify the theme palettes, tab keys and help popup
+
 

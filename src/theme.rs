@@ -36,68 +36,109 @@ pub struct Theme {
     pub tab_selected: Style,
 }
 
-// ok, warn, error, muted, accent, border, selected, popup, text (docs/screens.md, Palette)
-const fn hex(flavour: Flavour) -> [u32; 9] {
-    match flavour {
-        Flavour::Latte => [
-            0x40a02b, 0xdf8e1d, 0xd20f39, 0x6c6f85, 0x1e66f5, 0x9ca0b0, 0xccd0da, 0xe6e9ef,
-            0x4c4f69,
-        ],
-        Flavour::Frappe => [
-            0xa6d189, 0xe5c890, 0xe78284, 0xa5adce, 0x8caaee, 0x737994, 0x414559, 0x292c3c,
-            0xc6d0f5,
-        ],
-        Flavour::Macchiato => [
-            0xa6da95, 0xeed49f, 0xed8796, 0xa5adcb, 0x8aadf4, 0x6e738d, 0x363a4f, 0x1e2030,
-            0xcad3f5,
-        ],
-        Flavour::Mocha => [
-            0xa6e3a1, 0xf9e2af, 0xf38ba8, 0xa6adc8, 0x89b4fa, 0x6c7086, 0x313244, 0x181825,
-            0xcdd6f4,
-        ],
-    }
+struct Palette {
+    ok: Color,
+    warn: Color,
+    error: Color,
+    muted: Color,
+    accent: Color,
+    border: Color,
+    selected: Color,
+    popup: Color,
+    text: Color,
 }
 
+const fn rgb(hex: u32) -> Color {
+    Color::from_u32(hex)
+}
+
+const LATTE: Palette = Palette {
+    ok: rgb(0x40a02b),
+    warn: rgb(0xdf8e1d),
+    error: rgb(0xd20f39),
+    muted: rgb(0x6c6f85),
+    accent: rgb(0x1e66f5),
+    border: rgb(0x9ca0b0),
+    selected: rgb(0xccd0da),
+    popup: rgb(0xe6e9ef),
+    text: rgb(0x4c4f69),
+};
+
+const FRAPPE: Palette = Palette {
+    ok: rgb(0xa6d189),
+    warn: rgb(0xe5c890),
+    error: rgb(0xe78284),
+    muted: rgb(0xa5adce),
+    accent: rgb(0x8caaee),
+    border: rgb(0x737994),
+    selected: rgb(0x414559),
+    popup: rgb(0x292c3c),
+    text: rgb(0xc6d0f5),
+};
+
+const MACCHIATO: Palette = Palette {
+    ok: rgb(0xa6da95),
+    warn: rgb(0xeed49f),
+    error: rgb(0xed8796),
+    muted: rgb(0xa5adcb),
+    accent: rgb(0x8aadf4),
+    border: rgb(0x6e738d),
+    selected: rgb(0x363a4f),
+    popup: rgb(0x1e2030),
+    text: rgb(0xcad3f5),
+};
+
+const MOCHA: Palette = Palette {
+    ok: rgb(0xa6e3a1),
+    warn: rgb(0xf9e2af),
+    error: rgb(0xf38ba8),
+    muted: rgb(0xa6adc8),
+    accent: rgb(0x89b4fa),
+    border: rgb(0x6c7086),
+    selected: rgb(0x313244),
+    popup: rgb(0x181825),
+    text: rgb(0xcdd6f4),
+};
+
+// Without truecolor the terminal's own 16 colours win; Reset keeps its background and text.
+const SIXTEEN: Palette = Palette {
+    ok: Color::Green,
+    warn: Color::Yellow,
+    error: Color::Red,
+    muted: Color::DarkGray,
+    accent: Color::Blue,
+    border: Color::DarkGray,
+    selected: Color::Reset,
+    popup: Color::Reset,
+    text: Color::Reset,
+};
+
 pub fn theme(flavour: Flavour, truecolor: bool) -> Theme {
+    let p = match (truecolor, flavour) {
+        (false, _) => SIXTEEN,
+        (true, Flavour::Latte) => LATTE,
+        (true, Flavour::Frappe) => FRAPPE,
+        (true, Flavour::Macchiato) => MACCHIATO,
+        (true, Flavour::Mocha) => MOCHA,
+    };
     let fg = |c| Style::new().fg(c);
-    // REVERSED over the accent foreground gives "base text on accent" without a base colour role.
-    let tab = |c| fg(c).add_modifier(Modifier::REVERSED);
-    if !truecolor {
-        return Theme {
-            ok: fg(Color::Green),
-            warn: fg(Color::Yellow),
-            error: fg(Color::Red),
-            muted: fg(Color::DarkGray),
-            accent: fg(Color::Blue),
-            border: fg(Color::DarkGray),
-            selected: Style::new().add_modifier(Modifier::REVERSED),
-            popup: Style::new(),
-            text: Style::new(),
-            tab_selected: tab(Color::Blue),
-        };
-    }
-    let [
-        ok,
-        warn,
-        error,
-        muted,
-        accent,
-        border,
-        selected,
-        popup,
-        text,
-    ] = hex(flavour).map(Color::from_u32);
+    let selected = if truecolor {
+        Style::new().bg(p.selected)
+    } else {
+        Style::new().add_modifier(Modifier::REVERSED)
+    };
     Theme {
-        ok: fg(ok),
-        warn: fg(warn),
-        error: fg(error),
-        muted: fg(muted),
-        accent: fg(accent),
-        border: fg(border),
-        selected: Style::new().bg(selected),
-        popup: Style::new().bg(popup),
-        text: fg(text),
-        tab_selected: tab(accent),
+        ok: fg(p.ok),
+        warn: fg(p.warn),
+        error: fg(p.error),
+        muted: fg(p.muted),
+        accent: fg(p.accent),
+        border: fg(p.border),
+        selected,
+        popup: Style::new().bg(p.popup),
+        text: fg(p.text),
+        // REVERSED over the accent foreground gives "base text on accent" without a base colour role.
+        tab_selected: fg(p.accent).add_modifier(Modifier::REVERSED),
     }
 }
 
