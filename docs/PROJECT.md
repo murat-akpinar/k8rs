@@ -1,23 +1,40 @@
 # Project
 
-> While the placeholders below are still here, setup has not been done. The `project-setup` skill fills it in.
-
 ## Goal
-<What we are building, what problem it solves, who will use it.>
+k8rs is a single-binary Rust terminal UI (ratatui) for Kubernetes. It shows the
+state of a cluster at a glance, in plain language. For every view it also shows
+the equivalent `kubectl` command, so the user learns the CLI while using it.
+It is for people who run clusters and for beginners who don't know `kubectl` by heart yet.
 
 ## v1 scope
-Each flow says what you can observe when it works; acceptance criteria in `docs/todo.md` are derived from it.
-- <Core flow 1> — works when: <observable result, e.g. after login the user lands on the dashboard>
-- <Core flow 2> — works when: <observable result>
+v1 is **read-only**: it shows the cluster and changes nothing.
+- Cluster overview: works when the Overview tab shows the context name, Kubernetes
+  version, node count (ready/total), pod count by phase, and cluster creation date.
+- Certificates: works when the Overview tab shows the days left on the kubeconfig's
+  cluster CA and client certificate, in green, yellow or red.
+- Nodes: works when the Nodes tab lists every node with the same columns
+  `kubectl get nodes -o wide` shows, and Enter opens a detail popup.
+- Pods: works when the Pods tab lists pods (all namespaces or one), with the same
+  columns `kubectl get pods -A` shows, coloured by status, filterable with `/`.
+- Teaching: works when the footer always shows the `kubectl` command that
+  produces the same data.
 
 ## Out of v1 (deliberately not done)
-- <Deferred item, with reason>
+- Any write (delete, scale, edit, exec): read-only first; writes come after the show views are solid.
+- Logs, events, describe, other kinds: next phases.
+- Metrics (CPU/memory usage): needs metrics-server; later.
+- API server serving-certificate expiry: needs its own TLS handshake; later.
 
 ## Components
 | Component | Role | Stack |
 |---|---|---|
-| <component> | <role> | <stack> |
+| k8rs binary | TUI + cluster client | Rust, ratatui, crossterm, kube, k8s-openapi, tokio |
+| test cluster | local cluster for manual runs | kind, one node, on this machine |
 
 ## Decisions
 Kept under `docs/decisions/`. Current list:
-- <NNN-topic.md — one-line summary>
+- 001-stack.md — Rust + ratatui/crossterm for the UI, kube-rs for the cluster (proposed; approved in Phase 1 box 1)
+
+## Source material
+`tmp/reference/` holds notes from an earlier attempt (requirements, prior art from
+k9s's issue tracker, rule set). Read when a box needs it; it is not a plan.

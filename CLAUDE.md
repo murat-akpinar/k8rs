@@ -7,7 +7,7 @@
 
 ## Language
 - Code, identifiers and feature marker names are in English.
-- `docs/`, commit descriptions and status summaries: `<filled in during setup, default English>`.
+- `docs/` and commit descriptions: English. Status summaries to the user: Turkish.
 - Commit titles follow Conventional Commits: `feat` `fix` `docs` `chore` `refactor` `test` `perf`.
 
 ## Order of work
@@ -28,9 +28,10 @@ tmp/                   source material; kept out of git, read-only (tmp/referenc
 A file or module is created only when the project needs it, not up front.
 
 ## Commands
-- Build / run: `<filled in during setup>`
-- Test: `<filled in during setup>`
-- Format + lint: `<filled in during setup>`
+- Build / run: `cargo build --locked` · `cargo run --locked`
+- Test: `cargo test --locked --all-targets`
+- Format + lint: `cargo fmt --all -- --check` · `cargo clippy --locked --all-targets -- -D warnings`
+- Test cluster: kind on this machine, one node (`kind create cluster --name k8rs`).
 - Run git and cargo commands with the Bash tool; they are written for bash.
 
 ## Code style
@@ -63,7 +64,7 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
 - `Explore`: open-ended searches across many files or web docs, when you don't know where to look. Runs on Haiku.
 - `architect` → `plan-reviewer`: only for the todo.md draft in setup, the boxes of a new phase, or splitting a box that turned out too big for one commit. A normal box is already planned in `docs/todo.md`; don't re-plan it. If plan-reviewer returns FIX, send the findings back to architect once; if the revision still fails, show me both.
 - `test-runner`: before every box commit (the setup skeleton commit has no tests yet). The result is the exit codes it reports: any non-zero means no commit.
-- `security-reviewer`: after changing authentication, authorization, session, token, payment or secret-handling code, before the commit; and once at phase closure over the whole phase, which also covers personal data and deletion. Pass it the changed and new files (`git status --porcelain`).
+- `security-reviewer`: after changing kubeconfig/credential handling, cluster writes, or code that puts API text on screen or into a file path, before the commit; and once at phase closure over the whole phase. Pass it the changed and new files (`git status --porcelain`).
 
 ## Workflow (for every box)
 1. Take one box and do only that. If you notice an out-of-scope need, don't do it; list it as "suggested" in the summary.
