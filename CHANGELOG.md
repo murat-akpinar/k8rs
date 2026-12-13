@@ -17,6 +17,10 @@
 - Add a script for the local kind test cluster
 - Add the app shell with tabs, footer and themes
 
+### Fixes
+
+- Exit with a message instead of a panic when there is no terminal
+
 ### Maintenance
 
 - Start from the RuleForge template

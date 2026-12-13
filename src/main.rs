@@ -63,16 +63,19 @@ fn main() -> ExitCode {
     let colorterm = std::env::var("COLORTERM").ok();
     let app = App::new(theme(flavour, truecolor(colorterm.as_deref())));
     // --- START FEATURE: terminal-lifecycle ---
-    // ratatui::init installs a panic hook that restores the terminal; restore() covers the
-    // normal and error returns. Nothing may exit between init and restore.
-    let mut terminal = ratatui::init();
-    let result = run(&mut terminal, app);
+    // try_init installs a panic hook that restores the terminal; restore() covers the normal
+    // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
+    let result = ratatui::try_init()
+        .map_err(|err| format!("needs an interactive terminal ({err})"))
+        .and_then(|mut terminal| {
+            run(&mut terminal, app).map_err(|err| format!("terminal error: {err}"))
+        });
     ratatui::restore();
     // --- END FEATURE: terminal-lifecycle ---
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("k8rs: terminal error: {err}");
+            eprintln!("k8rs: {err}");
             ExitCode::FAILURE
         }
     }
