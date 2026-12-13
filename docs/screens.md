@@ -77,7 +77,9 @@ The canvas also has Frappé and Macchiato. They are dark flavours with the same 
 | border | `#737994` | `#6e738d` |
 | selected | `#414559` | `#363a4f` |
 | popup | `#292c3c` | `#1e2030` |
-| text | `#c6d0f5` | `#cad3f5` | The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the default is `mocha`.
+| text | `#c6d0f5` | `#cad3f5` |
+
+The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the default is `mocha`.
 
 - **Colour is never the only carrier of meaning.** Every status keeps its word (`CrashLoopBackOff`, `Pending`), and lists add a symbol: `×` failing, `◷` waiting, `✓` fine, `●` connected, `◌` in progress. The selected row has `▶` as well as its background.
 - Bold is never the only signal, because each terminal renders it differently (`PRIOR-ART.md` D2).

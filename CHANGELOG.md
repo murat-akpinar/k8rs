@@ -9,6 +9,7 @@
 - Limit superpowers skills to ones that fit the project rules
 - Add badges, scope and build steps to the README
 - Add the approved screen design
+- Separate the theme flag sentence from the palette table
 
 ### Features
 
