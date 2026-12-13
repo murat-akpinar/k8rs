@@ -1,4 +1,4 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::theme::Theme;
 
@@ -47,6 +47,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
     match key.code {
         KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => app.help = false,
         _ if app.help => {}
@@ -61,7 +62,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 mod tests {
     use super::*;
     use crate::theme::{Flavour, theme};
-    use ratatui::crossterm::event::{KeyEventState, KeyModifiers};
+    use ratatui::crossterm::event::KeyEventState;
 
     fn app() -> App {
         App::new(theme(Flavour::Mocha, true))
@@ -106,6 +107,18 @@ mod tests {
         let mut a = app();
         press(&mut a, KeyCode::Char('?'));
         press(&mut a, KeyCode::Char('q'));
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn ctrl_c_quits_but_plain_c_does_not() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('c'));
+        assert!(!a.quit);
+        handle_key(
+            &mut a,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
         assert!(a.quit);
     }
 

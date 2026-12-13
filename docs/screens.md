@@ -99,6 +99,7 @@ The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the defau
 | `r` | retry now | unreachable state |
 | `?` | help popup, `?` again closes it | everywhere |
 | `q` | quit | everywhere; inside the filter prompt `q` is text, `Esc` leaves first |
+| `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
 The box listed `1/2/3`, `Tab`, `j/k`, arrows, `Enter`, `/`, `n`, `?` and `q`. The canvas adds `g` `G`, `Esc` and `r`.
 
