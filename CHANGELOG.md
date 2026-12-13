@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation
+
+- Drop phase-closure releases; the only release is v2.0.0
+
 ### Features
 
 - Connect through the kubeconfig and show the cluster in the header

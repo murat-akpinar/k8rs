@@ -103,16 +103,17 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
    ```
 
 ## End of phase
-The last box of every phase is the security and test closure; it cannot be skipped, and the next phase does not start before it passes. After the closure passes, ask about a tag. If I approve:
+The last box of every phase is the security and test closure; it cannot be skipped, and the next phase does not start before it passes.
+
+No release at a phase closure: no tag, no `chore: release` commit, no `cargo publish`, and no question about one. The only release is **v2.0.0**, when I ask for it once the application is finished. Then:
 ```
-v="$(git cliff --bumped-version)"
-git cliff --bump -o CHANGELOG.md
+git cliff --tag v2.0.0 -o CHANGELOG.md
 git add CHANGELOG.md
-git commit -m "chore: release $v"
-git tag -a "$v" -m "$v"   # annotated: --follow-tags pushes only annotated tags
+git commit -m "chore: release v2.0.0"
+git tag -a v2.0.0 -m v2.0.0   # annotated: --follow-tags pushes only annotated tags
 git push --follow-tags
 ```
-The version number is computed with `git cliff --bumped-version`, never made up.
+The version is given explicitly: `git cliff --bumped-version` would not reach 2.0.0 from `v0.1.0`, and crates.io already holds 0.0.0 and 0.1.0.
 
 ## When stuck
 If you can't solve the same problem in 2 attempts, stop. Write what you tried and the error, and ask me. Don't try the same approach a third time.
