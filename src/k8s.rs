@@ -12,7 +12,9 @@ use kube::{Api, Client, Config};
 use crate::certs::{KubeCert, kubeconfig_certs};
 
 mod nodes;
+mod pods;
 pub use nodes::{NodeRow, list_nodes};
+pub use pods::{Health, PodRow, list_pods};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Waiting for these is a normal start; any other waiting reason is an error (CrashLoopBackOff…).
@@ -75,7 +77,7 @@ pub struct Overview {
     pub server: String,
     pub k8s_version: String,
     pub counts: Counts,
-    pub namespaces: Result<usize, String>,
+    pub namespaces: Result<Vec<String>, String>,
     pub created: Option<Timestamp>,
     pub certs: Vec<KubeCert>,
     pub fetched: Timestamp,
@@ -188,14 +190,19 @@ async fn pod_groups(pods: &Api<Pod>) -> Result<PodGroups> {
     Ok(groups)
 }
 
-// Only feeds a count, so a denied list shows its reason there instead of stopping k8rs.
-async fn namespace_count(namespaces: &Api<Namespace>) -> Result<usize, String> {
-    let mut count = 0;
-    for_each_page(namespaces, |page| count += page.len())
-        .await
-        .context("list namespaces")
-        .map_err(|e| error_text(&e))?;
-    Ok(count)
+// Feeds a count and the namespace picker, so a denied list shows its reason there instead
+// of stopping k8rs.
+async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for_each_page(namespaces, |page| {
+        let page = page.iter().filter_map(|n| n.metadata.name.as_deref());
+        names.extend(page.map(strip_control));
+    })
+    .await
+    .context("list namespaces")
+    .map_err(|e| error_text(&e))?;
+    names.sort();
+    Ok(names)
 }
 
 pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
@@ -203,7 +210,7 @@ pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     let nodes = Api::<Node>::all(client.clone());
     let pods = Api::<Pod>::all(client.clone());
     let namespaces = Api::<Namespace>::all(client.clone());
-    let (namespace_count, fetched) = tokio::join!(namespace_count(&namespaces), async {
+    let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {
         tokio::try_join!(
             async { client.apiserver_version().await.context("get /version") },
             async { node_counts(&nodes).await.context("list nodes") },
@@ -226,7 +233,7 @@ pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
         server: strip_control(&cluster.server),
         k8s_version: strip_control(&version.git_version),
         counts: Counts { pods, ..nodes },
-        namespaces: namespace_count,
+        namespaces: namespace_names,
         created: kube_system.metadata.creation_timestamp.map(|t| t.0),
         certs: cluster.certs.clone(),
         fetched: Timestamp::now(),

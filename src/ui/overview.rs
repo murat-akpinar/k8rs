@@ -93,9 +93,9 @@ fn created_text(o: &Overview, look: Look) -> String {
     format!("{date}{gap}({})", age_text(created, o.fetched))
 }
 
-fn namespaces_text(namespaces: &Result<usize, String>) -> String {
+fn namespaces_text(namespaces: &Result<Vec<String>, String>) -> String {
     match namespaces {
-        Ok(count) => count.to_string(),
+        Ok(names) => names.len().to_string(),
         Err(e) => format!("unknown: {e}"),
     }
 }

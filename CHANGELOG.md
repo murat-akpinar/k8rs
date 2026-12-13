@@ -13,6 +13,7 @@
 - Show certificate expiry from the kubeconfig
 - Draw the overview tab
 - Add the nodes tab with a node detail popup
+- Add the pods tab with filter, namespace picker and pod detail
 
 ## 0.1.0 — 2026-12-13
 

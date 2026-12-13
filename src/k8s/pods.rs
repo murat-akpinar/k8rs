@@ -1,0 +1,556 @@
+use anyhow::{Context, Result};
+use k8s_openapi::api::core::v1::{
+    Container, ContainerState, ContainerStateTerminated, ContainerStatus, Pod, PodCondition,
+    PodSpec, PodStatus,
+};
+use k8s_openapi::jiff::Timestamp;
+use kube::{Api, Client};
+
+use super::{for_each_page, strip_control};
+
+const NONE: &str = "<none>";
+const NODE_LOST: &str = "NodeLost";
+const SCHEDULING_GATED: &str = "SchedulingGated";
+const SIDECAR_POLICY: &str = "Always";
+const WAITING_STATUSES: [&str; 6] = [
+    "Pending",
+    "ContainerCreating",
+    "PodInitializing",
+    "Terminating",
+    SCHEDULING_GATED,
+    "NotReady",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Health {
+    #[default]
+    Fine,
+    Waiting,
+    Failing,
+    Done,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ContainerRow {
+    pub name: String,
+    pub image: String,
+    pub restarts: i32,
+    pub ready: bool,
+    pub last_run: Option<String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct PodRow {
+    pub namespace: String,
+    pub name: String,
+    pub ready: String,
+    pub status: String,
+    pub health: Health,
+    pub restarts: i32,
+    pub last_restart: Option<Timestamp>,
+    pub created: Option<Timestamp>,
+    pub node: String,
+    pub ip: String,
+    pub containers: Vec<ContainerRow>,
+}
+
+#[derive(Default)]
+struct Init {
+    restarts: i32,
+    last: Option<Timestamp>,
+    sidecar_restarts: i32,
+    sidecar_last: Option<Timestamp>,
+    ready: usize,
+    reason: Option<String>,
+}
+
+#[derive(Default)]
+struct Main {
+    restarts: i32,
+    last: Option<Timestamp>,
+    ready: usize,
+    reason: Option<String>,
+    has_running: bool,
+    error_reason: Option<String>,
+}
+
+struct Tally {
+    reason: String,
+    restarts: i32,
+    last: Option<Timestamp>,
+    ready: usize,
+    total: usize,
+}
+
+fn last_finished(c: &ContainerStatus) -> Option<Timestamp> {
+    let terminated = c.last_state.as_ref()?.terminated.as_ref()?;
+    terminated.finished_at.as_ref().map(|t| t.0)
+}
+
+fn is_sidecar(c: &Container) -> bool {
+    c.restart_policy.as_deref() == Some(SIDECAR_POLICY)
+}
+
+fn non_empty(s: Option<&str>) -> Option<&str> {
+    s.filter(|s| !s.is_empty())
+}
+
+fn terminated_reason(t: &ContainerStateTerminated) -> String {
+    match (non_empty(t.reason.as_deref()), t.signal.filter(|&s| s != 0)) {
+        (Some(reason), _) => reason.to_owned(),
+        (None, Some(signal)) => format!("Signal:{signal}"),
+        (None, None) => format!("ExitCode:{}", t.exit_code),
+    }
+}
+
+fn waiting_reason(state: &ContainerState) -> Option<&str> {
+    non_empty(state.waiting.as_ref()?.reason.as_deref())
+}
+
+fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
+    conditions
+        .iter()
+        .any(|c| c.type_ == kind && c.status == "True")
+}
+
+// --- START FEATURE: pod-row ---
+// Mirrors kubectl's printPod (pkg/printers/internalversion/printers.go) so READY, STATUS and
+// RESTARTS match `kubectl get pods`; loop order and which reason wins are kubectl's own.
+fn init_reason(state: &ContainerState, index: usize, total: usize) -> String {
+    let waiting = waiting_reason(state).filter(|r| *r != "PodInitializing");
+    match (&state.terminated, waiting) {
+        (Some(t), _) => format!("Init:{}", terminated_reason(t)),
+        (None, Some(reason)) => format!("Init:{reason}"),
+        (None, None) => format!("Init:{index}/{total}"),
+    }
+}
+
+fn init_pass(spec: &[Container], statuses: &[ContainerStatus]) -> Init {
+    let mut init = Init::default();
+    for (index, c) in statuses.iter().enumerate() {
+        init.restarts += c.restart_count;
+        init.last = init.last.max(last_finished(c));
+        let sidecar = spec.iter().any(|s| s.name == c.name && is_sidecar(s));
+        if sidecar {
+            init.sidecar_restarts += c.restart_count;
+            init.sidecar_last = init.sidecar_last.max(last_finished(c));
+        }
+        let state = c.state.clone().unwrap_or_default();
+        if state.terminated.as_ref().is_some_and(|t| t.exit_code == 0) {
+            continue;
+        }
+        if sidecar && c.started == Some(true) {
+            init.ready += usize::from(c.ready);
+            continue;
+        }
+        init.reason = Some(init_reason(&state, index, spec.len()));
+        break;
+    }
+    init
+}
+
+fn main_pass(statuses: &[ContainerStatus]) -> Main {
+    let mut main = Main::default();
+    for c in statuses.iter().rev() {
+        main.restarts += c.restart_count;
+        main.last = main.last.max(last_finished(c));
+        let state = c.state.clone().unwrap_or_default();
+        if let Some(reason) = waiting_reason(&state) {
+            main.reason = Some(reason.to_owned());
+        } else if let Some(t) = &state.terminated {
+            let reason = terminated_reason(t);
+            if t.exit_code != 0 {
+                main.error_reason = Some(reason.clone());
+            }
+            main.reason = Some(reason);
+        } else if c.ready && state.running.is_some() {
+            main.has_running = true;
+            main.ready += 1;
+        }
+    }
+    main
+}
+
+fn after_completed(main: Main, conditions: &[PodCondition]) -> Option<String> {
+    if main.has_running && condition_true(conditions, "Ready") {
+        Some("Running".into())
+    } else if main.error_reason.is_some() {
+        main.error_reason
+    } else {
+        main.has_running.then(|| "NotReady".into())
+    }
+}
+
+fn tally(pod: &Pod, spec: &PodSpec, status: &PodStatus) -> Tally {
+    let conditions = status.conditions.as_deref().unwrap_or_default();
+    let phase = status.phase.clone().unwrap_or_default();
+    let mut reason = non_empty(status.reason.as_deref()).map_or(phase.clone(), str::to_owned);
+    let gated = conditions
+        .iter()
+        .any(|c| c.type_ == "PodScheduled" && c.reason.as_deref() == Some(SCHEDULING_GATED));
+    if gated {
+        reason = SCHEDULING_GATED.into();
+    }
+    let init_spec = spec.init_containers.as_deref().unwrap_or_default();
+    let total = spec.containers.len() + init_spec.iter().filter(|c| is_sidecar(c)).count();
+    let init = init_pass(
+        init_spec,
+        status
+            .init_container_statuses
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    let mut tally = Tally {
+        reason: init.reason.clone().unwrap_or(reason),
+        restarts: init.restarts,
+        last: init.last,
+        ready: init.ready,
+        total,
+    };
+    if init.reason.is_none() || condition_true(conditions, "Initialized") {
+        let main = main_pass(status.container_statuses.as_deref().unwrap_or_default());
+        tally.restarts = init.sidecar_restarts + main.restarts;
+        tally.last = init.sidecar_last.max(main.last);
+        tally.ready += main.ready;
+        if let Some(r) = main.reason.clone() {
+            tally.reason = r;
+        }
+        if tally.reason == "Completed" {
+            tally.reason = after_completed(main, conditions).unwrap_or(tally.reason);
+        }
+    }
+    if pod.metadata.deletion_timestamp.is_some() {
+        if status.reason.as_deref() == Some(NODE_LOST) {
+            tally.reason = "Unknown".into();
+        } else if !matches!(phase.as_str(), "Succeeded" | "Failed") {
+            tally.reason = "Terminating".into();
+        }
+    }
+    tally
+}
+// --- END FEATURE: pod-row ---
+
+fn is_init_progress(status: &str) -> bool {
+    status
+        .strip_prefix("Init:")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(done, all)| [done, all].iter().all(|n| n.parse::<u32>().is_ok()))
+}
+
+fn health(status: &str) -> Health {
+    match status {
+        "Running" => Health::Fine,
+        "Completed" | "Succeeded" => Health::Done,
+        s if WAITING_STATUSES.contains(&s) || is_init_progress(s) => Health::Waiting,
+        _ => Health::Failing,
+    }
+}
+
+fn last_run(s: &ContainerStatus) -> Option<String> {
+    let t = s.last_state.as_ref()?.terminated.as_ref()?;
+    let text = match non_empty(t.reason.as_deref()) {
+        Some(reason) => format!("Terminated · {reason} · exit code {}", t.exit_code),
+        None => format!("Terminated · exit code {}", t.exit_code),
+    };
+    Some(strip_control(&text))
+}
+
+fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<ContainerRow> {
+    spec.iter()
+        .map(|c| {
+            let status = statuses.iter().find(|s| s.name == c.name);
+            ContainerRow {
+                name: strip_control(&c.name),
+                image: strip_control(c.image.as_deref().unwrap_or(NONE)),
+                restarts: status.map_or(0, |s| s.restart_count),
+                ready: status.is_some_and(|s| s.ready),
+                last_run: status.and_then(last_run),
+            }
+        })
+        .collect()
+}
+
+fn or_none(s: Option<&str>) -> String {
+    strip_control(non_empty(s).unwrap_or(NONE))
+}
+
+impl From<&Pod> for PodRow {
+    fn from(pod: &Pod) -> Self {
+        let (spec, status) = (pod.spec.clone().unwrap_or_default(), pod.status.clone());
+        let status = status.unwrap_or_default();
+        let tally = tally(pod, &spec, &status);
+        let status_text = strip_control(&tally.reason);
+        Self {
+            namespace: strip_control(pod.metadata.namespace.as_deref().unwrap_or_default()),
+            name: strip_control(pod.metadata.name.as_deref().unwrap_or_default()),
+            ready: format!("{}/{}", tally.ready, tally.total),
+            health: health(&status_text),
+            status: status_text,
+            restarts: tally.restarts,
+            last_restart: tally.last,
+            created: pod.metadata.creation_timestamp.as_ref().map(|t| t.0),
+            node: or_none(spec.node_name.as_deref()),
+            ip: or_none(status.pod_ip.as_deref()),
+            containers: containers(
+                &spec.containers,
+                status.container_statuses.as_deref().unwrap_or_default(),
+            ),
+        }
+    }
+}
+
+pub async fn list_pods(client: &Client, ns: Option<&str>) -> Result<Vec<PodRow>> {
+    let (api, scope) = match ns {
+        Some(ns) => (Api::<Pod>::namespaced(client.clone(), ns), ns.to_owned()),
+        None => (Api::<Pod>::all(client.clone()), "all namespaces".into()),
+    };
+    let mut rows = Vec::new();
+    for_each_page(&api, |page| rows.extend(page.iter().map(PodRow::from)))
+        .await
+        .with_context(|| format!("list pods in {scope}"))?;
+    rows.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::api::core::v1::{ContainerStateRunning, ContainerStateWaiting};
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_second(secs).unwrap()
+    }
+
+    fn running() -> ContainerState {
+        ContainerState {
+            running: Some(ContainerStateRunning::default()),
+            ..ContainerState::default()
+        }
+    }
+
+    fn waiting(reason: &str) -> ContainerState {
+        ContainerState {
+            waiting: Some(ContainerStateWaiting {
+                reason: Some(reason.into()),
+                ..ContainerStateWaiting::default()
+            }),
+            ..ContainerState::default()
+        }
+    }
+
+    fn terminated(reason: &str, exit_code: i32, finished: i64) -> ContainerState {
+        ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                reason: Some(reason.into()),
+                exit_code,
+                finished_at: Some(Time(at(finished))),
+                ..ContainerStateTerminated::default()
+            }),
+            ..ContainerState::default()
+        }
+    }
+
+    fn container(name: &str, state: ContainerState, ready: bool) -> ContainerStatus {
+        ContainerStatus {
+            name: name.into(),
+            state: Some(state),
+            ready,
+            ..ContainerStatus::default()
+        }
+    }
+
+    // One busybox container, phase as given, statuses as given.
+    fn pod(phase: &str, statuses: Vec<ContainerStatus>) -> Pod {
+        let mut pod = Pod::default();
+        pod.metadata.namespace = Some("demo".into());
+        pod.metadata.name = Some("api".into());
+        pod.spec = Some(PodSpec {
+            containers: vec![Container {
+                name: "api".into(),
+                image: Some("busybox:1.36.1".into()),
+                ..Container::default()
+            }],
+            node_name: Some("k8rs-control-plane".into()),
+            ..PodSpec::default()
+        });
+        pod.status = Some(PodStatus {
+            phase: Some(phase.into()),
+            container_statuses: Some(statuses),
+            ..PodStatus::default()
+        });
+        pod
+    }
+
+    fn row(pod: &Pod) -> (String, String, Health) {
+        let row = PodRow::from(pod);
+        (row.ready, row.status, row.health)
+    }
+
+    #[test]
+    fn running_pod_is_ready_and_fine() {
+        let pod = pod("Running", vec![container("api", running(), true)]);
+        assert_eq!(row(&pod), ("1/1".into(), "Running".into(), Health::Fine));
+        let r = PodRow::from(&pod);
+        assert_eq!(
+            (r.namespace.as_str(), r.node.as_str(), r.ip.as_str()),
+            ("demo", "k8rs-control-plane", "<none>")
+        );
+        assert_eq!(r.containers[0].image, "busybox:1.36.1");
+    }
+
+    #[test]
+    fn crash_loop_shows_the_waiting_reason_and_the_last_restart() {
+        let mut c = container("api", waiting("CrashLoopBackOff"), false);
+        c.restart_count = 5;
+        c.last_state = Some(terminated("Error", 1, 100));
+        let r = PodRow::from(&pod("Running", vec![c]));
+        assert_eq!(
+            (r.ready.as_str(), r.status.as_str()),
+            ("0/1", "CrashLoopBackOff")
+        );
+        assert_eq!(r.health, Health::Failing);
+        assert_eq!((r.restarts, r.last_restart), (5, Some(at(100))));
+        let last = r.containers[0].last_run.as_deref();
+        assert_eq!(last, Some("Terminated · Error · exit code 1"));
+    }
+
+    #[test]
+    fn a_container_between_restarts_shows_its_terminated_reason() {
+        let c = container("api", terminated("Error", 1, 100), false);
+        assert_eq!(
+            row(&pod("Running", vec![c])),
+            ("0/1".into(), "Error".into(), Health::Failing)
+        );
+        let mut no_reason = container("api", terminated("", 137, 100), false);
+        no_reason
+            .state
+            .as_mut()
+            .unwrap()
+            .terminated
+            .as_mut()
+            .unwrap()
+            .signal = Some(9);
+        assert_eq!(row(&pod("Running", vec![no_reason])).1, "Signal:9");
+    }
+
+    #[test]
+    fn unscheduled_pod_is_pending_and_waiting() {
+        let mut p = pod("Pending", vec![]);
+        p.spec.as_mut().unwrap().node_name = None;
+        assert_eq!(row(&p), ("0/1".into(), "Pending".into(), Health::Waiting));
+        let r = PodRow::from(&p);
+        assert_eq!((r.node.as_str(), r.containers[0].restarts), ("<none>", 0));
+        assert_eq!(r.containers[0].last_run, None);
+    }
+
+    #[test]
+    fn finished_job_pod_is_completed_and_done() {
+        let c = container("api", terminated("Completed", 0, 100), false);
+        let p = pod("Succeeded", vec![c]);
+        assert_eq!(row(&p), ("0/1".into(), "Completed".into(), Health::Done));
+        assert_eq!(PodRow::from(&p).last_restart, None);
+    }
+
+    #[test]
+    fn completed_with_a_running_container_is_not_ready_without_the_ready_condition() {
+        let mut p = pod(
+            "Running",
+            vec![
+                container("api", terminated("Completed", 0, 100), false),
+                container("side", running(), true),
+            ],
+        );
+        assert_eq!(row(&p).1, "NotReady");
+        p.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            type_: "Ready".into(),
+            status: "True".into(),
+            ..PodCondition::default()
+        }]);
+        assert_eq!(row(&p).1, "Running");
+    }
+
+    #[test]
+    fn deleted_pod_is_terminating_or_unknown_when_its_node_is_lost() {
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        p.metadata.deletion_timestamp = Some(Time(at(0)));
+        assert_eq!(row(&p).1, "Terminating");
+        assert_eq!(row(&p).2, Health::Waiting);
+        p.status.as_mut().unwrap().reason = Some(NODE_LOST.into());
+        assert_eq!(row(&p).1, "Unknown");
+        let mut done = pod(
+            "Succeeded",
+            vec![container("api", terminated("Completed", 0, 1), false)],
+        );
+        done.metadata.deletion_timestamp = Some(Time(at(0)));
+        assert_eq!(row(&done).1, "Completed");
+    }
+
+    fn with_init(mut p: Pod, init: Vec<ContainerStatus>, sidecar: bool) -> Pod {
+        let spec = p.spec.as_mut().unwrap();
+        spec.init_containers = Some(
+            init.iter()
+                .map(|c| Container {
+                    name: c.name.clone(),
+                    restart_policy: sidecar.then(|| SIDECAR_POLICY.into()),
+                    ..Container::default()
+                })
+                .collect(),
+        );
+        p.status.as_mut().unwrap().init_container_statuses = Some(init);
+        p
+    }
+
+    #[test]
+    fn init_containers_report_progress_or_their_failure() {
+        let starting = ContainerState::default();
+        let p = with_init(
+            pod("Pending", vec![]),
+            vec![container("setup", starting, false)],
+            false,
+        );
+        assert_eq!(row(&p), ("0/1".into(), "Init:0/1".into(), Health::Waiting));
+        let failed = container("setup", terminated("Error", 1, 5), false);
+        let p = with_init(pod("Pending", vec![]), vec![failed], false);
+        assert_eq!(
+            row(&p),
+            ("0/1".into(), "Init:Error".into(), Health::Failing)
+        );
+        let backoff = container("setup", waiting("CrashLoopBackOff"), false);
+        let p = with_init(pod("Pending", vec![]), vec![backoff], false);
+        assert_eq!(row(&p).1, "Init:CrashLoopBackOff");
+    }
+
+    #[test]
+    fn a_started_sidecar_counts_as_a_container() {
+        let mut side = container("proxy", running(), true);
+        side.started = Some(true);
+        side.restart_count = 2;
+        let p = with_init(
+            pod("Running", vec![container("api", running(), true)]),
+            vec![side],
+            true,
+        );
+        let r = PodRow::from(&p);
+        assert_eq!(
+            (r.ready.as_str(), r.status.as_str(), r.restarts),
+            ("2/2", "Running", 2)
+        );
+    }
+
+    #[test]
+    fn api_text_loses_control_characters() {
+        let mut p = pod(
+            "Running",
+            vec![container("api", waiting("Crash\x1b[2JLoop"), false)],
+        );
+        p.metadata.name = Some("evil\x1b]0;x\x07pod".into());
+        p.metadata.namespace = Some("ns\nx".into());
+        let r = PodRow::from(&p);
+        assert_eq!(
+            (r.name.as_str(), r.namespace.as_str()),
+            ("evil]0;xpod", "nsx")
+        );
+        assert_eq!(r.status, "Crash[2JLoop");
+    }
+}

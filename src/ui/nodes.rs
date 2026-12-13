@@ -1,13 +1,13 @@
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Margin, Rect};
+use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Cell, Clear, HighlightSpacing, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState,
-    Table, TableState,
-};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState};
 
-use super::{WIDE, fit_text, format_age, titled_block};
+use super::{
+    MARKER_WIDTH, WIDE, draw_scrollbar, fit_text, format_age, popup_block, selectable_table,
+    titled_block,
+};
 use crate::app::App;
 use crate::k8s::NodeRow;
 use crate::theme::Theme;
@@ -27,8 +27,6 @@ const COLUMNS: [(&str, usize); 10] = [
     ("CONTAINER-RUNTIME", 40),
 ];
 const SPACING: usize = 1;
-const MARKER: &str = "▶";
-const MARKER_WIDTH: usize = 1;
 const FRAME_COLUMNS: usize = 2 + MARKER_WIDTH;
 const POPUP_WIDTH: u16 = 80;
 const POPUP_MARGIN: u16 = 3;
@@ -153,23 +151,9 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &App, rows: &[Cells], widths: 
         .iter()
         .zip(&app.nodes)
         .map(|(cells, node)| table_row(cells, widths, status_style(node, t), t));
-    let constraints = widths
-        .iter()
-        .map(|&w| Constraint::Length(u16::try_from(w).unwrap_or(u16::MAX)));
-    let table = Table::new(body, constraints)
-        .header(header)
-        .column_spacing(u16::try_from(SPACING).unwrap_or(1))
-        .highlight_symbol(MARKER)
-        .highlight_spacing(HighlightSpacing::Always)
-        .row_highlight_style(t.selected);
+    let table = selectable_table(body, header, widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
-}
-
-fn draw_scrollbar(frame: &mut Frame, area: Rect, selected: usize, len: usize, t: &Theme) {
-    let mut state = ScrollbarState::new(len).position(selected);
-    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).style(t.border);
-    frame.render_stateful_widget(bar, area.inner(Margin::new(0, 1)), &mut state);
 }
 
 fn draw_empty(frame: &mut Frame, area: Rect, t: &Theme) {
@@ -266,15 +250,7 @@ fn draw_detail(frame: &mut Frame, inner: Rect, below: u16, node: &NodeRow, t: &T
         height,
     };
     frame.render_widget(Clear, area);
-    let block = titled_block(format!("Node · {}", node.name), t)
-        .title_bottom(
-            Line::from(vec![
-                Span::styled(" esc close ", t.muted),
-                Span::styled("─", t.border),
-            ])
-            .right_aligned(),
-        )
-        .style(t.popup);
+    let block = popup_block(format!("Node · {}", node.name), " esc close ", t);
     frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
 }
 

@@ -1,12 +1,16 @@
 mod nodes;
 mod overview;
+mod pods;
 
 use std::borrow::Cow;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, HighlightSpacing, Paragraph, Row, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
+};
 
 use crate::app::{App, TABS, Tab};
 use crate::k8s::Overview;
@@ -14,6 +18,7 @@ use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 use nodes::draw_nodes;
 use overview::draw_overview;
+use pods::draw_pods;
 
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
@@ -21,6 +26,8 @@ const WIDE: u16 = 120;
 const HELP_WIDTH: u16 = 52;
 const HELP_KEY_COLUMN: usize = 16;
 const PARITY: &str = "kubectl parity";
+const MARKER: &str = "▶";
+const MARKER_WIDTH: usize = 1;
 
 const HELP_KEYS: [(&str, &str); 10] = [
     ("1 2 3 · Tab", "switch tab"),
@@ -50,7 +57,7 @@ fn command(app: &App) -> Cow<'static, str> {
             Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
             _ => "kubectl get nodes -o wide".into(),
         },
-        Tab::Pods => "kubectl get pods -A".into(),
+        Tab::Pods => pods::command(app).into(),
     }
 }
 
@@ -74,7 +81,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(area);
     let t = &app.theme;
-    draw_header(frame, header, app.overview.as_ref(), t);
+    draw_header(frame, header, app, t);
     draw_tabs(frame, tabs, app);
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
@@ -82,6 +89,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     match (&app.overview, app.tab) {
         (Some(o), Tab::Overview) => draw_overview(frame, body, o, t),
         (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
+        (Some(o), Tab::Pods) => draw_pods(frame, body, app, o.fetched),
         _ => draw_placeholder(frame, body, app, t),
     }
     if app.help {
@@ -111,15 +119,21 @@ fn cluster_spans<'a>(o: &'a Overview, wide: bool, t: &Theme) -> Vec<Span<'a>> {
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, overview: Option<&Overview>, t: &Theme) {
+fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let area = inset(area);
     let mut name = vec![
         Span::styled("⬢ k8rs", t.accent),
         Span::styled(" │", t.border),
     ];
-    let state = match overview {
+    let state = match &app.overview {
         Some(o) => {
             name.extend(cluster_spans(o, area.width + 2 >= WIDE, t));
+            if let Some(ns) = &app.scope {
+                name.extend([
+                    Span::styled("  ns ", t.muted),
+                    Span::styled(ns.as_str(), t.text),
+                ]);
+            }
             Span::styled("● connected", t.ok)
         }
         None => Span::styled("○ not connected yet", t.muted),
@@ -192,6 +206,42 @@ fn titled_block<'a>(name: impl Into<Cow<'a, str>>, t: &Theme) -> Block<'a> {
         ]))
 }
 
+fn popup_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> Block<'a> {
+    titled_block(name, t)
+        .title_bottom(
+            Line::from(vec![
+                Span::styled(keys, t.muted),
+                Span::styled("─", t.border),
+            ])
+            .right_aligned(),
+        )
+        .style(t.popup)
+}
+
+fn selectable_table<'a>(
+    rows: impl IntoIterator<Item = Row<'a>>,
+    header: Row<'a>,
+    widths: &[usize],
+    spacing: usize,
+    t: &Theme,
+) -> Table<'a> {
+    let constraints = widths
+        .iter()
+        .map(|&w| Constraint::Length(u16::try_from(w).unwrap_or(u16::MAX)));
+    Table::new(rows, constraints)
+        .header(header)
+        .column_spacing(u16::try_from(spacing).unwrap_or(1))
+        .highlight_symbol(MARKER)
+        .highlight_spacing(HighlightSpacing::Always)
+        .row_highlight_style(t.selected)
+}
+
+fn draw_scrollbar(frame: &mut Frame, area: Rect, selected: usize, len: usize, t: &Theme) {
+    let mut state = ScrollbarState::new(len).position(selected);
+    let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).style(t.border);
+    frame.render_stateful_widget(bar, area.inner(Margin::new(0, 1)), &mut state);
+}
+
 fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let block = titled_block(title(app.tab), t);
     let inner = block.inner(area);
@@ -250,8 +300,19 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
 fn hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
-        Tab::Nodes if app.detail => &["esc close", "? help", "q quit"],
+        Tab::Pods if app.typing => &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"],
+        Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
+        Tab::Nodes | Tab::Pods if app.detail => &["esc close", "? help", "q quit"],
         Tab::Nodes => &["1-3 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
+        Tab::Pods => &[
+            "1-3 tabs",
+            "j/k move",
+            "⏎ detail",
+            "/ filter",
+            "n namespace",
+            "? help",
+            "q quit",
+        ],
         _ => &["1-3 tabs", "? help", "q quit"],
     }
 }
@@ -290,7 +351,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 mod tests {
     use super::*;
     use crate::certs::{CertInfo, CertKind, KubeCert};
-    use crate::k8s::{Counts, NodeRow, PodGroups};
+    use crate::k8s::{Counts, Health, NodeRow, PodGroups, PodRow};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::jiff::Timestamp;
     use ratatui::{Terminal, backend::TestBackend};
@@ -327,7 +388,7 @@ mod tests {
             server: "https://127.0.0.1:34263".into(),
             k8s_version: "v1.37.0".into(),
             counts: Default::default(),
-            namespaces: Ok(0),
+            namespaces: Ok(vec![]),
             created: None,
             certs: vec![],
             fetched: Timestamp::UNIX_EPOCH,
@@ -408,7 +469,7 @@ mod tests {
                 unknown: 0,
             },
         };
-        o.namespaces = Ok(7);
+        o.namespaces = Ok((0..7).map(|i| format!("ns-{i}")).collect());
         o.created = Some(day(20_800));
         o.fetched = day(20_800);
         let cert = |kind, age: i64, left: i64| KubeCert {
@@ -624,5 +685,123 @@ mod tests {
                 .iter()
                 .any(|r| r.contains("Terminal too small"))
         );
+    }
+    fn kind_pod(ns: &str, name: &str, status: &str, health: Health) -> PodRow {
+        PodRow {
+            namespace: ns.into(),
+            name: name.into(),
+            ready: "1/1".into(),
+            status: status.into(),
+            health,
+            created: Some(Timestamp::UNIX_EPOCH),
+            node: "k8rs-control-plane".into(),
+            ip: "10.244.0.7".into(),
+            containers: vec![Default::default()],
+            ..PodRow::default()
+        }
+    }
+
+    fn on_pods() -> App {
+        let mut app = connected();
+        app.overview.as_mut().unwrap().fetched = Timestamp::from_second(300).unwrap();
+        app.overview.as_mut().unwrap().namespaces =
+            Ok(vec!["default".into(), "demo".into(), "shop".into()]);
+        app.tab = Tab::Pods;
+        app.pods = vec![
+            kind_pod("demo", "api", "CrashLoopBackOff", Health::Failing),
+            kind_pod("demo", "web-b695798d4-4jqz9", "Running", Health::Fine),
+            kind_pod("shop", "worker", "Pending", Health::Waiting),
+        ];
+        app
+    }
+
+    #[test]
+    fn pods_table_draws_kubectl_columns_at_both_widths() {
+        let app = on_pods();
+        let wide = screen(120, 36, &app);
+        assert!(wide[3].starts_with("╭─ Pods · all namespaces · 3 ─"));
+        assert!(wide[3].ends_with(" / filter · n namespace ─╮"));
+        assert!(
+            wide[4]
+                .starts_with("│ NAMESPACE NAME                READY STATUS           RESTARTS AGE")
+        );
+        assert!(
+            wide[5]
+                .starts_with("│▶demo      api                 1/1   CrashLoopBackOff 0        5m ")
+        );
+        assert!(wide[7].starts_with("│ shop      worker              1/1   Pending "));
+        assert_eq!(
+            wide[34].trim_end(),
+            " $ kubectl get pods -A                                                                                   kubectl parity"
+        );
+        assert!(wide[35].starts_with(
+            "  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+        ));
+        let narrow = screen(80, 24, &app);
+        assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
+        assert!(!narrow[3].contains("/ filter"));
+        assert!(narrow[5].starts_with("│▶demo      api "));
+    }
+
+    #[test]
+    fn pod_detail_explains_the_status_and_follows_the_filter() {
+        let mut app = on_pods();
+        app.filter = "a".into();
+        app.selected = 0;
+        app.detail = true;
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &app);
+            let all = rows.join("\n");
+            assert!(all.contains("╭─ Pod · demo/api ─"), "{all}");
+            assert!(all.contains("Status     CrashLoopBackOff"));
+            assert!(all.contains("The container starts, exits with an error, and is restarted."));
+            assert!(all.contains("Where      node k8rs-control-plane   pod IP 10.244.0.7"));
+            assert!(all.contains("$ kubectl describe pod api -n demo"));
+            let h = usize::from(h);
+            assert!(rows[h - 2].starts_with(" $ kubectl describe pod api -n demo"));
+            assert!(rows[h - 1].starts_with("  esc close"));
+        }
+    }
+
+    #[test]
+    fn filter_prompt_counts_matches_and_greps_in_the_command() {
+        let mut app = on_pods();
+        app.typing = true;
+        app.filter = "WEB".into();
+        let rows = screen(80, 24, &app);
+        assert!(rows[3].starts_with("╭─ Pods · all namespaces · 1 of 3 match ─"));
+        assert!(rows[5].starts_with("│▶demo      web-b695798d4-4jqz9 "));
+        assert!(rows[19].starts_with("│ / WEB█ "));
+        assert!(rows[22].starts_with(" $ kubectl get pods -A | grep WEB "));
+        assert_eq!(
+            rows[23].trim_end(),
+            "  type to filter  ⏎ keep filter  esc clear  ↑↓ move"
+        );
+        app.filter = "zzz".into();
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("No pod name contains \"zzz\"."));
+    }
+
+    #[test]
+    fn picker_lists_all_namespaces_and_a_scope_shows_in_header_title_and_command() {
+        let mut app = on_pods();
+        app.picker = Some(1);
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        assert!(all.contains("╭─ Namespace ─"));
+        assert!(all.contains("│  all namespaces "));
+        assert!(all.contains("│▶ default "));
+        assert!(all.contains(" ⏎ pick  esc ─╯"));
+        assert!(rows[22].starts_with(" $ kubectl get namespaces "));
+        app.picker = None;
+        app.scope = Some("default".into());
+        let rows = screen(80, 24, &app);
+        assert!(rows[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0  ns default "));
+        assert!(rows[3].starts_with("╭─ Pods · namespace default · 0 ─"));
+        assert!(rows[4].starts_with("│ NAMESPACE NAME "));
+        let all = rows.join("\n");
+        assert!(all.contains("No pods in namespace default."));
+        assert!(all.contains("n  pick another namespace (demo and shop have pods)"));
+        assert!(rows[22].starts_with(" $ kubectl get pods -n default "));
     }
 }

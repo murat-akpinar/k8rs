@@ -92,7 +92,7 @@ Rules:
   - Acceptance: rows match `kubectl get nodes -o wide` against kind
   - Acceptance: unit test for the pure `NodeRow::from(&Node)` (Ready, NotReady, unknown)
 
-- [ ] Pods tab
+- [x] Pods tab
   - Produces: `list_pods(&Client, ns: Option<&str>) -> Result<Vec<PodRow>>`; columns as `kubectl get pods -A` (namespace, name, ready, status, restarts, age) plus node.
   - Status is the same string kubectl prints (`CrashLoopBackOff`, `Pending`, `Completed`…), coloured from the palette, with a one-line plain-language explanation in the detail popup.
   - `n` picks a namespace (or all), `/` filters by name; `Enter` opens a detail popup (containers, images, restarts, last state reason).
