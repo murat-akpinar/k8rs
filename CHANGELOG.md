@@ -12,6 +12,7 @@
 ### Features
 
 - Add the Cargo skeleton with --help and --version
+- Add a script for the local kind test cluster
 
 ### Maintenance
 

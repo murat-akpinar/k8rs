@@ -4,6 +4,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 
 ## Directories
 - `src/` → Rust sources; `main.rs` parses `--help` / `--version`
+- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed` (context `kind-k8rs`)
 
 ## Feature index
 Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To search:
