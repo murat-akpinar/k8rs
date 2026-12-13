@@ -9,6 +9,10 @@
 - Limit superpowers skills to ones that fit the project rules
 - Add badges, scope and build steps to the README
 
+### Features
+
+- Add the Cargo skeleton with --help and --version
+
 ### Maintenance
 
 - Start from the RuleForge template
