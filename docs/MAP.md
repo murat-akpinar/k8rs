@@ -4,6 +4,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 
 ## Directories
 - `src/` → Rust sources; `main.rs` parses `--help` / `--version`
+- `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed` (context `kind-k8rs`)
 
 ## Feature index

@@ -8,6 +8,7 @@
 - Add TUI and Kubernetes rules, skills and the format hook to the project rules
 - Limit superpowers skills to ones that fit the project rules
 - Add badges, scope and build steps to the README
+- Add the approved screen design
 
 ### Features
 
