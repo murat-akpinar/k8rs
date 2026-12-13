@@ -54,6 +54,7 @@ A file or module is created only when the project needs it, not up front.
 - `mattpocock-skills:prototype`: throwaway layouts while designing `docs/screens.md`.
 - `mattpocock-skills:tdd`: test-first for the pure functions (summaries, row conversion, certificate math).
 - `code-review` / `simplify`: over the box's diff before the commit.
+- `superpowers` plugin: these rules win where it disagrees. Use only `verification-before-completion`, `systematic-debugging` and `receiving-code-review`. Not used here: `brainstorming`, `writing-plans` (boxes are already planned in `docs/todo.md`; new phases go through `architect`), `subagent-driven-development`, `executing-plans`, `dispatching-parallel-agents` (implementation is never delegated), `using-git-worktrees`, `finishing-a-development-branch` (work stays on `main`, see Workflow), `test-driven-development` (use `mattpocock-skills:tdd`).
 
 ## Facts, not guesses
 - Don't describe what a file, function or config contains without having read it in this session; cite `file:line`.

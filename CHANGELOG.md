@@ -1,0 +1,16 @@
+# Changelog
+
+## Unreleased
+
+### Documentation
+
+- Fill in the project goal, v1 scope and stack proposal
+- Add TUI and Kubernetes rules, skills and the format hook to the project rules
+- Limit superpowers skills to ones that fit the project rules
+
+### Maintenance
+
+- Start from the RuleForge template
+- Keep .claude out of git
+
+
