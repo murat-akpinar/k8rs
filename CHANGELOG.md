@@ -20,6 +20,7 @@
 ### Fixes
 
 - Exit with a message instead of a panic when there is no terminal
+- Leave no escape codes behind when the terminal cannot start
 
 ### Maintenance
 

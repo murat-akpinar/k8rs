@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{App, handle_key};
 use crate::theme::{Flavour, theme, truecolor};
@@ -65,12 +66,20 @@ fn main() -> ExitCode {
     // --- START FEATURE: terminal-lifecycle ---
     // try_init installs a panic hook that restores the terminal; restore() covers the normal
     // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
-    let result = ratatui::try_init()
-        .map_err(|err| format!("needs an interactive terminal ({err})"))
-        .and_then(|mut terminal| {
-            run(&mut terminal, app).map_err(|err| format!("terminal error: {err}"))
-        });
-    ratatui::restore();
+    let result = match ratatui::try_init() {
+        Ok(mut terminal) => {
+            let result = run(&mut terminal, app).map_err(|err| format!("terminal error: {err}"));
+            ratatui::restore();
+            result
+        }
+        Err(err) => {
+            // Raw mode is on if only the alternate screen failed; otherwise this does nothing.
+            if let Err(reset) = disable_raw_mode() {
+                eprintln!("k8rs: could not reset the terminal: {reset}");
+            }
+            Err(format!("needs an interactive terminal ({err})"))
+        }
+    };
     // --- END FEATURE: terminal-lifecycle ---
     match result {
         Ok(()) => ExitCode::SUCCESS,
