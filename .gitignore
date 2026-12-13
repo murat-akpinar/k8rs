@@ -1,0 +1,13 @@
+tmp/
+.env
+.env.local
+*.log
+
+# build output
+/target
+/mutants.out*
+.vscode/
+
+# personal, not shared
+CLAUDE.local.md
+.claude/settings.local.json

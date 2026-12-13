@@ -1,0 +1,4 @@
+# Shell scripts must keep LF line endings; bash fails on CRLF.
+*.sh text eol=lf
+# Frontmatter parsing and the validation scripts expect LF.
+*.md text eol=lf
