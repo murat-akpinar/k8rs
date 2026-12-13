@@ -233,6 +233,39 @@ mod tests {
     }
 
     #[test]
+    fn shows_kubectl_parity_when_the_command_fits() {
+        let mut app = App::new(theme(Flavour::Mocha, true));
+        app.tab = Tab::Pods;
+        let rows = screen(80, 24, &app);
+        assert!(rows[22].trim_end().ends_with(PARITY));
+    }
+
+    #[test]
+    fn help_popup_draws_keys_note_and_footer_at_both_widths() {
+        let mut app = App::new(theme(Flavour::Mocha, true));
+        app.help = true;
+        let narrow = screen(80, 24, &app);
+        let wide = screen(120, 36, &app);
+        for rows in [&narrow, &wide] {
+            assert!(rows.iter().any(|r| r.contains("╭─ Keys")));
+            assert!(rows.iter().any(|r| r.contains("k8rs only reads")));
+        }
+        assert_eq!(narrow[23].trim_end(), "  ? close help  q quit");
+        assert_eq!(wide[35].trim_end(), "  ? close help   q quit");
+    }
+
+    #[test]
+    fn wide_help_adds_a_blank_first_and_last_line() {
+        let t = theme(Flavour::Mocha, true);
+        let narrow = help_lines(false, &t);
+        let wide = help_lines(true, &t);
+        assert_eq!(wide.len(), narrow.len() + 2);
+        assert_eq!(wide[0].width(), 0);
+        assert_eq!(wide[wide.len() - 1].width(), 0);
+        assert_eq!(wide[1..wide.len() - 1], narrow[..]);
+    }
+
+    #[test]
     fn shows_terminal_too_small_below_80_by_24() {
         let rows = screen(50, 12, &App::new(theme(Flavour::Mocha, true)));
         let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();

@@ -34,6 +34,7 @@ v1 is **read-only**: it shows the cluster and changes nothing.
 ## Decisions
 Kept under `docs/decisions/`. Current list:
 - 001-stack.md — Rust + ratatui/crossterm for the UI, kube-rs for the cluster (accepted 2026-12-13)
+- 002-dependency-policy.md — `deny.toml`: minimal license allowlist, crates.io only (accepted 2026-12-13)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

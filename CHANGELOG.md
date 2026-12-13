@@ -32,4 +32,8 @@
 
 - Simplify the theme palettes, tab keys and help popup
 
+### Tests
+
+- Close phase 1 with dependency policy and help popup tests
+
 

@@ -5,6 +5,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 ## Directories
 - `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `theme.rs` (the only place colours live)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
+- `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decision 002)
 - `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed` (context `kind-k8rs`)
 
 ## Feature index
