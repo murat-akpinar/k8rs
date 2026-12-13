@@ -1,0 +1,191 @@
+use std::io::Cursor;
+
+use anyhow::{Context, Result, anyhow};
+use k8s_openapi::jiff::Timestamp;
+use kube::Config;
+use x509_parser::parse_x509_certificate;
+use x509_parser::pem::Pem;
+use x509_parser::time::ASN1Time;
+
+use crate::k8s::{error_text, strip_control};
+
+const SECONDS_PER_DAY: i64 = 86_400;
+const WARN_DAYS: i64 = 30;
+const ERROR_DAYS: i64 = 7;
+const PEM_HEADER: &[u8] = b"-----BEGIN";
+const CA_NAME: &str = "Cluster CA";
+const CLIENT_NAME: &str = "Client certificate";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CertInfo {
+    pub subject: String,
+    pub not_before: Timestamp,
+    pub not_after: Timestamp,
+    pub days_left: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Level {
+    Ok,
+    Warn,
+    Error,
+}
+
+#[derive(Clone)]
+pub struct KubeCert {
+    pub name: &'static str,
+    pub info: Result<CertInfo, String>,
+}
+
+pub fn level(days_left: i64) -> Level {
+    match days_left {
+        d if d > WARN_DAYS => Level::Ok,
+        d if d > ERROR_DAYS => Level::Warn,
+        _ => Level::Error,
+    }
+}
+
+fn pem_contents(pem: &[u8]) -> Result<Vec<u8>> {
+    Ok(Pem::read(Cursor::new(pem))
+        .context("could not read the PEM block")?
+        .0
+        .contents)
+}
+
+fn timestamp(time: &ASN1Time) -> Result<Timestamp> {
+    Timestamp::from_second(time.timestamp()).context("certificate date out of range")
+}
+
+pub fn cert_info(pem_or_der: &[u8], now: Timestamp) -> Result<CertInfo> {
+    let pem = pem_or_der.trim_ascii_start().starts_with(PEM_HEADER);
+    let der = if pem {
+        pem_contents(pem_or_der)?
+    } else {
+        pem_or_der.to_vec()
+    };
+    let (_, cert) =
+        parse_x509_certificate(&der).map_err(|e| anyhow!("not an X.509 certificate: {e}"))?;
+    let validity = cert.validity();
+    let not_after = timestamp(&validity.not_after)?;
+    Ok(CertInfo {
+        subject: strip_control(&cert.subject().to_string()),
+        not_before: timestamp(&validity.not_before)?,
+        not_after,
+        // Floor, so a certificate that expired a second ago is -1, not 0.
+        days_left: (not_after.as_second() - now.as_second()).div_euclid(SECONDS_PER_DAY),
+    })
+}
+
+// kube's base64 loader is pub(crate); x509-parser's PEM reader decodes the same base64 once wrapped.
+fn decode_base64(data: &str) -> Result<Vec<u8>> {
+    let wrapped = format!(
+        "-----BEGIN DATA-----\n{}\n-----END DATA-----\n",
+        data.trim()
+    );
+    pem_contents(wrapped.as_bytes()).context("client-certificate-data is not valid base64")
+}
+
+fn client_cert_bytes(config: &Config) -> Option<Result<Vec<u8>>> {
+    let auth = &config.auth_info;
+    match (&auth.client_certificate_data, &auth.client_certificate) {
+        (Some(data), _) => Some(decode_base64(data)),
+        (None, Some(path)) => {
+            Some(std::fs::read(path).context("could not read client-certificate"))
+        }
+        (None, None) => None,
+    }
+}
+
+fn kube_cert(name: &'static str, info: Result<CertInfo>) -> KubeCert {
+    KubeCert {
+        name,
+        info: info.map_err(|e| error_text(&e)),
+    }
+}
+
+// --- START FEATURE: kubeconfig-certs ---
+// Reads only certificate bytes from the config: never the client key, token or exec output.
+// ponytail: the first CA of a bundle only; list each when a multi-CA kubeconfig needs it.
+pub fn kubeconfig_certs(config: &Config, now: Timestamp) -> Vec<KubeCert> {
+    let ca = config.root_cert.as_ref().and_then(|bundle| bundle.first());
+    let ca = ca.map(|der| kube_cert(CA_NAME, cert_info(der, now)));
+    let client = client_cert_bytes(config)
+        .map(|bytes| kube_cert(CLIENT_NAME, bytes.and_then(|b| cert_info(&b, now))));
+    ca.into_iter().chain(client).collect()
+}
+// --- END FEATURE: kubeconfig-certs ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &[u8] = include_bytes!("../tests/fixtures/cert.pem");
+    // `openssl x509 -noout -startdate -enddate` of the fixture.
+    const NOT_BEFORE: i64 = 1_797_196_927;
+    const NOT_AFTER: i64 = 1_828_732_927;
+
+    fn at(second: i64) -> Timestamp {
+        Timestamp::from_second(second).unwrap()
+    }
+
+    #[test]
+    fn reads_the_fixture_dates_and_subject() {
+        let info = cert_info(FIXTURE, at(NOT_BEFORE)).unwrap();
+        assert_eq!(
+            info,
+            CertInfo {
+                subject: "CN=k8rs-test".into(),
+                not_before: at(NOT_BEFORE),
+                not_after: at(NOT_AFTER),
+                days_left: 365,
+            }
+        );
+    }
+
+    #[test]
+    fn days_left_is_exact_and_negative_once_expired() {
+        let days = |now| cert_info(FIXTURE, at(now)).unwrap().days_left;
+        assert_eq!(days(NOT_AFTER - 31 * SECONDS_PER_DAY), 31);
+        assert_eq!(days(NOT_AFTER - SECONDS_PER_DAY - 1), 1);
+        assert_eq!(days(NOT_AFTER - 1), 0);
+        assert_eq!(days(NOT_AFTER), 0);
+        assert_eq!(days(NOT_AFTER + 1), -1);
+        assert_eq!(days(NOT_AFTER + 10 * SECONDS_PER_DAY), -10);
+    }
+
+    #[test]
+    fn reads_der_the_same_as_pem() {
+        let der = pem_contents(FIXTURE).unwrap();
+        assert_eq!(
+            cert_info(&der, at(NOT_BEFORE)).unwrap(),
+            cert_info(FIXTURE, at(NOT_BEFORE)).unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_bytes_that_are_not_a_certificate() {
+        assert!(cert_info(b"not a cert", at(NOT_BEFORE)).is_err());
+        assert!(cert_info(b"-----BEGIN CERTIFICATE-----\n!!\n", at(NOT_BEFORE)).is_err());
+    }
+
+    #[test]
+    fn thresholds_match_the_palette() {
+        let cases = [
+            (31, Level::Ok),
+            (30, Level::Warn),
+            (8, Level::Warn),
+            (7, Level::Error),
+            (0, Level::Error),
+            (-1, Level::Error),
+        ];
+        for (days, expected) in cases {
+            assert_eq!(level(days), expected, "{days} days");
+        }
+    }
+
+    #[test]
+    fn decodes_base64_and_rejects_garbage() {
+        assert_eq!(decode_base64(" aGk=\n").unwrap(), b"hi");
+        assert!(decode_base64("not base64!").is_err());
+    }
+}

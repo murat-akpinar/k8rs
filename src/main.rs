@@ -1,4 +1,5 @@
 mod app;
+mod certs;
 mod k8s;
 mod theme;
 mod ui;

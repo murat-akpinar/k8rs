@@ -1,9 +1,11 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs, Wrap};
 
 use crate::app::{App, TABS, Tab};
+use crate::certs::{KubeCert, Level, level};
 use crate::k8s::Overview;
 use crate::theme::Theme;
 
@@ -13,6 +15,7 @@ const WIDE: u16 = 120;
 const HELP_WIDTH: u16 = 52;
 const HELP_KEY_COLUMN: usize = 16;
 const PARITY: &str = "kubectl parity";
+const PLACEHOLDER_HEIGHT: u16 = 6;
 
 const HELP_KEYS: [(&str, &str); 10] = [
     ("1 2 3 · Tab", "switch tab"),
@@ -160,17 +163,64 @@ fn summary(o: &Overview) -> String {
     )
 }
 
+fn level_style(level: Level, t: &Theme) -> Style {
+    match level {
+        Level::Ok => t.ok,
+        Level::Warn => t.warn,
+        Level::Error => t.error,
+    }
+}
+
+fn days_text(days_left: i64) -> String {
+    if days_left < 0 {
+        "expired".into()
+    } else {
+        format!("{days_left} days left")
+    }
+}
+
+fn cert_line(cert: &KubeCert, t: &Theme) -> Line<'static> {
+    let name = Span::styled(format!("{}  ", cert.name), t.text);
+    match &cert.info {
+        Ok(info) => Line::from(vec![
+            name,
+            Span::styled(
+                days_text(info.days_left),
+                level_style(level(info.days_left), t),
+            ),
+            Span::styled(
+                format!(
+                    " · {} to {} · {}",
+                    info.not_before.strftime("%Y-%m-%d"),
+                    info.not_after.strftime("%Y-%m-%d"),
+                    info.subject
+                ),
+                t.muted,
+            ),
+        ]),
+        Err(e) => Line::from(vec![name, Span::styled(e.clone(), t.error)]),
+    }
+}
+
 fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let block = titled_block(title(app.tab), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = match (&app.overview, app.tab) {
-        (Some(o), Tab::Overview) => Paragraph::new(summary(o)).style(t.text),
+        (Some(o), Tab::Overview) => {
+            let certs = o.certs.iter().map(|c| cert_line(c, t));
+            Paragraph::new(
+                [Line::styled(summary(o), t.text)]
+                    .into_iter()
+                    .chain(certs)
+                    .collect::<Vec<_>>(),
+            )
+        }
         _ => Paragraph::new("This tab fills in once k8rs connects to the cluster.").style(t.muted),
     };
     frame.render_widget(
         text.alignment(Alignment::Center).wrap(Wrap { trim: true }),
-        inner.centered_vertically(Constraint::Length(2)),
+        inner.centered_vertically(Constraint::Length(PLACEHOLDER_HEIGHT)),
     );
 }
 
@@ -292,6 +342,7 @@ mod tests {
             k8s_version: "v1.37.0".into(),
             counts: Default::default(),
             created: None,
+            certs: vec![],
         });
         app
     }
@@ -318,6 +369,37 @@ mod tests {
         assert_eq!(
             summary(o),
             "nodes 1/2 ready · pods 4 (Pending 1, Running 3) · created unknown"
+        );
+    }
+
+    #[test]
+    fn cert_line_shows_days_dates_and_errors() {
+        use crate::certs::CertInfo;
+        use k8s_openapi::jiff::Timestamp;
+        let t = theme(Flavour::Mocha, true);
+        let cert = |days_left| KubeCert {
+            name: "Cluster CA",
+            info: Ok(CertInfo {
+                subject: "CN=kubernetes".into(),
+                not_before: Timestamp::UNIX_EPOCH,
+                not_after: Timestamp::UNIX_EPOCH,
+                days_left,
+            }),
+        };
+        let text = |c: &KubeCert| cert_line(c, &t).to_string();
+        assert_eq!(
+            text(&cert(365)),
+            "Cluster CA  365 days left · 1970-01-01 to 1970-01-01 · CN=kubernetes"
+        );
+        assert!(text(&cert(-1)).starts_with("Cluster CA  expired · "));
+        assert_eq!(cert_line(&cert(7), &t).spans[1].style, t.error);
+        let broken = KubeCert {
+            name: "Client certificate",
+            info: Err("not an X.509 certificate".into()),
+        };
+        assert_eq!(
+            text(&broken),
+            "Client certificate  not an X.509 certificate"
         );
     }
 

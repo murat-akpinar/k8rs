@@ -70,7 +70,7 @@ Rules:
   - Acceptance: against kind, header shows the real context, server and version; numbers match `kubectl get nodes` / `kubectl get pods -A`
   - Acceptance: unit test for the pure `summarise(nodes, pods) -> counts` on hand-built inputs, both healthy and broken
 
-- [ ] Certificate expiry from the kubeconfig
+- [x] Certificate expiry from the kubeconfig
   - Uses: `connect` from the previous box
   - Produces: `src/certs.rs` — `cert_info(pem_or_der: &[u8], now) -> Result<CertInfo>`; `CertInfo { subject, not_before, not_after, days_left }`; applied to the cluster CA and the client certificate (when the kubeconfig has one).
   - `now` is a parameter, not read inside, so tests are fixed.

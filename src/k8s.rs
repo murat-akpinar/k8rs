@@ -4,9 +4,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::jiff::Timestamp;
 use kube::api::ListParams;
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Api, Client, Config};
+
+use crate::certs::{KubeCert, kubeconfig_certs};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 const UNKNOWN_PHASE: &str = "Unknown";
@@ -17,6 +20,7 @@ pub struct Cluster {
     pub client: Client,
     pub context: String,
     pub server: String,
+    pub certs: Vec<KubeCert>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -32,6 +36,7 @@ pub struct Overview {
     pub k8s_version: String,
     pub counts: Counts,
     pub created: Option<Time>,
+    pub certs: Vec<KubeCert>,
 }
 
 pub fn strip_control(s: &str) -> String {
@@ -86,11 +91,13 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
         .to_string()
         .trim_end_matches('/')
         .to_owned();
+    let certs = kubeconfig_certs(&config, Timestamp::now());
     let client = Client::try_from(config).context("could not build the API client")?;
     Ok(Cluster {
         client,
         context,
         server,
+        certs,
     })
 }
 // --- END FEATURE: kube-connect ---
@@ -139,6 +146,7 @@ pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
             ..summarise(&nodes.items, &[])
         },
         created: kube_system.metadata.creation_timestamp,
+        certs: cluster.certs.clone(),
     })
 }
 
