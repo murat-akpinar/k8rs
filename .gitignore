@@ -10,4 +10,4 @@ tmp/
 
 # personal, not shared
 CLAUDE.local.md
-.claude/settings.local.json
+.claude/
