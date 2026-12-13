@@ -1,0 +1,1285 @@
+# Tasks
+
+Rules:
+- Every box is finished in one session and one commit. If it's big, split it.
+- Every box has at least one measurable acceptance criterion.
+- A box that builds on or is used by other boxes says so: `Uses:` names and signatures it relies on, `Produces:` the ones it creates. Each box starts in a fresh session, so this is how it learns its neighbours' names.
+- **The last box of every phase is the security and test closure.** It cannot be skipped; the next phase doesn't start until it passes.
+- Acceptance commands are bash; run them with the Bash tool.
+- v1 is read-only: no box here calls a create/patch/delete API.
+- Decision files take the next free number in the order they are written (user, 2026-12-13); `NNN` in a box means that number.
+
+## Phase 1: Foundation and screen design
+
+- [x] Approve the stack and create the Cargo skeleton
+  - Ask the user to approve `docs/decisions/001-stack.md` (crate list and versions); on approval set its status to accepted.
+  - Produces: `Cargo.toml` (edition 2024, crates from 001 pinned), `Cargo.lock`, `src/main.rs` with `--help` and `--version` only.
+  - Acceptance: `cargo build --locked` exits 0
+  - Acceptance: `cargo run --locked -- --help` prints usage and exits 0
+
+- [x] Local kind test cluster on this machine
+  - Light: one control-plane node, nothing else installed.
+  - `kind` is not installed on this machine yet (docker, kubectl and cargo are): ask the user before installing it.
+  - Produces: `scripts/cluster.sh up|down|seed`. `seed` applies a few pods in two namespaces, including one in `CrashLoopBackOff` and one `Pending`, so every pod colour has something to show.
+  - Acceptance: `scripts/cluster.sh up && kubectl --context kind-k8rs get nodes` shows one `Ready` node
+  - Acceptance: after `seed`, `kubectl --context kind-k8rs get pods -A` shows Running, CrashLoopBackOff and Pending pods
+  - Acceptance: `scripts/cluster.sh down` leaves `kind get clusters` without `k8rs`
+  - Produces: a project skill `.claude/skills/kind/SKILL.md` that says how to bring the cluster up, seed it, check it and tear it down with `scripts/cluster.sh`.
+
+- [x] Screen design: `docs/screens.md`
+  - Study first, take ideas, copy nothing: ratatui's demo2 example, the ratatui.rs app showcase, k9s, kdash, gitui, bottom. Write 3–5 lines on what each does well, with the link, at the top of the file.
+  - Design using what ratatui offers: `Tabs`, `Table` with highlighted row + `Scrollbar`, `Gauge`/`LineGauge`, `BarChart`, `Sparkline`, `Block` with rounded borders and titles, `Clear` popups, `Layout` with constraints, styled `Line`/`Span`.
+  - Covers: the frame (header: context, cluster, Kubernetes version, connection state · tabs · body · footer with key hints and the equivalent `kubectl` command), the Overview, Nodes and Pods tabs, the node detail popup, the help popup (`?`), and every state: loading, empty, no kubeconfig, API server unreachable, permission denied (403), terminal too small.
+  - Palette: one table of named colours (ok / warn / error / muted / accent) that `src/theme.rs` will implement; readable on dark and light terminals.
+  - Key map: `1/2/3` or `Tab` tabs · `j/k` and arrows · `Enter` detail · `/` filter · `n` namespace · `?` help · `q` quit.
+  - Produces: `docs/screens.md` with an ASCII mockup at 120×36 and at 80×24 for each screen.
+  - Acceptance: the user has read it and approved it (write the approval date at the top)
+
+- [x] App shell: terminal, event loop, tabs, footer
+  - Uses: `docs/screens.md` (frame, palette, key map)
+  - Produces: `src/theme.rs` (the palette, the only place colours live), `src/ui.rs` (`draw(frame, &App)`), `src/app.rs` (`App` state, `handle_key(&mut App, KeyEvent)`), event loop in `src/main.rs`.
+  - No fixed frame rate: redraw on input or data events, block when idle. The terminal is restored on normal exit, on error and on panic.
+  - Tabs show placeholder bodies; header shows "not connected yet".
+  - `--theme latte|frappe|macchiato|mocha` (default `mocha`); without truecolor (`COLORTERM` not `truecolor`/`24bit`) the 16-colour fallback column of `docs/screens.md` is used.
+  - Below 80×24 the "terminal too small" screen is drawn instead of the frame.
+  - Acceptance: `cargo run` draws the frame matching `docs/screens.md`; `1/2/3`, `Tab`, `?` and `q` work
+  - Acceptance: idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)` while idle
+  - Acceptance: a forced panic (test-only key or env var) leaves a usable shell (no raw mode, cursor visible)
+  - Acceptance: unit tests for `handle_key` (tab switching, quit, help toggle)
+  - Acceptance: `tui-snapshot` at 120×36 and 80×24 matches the frame of `docs/screens.md`; at 50×12 it shows "terminal too small"
+
+- [x] Phase closure: security and tests
+  - Acceptance: tests pass → `cargo test --locked --all-targets`
+  - Acceptance: line coverage ≥ 80% on non-UI logic → `cargo llvm-cov --summary-only` (if `cargo-llvm-cov` is missing, ask before installing)
+  - Acceptance: format and lint clean → `cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings`
+  - Acceptance: dependency scan clean → `cargo deny check` (ask before installing `cargo-deny`; it needs a `deny.toml`)
+  - Acceptance: no secret leaks → empty output from:
+    `r=$(git describe --tags --abbrev=0 2>/dev/null) && r="$r..HEAD"; git log -p $r -- . | grep -nEi "^\+.*(password|secret|token|api[_-]?key)[a-z_]*[[:space:]]*[:=][[:space:]]*[\"']?[^\$\"'[:space:]<{][^[:space:]]{5,}" | grep -vE 'environ|getenv'`
+  - Acceptance: `security-reviewer` returns PASS on the files changed in this phase. Files:
+    `r=$(git describe --tags --abbrev=0 2>/dev/null) && r="$r..HEAD"; git log --name-only --format= $r | sort -u`
+  - Acceptance: `docs/MAP.md` up to date
+  - Acceptance: every `TODO` in code is done or turned into a box → `grep -rn "TODO" src`
+
+## Phase 2: Show views (read-only)
+
+- [x] Connect and build the cluster overview
+  - Uses: `App` from Phase 1
+  - Produces: `src/k8s.rs` — `connect(context: Option<&str>) -> Result<Client>` from kubeconfig (same rules as kubectl), `fetch_overview(&Client) -> Result<Overview>`; `Overview { context, server, k8s_version, nodes_ready, nodes_total, pods_by_phase, created: Option<Time> }`. Cluster creation date = `kube-system` namespace `creationTimestamp`.
+  - Produces: `--context <name>` flag.
+  - Every API call has a timeout.
+  - Acceptance: against kind, header shows the real context, server and version; numbers match `kubectl get nodes` / `kubectl get pods -A`
+  - Acceptance: unit test for the pure `summarise(nodes, pods) -> counts` on hand-built inputs, both healthy and broken
+
+- [ ] Certificate expiry from the kubeconfig
+  - Uses: `connect` from the previous box
+  - Produces: `src/certs.rs` — `cert_info(pem_or_der: &[u8], now) -> Result<CertInfo>`; `CertInfo { subject, not_before, not_after, days_left }`; applied to the cluster CA and the client certificate (when the kubeconfig has one).
+  - `now` is a parameter, not read inside, so tests are fixed.
+  - Thresholds, as in `docs/screens.md` (Palette and Overview): > 30 days ok, 8–30 warn, ≤ 7 or expired error. Tests pin days 31, 30, 8, 7, 0 and expired.
+  - Acceptance: test with a certificate generated by `openssl req -x509` and committed under `tests/fixtures/` (certificate only, never a key): days_left is exact for a fixed `now`, including an expired case
+  - Acceptance: against kind, the values match `kubectl config view --raw -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -enddate`
+
+- [ ] Overview tab
+  - Uses: `Overview`, `CertInfo`, `docs/screens.md` Overview mockup
+  - Draws: cluster card (context, server, version, created date and age), node readiness `Gauge`, pod phase `BarChart` or coloured counts, certificate `LineGauge`s coloured by threshold.
+  - Footer command: `kubectl cluster-info && kubectl get nodes && kubectl get pods -A`
+  - Acceptance: matches the mockup at 120×36 and 80×24 against kind (paste a `tmux capture-pane` of each)
+
+- [ ] Nodes tab
+  - Produces: `list_nodes(&Client) -> Result<Vec<NodeRow>>`; columns as `kubectl get nodes -o wide` (name, status, roles, age, version, internal IP, OS image, kernel, container runtime).
+  - Table with selection + `Scrollbar`; `Enter` opens a `Clear` popup with conditions, capacity/allocatable, labels, taints.
+  - Footer command: `kubectl get nodes -o wide` / `kubectl describe node <name>`
+  - Acceptance: rows match `kubectl get nodes -o wide` against kind
+  - Acceptance: unit test for the pure `NodeRow::from(&Node)` (Ready, NotReady, unknown)
+
+- [ ] Pods tab
+  - Produces: `list_pods(&Client, ns: Option<&str>) -> Result<Vec<PodRow>>`; columns as `kubectl get pods -A` (namespace, name, ready, status, restarts, age) plus node.
+  - Status is the same string kubectl prints (`CrashLoopBackOff`, `Pending`, `Completed`…), coloured from the palette, with a one-line plain-language explanation in the detail popup.
+  - `n` picks a namespace (or all), `/` filters by name; `Enter` opens a detail popup (containers, images, restarts, last state reason).
+  - Every API string is stripped of control characters before drawing.
+  - Produces: `format_age(created: Timestamp, now: Timestamp) -> String` (`k8s_openapi::jiff::Timestamp`), printing ages the way kubectl's human duration does. Pin the cases against kubectl output, for example `90s`, `5m30s`, `125m` and `2d3h`. The box confirms the thresholds in kubectl's source or output and cites them. It is a shared helper and goes in MAP. `PodRow` keeps the creation `Timestamp`, and AGE is drawn with it.
+  - Produces: `name_matches(name: &str, query: &str) -> bool`, the `/` filter of the Pods tab; a shared helper in MAP. Rule: case-insensitive substring of the name only (the namespace is not searched); an empty query matches everything.
+  - Footer command: `kubectl get pods -A` / `kubectl get pods -n <ns>` / `kubectl describe pod <name> -n <ns>`
+  - Acceptance: against seeded kind, rows and statuses match `kubectl get pods -A`
+  - Acceptance: unit tests for `PodRow::from(&Pod)` status logic (running, CrashLoopBackOff, Pending, Completed, terminating) and for the control-character strip, for `format_age` (the pinned kubectl cases, each boundary included) and for `name_matches` (`Web` matches `web-7d4`; `lab` does not match pod `lab/web-7d4`; `""` matches)
+
+- [ ] Live updates
+  - Ask first: the watcher needs kube's `runtime` feature, and 001 pins kube to its default features. Ask the user, write `docs/decisions/NNN-kube-runtime.md` (next free number) and add it to the PROJECT.md Decisions list before writing code.
+  - Nodes and pods are watched (LIST once, then stream changes), not polled; the screen redraws on change only.
+  - Produces: `watch_kind<K>(api: Api<K>, tx: tokio::sync::mpsc::Sender<KindUpdate<K>>) -> tokio::task::JoinHandle<()>`, with `KindUpdate<K> { Listed(Vec<K>), Applied(K), Deleted(K), Failed(kube::Error) }`, generic over `K: kube::Resource + Clone + DeserializeOwned + Debug + Send + 'static`. It drops `managedFields`. Nodes and pods both use it, and it is a shared helper in MAP.
+  - Acceptance: `kubectl delete pod <x>` in another terminal shows up in the Pods tab within 2 s without a keypress
+  - Acceptance: idle CPU still ≈ 0%
+
+- [ ] Error states
+  - No kubeconfig, unknown context, API server unreachable, 403 on a list: each shows the screen from `docs/screens.md`, in plain language, naming what is missing (e.g. "this kubeconfig may not `list pods` in all namespaces"); nothing crashes, nothing retries in a tight loop.
+  - Produces: `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other(String) }` and a pure `classify(err: &kube::Error) -> ApiFailure` (401, 403, 404, connection or timeout, anything else with its text through `strip_control`). Every error screen goes through it, and it is a shared helper in MAP.
+  - Acceptance: run with `KUBECONFIG=/nonexistent`, with `--context nope`, with kind stopped (`docker stop k8rs-control-plane`), and with a read-only ServiceAccount kubeconfig denied `list pods`; paste each screen
+  - Acceptance: unit tests for `classify` (401, 403, 404, connection refused, timeout)
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus: run the binary against kind and paste the Overview, Nodes and Pods screens.
+
+## Phase 3: Problems page (read-only)
+
+- [ ] Scope: add the read-only phases to `docs/PROJECT.md`
+  - Ask the user to approve one "works when" line per flow, then add them under a new "v2 read scope" heading and take "Logs, events, describe, other kinds" out of "Out of v1". Writes stay out until the Phase 6 decision. Metrics stay out: Capacity uses requests only.
+  - Draft lines:
+    - Problems: works when the Problems tab lists every pod and node the rules flag, each with a plain-language reason and the kubectl command to look closer, and lists nothing healthy.
+    - Read depth: works when logs (follow, previous, container), describe with events, and YAML open from a selected object, and the Deployments, StatefulSets, DaemonSets and Services views in the Resources tab match `kubectl get <kind> -A`.
+    - More kinds: works when the Resources tab lists Jobs, CronJobs, Events, HorizontalPodAutoscalers, PersistentVolumeClaims, PersistentVolumes, StorageClasses, Ingresses, IngressClasses, NetworkPolicies, ConfigMaps (values hidden until revealed), ServiceAccounts, Roles, RoleBindings, ClusterRoles, ClusterRoleBindings, GatewayClasses, Gateways and HTTPRoutes with the rows `kubectl get <kind> -A` prints; a pod's describe lists the NetworkPolicies that select it; a failed Job and an HPA that cannot scale show in the Problems tab; and a cluster without Gateway API shows "not installed", not an error.
+    - Out of v1, added (ask): Secret view, a generic CRD browser, ResourceQuota/LimitRange, webhooks, ReplicaSets, control-plane health, and permission checks (SelfSubjectAccessReview and SelfSubjectRulesReview are create calls): not planned.
+    - Context: works when switching context or namespace restarts the views without restarting k8rs.
+    - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table that matches the kubectl command on the `$` line.
+  - Acceptance (manual): the user approved the lines → `grep -n "works when" docs/PROJECT.md` shows them
+
+- [ ] Test objects: problem pods, `seed-extra` and `unseed-extra`
+  - Produces: `seed-extra`, which writes namespace `lab` only and leaves `seed` unchanged, so the approved mockups keep their numbers. It is idempotent (`kubectl apply`). This box creates the problem pods:
+    - `crash` (exit 1)
+    - `clean-exit` (exit 0 under `restartPolicy: Always`)
+    - `stopped` (exit 143)
+    - `killed` (exit 137)
+    - `oom` (memory limit 32Mi, allocates more)
+    - `bad-image` (`busybox:doesnotexist`)
+    - `bad-name` (`NGINX:::latest`)
+    - `bad-config` (env from a missing ConfigMap key)
+    - `init-crash` (init container exits 1)
+    - `stuck` (finalizer `k8rs.test/hold`, deleted with `--grace-period=30 --wait=false`)
+    - `unhealthy` (liveness probe on a closed port)
+  - Produces: `unseed-extra`, which removes the `stuck` finalizer (`kubectl patch … --type=merge -p '{"metadata":{"finalizers":null}}'`) and deletes namespace `lab`. The next two boxes extend it for what they add.
+  - In the same commit: the usage line (`scripts/cluster.sh:83`), the `scripts/cluster.sh` entry in `docs/MAP.md` → Directories, and `.claude/skills/kind/SKILL.md` (new steps and what to expect).
+  - Acceptance: `scripts/cluster.sh seed-extra && sleep 90 && kubectl --context kind-k8rs get pods -n lab` shows:
+    - CrashLoopBackOff
+    - ErrImagePull or ImagePullBackOff
+    - InvalidImageName
+    - CreateContainerConfigError
+    - Init:CrashLoopBackOff or Init:Error
+    - Terminating
+  - Acceptance: `seed-extra` run twice exits 0 both times. `unseed-extra` leaves `kubectl --context kind-k8rs get ns lab` failing with NotFound.
+  - Acceptance: `kubectl --context kind-k8rs get pod oom -n lab -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'` prints `OOMKilled`. If it prints `Error` (a memory-starved host does that, see `tmp/reference/product-notes.md`, exit-code table), the fixtures box hand-builds the OOM fixture and says so.
+
+- [ ] Test objects: healthy and report objects in `seed-extra`
+  - Uses: `seed-extra` and `unseed-extra` from the previous box
+  - Produces, added to `seed-extra` (all in namespace `lab`):
+    - **Healthy objects:** Deployment `web` (2 replicas), StatefulSet `db` (1 replica), `chatty` (prints a numbered line every 100 ms), `http` (`busybox httpd -f -p 8080`)
+    - **Report objects:** PDB on `lab/web` with `minAvailable: 2`; Service `orphan` (selector `app=nothing`); PVC `unbound` (storageClassName `none-such`)
+    - **CSR** `k8rs-pending`: key from `openssl genrsa` in `$(mktemp -d)`, only the CSR object is posted, the key file is removed by name. Pending CSRs are garbage-collected after about a day; re-run `seed-extra`.
+  - `unseed-extra` also deletes the CSR.
+  - Acceptance: after `seed-extra`, `kubectl --context kind-k8rs get pods -n lab` shows Running for `web-*`, `db-0`, `chatty` and `http`; `get pdb,svc,pvc -n lab` shows `web` (ALLOWED DISRUPTIONS 0), `orphan` and `unbound` (Pending); `get csr k8rs-pending` shows Pending
+  - Acceptance: `seed-extra` run twice exits 0; after `unseed-extra`, `kubectl --context kind-k8rs get csr k8rs-pending` is NotFound
+
+- [ ] Test objects: limited ServiceAccount and `limited-kubeconfig`
+  - Uses: `seed-extra` and `unseed-extra`
+  - Produces, added to `seed-extra`: ServiceAccount `lab/limited` with a ClusterRole that may only get/list/watch pods, nodes and namespaces. `unseed-extra` also deletes the ClusterRole and its binding.
+  - Produces: `limited-kubeconfig <path>`, which writes a kubeconfig for `lab/limited`. The token goes straight from `kubectl create token` into `kubectl --kubeconfig <path> config set-credentials --token=…` and is never printed. The file lives in `$(mktemp -d)`, is never committed, and is removed by name after use.
+  - Acceptance: with `k=$(mktemp -d)/kc; scripts/cluster.sh limited-kubeconfig "$k"`, `kubectl --kubeconfig "$k" get events -A` is Forbidden and `get pods -A` works. Then `rm "$k"`.
+  - Acceptance: after `unseed-extra`, `kubectl --context kind-k8rs get clusterrole` no longer lists the `limited` role
+
+- [ ] Fixtures: `scripts/cluster.sh capture` and hand-built cases
+  - Uses: the `lab` problem pods and the healthy `lab/web` Deployment from the test-object boxes
+  - Produces: `capture`, which writes `kubectl get pod -o json` to `tests/fixtures/pods/<name>.json` for exactly these 14 pods:
+    - the 11 `lab` problem pods
+    - one `lab/web-*` pod, as `web.json` (healthy)
+    - `shop/worker` (Pending)
+    - `shop/migrate-*`, as `migrate.json` (Completed, must give no finding)
+  - Hand-built from a captured file:
+    - `hand-status-unknown.json`: exit 137 with `ContainerStatusUnknown`
+    - `hand-restarts.json`: Running with 12 restarts
+    - `hand-oom.json`: only if the OOM capture came out as `Error`
+  - Acceptance: `ls tests/fixtures/pods | sort` lists exactly those files, plus `hand-oom.json` only if the OOM capture came out as `Error`
+  - Acceptance: no credentials → this prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}" tests/fixtures`
+
+- [ ] Screen design: Problems tab
+  - Change `docs/screens.md` first (tui.md):
+    - tab `4 Problems`, key `4`
+    - rows `× ns/pod[/container]  STATUS · one-line why`, sorted error, then warn, then namespace/name
+    - a detail popup with the full reason and the commands to learn
+    - the `$` line follows the selected row
+  - States:
+    - loading
+    - empty: "Nothing needs attention · N pods running"
+    - events denied (403): a one-line note, while pod and node findings still show
+  - Also update the key table, the help popup, and the Overview "Needs attention" text so it uses the same wording as the Problems tab. Sample data: kind with `seed` + `seed-extra`.
+  - Acceptance (manual): the user approved the mockups at 120×36 and 80×24 (approval date at the top of the section)
+
+- [ ] Rules: exit codes, CrashLoopBackOff, OOMKilled
+  - Uses: the fixtures; `k8s_openapi::serde_json` to load them in tests; `now: k8s_openapi::jiff::Timestamp`; the control-character strip from Phase 2 (name in MAP Shared helpers)
+  - Produces in `src/rules.rs`:
+    - `Severity { Error, Warn }`, with Ord putting error first
+    - `Finding { severity: Severity, kind: Kind, namespace: Option<String>, name: String, container: Option<String>, status: String, why: String, commands: Vec<String> }`, with `Kind { Pod, Node }`
+    - `explain_exit(code: i32, reason: Option<&str>) -> Option<&'static str>`
+    - `pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding>`
+  - CrashLoopBackOff is described by one sentence about the last run only:
+    - non-zero exit: it crashed
+    - exit 0: it ended without an error (the code says how it ended, never who ended it)
+    - 143: it was stopped
+  - Exit-code table:
+    - 0
+    - 1 or 2
+    - 126 or 127
+    - 137 with `OOMKilled`
+    - 137 with `ContainerStatusUnknown`: no status was read
+    - bare 137: killed, and the code does not say by whom
+    - 143
+    - any other code is printed with no meaning attached
+  - OOMKilled names `resources.limits.memory`, or says no limit is set.
+  - `initContainerStatuses` are read like `containerStatuses`, and the finding names the container.
+  - Commands:
+    - `kubectl logs <pod> -n <ns> [-c <c>] --previous`
+    - `--previous` only when restartCount > 0
+    - `-c` when the pod has more than one container, init containers included
+    - otherwise `kubectl describe pod <pod> -n <ns>`
+  - API text inside `why` goes through the strip helper.
+  - Acceptance: `cargo test --locked --all-targets rules::` passes with:
+    - one test per exit-table row, covering `crash`, `clean-exit`, `stopped`, `killed`, `oom` and `hand-status-unknown`
+    - an `init-crash` test
+    - `web` and `migrate` giving no findings
+    - code 42 giving no meaning text
+  - security-reviewer (API text on screen)
+
+- [ ] Rules: image not usable, CreateContainerConfigError, high restart count
+  - Uses: `Finding`, `pod_findings`
+  - The whole image family gives one finding, with the kubelet's message and `kubectl describe pod`: `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`, `ErrImageNeverPull`, `ImageInspectError`, `RegistryUnavailable`, `SignatureValidationFailed`.
+  - CreateContainerConfigError gives a plain sentence naming the missing ConfigMap or Secret from the message.
+  - High restart count: Running, `restartCount ≥ RESTART_WARN` (= 5), and no CrashLoopBackOff finding already → Warn.
+  - Acceptance: tests over `bad-image`, `bad-name`, `bad-config` and `hand-restarts`; `web` and `migrate` give none → `cargo test --locked --all-targets rules::`
+
+- [ ] Rules: Pending with the scheduler's reason, stuck Terminating
+  - Uses: `Finding`, `pod_findings`
+  - Produces: `pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp>`, the earliest future instant at which `pod_findings` would change by time alone. Today that is only a future `deletionTimestamp`.
+  - Pending: `PodScheduled=False` with reason `Unschedulable` → "no node can accept it", plus the scheduler's own message (stripped). A scheduled pod is not counted again here.
+  - Stuck Terminating: `deletionTimestamp` is the deadline (request time plus grace), so the rule fires once that is in the past. It names the finalizers, or says the kubelet has not confirmed. Command: `kubectl get pod <p> -n <ns> -o jsonpath='{.metadata.finalizers}'`.
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`:
+    - `worker`'s `why` contains `Insufficient cpu`
+    - `stuck` fires for a fixed `now` after its deadline and not before
+    - `pod_deadline` returns the deadline before it passes and `None` after
+
+- [ ] Problems tab
+  - Uses: `pod_findings`, `pod_deadline`; the pod watch store from Phase 2 Live updates (name in MAP); the Problems mockup
+  - The store keeps one copy of each `Pod`, with `managedFields` dropped, and `PodRow` is derived from it. If Phase 2 stores only rows, this box changes the store that way.
+  - Produces: `problems(pods: &[Pod], now: Timestamp) -> Problems`, with `Problems { findings: Vec<Finding>, next_wake: Option<Timestamp> }`. Findings are sorted, and `next_wake` is the minimum of every deadline. The Node box and the events box add parameters later.
+  - `App` recomputes `Problems` on every data event and when `next_wake` passes. The event loop arms one timer for `next_wake` and none when it is `None`, so there is no periodic tick.
+  - Tab `4` is a table with a `Scrollbar` and an `Enter` popup. The `$` line shows the selected finding's first command, otherwise `kubectl get pods -A`.
+  - Acceptance: against kind with `seed` + `seed-extra`:
+    - the 10 `lab` problem pods other than `unhealthy`, plus `demo/api` and `shop/worker`, appear (`lab/unhealthy` is added by the events box, or earlier by the high-restart rule once it has ≥ `RESTART_WARN` restarts)
+    - `lab/web-*`, `lab/db-0`, `lab/chatty`, `lab/http`, `demo/web-*`, `shop/migrate-*` and kube-system pods do not
+    - paste a `tui-snapshot` at 120×36 and at 80×24
+  - Acceptance: `scripts/cluster.sh unseed-extra && scripts/cluster.sh seed-extra` with k8rs open: the `stuck` row appears about 30 s later with no keypress
+  - Acceptance: `kubectl --context kind-k8rs delete pod bad-image -n lab` removes its row within 2 s; idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
+  - Acceptance: unit tests for the sort order, `next_wake`, and `handle_key` with `4`
+  - security-reviewer (API text on screen)
+
+- [ ] One explanation source: the Overview and the Pods popup use the rules
+  - Uses: `problems`, `pod_findings`; Phase 2's `summarise` and the Pods detail popup
+  - The Overview "Needs attention" block shows the first entries of `problems`.
+  - The Pods popup "What it means" shows that pod's `pod_findings`, or the status line when there are none.
+  - In `summarise`, a pod counts as Failing when it has an Error finding, so `summarise` gains a `now: Timestamp` parameter (Phase 2 signature `summarise(nodes, pods)` becomes `summarise(nodes, pods, now)`).
+  - Phase 2's own explanation text and its list of reasons are deleted.
+  - Acceptance: `grep -rn` for the Phase 2 explanation function (name in MAP) returns nothing in `src`
+  - Acceptance: tests: for every pod fixture, the popup text equals the finding's `why`, and the `summarise` tests still pass. An Overview `tui-snapshot` matches the approved mockup.
+
+- [ ] Node problems
+  - Uses: the node watch store from Phase 2 (one copy of each `Node`, `NodeRow` derived); `Finding`; `Problems`
+  - Produces:
+    - `node_findings(node: &Node, now: Timestamp) -> Vec<Finding>`
+      - Not ready: Ready is not `True` and its `lastTransitionTime` is older than `NOT_READY_AFTER` (5 min) → Error
+      - Pressure: `MemoryPressure`, `DiskPressure` or `PIDPressure` is `True` → Warn, "evictions are coming"
+    - `node_deadline(node: &Node, now: Timestamp) -> Option<Timestamp>`, which is the transition time plus 5 min while it is still in the future
+    - `problems` becomes `problems(pods: &[Pod], nodes: &[Node], now: Timestamp) -> Problems`, and its `next_wake` includes every `node_deadline`
+    - the `$` line for node rows is `kubectl describe node <n>`
+  - Fixtures:
+    - `tests/fixtures/nodes/ready.json`, captured
+    - `not-ready.json`, captured after `docker exec k8rs-control-plane systemctl stop kubelet`, with the kubelet started again afterwards; hand-built if that does not give NotReady, and said so
+    - the pressure fixtures, hand-built
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`:
+    - ready → none
+    - NotReady for 4 min → none
+    - NotReady for 6 min → Error
+    - each pressure → Warn
+    - `node_deadline` cases, and a `problems` test where the nearest `next_wake` comes from a node
+  - Acceptance: with the kubelet stopped, the node row appears 5 min after the transition with no keypress, and disappears after `systemctl start kubelet` (tui-snapshot)
+
+- [ ] Warning events and probe failures
+  - Uses: `Problems`, `Finding`; the Phase 2 watch pattern; `scripts/cluster.sh limited-kubeconfig`
+  - Produces:
+    - a second watch on core/v1 Events with `fieldSelector=type=Warning`, keeping at most the newest `EVENTS_MAX` (= 1000)
+    - `event_findings(events: &[Event]) -> Vec<Finding>`: `reason == Unhealthy` is grouped per pod as "liveness/readiness probe failing", with the count (`count` or `series.count`) and the first message line (stripped)
+    - `problems(pods: &[Pod], nodes: &[Node], events: &[Event], now: Timestamp) -> Problems`
+    - the `$` line for event rows is `kubectl get events -A --field-selector type=Warning`
+  - A 403 on events shows the screens.md note, and pod and node findings still show. No retry loop.
+  - Fixture: `tests/fixtures/events/unhealthy.json`, from `kubectl get events -n lab --field-selector involvedObject.name=unhealthy -o json`
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`
+  - Acceptance: `lab/unhealthy` appears in the Problems tab, and the count on its row matches `kubectl --context kind-k8rs get events -n lab --field-selector reason=Unhealthy`
+  - Acceptance: `k=$(mktemp -d)/kc; scripts/cluster.sh limited-kubeconfig "$k"; KUBECONFIG="$k" cargo run --locked` shows the events note while the pod rows stay (tui-snapshot). Then `rm "$k"`.
+  - security-reviewer (API text on screen)
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of the Problems tab, its detail popup and the Overview, each at 120×36 and at 80×24.
+
+## Phase 4: Read depth (read-only)
+
+- [ ] Decision: `seed-extra` fetches the pinned Gateway API YAML
+  - It comes first in Phase 4 because the Resources screen design, the listing decision and Phase 4b all count the three Gateway kinds.
+  - The plan assumes yes; ask the user. Then write `docs/decisions/NNN-gateway-api-seed.md` (next free number) and add it to the PROJECT.md Decisions list. It records:
+    - what is fetched: the standard-install YAML of one Gateway API release, from the kubernetes-sigs/gateway-api releases on github.com
+    - that the version and sha256 are pinned in `scripts/cluster.sh`
+    - that only `seed-extra` and `unseed-extra` fetch it, only for context `kind-k8rs`, and k8rs itself never fetches anything
+  - If the user refuses, this box records the decision as rejected and removes the Gateway API items from todo.md itself, before any screen is drawn:
+    - Phase 3 scope: the Gateway kinds and "not installed" in the "More kinds" draft line (or in PROJECT.md, with the user's approval, if that line already landed)
+    - Resources screen design: GatewayClasses, Gateways and HTTPRoutes in the Network group, the counts (23 kinds, Network 13 rows), the cluster-scoped list, the "not installed" state, and the `d`/`y` list
+    - the listing decision: the kind counts and the "three CRDs" sentence
+    - Kind rows: the "Gateway API never uses `KindRow`" line
+    - Phase 4b: the Gateway test-object box, the Gateway view box, and the not-installed snapshot in the closure
+  - Acceptance (manual): the user answered → `grep -n "gateway-api-seed" docs/PROJECT.md`; on a refusal, `grep -n -i "gateway" docs/todo.md` lists only this box
+
+- [ ] Screen design: tabs, the key table and help
+  - Uses: `docs/screens.md` (Frame, Keys, Help popup); the Problems section from Phase 3 (tab 4)
+  - `docs/screens.md` first (tui.md). This box fixes the tab bar and the key table; every later screen box uses them.
+  - **Tabs, final list:**
+    - `1 Overview` `2 Nodes` `3 Pods` `4 Problems` `5 Analysis` `6 Resources`
+    - a tab's number never changes (user default, 2026-12-13); until Phase 5 the bar shows 1–4 and 6, and `5` does nothing
+    - `Tab` and `Shift+Tab` cycle and skip tabs that are not there yet
+    - the whole bar fits in 80 columns
+  - **Key table, one row per key with where it works:**
+    - kept as they are: `1`–`6`, `Tab`, `Shift+Tab`, `j`, `k`, `g`, `G`, `Enter`, `Esc`, `/`, `n`, `?`, `q`, `Ctrl+C`
+    - Phase 4:
+      - `l` logs (Pods, Problems)
+      - `d` describe and `y` YAML (where the per-kind table of the next box allows)
+      - in the log view: `f` follow, `p` previous, `c` container
+      - `v` reveal, in YAML views
+      - the context picker key (proposal `x`)
+      - the kind-list hide key (proposal `b`)
+    - `r` has one meaning, "try again", in every state: reconnect when unreachable, resume an ended log stream, check a failed or not-installed kind again.
+      - The unreachable block replaces the body, so a log view and the unreachable state are never on screen together.
+      - Settled here. The logs screen box draws it and does not rebind it.
+    - Phase 6, **provisional until the Phase 6 write decision confirms or changes them:**
+      - one key per operation: rollout restart, scale (e.g. `s`), delete pod, cordon/uncordon, drain, rollout undo, exec, port-forward, edit, approve CSR
+      - drawn only in write mode, and proposed so that none shares a letter with a read key
+  - The help popup (`?`) groups keys by where they work.
+  - Acceptance (manual): the user approved the six-tab bar and the help popup at 120×36 and 80×24, with the 80×24 key line whole (approval date at the top of the section)
+  - Acceptance (manual): the key table has a row for every read key named in todo.md Phases 4 and 4b, and no read key is bound twice in the same state. The Phase 6 rows are marked provisional and are exempt from this check. The summary lists the rows checked.
+
+- [ ] Screen design: Resources tab, detail views, context picker
+  - Uses: the tabs and key table from the previous box
+  - `docs/screens.md` first (tui.md). From here on, each kind box adds only its own columns, states and `$` lines.
+  - **Resources tab (layout A, user, 2026-12-13):** a kind list on the left, the selected kind's table on the right.
+    - Groups and kinds, each with a display name, the kubectl short name and the scope:
+      - **Workloads:** Deployments, StatefulSets, DaemonSets, Jobs, CronJobs, HorizontalPodAutoscalers
+      - **Network:** Services, Ingresses, IngressClasses, NetworkPolicies, GatewayClasses, Gateways, HTTPRoutes
+      - **Storage:** PersistentVolumeClaims, PersistentVolumes, StorageClasses
+      - **Config:** ConfigMaps
+      - **Access:** ServiceAccounts, Roles, RoleBindings, ClusterRoles, ClusterRoleBindings
+      - **Events:** Events
+    - **Folding.** Six headers and 23 kinds do not fit in about 16 body rows at 80×24.
+      - Only the group of the selected kind is expanded; every other group is one header line.
+      - The longest group (Network: 6 headers + 7 kinds = 13 rows) fits.
+      - While `/` filters the list, every group with a match is expanded.
+      - A `Scrollbar` appears when the list still does not fit.
+      - Mockup rule: the 80×24 mockup shows Network expanded, and no row of it is cut.
+    - A kind is listed only once its box has landed. There are no "coming soon" rows.
+    - Focus is on the kind list or on the table. `Enter` on a kind moves to its table. In the table, `Esc` first clears an active filter; with no filter, it goes back to the list. (`Tab` switches tabs; `h`/`l` would clash with `l` logs.)
+    - `/` filters the focused pane: kind names in the list, object names in the table. Both use `name_matches`.
+    - The hide key shows and hides the kind list. With the list hidden, the table title names the kind and its group.
+    - Only the selected kind is watched, and the list shows no counts. Moving to another kind drops the old watch.
+    - Cluster-scoped kinds ignore `n`, and their title says "cluster-wide": PersistentVolumes, StorageClasses, IngressClasses, ClusterRoles, ClusterRoleBindings, GatewayClasses.
+    - States inside the table:
+      - loading
+      - empty
+      - denied (403, naming the verb and the resource)
+      - login expired (401, the text of screens.md "Header connection state")
+      - not installed ("Gateway API is not installed")
+      - failed
+  - **Detail keys per kind** (`l` is never offered in Resources; a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`):
+    - `d` and `y`: Deployments, StatefulSets, DaemonSets, Services, Jobs, CronJobs, HorizontalPodAutoscalers, PersistentVolumeClaims, Ingresses, NetworkPolicies, ConfigMaps (plus `v`), GatewayClasses, Gateways, HTTPRoutes
+    - `y` only: PersistentVolumes, StorageClasses, IngressClasses
+    - none (list only): ServiceAccounts, Roles, RoleBindings, ClusterRoles, ClusterRoleBindings
+    - Events: `Enter` opens the full message; there is no `d` or `y`
+  - **Detail views:**
+    - `Enter` still opens the popup on Nodes and Pods.
+    - In Resources, `Enter` opens describe where the kind has `d`, otherwise YAML where it has `y`, otherwise nothing.
+    - `d` and `y` replace the body under the tab bar. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was.
+    - The list watch keeps running underneath. If the object is deleted, the view keeps its last content and says "deleted".
+    - A hint is drawn only for keys the kind has.
+  - The context picker popup shows names only, with the current one marked. Its key comes from the key table.
+  - The namespace scope shows in the header for every namespaced view.
+  - Acceptance (manual): the user approved mockups at 120×36 and 80×24 of:
+    - Resources with Network expanded
+    - the kind list hidden, at 80×24
+    - each in-table state, at 80×24
+    - a describe view entered from Resources and left with `Esc`
+    - the context picker
+    - in each, the 80×24 key line is whole
+    The approval date goes at the top of the section.
+
+- [ ] Screen design: logs, describe, YAML
+  - `docs/screens.md` first:
+    - Log view: a follow indicator, a "previous run" label, a container picker `List` popup with init containers marked, a dropped-lines counter, a stream-ended line that names why, and a resume key.
+    - Describe view: sections plus an Events table with the columns Type, Reason, Age, From, Message.
+    - YAML view: scrolls, and env values are hidden behind a reveal key.
+  - Keys: `l` `d` `y` `f` `p` `c` `v` and `r` ("try again", which resumes an ended stream) as fixed in the Phase 4 key table. This box draws them and does not rebind them.
+  - `$` lines: `kubectl logs …`, `kubectl describe …`, `kubectl get … -o yaml`.
+  - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
+
+- [ ] Decision: Phase 4 dependencies (futures, YAML)
+  - Ask the user, then write `docs/decisions/NNN-read-depth-deps.md` (next free number) and add it to the PROJECT.md Decisions list. It covers two crates:
+    - **Decided by the user (2026-12-13):** `futures` yes; YAML through `serde-saphyr`, no other crate. Checked in its source: `to_string` is exported under the `serialize` feature (`serde-saphyr-2.2.0/src/lib.rs:91`), and `serialize` + `deserialize` are default features (`Cargo.toml:52`), which kube-client takes (`kube-client-5.3.0/Cargo.toml:278`). Still to check in this box: the locked version once kube is added, and a `Pod` round-trip. Write the record; do not ask again unless that check fails.
+    - **`futures` as a direct dependency.** `log_stream` returns `futures::AsyncBufRead` (`kube-client-5.3.0/src/api/subresource.rs:1`, `:599`), and kube does not re-export futures. It is already in the tree through kube-client's `client` feature, so nothing new is downloaded. If Phase 2 already added it, the record says so and nothing is asked.
+    - **A YAML serializer that also parses**, because Phase 6 edit reads the file back. The candidate is `serde-saphyr`, already in the tree through kube-client's `__non_core` feature (`kube-client-5.3.0/Cargo.toml:65-69`, `:278`). Before proposing it, confirm in its source that it serializes and that a `Pod` round-trips. The no-crate alternative is pretty JSON through `k8s_openapi::serde_json`, which loses `-o yaml` parity.
+  - Acceptance (manual): the user approved → `grep -n "read-depth-deps" docs/PROJECT.md`; `cargo deny check` passes after the dependencies are added
+
+- [ ] Logs: recent lines, previous run, container picker
+  - Uses: the selected pod in Pods and Problems; `connect`; the strip helper (MAP)
+  - Produces: `fetch_logs(&Client, ns: &str, pod: &str, container: &str, previous: bool) -> Result<Vec<String>>`, with `tailLines = LOG_TAIL` (= 500) and a timeout
+  - Produces: a pure `LogBuffer` with `push(&mut self, line: &str)`, `lines(&self) -> &[String]` and `dropped(&self) -> u64`. It is a shared helper and goes in MAP. It:
+    - strips control characters
+    - cuts a line at `LOG_LINE_MAX` (= 4096 bytes) on a char boundary and ends it with `…`
+    - keeps at most `LOG_LINES_MAX` (= 5000) lines
+    - counts what it drops
+  - "Previous" with restartCount 0, and a pod with no logs yet, are their own states, not errors.
+  - Acceptance: the view shows the same lines as `kubectl --context kind-k8rs logs crash -n lab --previous --tail=500`, and the init container of `lab/init-crash` can be picked (tui-snapshot)
+  - Acceptance: unit tests for the cap, the dropped count, a long line, control characters and a multi-byte boundary
+  - security-reviewer (log text on screen)
+
+- [ ] Logs: follow
+  - Uses: `LogBuffer`; `futures` from the dependency decision; the pod watch, to see restarts
+  - Produces: a follow task that reads `log_stream(...)` with `follow: true` and sends each line into the event loop. It redraws on new lines only, never on a timer. When the stream ends, the view says why (the container restarted, the pod was deleted, or the connection closed), and the resume key starts it again.
+  - Acceptance: following `lab/chatty`, new lines appear within 2 s
+  - Acceptance: after 10 min (about 6000 lines at 10 per second), the buffer holds 5000 lines and the dropped counter is > 0
+  - Acceptance: idle CPU on a quiet stream ≈ 0%
+  - Acceptance: following `lab/crash`, its restart shows as "the container restarted", and resume works (tui-snapshot)
+
+- [ ] Describe with events (pods, nodes)
+  - Uses: the pod and node stores; the describe mockup
+  - Produces:
+    - `Describe { title: String, sections: Vec<(String, Vec<(String, String)>)>, events: Vec<EventRow> }`
+    - `EventRow { kind: String, reason: String, age: String, from: String, message: String }`
+    - pure `describe_pod(pod: &Pod, events: &[Event]) -> Describe` and `describe_node(node: &Node, events: &[Event]) -> Describe`
+  - The events come from a watch with `fieldSelector=involvedObject.uid=<uid>`, which runs only while the view is open.
+  - Produces: `mask_env(spec: &mut PodSpec)`, which blanks `env[].value` in containers and init containers and keeps names and `valueFrom` references. Env values need an explicit reveal (security.md). It is a shared helper and goes in MAP.
+  - Produces: `meta_section(meta: &ObjectMeta) -> (String, Vec<(String, String)>)` (name, namespace, labels, annotations, created). It skips the `kubectl.kubernetes.io/last-applied-configuration` annotation; `kubectl describe` is expected to do the same, and the box checks on kind. Also produces `selector_text(sel: &LabelSelector) -> String`, which formats a selector as kubectl prints it (`<none>` when empty, `key in (a,b)` for expressions). Both are shared helpers in MAP, and every later `describe_*` uses them.
+  - Acceptance: the events listed for `lab/crash` match `kubectl --context kind-k8rs get events -n lab --field-selector involvedObject.name=crash`
+  - Acceptance: unit tests for `describe_pod` on `crash` and `web`, for `mask_env`, `meta_section` (the annotation is skipped) and `selector_text` (empty, matchLabels, each operator)
+  - security-reviewer
+
+- [ ] YAML view (pods, nodes)
+  - Uses: the YAML choice from the dependency decision; `mask_env`
+  - Produces:
+    - trait `Shown: Resource + Serialize + Clone`, with `fn pod_spec_mut(&mut self) -> Option<&mut PodSpec>` (default `None`), implemented for `Pod` and `Node`
+    - `shown<K: Shown>(obj: &K, reveal: bool) -> K`, which drops `managedFields`. Unless `reveal` is true, it also drops the `kubectl.kubernetes.io/last-applied-configuration` annotation (which repeats every applied value, env included) and applies `mask_env`.
+    - `to_yaml<K: Serialize>(obj: &K) -> Result<String>`
+  - A reveal lasts for this view only and resets on close. The view is display only: no save and no copy.
+  - Acceptance: for a `lab/web-*` pod, the view shows the same fields as `kubectl --context kind-k8rs get pod <name> -n lab -o yaml` (except `managedFields` and the last-applied annotation), with env values hidden until `v` is pressed (tui-snapshot)
+  - Acceptance: unit test: a fixture with a literal env value, also present in its last-applied-configuration annotation, gives YAML that contains neither the value, nor the annotation, nor `managedFields`
+  - security-reviewer
+
+- [ ] Decision: how other kinds are listed
+  - Ask the user to choose one of two options:
+    - **Typed:** `DeploymentRow::from(&Deployment)` and so on, with hand-written columns, tested like `PodRow`.
+    - **Server-side Table:** `Accept: application/json;as=Table;g=meta.k8s.io;v=v1,application/json`. kubectl's columns come for free and CRDs could follow, but every cell is a string, so there is no sort by value. Before presenting this option, confirm in the kube 5.3.0 source how a request with a custom Accept header is sent.
+  - Either way, the rules, describe and YAML keep using typed objects. Under the Table option, those are fetched one at a time with `get` when a view opens.
+  - Count the cost over about 23 kinds: the 4 in Phase 4 and the 19 in Phase 4b. Three of them are Gateway API CRDs without types, which always use `DynamicObject`. The rules for Jobs and HPAs need typed, always-on watches under either option. Under Table, also say how a list stays live (a watch with the Table Accept header, or a watch followed by a re-list), confirmed in kube 5.3.0.
+  - Produces: `docs/decisions/NNN-listing-kinds.md` (accepted), added to the PROJECT.md Decisions list
+  - Acceptance (manual): the user chose → `grep -n "listing-kinds" docs/PROJECT.md`
+
+- [ ] Per-kind load state: `Loaded<T>` and `loaded_from` (moved here from Phase 5 Report data)
+  - Uses: `classify` and `ApiFailure` from Phase 2 Error states
+  - Produces:
+    - `Loaded<T> { Ready(T), Denied { verb: String, resource: String }, NotInstalled, LoginExpired, Failed(String) }`
+    - a pure `loaded_from<T>(result: Result<T, kube::Error>, verb: &str, resource: &str) -> Loaded<T>`, mapping `classify` as follows:
+      - `Denied` → `Denied`
+      - `NotFound` → `NotInstalled`
+      - `LoginExpired` → `LoginExpired`
+      - `Unreachable` or `Other` → `Failed`, with the text through `strip_control`
+    - Both are shared helpers and go in MAP.
+  - Used only for list and watch results. A 404 from `get` on one object means "deleted" and never goes through `loaded_from`.
+  - Acceptance: `cargo test --locked --all-targets loaded_from` passes with cases for 401, 403, 404, timeout and ok
+
+- [ ] Kind rows: the row layer and the kind registry
+  - Uses: the listing decision; `format_age` (Phase 2 Pods); `strip_control`; `name_matches` (Phase 2 Pods)
+  - Produces:
+    - `filter_rows(rows: &[TableRow], query: &str) -> Vec<&TableRow>`, built on `name_matches`; the Resources shell uses it for the table pane
+    - `TableRow { namespace: Option<String>, name: String, created: Option<Timestamp>, cells: Vec<String> }`
+      - This is the one input of the Resources table under both options.
+      - When the last header is `AGE`, that cell is drawn from `created` with `format_age` at draw time, so it never goes stale. Under Table, the server's AGE cell is replaced the same way; the box confirms the row's object metadata carries `creationTimestamp`.
+    - `KindGroup { Workloads, Network, Storage, Config, Access, Events }`
+    - `KindId`: each kind box adds its variant
+    - `KindEntry { id: KindId, group: KindGroup, title: &'static str, kubectl: &'static str, namespaced: bool }`
+    - `KINDS: &[KindEntry]`, in skeleton order; each kind box adds its entry
+    - `sorted_rows(rows: Vec<TableRow>) -> Vec<TableRow>`: sorted by namespace, then name, like kubectl
+    - depending on the decision, one of:
+      - **Typed:**
+        - `trait KindRow: Sized { type Obj: kube::Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static; const COLUMNS: &'static [&'static str]; fn from_obj(obj: &Self::Obj) -> Self; fn name(&self) -> &str; fn namespace(&self) -> Option<&str>; fn created(&self) -> Option<Timestamp>; fn cells(&self) -> Vec<String>; }`, where `cells` holds every column except a final `AGE`
+        - `table_row<R: KindRow>(row: &R) -> TableRow`
+      - **Table:**
+        - `api_resource(id: KindId) -> kube::core::ApiResource`, built by hand; the box confirms the fields in kube-core 5.3.0
+        - `list_table(&Client, resource: &kube::core::ApiResource, ns: Option<&str>) -> Result<Table>`
+        - `Table { columns: Vec<String>, rows: Vec<TableRow> }`
+        - a pure `table_from_json(v: &k8s_openapi::serde_json::Value) -> Result<Table>`
+        - `scripts/cluster.sh capture` gains a Table capture that reads no kubeconfig (for example `kubectl proxy` and `curl -H 'Accept: …'`; the box confirms the flags), writing `tests/fixtures/tables/deployments.json`
+  - Gateway API never uses `KindRow`. Its `api_resource` arms are needed under both options.
+  - Acceptance: `cargo test --locked --all-targets` passes with:
+    - Typed: `table_row` and `sorted_rows` over a `#[cfg(test)]` `KindRow` on hand-built ConfigMaps (namespace, name, DATA)
+    - Table: `table_from_json` on the captured fixture, plus a malformed input → `Err`
+
+- [ ] Deployments and StatefulSets rows
+  - Uses: `KindRow` or `table_from_json`, `KindId`, `KINDS`, `TableRow`
+  - `docs/screens.md` first: the columns, states and `$` lines (`kubectl get deploy -A`, `kubectl get sts -A`) for both kinds, in the Resources section
+  - Produces:
+    - `KindId::{Deployment, StatefulSet}` and their `KINDS` entries under Workloads
+    - depending on the decision, one of:
+      - **Typed:** `DeploymentRow { namespace, name, ready, up_to_date, available, created }` and `StatefulSetRow { namespace, name, ready, created }` as `KindRow`s
+      - **Table:** their `api_resource` arms
+  - `capture` gains `tests/fixtures/deployments/web.json` (`lab/web`) and `tests/fixtures/statefulsets/db.json` (`lab/db`), together with each object's `kubectl get … --no-headers` line, which the test compares against.
+  - Acceptance: unit tests: the cells of `web` and `db` equal their captured kubectl lines (AGE left out), and a hand-built Deployment with 0/2 available gives `0/2`
+  - Acceptance (manual): the user approved the screens.md lines
+
+- [ ] Resources tab shell: kind list, focus, filter, hide, watch slot
+  - Uses: the Resources skeleton; `KINDS`, `TableRow`, `sorted_rows`, `filter_rows`; `name_matches` (Phase 2 Pods) for the kind list; `KindRow` or `list_table`; `watch_kind` (Phase 2); `Loaded`, `loaded_from`; `format_age`
+  - Produces:
+    - tab `6`, with the kind list, folding and `Scrollbar`, pane focus, `/` on the focused pane and the hide key, exactly as in the skeleton
+    - one watch slot for the selected kind, dropped when the selection moves; `reset_for_context` (later in Phase 4) clears it
+      - Typed: a `match` on `KindId` starts `watch_kind::<R::Obj>` and turns updates into `TableRow`s
+      - Table: how the list stays live is the listing decision's answer
+    - the in-table states from `Loaded`; `r` checks a failed or not-installed kind again
+  - Every cell goes through `strip_control`.
+  - Acceptance: against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
+  - Acceptance: unit tests for `handle_key`: focus moves, the hide key, `/` on each pane, folding (only the selected group expanded; a filter expands its matches), a kind change drops the slot, `Esc` in the table with a filter active clears the filter and keeps focus on the table, and `Esc` in the table with no filter moves focus to the kind list
+  - Acceptance: with `limited-kubeconfig`, Deployments shows the denied state naming `list deployments`, and the other tabs work (tui-snapshot). Then `rm` the kubeconfig.
+  - security-reviewer (API text on screen)
+
+- [ ] DaemonSets and Services
+  - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; the Resources tab shell
+  - `docs/screens.md` first: the columns, states and `$` lines (`kubectl get ds -A`, `kubectl get svc -A`) in the Resources section
+  - Produces: `KindId::{DaemonSet, Service}` and their `KINDS` entries (DaemonSets under Workloads, Services under Network); `DaemonSetRow { namespace, name, desired, current, ready, up_to_date, available, node_selector, created }` and `ServiceRow { namespace, name, kind, cluster_ip, external_ip, ports, created }` as `KindRow`s, or their `api_resource` arms
+  - Acceptance: rows match `kubectl --context kind-k8rs get ds -A` and `get svc -A`; unit tests as in the Deployments and StatefulSets rows box
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Describe and YAML for workloads and Services
+  - Uses: `Shown`, `shown`, `to_yaml`, `Describe`, `mask_env`, the object-events watch
+  - Produces: `Shown` for `Deployment`, `StatefulSet` and `DaemonSet` (`pod_spec_mut` returns the template spec) and for `Service` (default `None`); and `describe_deployment`, `describe_statefulset`, `describe_daemonset` and `describe_service`, each `(obj: &K, events: &[Event]) -> Describe`
+  - Acceptance: `d` and `y` on `lab/web` show the same fields as `kubectl --context kind-k8rs describe deploy web -n lab` and `get deploy web -n lab -o yaml` (except `managedFields` and the last-applied annotation), with template env hidden (tui-snapshot)
+  - Acceptance: unit tests for each `describe_*` on a hand-built object, and for a template env value being masked
+  - security-reviewer
+
+- [ ] Context and namespace switching
+  - Uses: `connect(context: Option<&str>)`; the Phase 2 error states
+  - Produces: `context_names(config: &kube::config::Kubeconfig) -> Vec<String>`. It reads names only, never a user or credential field for display. No `Debug` derive on k8rs types that hold kubeconfig data.
+  - Produces: `reset_for_context(app: &mut App)`. It drops every watch (pods, nodes, the Problems watches, the Resources watch slot, an open describe or log watch) and clears every store and row list. Every later box that adds a store or watch adds it here and to the reset test.
+  - Switching:
+    1. drops every watch
+    2. clears the old context's data, so it is never shown under the new name
+    3. starts the watches on the new client
+  - A failure shows the Phase 2 error screen. The chosen namespace applies to every namespaced view.
+  - Acceptance: build a test kubeconfig without reading any kubeconfig into the session:
+
+    ```bash
+    d=$(mktemp -d)
+    kubectl config view --raw --minify --context kind-k8rs > "$d/kc"
+    kubectl --kubeconfig "$d/kc" config set-cluster dead --server=https://127.0.0.1:1
+    kubectl --kubeconfig "$d/kc" config set-context dead --cluster=dead --user=kind-k8rs
+    ```
+
+    Never `cat` it. Then:
+    - run `KUBECONFIG="$d/kc" cargo run --locked`
+    - switching to `dead` shows "Can't reach the API server"
+    - switching back restores the data, without restarting k8rs (tui-snapshot of both)
+    - afterwards `rm "$d/kc" && rmdir "$d"`
+  - Acceptance: unit tests for `context_names` on a hand-written kubeconfig fixture whose users carry no credentials, and for the state reset on switch
+  - security-reviewer (kubeconfig handling)
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus: against kind, paste a `tui-snapshot` of:
+    - the log view (follow and previous)
+    - describe
+    - YAML (masked)
+    - the Resources tab with the kind list shown and hidden at 80×24, and each workload view with its describe and YAML
+    - the context picker
+
+## Phase 4b: More kinds (read-only)
+
+- [ ] Test objects: more kinds in `seed-extra` and `unseed-extra`
+  - Uses: `seed-extra`, `unseed-extra`, `capture` and `limited-kubeconfig` from Phase 3
+  - Produces, added to `seed-extra`. Namespace `lab` only, idempotent (`kubectl apply`), and `seed` is unchanged:
+    - **CronJob `tick`:** `busybox:1.36.1`, runs `date`, `suspend: true`
+    - **Job `broken-job`:** `backoffLimit: 0`, `restartPolicy: Never`, exits 1, so it fails with reason `BackoffLimitExceeded`
+    - **Ingress `dead-end`:** no class, two paths. `/missing` → Service `nothing-here`, which does not exist. `/orphan` → Service `orphan`.
+    - **HPA `web` (`autoscaling/v2`)** on Deployment `lab/web`: CPU 50%, `minReplicas: 1`, `maxReplicas: 10`. That the controller keeps the 2 replicas without metrics is an assumption; the acceptance checks it.
+    - **NetworkPolicy `web-allow-all`:** selects web's pod labels (from the Deployment's selector), `policyTypes: [Ingress]`, `ingress: [{}]`, so it allows everything
+    - **ConfigMap `app-settings`:** `data: {greeting: dummy-value-k8rs}`, a name that `bad-config` does not reference
+    - **Role and RoleBinding `pod-reader`:** get/list on pods only, bound to ServiceAccount `lab/limited`. `limited-kubeconfig` still gets no access to the new kinds.
+    - **PVC `data`** (class `standard`), mounted by pod `with-volume` (busybox, sleep), so a Bound PVC and a PersistentVolume exist
+  - `unseed-extra` needs no change: deleting namespace `lab` removes all of these, and the PV goes with its claim (reclaim policy Delete, checked below).
+  - Fixtures from later boxes go into new directories, `tests/fixtures/<kind>/`, never `tests/fixtures/pods/`, because the Phase 3 `ls` acceptance pins that directory.
+  - In the same commit:
+    - the `scripts/cluster.sh` entry in `docs/MAP.md` → Directories
+    - `.claude/skills/kind/SKILL.md`: the new objects and what to expect
+  - Acceptance: `scripts/cluster.sh seed-extra && sleep 90 && kubectl --context kind-k8rs get cronjob,job,ingress,hpa,networkpolicy,configmap,role,rolebinding,pvc -n lab` lists:
+    - `tick`, `broken-job`, `dead-end`, `web`, `web-allow-all`, `app-settings`
+    - `pod-reader` (Role and RoleBinding)
+    - `data` (Bound)
+    and `kubectl --context kind-k8rs get pv` lists one volume
+  - Acceptance: `kubectl --context kind-k8rs get job broken-job -n lab -o jsonpath='{.status.conditions[?(@.type=="Failed")].reason}'` prints `BackoffLimitExceeded`
+  - Acceptance: after 3 min, `kubectl --context kind-k8rs get hpa web -n lab -o jsonpath='{.status.conditions[?(@.type=="ScalingActive")].status}'` prints `False`, and `get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `2`
+  - Acceptance: `kubectl --context kind-k8rs get pod bad-config -n lab` still shows `CreateContainerConfigError`
+  - Acceptance: with `k=$(mktemp -d)/kc; scripts/cluster.sh limited-kubeconfig "$k"`, `kubectl --kubeconfig "$k" get jobs -n lab` is Forbidden. Then `rm "$k"`.
+  - Acceptance: `seed-extra` run twice exits 0 both times. Then:
+
+    ```bash
+    pv=$(kubectl --context kind-k8rs get pvc data -n lab -o jsonpath='{.spec.volumeName}')
+    scripts/cluster.sh unseed-extra
+    kubectl --context kind-k8rs wait --for=delete pv/"$pv" --timeout=120s
+    kubectl --context kind-k8rs get ns lab   # NotFound
+    ```
+
+- [ ] Test objects: Gateway API in `seed-extra` and `unseed-extra`
+  - Uses: the gateway-api-seed decision; `seed-extra` and `unseed-extra`
+  - Produces in `scripts/cluster.sh`:
+    - `GATEWAY_API_VERSION` and `GATEWAY_API_SHA256` (the box picks the release and records the version and its date)
+    - in `seed-extra`:
+      1. download with `curl -fsSL` into `$(mktemp -d)`
+      2. check with `sha256sum -c`; a mismatch exits non-zero before anything is applied
+      3. apply the file the way the release's install docs say (check whether they require `--server-side`)
+      4. `kubectl wait --for condition=Established --timeout=60s` on the gatewayclasses, gateways and httproutes CRDs
+      5. create GatewayClass `k8rs-none` (`controllerName: k8rs.test/no-controller`), Gateway `lab/front` (one HTTP listener on port 80) and HTTPRoute `lab/front` (parentRef `front`, backendRef `orphan`)
+      6. remove the file by name, then the directory with `rmdir`
+    - in `unseed-extra`, before the namespace is deleted, and only when `kubectl get crd gateways.gateway.networking.k8s.io` finds the CRD (otherwise the Gateway steps are skipped with a one-line note): delete GatewayClass `k8rs-none` with `--ignore-not-found`, then download the same pinned file again into a new `$(mktemp -d)`, check it with `sha256sum -c`, run `kubectl delete --ignore-not-found -f` on it, and remove it by name. If the download or the check fails, it prints that the Gateway API CRDs stay installed and still deletes namespace `lab` and the RBAC objects. It exits non-zero at the end.
+  - In the same commit: `.claude/skills/kind/SKILL.md` (the Gateway objects, and that both commands now download one pinned file)
+  - Acceptance: `curl -fsSIL "<url>"` → 200 for the pinned URL (paste it)
+  - Acceptance: after `seed-extra`:
+    - `kubectl --context kind-k8rs get gatewayclass k8rs-none` and `get gateway,httproute -n lab` list them
+    - `kubectl --context kind-k8rs get crd gateways.gateway.networking.k8s.io -o jsonpath='{.spec.versions[?(@.served==true)].name}'` contains `v1`
+  - Acceptance: `seed-extra` run twice exits 0. With `GATEWAY_API_SHA256` changed locally, it exits non-zero and `kubectl --context kind-k8rs get crd` gains nothing; revert the change.
+  - Acceptance: after `unseed-extra`:
+    - `kubectl --context kind-k8rs get crd gateways.gateway.networking.k8s.io` is NotFound
+    - `get gatewayclass` says the server has no such resource type
+  - Acceptance: `unseed-extra` run a second time (CRDs already gone) exits 0 and prints the skip note
+  - Acceptance: after `seed-extra`, with `GATEWAY_API_SHA256` changed locally, `unseed-extra` exits non-zero, `kubectl --context kind-k8rs get ns lab` is NotFound, and each RBAC object that `unseed-extra` deletes is NotFound by name (the box lists them); revert the change, then run `unseed-extra` once more so the CRDs go
+
+- [ ] Jobs and CronJobs
+  - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; `Loaded`; `Shown`, `shown`, `to_yaml`, `Describe`, `EventRow`, `meta_section`; the object-events watch; `strip_control`; the pod watch store from Phase 2 Live updates (name in MAP)
+  - `docs/screens.md` first: the columns, states and `$` lines for Jobs and CronJobs in the Resources section. No new mockup.
+  - Produces:
+    - `KindId::{Job, CronJob}` and their `KINDS` entries under Workloads
+    - depending on the decision, one of:
+      - **Typed:** the box first reads the header line of `kubectl get jobs -A` and `get cronjobs -A` on kind, and the rows follow it
+        - `JobRow { namespace, name, status, completions, duration, created }`; STATUS uses the strings kubectl's printer prints, and the box cites the source line
+        - `CronJobRow { namespace, name, schedule, timezone, suspend, active, last_schedule, created }`
+      - **Table:** their `api_resource` arms
+    - `Shown` for `Job` and `CronJob`, where `pod_spec_mut` returns the template spec
+    - `describe_job(job: &Job, pods: &[Pod], events: &[Event]) -> Describe`: conditions, active/succeeded/failed, backoffLimit, and the names of the pods in `pods` whose controller ownerReference has the Job's uid (`pods` comes from the pod watch store, not from events; the describe view passes it in). The pod watch is not a Resources kind watch, so it stays on while tab 6 is shown; the box confirms this in the code before relying on it.
+    - `describe_cronjob(cj: &CronJob, events: &[Event]) -> Describe`
+  - `capture` gains:
+    - `tests/fixtures/jobs/broken-job.json`
+    - `tests/fixtures/jobs/broken-job-pod.json`: the one pod labelled `batch.kubernetes.io/job-name=broken-job`
+    - `tests/fixtures/jobs/migrate.json` (`shop/migrate`)
+    - `tests/fixtures/cronjobs/tick.json`
+  - Acceptance: rows match `kubectl --context kind-k8rs get jobs -A` and `get cronjobs -A`. `d` and `y` on `lab/broken-job` match `describe job` and `get job -o yaml` (except `managedFields` and the last-applied annotation), with template env hidden, and the describe view lists the name of the `broken-job` pod that `kubectl get pods -n lab -l batch.kubernetes.io/job-name=broken-job` prints (tui-snapshot).
+  - Acceptance: unit tests on the fixtures: Complete, Failed, suspended CronJob
+  - Acceptance (manual): the user approved the screens.md lines
+  - Acceptance: no credentials → this prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}" tests/fixtures`
+  - security-reviewer (API text on screen)
+
+- [ ] Rule: failed Jobs in Problems
+  - Uses: `Finding`, `Severity`, `Kind`, `problems`, `pod_findings`; the job fixtures; `watch_kind`; `reset_for_context`
+  - `docs/screens.md` first: the Job row in Problems (`× lab/broken-job  BackoffLimitExceeded · why`) and the one-line "may not list jobs" note, in the Problems section
+  - Produces:
+    - `Kind` gains `Job`
+    - `job_findings(job: &Job) -> Vec<Finding>`
+      - a `Failed=True` condition → Error
+      - `status` is the condition's reason, read from the object and never recomputed
+      - `why` is a plain sentence plus the stripped condition message
+      - commands: `kubectl describe job <j> -n <ns>` and `kubectl logs job/<j> -n <ns>`
+    - `#[derive(Default)] Sources<'a> { pods: &'a [Pod], nodes: &'a [Node], events: &'a [Event], jobs: &'a [Job] }`; tests build it with `..Default::default()`, so a later field changes only the app's one call site
+    - `overview_findings(p: &Problems) -> impl Iterator<Item = &Finding>`, keeping `Kind::Pod` and `Kind::Node` only; the Overview "Needs attention" block reads it instead of `problems` directly (this changes Phase 3's "shows the first entries of `problems`")
+    - `problems(src: &Sources<'_>, now: Timestamp) -> Problems`
+      - With jobs it has 5 parameters, still allowed. The HPA box would push it to 6, past security.md:33, so `Sources` comes now and the callers change only once.
+      - Through `overview_findings`, the Overview "Needs attention" block keeps pod and node findings only. `summarise(nodes, pods, now)` (Phase 3 "One explanation source") takes no jobs, so Job findings cannot reach its Failing count; the box keeps it that way. Job findings appear only in the Problems tab, and "the other N pods are running" stays true. screens.md:114 says "failing and pending pods"; if node findings already show there, the box aligns that sentence to "pods and nodes", with the user's approval.
+      - This box updates every `problems` caller and test: the Problems tab (Phase 3 "Problems tab"), the Overview "Needs attention" (Phase 3 "One explanation source"), and the tests from "Node problems" and "Warning events and probe failures".
+    - an always-on typed Job watch through `watch_kind::<Job>`, under either listing decision, added to `reset_for_context` and its test
+  - Expected rows:
+    - The `broken-job` pod is phase Failed, with its container terminated (reason `Error`, exit 1), no waiting reason and 0 restarts.
+    - Expected (an assumption, checked by the unit test): `pod_findings` on `broken-job-pod.json` is empty, so the only `broken-job` row is the Job row. Phase 3 does not state this; it follows from how its rules are triggered.
+    - If the test shows a pod finding, stop and ask; do not change a pod rule here.
+  - A 403 on jobs gives the one-line note. Pod, node and event findings still show. No retry loop.
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`:
+    - `broken-job` gives one Error with status `BackoffLimitExceeded`
+    - `migrate` gives none
+    - `pod_findings` on `broken-job-pod.json` is empty
+    - `overview_findings` over a `Problems` holding the `broken-job` finding and one pod finding yields only the pod finding, and the `summarise` Failing count with `broken-job-pod.json` among the pods is unchanged
+  - Acceptance: against kind with `seed` + `seed-extra`, the Problems tab shows `lab/broken-job` (Job, `BackoffLimitExceeded`), and no `lab/broken-job-*` pod row and no `shop/migrate` row (tui-snapshot)
+  - Acceptance: with `limited-kubeconfig`, the jobs note shows and the pod rows stay (tui-snapshot). Then `rm` the kubeconfig.
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Events: the full list
+  - Uses: `EventRow` and its conversion from Phase 4 "Describe with events"; `EVENTS_MAX` from Phase 3; `watch_kind`; `KindId`, `KINDS`; `Loaded`; `reset_for_context`
+  - `docs/screens.md` first: the Events columns, the full-message popup, and the order. Oldest first, as `kubectl get events --sort-by=.lastTimestamp` prints it, with the view opening scrolled to the bottom.
+  - Produces:
+    - `EventListRow { namespace: String, object: String, event: EventRow }`
+    - a pure `event_list_rows(events: &[Event], now: Timestamp) -> Vec<EventListRow>`, sorted ascending by `lastTimestamp`. Events without `lastTimestamp` take the position kubectl gives them; the box reads it once from kubectl output on kind and writes it into the test.
+    - `KindId::Event` and its `KINDS` entry (group Events)
+  - Its own all-types watch (`watch_kind::<Event>`) is open only while Events is selected and keeps the newest `EVENTS_MAX`. It does not share the Problems Warning watch, where Normal events would push the warnings out. It is added to `reset_for_context`.
+  - `Enter` opens the full stripped message, cut at a named bound.
+  - `$` line: `kubectl get events -A --sort-by=.lastTimestamp`, or `-n <ns>`.
+  - Fixture: `capture` gains `tests/fixtures/events/lab-all.json`.
+  - Acceptance: unit test: the order of `event_list_rows` on `lab-all.json` equals the fixture sorted ascending by `.lastTimestamp`, with the no-`lastTimestamp` events where the test says
+  - Acceptance: against kind, `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp -o custom-columns=T:.lastTimestamp,NS:.metadata.namespace,OBJ:.involvedObject.name,R:.reason --no-headers` (the box confirms these columns are what the view shows) is captured right before and right after the view opens. Every event present in both captures with the same `lastTimestamp` appears in the freshly opened view, and the view's order is ascending by `lastTimestamp`; events with an equal timestamp may come in any order. Events that changed between the captures are left out of the check. (tui-snapshot)
+  - Acceptance: with `limited-kubeconfig`, the view shows the denied state naming `list events`. Then `rm` the kubeconfig.
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] HorizontalPodAutoscalers
+  - Uses: as in the Jobs box
+  - `docs/screens.md` first: the HPA columns, states and `$` lines
+  - Produces:
+    - `KindId::Hpa` and its `KINDS` entry under Workloads
+    - depending on the decision, one of:
+      - **Typed:** `HpaRow { namespace, name, reference, targets, min_pods, max_pods, replicas, created }`
+        - TARGETS is built for `Resource` metrics in the format kubectl prints, read on kind; for `lab/web` that is `<unknown>`
+        - any other metric type is a `// TODO` that the phase closure turns into a box
+      - **Table:** its `api_resource` arm
+    - `Shown` for `HorizontalPodAutoscaler` (default `None`)
+    - `describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event]) -> Describe`: metrics, the conditions table, events
+  - `capture` gains `tests/fixtures/hpas/web.json`.
+  - Acceptance: rows match `kubectl --context kind-k8rs get hpa -A`, and `d` matches `describe hpa web -n lab` (tui-snapshot)
+  - Acceptance: unit tests on `web.json` and on a hand-built HPA with targets and `ScalingActive=True`
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Rule: an HPA that cannot scale
+  - Uses: `Finding`, `Sources`, `problems`, `overview_findings`; `tests/fixtures/hpas/web.json`; `watch_kind`; `reset_for_context`
+  - `docs/screens.md` first: the HPA row in Problems and the one-line "may not list horizontalpodautoscalers" note
+  - Produces:
+    - `Kind` gains `HorizontalPodAutoscaler`
+    - `Sources` gains `hpas: &'a [HorizontalPodAutoscaler]`; the app's one call site passes it, tests keep `..Default::default()`
+    - HPA findings stay out of the Overview, because `overview_findings` keeps pods and nodes only
+    - an always-on typed HPA watch (`watch_kind::<HorizontalPodAutoscaler>`), added to `reset_for_context` and its test
+    - `hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding>`, keyed on the reason of the `ScalingActive=False` condition:
+      - `ScalingDisabled` (target scaled to 0) → no finding
+      - a reason where `starts_with("FailedGet") && ends_with("Metric")` holds (plain string methods, no regex crate; for example `FailedGetResourceMetric`, the expected one on kind) → Warn, `why` = "metrics not available, the HPA does nothing: " plus the stripped condition message
+      - any other reason (for example `InvalidSelector`) → Warn, `why` = "the HPA is not scaling: " plus the stripped condition message
+      - `status` is the reason
+      - command: `kubectl describe hpa <h> -n <ns>`
+  - The reason captured in `web.json` must pass that `starts_with`/`ends_with` test. If it does not, stop and ask the user about the wording.
+  - A 403 on HPAs gives the one-line note.
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`:
+    - `web.json` → one Warn whose `why` starts "metrics not available"
+    - hand-built `InvalidSelector` → one Warn whose `why` starts "the HPA is not scaling"
+    - hand-built `ScalingDisabled` and `ScalingActive=True` → none
+  - Acceptance: against kind with `seed-extra`, Problems shows `lab/web` (HPA) with the condition's own message (tui-snapshot)
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Storage: PersistentVolumeClaims, PersistentVolumes, StorageClasses
+  - Uses: as in the Jobs box
+  - `docs/screens.md` first: the columns, states and `$` lines of the three kinds. PersistentVolumes and StorageClasses are cluster-wide.
+  - Produces:
+    - `KindId::{Pvc, Pv, StorageClass}` and their `KINDS` entries under Storage
+    - depending on the decision, one of:
+      - **Typed:** the headers and the access-mode short forms are checked against kubectl output on kind first
+        - `PvcRow { namespace, name, status, volume, capacity, access_modes, storage_class, volume_attributes_class, created }`
+        - `PvRow { name, capacity, access_modes, reclaim_policy, status, claim, storage_class, volume_attributes_class, reason, created }`
+        - `StorageClassRow { name, provisioner, reclaim_policy, volume_binding_mode, allow_volume_expansion, created }`; the name gets ` (default)` from the `storageclass.kubernetes.io/is-default-class` annotation
+      - **Table:** their `api_resource` arms
+    - `Shown` for all three (default `None`)
+    - `describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event]) -> Describe`
+  - This view does not feed Phase 5 Report data, which keeps its own typed PVC list.
+  - `capture` gains `tests/fixtures/pvcs/unbound.json`, `tests/fixtures/pvcs/data.json`, `tests/fixtures/pvs/data.json` (the PV bound to `lab/data`) and `tests/fixtures/storageclasses/standard.json`.
+  - Acceptance: rows match `kubectl --context kind-k8rs get pvc -A`, `get pv` and `get storageclass`, and `standard (default)` shows
+  - Acceptance: unit tests: Pending vs Bound PVC, the default class, the bound PV
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Ingresses and IngressClasses
+  - Uses: as in the Jobs box
+  - `docs/screens.md` first: the columns, states and `$` lines. On kind ADDRESS stays empty, and the empty IngressClass list is its empty state.
+  - Produces:
+    - `KindId::{Ingress, IngressClass}` and their `KINDS` entries under Network
+    - depending on the decision, one of:
+      - **Typed:** `IngressRow { namespace, name, class, hosts, address, ports, created }` and `IngressClassRow { name, controller, parameters, created }`, with the headers checked against kubectl first
+      - **Table:** their `api_resource` arms
+    - `Shown` for both
+    - `describe_ingress(ing: &Ingress, events: &[Event]) -> Describe`, with one line per host/path → service:port
+  - `capture` gains `tests/fixtures/ingresses/dead-end.json`.
+  - Acceptance: rows match `kubectl --context kind-k8rs get ingress -A` and `get ingressclass`, and `d` on `lab/dead-end` lists both backends (tui-snapshot)
+  - Acceptance: unit tests: no host (`*`), TLS ports, no class
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] NetworkPolicies: the list
+  - Uses: as in the Jobs box; `selector_text` (Phase 4 "Describe with events")
+  - `docs/screens.md` first: the columns, states and `$` lines
+  - Produces:
+    - `KindId::NetworkPolicy` and its `KINDS` entry under Network
+    - depending on the decision, one of:
+      - **Typed:** `NetworkPolicyRow { namespace, name, pod_selector, created }`, where POD-SELECTOR comes from `selector_text`
+      - **Table:** its `api_resource` arm
+    - `Shown`
+    - `describe_networkpolicy(np: &NetworkPolicy, events: &[Event]) -> Describe`, giving the policy types and each rule in plain words
+  - "Policies that select this pod" comes in Phase 5, after `labels_match`.
+  - `capture` gains `tests/fixtures/networkpolicies/web-allow-all.json`.
+  - Acceptance: rows match `kubectl --context kind-k8rs get networkpolicy -A`
+  - Acceptance: unit tests for the row and for `describe_networkpolicy` on the fixture
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] ConfigMaps: keys and sizes, values hidden
+  - Uses: as in the Jobs box; `Shown`, `shown` (which already drops the last-applied annotation unless revealed), `mask_env`
+  - `docs/screens.md` first: the columns, the describe Data section (key and size, never the value), and the YAML reveal
+  - Ask the user: should `.claude/rules/security.md:26` name ConfigMap values? Proposed wording: "Environment variable values, ConfigMap values and Secret data are never displayed without an explicit reveal." Change the rule only after the user agrees.
+  - Produces:
+    - `KindId::ConfigMap` and its `KINDS` entry under Config
+    - depending on the decision, one of:
+      - **Typed:** `ConfigMapRow { namespace, name, data, created }`, where `data` counts the keys of `data` plus `binaryData`
+      - **Table:** its `api_resource` arm
+    - `describe_configmap(cm: &ConfigMap, events: &[Event]) -> Describe`: each key with its byte count, worked out before any masking; no values. Metadata comes from `meta_section`, which skips the last-applied annotation.
+    - `Shown` gains `fn mask_values(&mut self)`. The default calls `mask_env` on `pod_spec_mut`, so the existing kinds do not change. `shown` calls `mask_values` unless `reveal` is true. `ConfigMap` overrides it to blank every `data` and `binaryData` value and keep the keys.
+    - feature marker `hide-config-values` (MAP Feature index)
+  - `v` reveals for this view only, and the reveal resets on close. Revealed text goes through `strip_control`. No save and no copy.
+  - `capture` gains `tests/fixtures/configmaps/app-settings.json`. It is applied with `kubectl apply`, so its last-applied annotation also holds the value.
+  - Acceptance: unit tests:
+    - YAML from `shown(cm, false)` on the fixture contains neither `dummy-value-k8rs` (not in `data`, not in the annotation), nor `last-applied-configuration`, nor `managedFields`
+    - `shown(cm, true)` contains the value
+    - `describe_configmap` contains neither the value nor the annotation, and the size for `greeting` equals the value's byte length
+    - a `Pod` with a literal env value still gets `mask_env` through the default
+  - Acceptance: against kind, `y` on `lab/app-settings` hides the value until `v`, and `Esc` then `y` hides it again (tui-snapshot)
+  - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
+  - Acceptance (manual): the user approved the screens.md lines and answered the security.md question
+  - security-reviewer (ConfigMap values on screen)
+
+- [ ] Access: ServiceAccounts (list only)
+  - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`, `Loaded`
+  - `docs/screens.md` first: the table, with no `d`/`y` hint
+  - Produces:
+    - `KindId::ServiceAccount` and its `KINDS` entry under Access
+    - depending on the decision, one of:
+      - **Typed:** `ServiceAccountRow { namespace, name, secrets, created }`, where `secrets` is the length of the `secrets` field; no Secret is read
+      - **Table:** its `api_resource` arm
+  - No SelfSubjectAccessReview or SelfSubjectRulesReview: both are create calls.
+  - Acceptance: rows match `kubectl --context kind-k8rs get sa -A`, and `lab/limited` shows
+  - Acceptance: no access reviews → this prints nothing: `grep -rnE "SelfSubject(Access|Rules)Review|SubjectAccessReview|TokenReview" src`
+  - Acceptance: unit test for the row on a hand-built ServiceAccount
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Access: Roles and RoleBindings (list only)
+  - Uses: as in the ServiceAccounts box
+  - `docs/screens.md` first: the two tables, with no `d`/`y` hint
+  - Produces:
+    - `KindId::{Role, RoleBinding}` and their `KINDS` entries under Access
+    - depending on the decision, one of:
+      - **Typed:** `RoleRow { namespace, name, created_at }` and `RoleBindingRow { namespace, name, role, created }` (`role` is `Role/<n>` or `ClusterRole/<n>`), with the headers checked against kubectl first
+      - **Table:** their `api_resource` arms
+  - `capture` gains `tests/fixtures/rbac/role-pod-reader.json` and `tests/fixtures/rbac/rolebinding-pod-reader.json`.
+  - Acceptance: rows match `kubectl --context kind-k8rs get role -A` and `get rolebinding -A`, and `lab/pod-reader` shows in both
+  - Acceptance: unit tests for both rows on the fixtures
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Access: ClusterRoles and ClusterRoleBindings (list only)
+  - Uses: as in the ServiceAccounts box
+  - `docs/screens.md` first: the two cluster-wide tables, with no `d`/`y` hint
+  - Produces:
+    - `KindId::{ClusterRole, ClusterRoleBinding}` and their `KINDS` entries under Access
+    - depending on the decision, one of:
+      - **Typed:** `ClusterRoleRow { name, created_at }` and `ClusterRoleBindingRow { name, role, created }`
+      - **Table:** their `api_resource` arms
+  - Acceptance: rows match `kubectl --context kind-k8rs get clusterrole` and `get clusterrolebinding`, and the `limited` ClusterRole and its binding show
+  - Acceptance: unit tests for both rows on hand-built objects
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Gateway API: GatewayClasses, Gateways, HTTPRoutes
+  - Uses: `Loaded`, `loaded_from`; `KindId`, `KINDS`, `TableRow`, `api_resource`; `watch_kind` (Typed) or `list_table` (Table); `Shown`, `shown`, `to_yaml`, `Describe`, `meta_section`; the object-events watch
+  - k8s-openapi 0.29.0 has no Gateway API types, so this is `DynamicObject` only and never goes through `KindRow`.
+    - Each kind gets a hand-built `ApiResource` arm in `api_resource` for `gateway.networking.k8s.io/v1`: no discovery call and no new crate, as cert-manager does in Phase 5.
+    - Under Typed, the list is `watch_kind::<DynamicObject>` on an `Api` built from that `ApiResource`. The box confirms the bounds allow it in kube 5.3.0; if not, it writes `watch_dynamic` with the same `KindUpdate` messages.
+    - Under Table, the list is `list_table` with the same `ApiResource`.
+  - `docs/screens.md` first: the three tables, their `$` lines, and the not-installed state ("Gateway API is not installed", with the teaching line `kubectl get crd gateways.gateway.networking.k8s.io`)
+  - Produces:
+    - `KindId::{GatewayClass, Gateway, HttpRoute}` and their `KINDS` entries under Network
+    - under Typed, pure `gateway_rows(objs: &[DynamicObject], id: KindId) -> Vec<TableRow>`
+      - the columns come from the CRDs' printer columns, read on kind: GatewayClass NAME, CONTROLLER, ACCEPTED, AGE; Gateway NAME, CLASS, ADDRESS, PROGRAMMED, AGE; HTTPRoute NAME, HOSTNAMES, AGE
+      - a missing field gives an empty cell or `Unknown`, never a panic
+    - `Shown` for `DynamicObject` (default `None`); the box checks that `shown` and `to_yaml` never call `K::kind(&())`
+    - `describe_gateway_api(obj: &DynamicObject, events: &[Event]) -> Describe`: conditions, Gateway listeners, HTTPRoute parentRefs and backendRefs
+  - A 404 on the type → `NotInstalled`. It is checked again only on `r`, when the kind is selected again, or when the context switches, never on a timer.
+  - There is no controller, so Accepted and Programmed never become True or False. The box records what kind shows. The True/False fixtures are hand-built from the captured ones, and the box says so.
+  - `capture` gains `tests/fixtures/gateway-api/{gatewayclass-k8rs-none,gateway-front,httproute-front}.json`.
+  - Acceptance: against kind with `seed-extra`, rows match `kubectl --context kind-k8rs get gatewayclass`, `get gateway -A` and `get httproute -A`, and `y` on `lab/front` matches `get gateway front -n lab -o yaml` (except `managedFields` and the last-applied annotation) (tui-snapshot)
+  - Acceptance: after `scripts/cluster.sh unseed-extra`, all three views show "Gateway API is not installed" (tui-snapshot), and idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
+  - Acceptance: unit tests for `gateway_rows` (Typed) and `describe_gateway_api` on captured and hand-built fixtures (Accepted/Programmed True, False and missing)
+  - Acceptance (manual): the user approved the screens.md lines
+  - security-reviewer (API text on screen)
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus:
+    - against kind with `seed` + `seed-extra`, paste a `tui-snapshot` at 120×36 and 80×24 of:
+      - each kind group, expanded, with one kind selected
+      - Events
+      - the ConfigMap YAML, masked and revealed
+      - Problems with the `broken-job` and HPA rows
+      - after `unseed-extra`, the Gateway not-installed state
+    - with `limited-kubeconfig`, every Phase 4b kind shows its denied state naming the verb and the resource, and nothing crashes. Then `rm` the kubeconfig.
+    - these print nothing:
+      - `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
+      - `grep -rnE "SelfSubject(Access|Rules)Review|SubjectAccessReview|TokenReview" src`
+      - no write calls: every kube write takes one of these params types, or is one of the param-less writes, or is a raw write request:
+        - `grep -rnE "\b(PostParams|PatchParams|DeleteParams)\b" src`
+        - `grep -rnE "\.(restart|cordon|uncordon|evict|exec|attach|portforward|patch_approval)\(" src`
+        - `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src`
+      - `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}" tests/fixtures`
+    - `reset_for_context` clears the Job, HPA and Events watches and the Resources slot (unit test)
+
+## Phase 5: Analysis reports (read-only)
+
+- [ ] Screen design: Analysis tab, and how reports load
+  - Ask first: are reports computed when opened (a refresh key, and "as of HH:MM" in the title), or watched like the other tabs? `.claude/rules/kubernetes.md` says lists that stay on screen are watched. If the user picks "on open", write `docs/decisions/NNN-report-cadence.md` as an exception to that rule and add it to the PROJECT.md Decisions list.
+  - `docs/screens.md`:
+    - an Analysis tab (`5 Analysis`, with the number and keys from the Phase 4 key table) with a report list: Drain safety, Capacity, Waste, Versions, Certificates
+    - one table per report, where each row names the object and the kubectl command
+    - a 403 degrades only that report
+    - "cert-manager is not installed" is a normal line, not an error
+  - Acceptance (manual): the user approved the mockups at 120×36 and 80×24, and the cadence decision if one was written
+
+- [ ] Report data: PDBs, Services, PVCs, CSRs, cert-manager Certificates
+  - Uses: the cadence decision; `connect`; `watch_kind` (if watched); `Loaded<T>` and `loaded_from(result, verb, resource)` from Phase 4. Its Service and PVC lists are its own typed fetch, a second one next to the Resources views, which watch only the selected kind.
+  - Produces:
+    - `ReportData { pdbs: Loaded<Vec<PodDisruptionBudget>>, services: Loaded<Vec<Service>>, pvcs: Loaded<Vec<PersistentVolumeClaim>>, csrs: Loaded<Vec<CertificateSigningRequest>>, certificates: Loaded<Vec<DynamicObject>> }`
+  - Loading depends on the cadence:
+    - **On open:** `fetch_report_data(&Client, ns: Option<&str>) -> ReportData`. Each list has a `REPORT_TIMEOUT` (= 10 s); one failure never blocks the others.
+    - **Watched:** five watches built like the Phase 2 ones, which fill the same `ReportData`.
+  - cert-manager is listed through an `ApiResource` for `cert-manager.io/v1` `Certificate`, built by hand with no discovery call.
+  - Acceptance: against kind with `seed` + `seed-extra`, all five load; `certificates` is `NotInstalled`. With `limited-kubeconfig`, `pdbs`, `services`, `pvcs` and `csrs` are `Denied` and nothing crashes. Checked by `cargo test --locked -- --ignored report_data`, which refuses to run unless the context is `kind-k8rs` and asserts each `Loaded` variant (all `Ready` with the seeds, `certificates == NotInstalled`, the four `Denied` under `limited-kubeconfig`). Then `rm` the kubeconfig.
+
+- [ ] Drain safety: the pure part
+  - Produces:
+    - `labels_match(selector: &LabelSelector, labels: &BTreeMap<String, String>) -> bool`: matchLabels plus `In`, `NotIn`, `Exists`, `DoesNotExist`. It is a shared helper and goes in MAP.
+    - `drain_report(node: &Node, pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport`, with `DrainReport { evicted: Vec<PodRef>, skipped: Vec<(PodRef, SkipReason)>, blockers: Vec<Blocker> }`, `PodRef { namespace: String, name: String, uid: String }`, `SkipReason { DaemonSet, Static, Finished }` and `Blocker { Pdb { namespace, name }, NoController(PodRef), EmptyDir(PodRef) }`
+  - A PDB blocks when it matches a pod and its `status.disruptionsAllowed == 0`. That value is read from the PDB, never recomputed.
+  - Acceptance: unit tests for every `labels_match` operator, and for `drain_report` on hand-built inputs (each skip reason and each blocker)
+
+- [ ] NetworkPolicies that select a pod
+  - Uses: `labels_match`; `describe_pod`; `watch_kind`; `reset_for_context`
+  - `docs/screens.md` first: the "Network policies" section of the pod describe mockup, and its 403 note
+  - Acceptance (manual): the user approved the screens.md lines
+  - Produces:
+    - `selects_pod(np: &NetworkPolicy, pod: &Pod) -> bool`: the same namespace, and `labels_match(podSelector, pod labels)`; an empty selector selects every pod in the namespace
+    - pod describe gains a "Network policies" section listing each `namespace/name (Ingress, Egress)`
+    - a new watch, `watch_kind::<NetworkPolicy>` on the pod's namespace, open only while the pod describe view is open; it is dropped on close and by `reset_for_context` (added to its test)
+  - A 403 gives a one-line note in that section, and the rest of describe still shows.
+  - Acceptance: unit tests: empty selector, a match, no match, another namespace
+  - Acceptance: against kind, `d` on a `lab/web-*` pod lists `lab/web-allow-all`, and on `lab/chatty` it lists none (tui-snapshot)
+  - security-reviewer (API text on screen)
+
+- [ ] Analysis tab and the Drain safety report
+  - Uses: `drain_report`, `ReportData`, the screens box
+  - Produces: the Analysis tab and its report list, with Drain safety as the first report. The `$` line is `kubectl drain <node> --ignore-daemonsets --dry-run=client`, which is display only.
+  - Acceptance: against kind with `seed` + `seed-extra`, the report for `k8rs-control-plane`:
+    - names the `lab/web` PDB, which shows ALLOWED DISRUPTIONS 0 in `kubectl --context kind-k8rs get pdb -A`
+    - lists the same pods without a controller that `kubectl --context kind-k8rs drain k8rs-control-plane --ignore-daemonsets --dry-run=client` refuses
+    - skips kindnet, kube-proxy and the static pods
+    - tui-snapshot at 120×36 and 80×24
+
+- [ ] Capacity
+  - Uses: the pods and nodes from the Phase 2 stores (or from `fetch_report_data`, per the cadence decision); the Analysis tab
+  - Produces:
+    - `cpu_millis(q: &Quantity) -> Option<u64>` and `bytes(q: &Quantity) -> Option<u64>`, both shared helpers
+    - `Requests { cpu_millis: u64, memory_bytes: u64 }`
+    - `pod_requests(spec: &PodSpec) -> Requests`, charged like the scheduler: `max(max over the init prefix, sum(regular) + sum(restartable init))`
+    - `pod_limits(spec: &PodSpec) -> Option<Requests>`: `None` when any container has no limit
+    - `CapacityRow { node, cpu_requested, cpu_allocatable, memory_requested, memory_allocatable, pods_used, pods_allocatable, cpu_limits: Option<u64>, memory_limits: Option<u64> }`
+    - `capacity_report(nodes: &[Node], pods: &[Pod]) -> Vec<CapacityRow>`
+  - An incomplete limits sum prints `n/a`, never a ratio. Usage figures (metrics-server) are out of scope.
+  - Acceptance: requests, limits and percentages match "Allocated resources" in `kubectl --context kind-k8rs describe node k8rs-control-plane`
+  - Acceptance: unit tests: a quantity table (invalid → `None`), the sidecar formula, the `n/a` case
+  - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
+
+- [ ] Waste
+  - Uses: `labels_match`, `ReportData`; the Analysis tab
+  - Produces:
+    - `WasteRow { kind: WasteKind, namespace: String, name: String, why: String, command: String }`, with `WasteKind { OrphanService, UnboundPvc, EvictedPile }`
+    - `waste_report(services: &[Service], pods: &[Pod], pvcs: &[PersistentVolumeClaim]) -> Vec<WasteRow>`
+  - The rows:
+    - a Service with a non-empty selector that matches no pod in its namespace (Services without a selector, and ExternalName Services, are skipped)
+    - a PVC that is not `Bound`
+    - Evicted pods (phase Failed, reason Evicted), one row per namespace once there are ≥ `EVICTED_PILE` (= 5)
+  - Evicted pods come from a hand-built fixture, because single-node kind cannot produce them.
+  - Phase 4b's Job rule relies on a failed Job pod giving no pod finding. If this box touches `pod_findings` for the Evicted case, a test checks that `pod_findings` on `tests/fixtures/jobs/broken-job-pod.json` (phase Failed, reason not Evicted) is still empty, and that it gives no Waste row.
+  - Acceptance: against kind with `seed` + `seed-extra`, the report lists `lab/orphan` and `lab/unbound` and nothing else. Cross-check: `kubectl --context kind-k8rs get endpoints orphan -n lab` shows `<none>`, and `get pvc -n lab` shows `Pending`.
+  - Acceptance: unit tests for each row kind, and a healthy input → empty
+  - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
+
+- [ ] Waste: Ingress backends that lead nowhere
+  - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`, `loaded_from`; the orphan-Service check in `waste_report` (if it is inline, this box extracts `orphan_service(svc: &Service, pods: &[Pod]) -> bool`)
+  - Produces:
+    - `WasteKind` gains `DeadIngressBackend`
+    - `ReportData` gains `ingresses: Loaded<Vec<Ingress>>`: its own typed list, loaded by the same cadence as the other report lists
+    - `waste_report(services: &[Service], pods: &[Pod], pvcs: &[PersistentVolumeClaim], ingresses: &[Ingress]) -> Vec<WasteRow>`
+  - One row per Ingress backend that names a Service that does not exist, or a Service that matches no pod. The command is `kubectl describe ingress <i> -n <ns>`.
+  - Acceptance: against kind with `seed` + `seed-extra`, Waste lists `lab/orphan`, `lab/unbound`, and `lab/dead-end` twice (`nothing-here` and `orphan`), and nothing else
+  - Acceptance: the `report_data` ignored test also asserts that `ingresses` is `Ready` with the seeds and `Denied` under `limited-kubeconfig`
+  - Acceptance: unit tests for both backend cases, and a healthy Ingress → none
+
+- [ ] Versions
+  - Uses: `Overview.k8s_version`; the node store; the Analysis tab
+  - Produces:
+    - `Skew { Same, Older(u32), Newer(u32), Unknown }`
+    - `kubelet_skew(apiserver: &str, kubelet: &str) -> Skew`
+    - `VersionRow { node: String, kubelet: String, skew: Skew, supported: bool }`
+    - `version_rows(apiserver: &str, nodes: &[Node]) -> Vec<VersionRow>`
+  - Unsupported means the kubelet is newer than the API server, or more than `KUBELET_MAX_SKEW` (= 3) minors older. That number comes from upstream's version-skew policy; the box cites its URL and the date it was read. A version that cannot be parsed gives `Unknown`, never a guess.
+  - Acceptance: against kind, the row matches `kubectl --context kind-k8rs version` and `get nodes`
+  - Acceptance: unit tests: same version, a vendor suffix (`v1.37.0-eks-…`), 4 minors older, newer, garbage
+  - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
+
+- [ ] Certificates report
+  - Uses: `CertInfo` from Phase 2 for the kubeconfig rows, and its days-left colour thresholds (> 30 ok, 7–30 warn, < 7 or expired error). If Phase 2 kept them inline, this box extracts them as `cert_level(days_left: i64) -> Level` and lists it in MAP. Also uses `ReportData`.
+  - Produces:
+    - `CsrState { Pending, Approved, Denied, Issued }`
+    - `CsrRow { name: String, requester: String, signer: String, age: String, state: CsrState }`
+    - `csr_rows(csrs: &[CertificateSigningRequest], now: Timestamp) -> Vec<CsrRow>`, with stripped text
+    - `CertManagerRow { namespace: String, name: String, not_after: Option<Timestamp>, days_left: Option<i64>, ready: Option<bool> }`
+    - `cert_manager_rows(objs: &[DynamicObject], now: Timestamp) -> Vec<CertManagerRow>`, reading `status.notAfter` and the Ready condition
+    - `NotInstalled` shows "cert-manager is not installed"
+  - Teaching row (wording pending the user's approval in this box): "Control-plane certificates (kubeadm) are files on the control-plane node, not reachable over the API. Check them with `kubeadm certs check-expiration` and renew them with `kubeadm certs renew all`, on that node."
+  - Never reads Secrets.
+  - Acceptance: against kind with `seed` + `seed-extra`, `k8rs-pending` shows and matches `kubectl --context kind-k8rs get csr`, and the cert-manager line says "not installed"
+  - Acceptance: with `limited-kubeconfig`, the CSR section shows the 403 note naming `list certificatesigningrequests`. Then `rm` the kubeconfig.
+  - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
+  - Acceptance: unit tests: CSR states; cert-manager expiry with a fixed `now`; `loaded_from` with a 403 on certificates
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of each of the five reports (Waste with the `lab/dead-end` rows) and of a `lab/web-*` pod describe with its Network policies section, at 120×36 and 80×24, and re-run the Secret grep.
+
+## Phase 6: Write operations
+
+- [ ] Decision: write operations
+  - Ask the user, then write `docs/decisions/NNN-write-operations.md` (next free number) and add it to the PROJECT.md Decisions list. It covers:
+    - **The operations, in this order:** rollout restart, scale, delete pod, cordon/uncordon, drain, rollout undo, exec, port-forward, edit, approve CSR.
+    - **The guard on each operation:**
+      - a confirmation that states the consequence
+      - a server-side dry-run (`dry_run: true` in `PostParams`/`PatchParams`, `kube-core-5.3.0/src/params.rs:540`, `:669`) before every call that supports it; a rejected dry-run never proceeds
+      - typing the name for delete, drain and CSR approval
+    - **Drain:** an explicit exception to "no bulk mutation": one typed confirmation for one node, and every eviction audited. A refused eviction is never sent again; the only thing retried is waiting for a pod to go away, which is a read.
+    - **Audit log:** `$XDG_STATE_HOME/k8rs/audit.log` (falling back to `~/.local/state/k8rs/audit.log`), mode 0600, append-only. Success, failure, refusal and cancel are all written. A write is refused when its line cannot be written.
+    - **`--read-only`:** writes are unreachable at the type level. Whether writes are on or off by default is the user's call, and it is recorded here.
+    - **Where writes live:** only in `src/ops.rs`. A `clippy.toml` `disallowed-methods` ban covers everything else.
+    - **Keys:** confirm or change the provisional write keys in the `docs/screens.md` key table (Phase 4), and mark them final.
+  - In the same box, with the user's approval, reword:
+    - PROJECT.md: the write line leaves "Out of v1", and "works when" lines for writes are added
+    - `.claude/rules/kubernetes.md:8`
+    - the "No bulk mutation" line in `.claude/rules/security.md` (the drain exception)
+    - the description of kubernetes.md in CLAUDE.md ("read-only access")
+    - the todo.md rule "v1 is read-only"
+  - Acceptance (manual): the user approved → `grep -n "write-operations" docs/PROJECT.md`; `grep -n "read-only" .claude/rules/kubernetes.md CLAUDE.md docs/todo.md` shows the new wording
+
+- [ ] Screen design: write dialogs
+  - `docs/screens.md` first:
+    - the confirmation dialog: the consequence in plain words, the API server's dry-run verdict, confirm or Esc
+    - the typed-name prompt
+    - the rejected dry-run
+    - the edit diff view: `+` lines in the ok role, `-` lines in the error role, unchanged lines in text; the `+`/`-` sign is always drawn, so colour is never the only signal, and no new palette role is added
+    - a read-only badge in the header
+    - the help line "k8rs only reads…", replaced in write mode and kept under `--read-only`
+    - active port-forwards in the header
+    - one key per operation, as made final in the write decision (provisional in the Phase 4 key table)
+  - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
+
+- [ ] Audit log and `--read-only`
+  - Uses: the write decision
+  - Produces in `src/audit.rs`:
+    - `AuditEntry { at: Timestamp, context: String, namespace: Option<String>, kind: String, name: String, kubectl: String, outcome: String }`
+    - a pure `audit_line(entry: &AuditEntry) -> String`
+    - `AuditLog::open(path: &Path) -> Result<AuditLog>`: stdlib only, `O_APPEND`, file mode 0600, directory mode 0700
+    - `AuditLog::append(&self, entry: &AuditEntry) -> Result<()>`
+    - `audit_path(env: impl Fn(&str) -> Option<String>) -> PathBuf`: `XDG_STATE_HOME`, then `HOME`
+  - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge
+  - Acceptance: unit tests for `audit_line`, `audit_path`, and for `AuditLog` creating a 0600 file and appending (in `std::env::temp_dir()`, file removed by name)
+  - Acceptance: `cargo run --locked -- --read-only` shows the badge (tui-snapshot)
+  - security-reviewer
+
+- [ ] Write gate: `src/ops.rs`, the clippy ban, rollout restart without UI
+  - Uses: `AuditLog`, `AuditEntry`, `App.read_only`
+  - Produces: `clippy.toml` with `disallowed-methods` covering every write path in kube 5.3.0 (all listed by `grep "pub async fn"` / `"pub fn"` in the 5.3.0 sources this session):
+
+    ```
+    # 28 on Api (kube-client src/api/)
+    kube_client::api::Api::{create, delete, delete_opt, delete_collection, patch,
+      replace, patch_status, replace_status, patch_metadata, patch_scale,
+      replace_scale, create_subresource, patch_subresource, replace_subresource,
+      patch_ephemeral_containers, replace_ephemeral_containers, patch_resize,
+      replace_resize, entry, evict, attach, exec, portforward, patch_approval,
+      restart, cordon, uncordon, create_token_request}
+    # 13 raw request builders (kube-core src/request.rs, src/subresource.rs), so
+    # a write cannot bypass Api through Client::request
+    kube_core::request::Request::{create, delete, delete_collection, patch,
+      replace, create_subresource, patch_subresource, replace_subresource,
+      patch_metadata, evict, attach, exec, portforward}
+    ```
+
+    `Api::entry` is banned because its `commit` creates or replaces. `Client::request` stays allowed (reads such as the server-side Table need it). The box confirms clippy resolves each path, including the re-export paths; the scratch-call acceptance below proves it.
+  - Produces in `src/ops.rs`:
+    - the only `#![allow(clippy::disallowed_methods)]`
+    - `Op { RolloutRestart { kind: Workload, namespace: String, name: String, uid: String } }`, with `Workload { Deployment, StatefulSet, DaemonSet }`
+    - `Verdict { allowed: bool, message: String }` and `Outcome { ok: bool, message: String }`
+    - `Ops::new(client: Client, audit: AuditLog) -> Ops`
+    - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry
+    - `App.ops: Option<Ops>`, which is `None` when `read_only`
+  - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
+  - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
+  - Acceptance: a scratch `Api::patch` call and a scratch `Request::patch` builder call in another file each fail `cargo clippy --locked --all-targets -- -D warnings`. Try it, paste the output, revert it.
+  - Acceptance: no raw write requests elsewhere → this prints nothing: `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"`
+  - Acceptance: `cargo test --locked -- --ignored ops_restart`. The test refuses to run unless the context is `kind-k8rs`. Dry-run leaves `kubectl --context kind-k8rs rollout history deploy/web -n lab` unchanged; apply adds one revision; the audit log gains two lines.
+  - Acceptance: unit test: an `App` built with `read_only` has `ops == None`
+  - security-reviewer
+
+- [ ] Rollout restart from the UI
+  - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4
+  - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
+  - Acceptance, with writes enabled (the default or its flag, per the decision):
+    - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains a line
+    - Esc makes no call and writes a "cancelled" line
+  - Acceptance: unit test: a watch event while the dialog is open does not change its target
+  - Acceptance: under `--read-only` the key does nothing and its hint is absent (tui-snapshot)
+  - security-reviewer
+
+- [ ] Scale
+  - Uses: `Ops`, `Confirm`, the workload views
+  - Produces:
+    - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`
+    - a number input limited to `0..=SCALE_MAX` (= 100)
+    - `scale_consequence(name: &str, from: i32, to: i32) -> String`, for example "2 → 0: every web pod stops"
+  - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with one audit line per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
+  - Acceptance: unit tests for the input parsing and `scale_consequence`
+  - security-reviewer
+
+- [ ] Delete pod (type the name)
+  - Uses: `Ops`, `Confirm` (with `needs_name: true`); the Pods and Problems views
+  - Produces:
+    - the typed-name prompt UI; `Confirm::can_confirm` is true only on an exact match
+    - `Op::DeletePod { namespace: String, name: String, uid: String }` with `preconditions.uid`, so a pod re-created under the same name is not deleted
+    - the consequence: "a new one replaces it" when the pod has a controller, "it is gone for good" when it does not
+  - Acceptance, with writes enabled: deleting `lab/crash` removes it, and deleting a `lab/web-*` pod gets it replaced (`kubectl --context kind-k8rs get pods -n lab`); audit lines written. Re-run `scripts/cluster.sh seed-extra` afterwards.
+  - Acceptance: unit test: a mismatched or partial name never unlocks confirm
+  - security-reviewer
+
+- [ ] Cordon and uncordon
+  - Uses: `Ops`, `Confirm`; the Nodes tab
+  - Produces: `Op::Cordon { node: String, uid: String, cordon: bool }`, which patches `spec.unschedulable`; and `cordon_patch(cordon: bool) -> serde_json::Value` (via `k8s_openapi::serde_json`)
+  - Acceptance, with writes enabled: `kubectl --context kind-k8rs get node k8rs-control-plane -o jsonpath='{.spec.unschedulable}'` follows both ways; audit lines written
+  - Acceptance: unit test for `cordon_patch` and the consequence text, for both `true` and `false`
+  - security-reviewer
+
+- [ ] Drain
+  - Uses: `drain_report` (Phase 5); `Op::Cordon`; `Ops`; `Confirm` with `needs_name: true`
+  - Produces: `Op::Drain { node: String, uid: String }`. The dialog shows `drain_report`.
+    - It is refused while there are `NoController` or `EmptyDir` blockers, because k8rs offers neither `--force` nor emptyDir deletion.
+    - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each.
+    - A refused eviction (429) is never sent again. The drain stops, names the PDB, and says the node stays cordoned.
+    - Waiting for an evicted pod to go away is a read with a timeout (`EVICT_WAIT`, = 120 s).
+  - Acceptance, with writes enabled: with `seed` + `seed-extra`, the drain is refused, naming the pods without a controller and the `lab/web` PDB
+  - Acceptance: on a fresh cluster (`scripts/cluster.sh down && scripts/cluster.sh up`, no seeds), the drain cordons the node and evicts the movable pods, with one audit line per eviction. Uncordon afterwards.
+  - security-reviewer
+
+- [ ] Rollout undo (Deployments)
+  - Uses: `Ops`, `Confirm`; the Deployments view
+  - Produces:
+    - a pure `previous_template(deploy: &Deployment, rss: &[ReplicaSet]) -> Option<PodTemplateSpec>`: the owned ReplicaSet with the highest `deployment.kubernetes.io/revision` below the current one, with the `pod-template-hash` label removed, as kubectl does
+    - `Op::RolloutUndo { namespace, name, uid, to_revision: i64 }`
+  - Acceptance, with writes enabled: after `kubectl --context kind-k8rs set image deploy/web -n lab web=busybox:1.37.0`, undo brings `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{..image}'` back to `busybox:1.36.1`, and `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision
+  - Acceptance: unit tests on hand-built ReplicaSet lists; with no previous revision, the undo is refused with a sentence
+  - security-reviewer
+
+- [ ] Terminal hand-over: one way to leave and re-enter the TUI
+  - Uses: the `terminal-lifecycle` feature in `src/main.rs`
+  - Produces: `suspend_terminal()` and `resume_terminal()`, used by the panic and quit paths now and by exec and edit later. One copy only, because a separate copy per path is how k9s got a different terminal bug for each (see `tmp/reference/PRIOR-ART.md`, "The terminal after a subprocess").
+  - Acceptance: a forced panic (the Phase 1 test trigger) still leaves a usable shell
+  - Acceptance: `grep -rn "disable_raw_mode" src` shows one call site
+
+- [ ] Decision: kube `ws` and tokio features
+  - Ask the user, then write `docs/decisions/NNN-kube-ws.md` and add it to the PROJECT.md Decisions list. It covers:
+    - **Decided by the user (2026-12-13):** yes to kube `ws` and the tokio features below; exec and port-forward have no other path. Write the record without asking again; the new crates must pass `cargo deny check`, and a license outside `deny.toml` is still asked.
+    - kube's `ws` feature, which adds `tokio-tungstenite` and `tokio/macros` (`kube-client-5.3.0/Cargo.toml:142-146`)
+    - the tokio features exec and port-forward need beyond 001's `rt-multi-thread, macros`: `net`, `io-util`, `io-std`, each confirmed by the build
+  - Acceptance (manual): the user approved; then `cargo build --locked` and `cargo deny check` pass with the features on
+
+- [ ] Exec
+  - Uses: the ws decision; `suspend_terminal` and `resume_terminal`; `Ops`; `Confirm`; the Pods view
+  - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
+  - Acceptance, with writes enabled: tui-snapshot in tmux:
+    - exec into a `lab/web-*` pod, run `echo ok`, then `exit`
+    - back in k8rs, `j`, `k` and the arrow keys work
+    - deleting the pod during exec returns with a message and a usable terminal
+  - security-reviewer
+
+- [ ] Port-forward
+  - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
+  - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
+    - the header lists active forwards
+    - a key stops one
+    - quitting closes all
+    - a pod that goes away closes its forward with a message
+  - Acceptance, with writes enabled:
+    - `curl -s localhost:<local>/` answers from `lab/http` while forwarded, and fails after stop
+    - `ss -ltn` shows only a `127.0.0.1` listener
+  - security-reviewer
+
+- [ ] Decision: edit (diff, temp files, env values)
+  - Ask the user about the temp directory and env values (the diff is already decided), then write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
+    - **Diff:** a crate, or a short line diff written by hand.
+      **Decided by the user (2026-12-13):** a hand-written line diff (LCS, a pure function with tests), no crate. Revisit with a crate such as `similar` only if it is measurably slow on a large object.
+    - **Temp directory:** std has no mkdtemp. The proposal is `std::fs::DirBuilder` with mode 0700 under `$XDG_RUNTIME_DIR` (falling back to `std::env::temp_dir()`), a pid-plus-time name, and `create_dir` failing if the directory already exists. That avoids `tempfile`, which is not in the normal dependency tree.
+    - **Env values in the editor file:** a masked file cannot be written back. Either opening the editor counts as the explicit reveal, or k8rs writes placeholders and restores them on read-back when they are unchanged.
+  - YAML parsing is already decided in the Phase 4 dependency decision.
+  - Acceptance (manual): the user approved → `grep -n "edit" docs/PROJECT.md` shows the entry
+
+- [ ] Edit: open in `$EDITOR` and read back
+  - Uses: the edit decision; the YAML choice; `suspend_terminal` and `resume_terminal`; `shown`
+  - Produces:
+    - `edit_file(obj: &K) -> Result<PathBuf>`: YAML without `managedFields` or `status`, env handled as decided, mode 0600, a sanitised file name inside the new 0700 directory
+    - `editor_argv(editor: &str, path: &Path) -> Vec<OsString>`: splits on whitespace, no shell; quoting is not supported, and the help says so
+    - `read_back<K>(path: &Path) -> Result<Option<K>>`: `None` when nothing changed
+    - the temp directory is removed on every exit path
+  - Secrets and ConfigMaps are never offered: a ConfigMap's values would need their own reveal rule in the editor file.
+  - Acceptance: unit tests for `editor_argv` (`"code -w"`, `"vim"`, empty) and for unchanged → `None`
+  - Acceptance: with a scratch `EDITOR` script that edits replicas, `read_back` returns the changed object, and afterwards the temp directory no longer exists → `ls`
+  - security-reviewer
+
+- [ ] Edit: dry-run, diff, apply
+  - Uses: the diff view from "Screen design: write dialogs"; `read_back`; the hand-written line diff (`line_diff(old: &str, new: &str) -> Vec<DiffLine>`, produced here, with unit tests); `Ops`; `Confirm`
+  - Produces: `Op::Replace { kind: ApiResource, namespace: Option<String>, name: String, uid: String, resource_version: String, object: serde_json::Value }` (`kube::core::ApiResource`, `k8s_openapi::serde_json`)
+    1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
+    2. show the diff between the dry-run result and the current object
+    3. confirm, then replace, then write the audit line
+  - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.
+  - security-reviewer
+
+- [ ] Approve a pending CSR
+  - Uses: `csr_rows` (Phase 5); `Ops`; `Confirm` with `needs_name: true`
+  - Produces: `Op::ApproveCsr { name: String, uid: String }` through `patch_approval`, started from the Certificates report. The consequence: "signs a certificate for `<spec.username>` (groups …) with signer `<signerName>`; that identity can use the cluster until it expires."
+  - Acceptance, with writes enabled: `k8rs-pending` shows `Approved,Issued` in `kubectl --context kind-k8rs get csr`, and an audit line is written
+  - security-reviewer
+
+- [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
+  - This is an unverified assumption, so this box only finds out. By hand on kind, with no kubeconfig read into the session:
+    1. Read only the subject: `kubectl config view --raw --minify --context kind-k8rs -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -subject`
+    2. In `d=$(mktemp -d)`: make an openssl key and a CSR with that subject.
+    3. Post it with signer `kubernetes.io/kube-apiserver-client`, approve it, and fetch the certificate.
+    4. Build a copy with `kubectl config view --raw --minify > "$d/kc"` and `kubectl --kubeconfig "$d/kc" config set-credentials kind-k8rs --client-certificate=… --client-key=… --embed-certs`, never `cat` it, and test it with `kubectl --kubeconfig "$d/kc" auth whoami`.
+    5. Remove every file in `$d` by name, then `rmdir "$d"`.
+  - Report to the user:
+    - whether it works on kind/kubeadm, given the `system:masters` group in the subject
+    - which RBAC it needs
+    - what k8rs would have to write: a private key and a kubeconfig, which is credential handling and needs its own decision
+    - whether a crate is needed to make keys
+  - Acceptance (manual): the session summary gives the commands and their output, and the user decides whether this becomes a decision and new boxes. No commit: todo.md is local and nothing else changes.
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus:
+    - with writes enabled, paste a `tui-snapshot` against kind of every dialog (confirm, typed name, rejected dry-run) and of the port-forward header
+    - in a `--read-only` run, no write key hint is shown
+    - `grep -rln "disallowed_methods" src` prints only `src/ops.rs`
+    - `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
+    - `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
+    - the audit log has a line for every operation run in this phase
+    - `security-reviewer` covers the whole phase, with `src/ops.rs` and `src/audit.rs` named explicitly

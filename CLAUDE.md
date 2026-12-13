@@ -21,7 +21,7 @@ src/                   Rust sources
 .claude/               settings.json, rules/, skills/, agents/, hooks/ (local only, git-ignored)
 docs/PROJECT.md        goal, scope, out of scope
 docs/MAP.md            project map
-docs/todo.md           phases and boxes (local only, git-ignored)
+docs/todo.md           phases and boxes
 docs/decisions/        NNN-topic.md decision records
 tmp/                   source material; kept out of git, read-only (tmp/reference/ = notes from the archived first attempt)
 ```

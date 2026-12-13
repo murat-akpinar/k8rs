@@ -11,6 +11,3 @@ tmp/
 # personal, not shared
 CLAUDE.local.md
 .claude/
-
-# local plan, not shared
-docs/todo.md
