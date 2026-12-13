@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 description = "Read-only Kubernetes terminal UI that shows the equivalent kubectl command for every view"
 repository = "https://github.com/murat-akpinar/k8rs"
+
+[dependencies]
+ratatui = "0.30.2"

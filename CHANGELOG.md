@@ -14,6 +14,7 @@
 
 - Add the Cargo skeleton with --help and --version
 - Add a script for the local kind test cluster
+- Add the app shell with tabs, footer and themes
 
 ### Maintenance
 
