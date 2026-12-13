@@ -11,6 +11,9 @@ use kube::{Api, Client, Config};
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 
+mod nodes;
+pub use nodes::{NodeRow, list_nodes};
+
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Waiting for these is a normal start; any other waiting reason is an error (CrashLoopBackOff…).
 const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];

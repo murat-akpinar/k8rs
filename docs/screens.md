@@ -183,16 +183,16 @@ At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificate
 
 ## Nodes (tab 2) and node detail popup
 
-The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names them. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels, runtime and kernel.
+The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `/` and `n` are Pods keys, and while the popup is open it shows `esc close`.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview  [2 Nodes]  3 Pods
+  1 Overview   2 Nodes   3 Pods
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ NAME               STATUS   ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP OS-IMAGE        KERNEL-VERSION         │
-│▶k8rs-control-plane Ready    control-plane 5m  v1.37.0 172.18.0.2  <none>      Debian GNU/Lin… 7.3.8-1-cachyos (amd64)│
-│ → CONTAINER-RUNTIME: Enter, or a terminal 140 columns wide                                                           │
+│ NAME               STATUS ROLES         AGE   VERSION INTERNAL-IP EXTERNAL-IP OS-IMAGE        KERNEL-VERSION         │
+│▶k8rs-control-plane Ready  control-plane 5h40m v1.37.0 172.18.0.2  <none>      Debian GNU/Lin… 7.3.8-1-cachyos (amd64)│
+│ → CONTAINER-RUNTIME: Enter, or a terminal 139 columns wide                                                           │
 │                                                                                                                      │
 │                   ╭─ Node · k8rs-control-plane ──────────────────────────────────────────────────╮                   │
 │                   │  Conditions  ✓ Ready   ✓ no memory, disk or PID pressure                     │                   │
@@ -204,7 +204,7 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 │                   │                                                                              │                   │
 │                   │  Address     InternalIP 172.18.0.2                                           │                   │
 │                   │  Taints      none                                                            │                   │
-│                   │  Labels      kubernetes.io/os=linux  node-role.kubernetes.io/control-plane   │                   │
+│                   │  Labels      beta.kubernetes.io/arch=amd64  beta.kubernetes.io/os=linux  kub…│                   │
 │                   │  Runtime     containerd://2.3.4 · Debian GNU/Linux 13 (trixie)               │                   │
 │                   │  Kernel      7.3.8-1-cachyos (amd64)                                         │                   │
 │                   ╰────────────────────────────────────────────────────────────────── esc close ─╯                   │
@@ -221,17 +221,17 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe node k8rs-control-plane                                                              kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  esc close   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview  [2 Nodes]  3 Pods
+  1 Overview   2 Nodes   3 Pods
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────╮
-│ NAME               STATUS   ROLES         AGE VERSION INTERNAL-IP            │
-│▶k8rs-control-plane Ready    control-plane 5m  v1.37.0 172.18.0.2             │
-│ → OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME: Enter, or ≥ 140 columns       │
+│ NAME               STATUS ROLES         AGE   VERSION INTERNAL-IP EXTERNAL-IP│
+│▶k8rs-control-plane Ready  control-plane 5h40m v1.37.0 172.18.0.2  <none>     │
+│ → OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME: Enter, or ≥ 139 columns       │
 │   ╭─ Node · k8rs-control-plane ──────────────────────────────────────────╮   │
 │   │  Conditions  ✓ Ready   ✓ no memory, disk or PID pressure             │   │
 │   │                                                                      │   │
@@ -241,14 +241,14 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 │   │  Pods          110         110                                       │   │
 │   │  Address     InternalIP 172.18.0.2                                   │   │
 │   │  Taints      none                                                    │   │
-│   │  Labels      kubernetes.io/os=linux  node-role.kubernetes.io/control…│   │
+│   │  Labels      beta.kubernetes.io/arch=amd64  beta.kubernetes.io/os=li…│   │
 │   │  Runtime     containerd://2.3.4 · Debian GNU/Linux 13 (trixie)       │   │
 │   │  Kernel      7.3.8-1-cachyos (amd64)                                 │   │
 │   ╰────────────────────────────────────────────────────────── esc close ─╯   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe node k8rs-control-plane                      kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  esc close  ? help  q quit
 ```
 
 ## Pods (tab 3)
@@ -846,3 +846,4 @@ Below 80×24 nothing else is drawn. The message shows the current size and redra
 1. **Flavour:** Mocha by default, with `--theme latte|frappe|macchiato|mocha` for light terminals. The light background is not detected automatically, because detection is not reliable on every terminal.
 2. **Failing group on Overview:** kept. It is not a Kubernetes phase, but without it `CrashLoopBackOff` pods would be counted as Running.
 3. **Nodes at 120 columns:** CONTAINER-RUNTIME is hidden and shown in the detail popup. All ten `-o wide` columns need about 140 columns.
+4. **Nodes `→` line, key hints, labels (user, 2026-12-14):** the `→` line names every hidden column (EXTERNAL-IP too) and the width the current rows need, not a fixed 140. Key hints show only the keys that work on Nodes, `esc close` with the popup open. The popup lists all labels, cut with `…`.

@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::k8s::Overview;
+use crate::k8s::{NodeRow, Overview};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,6 +18,9 @@ pub struct App {
     pub quit: bool,
     pub theme: Theme,
     pub overview: Option<Overview>,
+    pub nodes: Vec<NodeRow>,
+    pub selected: usize,
+    pub detail: bool,
 }
 
 impl App {
@@ -28,6 +31,9 @@ impl App {
             quit: false,
             theme,
             overview: None,
+            nodes: Vec::new(),
+            selected: 0,
+            detail: false,
         }
     }
 }
@@ -35,6 +41,12 @@ impl App {
 fn next(tab: Tab) -> Tab {
     let i = TABS.iter().position(|&t| t == tab).unwrap_or(0);
     TABS[(i + 1) % TABS.len()]
+}
+
+fn moved(selected: usize, len: usize, step: isize) -> usize {
+    selected
+        .saturating_add_signed(step)
+        .min(len.saturating_sub(1))
 }
 
 fn numbered(c: char) -> Option<Tab> {
@@ -52,8 +64,27 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('?') => app.help = !app.help,
-        KeyCode::Esc => app.help = false,
-        _ if app.help => {}
+        KeyCode::Esc => (app.help, app.detail) = (false, false),
+        _ if app.help || app.detail => {}
+        _ if app.tab == Tab::Nodes => node_key(app, key.code),
+        code => tab_key(app, code),
+    }
+}
+
+fn node_key(app: &mut App, code: KeyCode) {
+    let len = app.nodes.len();
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => app.selected = moved(app.selected, len, 1),
+        KeyCode::Char('k') | KeyCode::Up => app.selected = moved(app.selected, len, -1),
+        KeyCode::Char('g') => app.selected = 0,
+        KeyCode::Char('G') => app.selected = len.saturating_sub(1),
+        KeyCode::Enter => app.detail = len > 0,
+        _ => tab_key(app, code),
+    }
+}
+
+fn tab_key(app: &mut App, code: KeyCode) {
+    match code {
         KeyCode::Char(c) => app.tab = numbered(c).unwrap_or(app.tab),
         KeyCode::Tab => app.tab = next(app.tab),
         _ => {}
@@ -103,6 +134,53 @@ mod tests {
         press(&mut a, KeyCode::Char('?'));
         press(&mut a, KeyCode::Esc);
         assert!(!a.help);
+    }
+
+    fn nodes(n: usize) -> App {
+        let mut a = app();
+        a.tab = Tab::Nodes;
+        a.nodes = (0..n).map(|_| NodeRow::default()).collect();
+        a
+    }
+
+    #[test]
+    fn selection_moves_and_clamps_to_the_rows() {
+        let mut a = nodes(3);
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.selected, 0);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Down);
+        assert_eq!(a.selected, 2);
+        press(&mut a, KeyCode::Up);
+        assert_eq!(a.selected, 1);
+        press(&mut a, KeyCode::Char('g'));
+        assert_eq!(a.selected, 0);
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.selected, 2);
+        let mut empty = nodes(0);
+        press(&mut empty, KeyCode::Char('G'));
+        press(&mut empty, KeyCode::Char('j'));
+        assert_eq!(empty.selected, 0);
+    }
+
+    #[test]
+    fn enter_opens_detail_which_blocks_tabs_until_esc() {
+        let mut empty = nodes(0);
+        press(&mut empty, KeyCode::Enter);
+        assert!(!empty.detail);
+        let mut a = nodes(2);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.detail);
+        press(&mut a, KeyCode::Char('1'));
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!((a.tab, a.selected), (Tab::Nodes, 0));
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.detail);
+        press(&mut a, KeyCode::Char('1'));
+        assert_eq!(a.tab, Tab::Overview);
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.detail);
     }
 
     #[test]

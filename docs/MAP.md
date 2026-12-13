@@ -3,7 +3,7 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab), `theme.rs` (the only place colours live), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `certs.rs` (certificate expiry, `cert_info`, thresholds)
+- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab), `ui/nodes.rs` (Nodes tab and node popup), `theme.rs` (the only place colours live), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`), `certs.rs` (certificate expiry, `cert_info`, thresholds)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key)
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
@@ -22,6 +22,8 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | safe-error-text | src/k8s.rs |
 | kubeconfig-certs | src/certs.rs |
 | pod-groups | src/k8s.rs |
+| node-row | src/k8s/nodes.rs |
+| format-age | src/ui.rs |
 
 ## Shared helpers
 Look here before writing something new. If something already does the job, don't write it again.
@@ -31,5 +33,7 @@ Look here before writing something new. If something already does the job, don't
 | role styles for every flavour, 16-colour fallback (`theme`, `truecolor`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`) | src/ui.rs |
 | cut text to a width with `…` (`fit_text`) | src/ui.rs |
+| AGE as kubectl prints it (`format_age`) | src/ui.rs |
 | certificate days left and ok / warn / error threshold (`cert_info`, `level`) | src/certs.rs |
 | drop control characters from API / kubeconfig text before drawing (`strip_control`) | src/k8s.rs |
+| list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |

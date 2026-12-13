@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{App, handle_key};
-use crate::k8s::{Overview, connect, error_text, fetch_overview};
+use crate::k8s::{NodeRow, Overview, connect, error_text, fetch_overview, list_nodes};
 use crate::theme::{Flavour, theme, truecolor};
 
 const USAGE: &str = "\
@@ -63,11 +63,11 @@ fn parse(args: &[String]) -> Command {
     Command::Run(options)
 }
 
-fn load(context: Option<&str>) -> anyhow::Result<Overview> {
+fn load(context: Option<&str>) -> anyhow::Result<(Overview, Vec<NodeRow>)> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         let cluster = connect(context).await?;
-        fetch_overview(&cluster).await
+        tokio::try_join!(fetch_overview(&cluster), list_nodes(&cluster.client))
     })
 }
 
@@ -89,8 +89,8 @@ fn main() -> ExitCode {
         }
     };
     // TODO: Error states box: show these failures on screen instead of exiting.
-    let overview = match load(options.context.as_deref()) {
-        Ok(overview) => overview,
+    let (overview, nodes) = match load(options.context.as_deref()) {
+        Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("k8rs: {}", error_text(&err));
             return ExitCode::FAILURE;
@@ -99,6 +99,7 @@ fn main() -> ExitCode {
     let colorterm = std::env::var("COLORTERM").ok();
     let mut app = App::new(theme(options.flavour, truecolor(colorterm.as_deref())));
     app.overview = Some(overview);
+    app.nodes = nodes;
     // --- START FEATURE: terminal-lifecycle ---
     // try_init installs a panic hook that restores the terminal; restore() covers the normal
     // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.

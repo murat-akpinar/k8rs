@@ -1,3 +1,4 @@
+mod nodes;
 mod overview;
 
 use std::borrow::Cow;
@@ -10,6 +11,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs, Wrap}
 use crate::app::{App, TABS, Tab};
 use crate::k8s::Overview;
 use crate::theme::Theme;
+use k8s_openapi::jiff::Timestamp;
+use nodes::draw_nodes;
 use overview::draw_overview;
 
 const MIN_WIDTH: u16 = 80;
@@ -40,11 +43,14 @@ fn title(tab: Tab) -> &'static str {
     }
 }
 
-fn command(tab: Tab) -> &'static str {
-    match tab {
-        Tab::Overview => "kubectl cluster-info && kubectl get nodes && kubectl get pods -A",
-        Tab::Nodes => "kubectl get nodes -o wide",
-        Tab::Pods => "kubectl get pods -A",
+fn command(app: &App) -> Cow<'static, str> {
+    match app.tab {
+        Tab::Overview => "kubectl cluster-info && kubectl get nodes && kubectl get pods -A".into(),
+        Tab::Nodes => match app.nodes.get(app.selected) {
+            Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
+            _ => "kubectl get nodes -o wide".into(),
+        },
+        Tab::Pods => "kubectl get pods -A".into(),
     }
 }
 
@@ -75,13 +81,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(&rule, bottom_rule);
     match (&app.overview, app.tab) {
         (Some(o), Tab::Overview) => draw_overview(frame, body, o, t),
+        (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
         _ => draw_placeholder(frame, body, app, t),
     }
     if app.help {
         draw_help(frame, body, t);
     }
-    draw_command(frame, dollar, command(app.tab), t);
-    draw_keys(frame, keys, app.help, t);
+    draw_command(frame, dollar, &command(app), t);
+    draw_keys(frame, keys, hints(app), t);
 }
 
 fn cluster_spans<'a>(o: &'a Overview, wide: bool, t: &Theme) -> Vec<Span<'a>> {
@@ -144,6 +151,35 @@ fn fit_text(s: &str, width: usize) -> String {
     let kept: String = s.chars().take(width.saturating_sub(1)).collect();
     format!("{kept}…")
 }
+
+// --- START FEATURE: format-age ---
+// kubectl's HumanDuration (apimachinery pkg/util/duration/duration.go), thresholds copied
+// as they are, so AGE columns read the same as `kubectl get`.
+fn format_age(created: Timestamp, now: Timestamp) -> String {
+    let secs = now.duration_since(created).as_secs();
+    if secs < -1 {
+        return "<invalid>".into();
+    }
+    let secs = secs.max(0);
+    let (minutes, hours) = (secs / 60, secs / 3600);
+    let (days, years) = (hours / 24, hours / 24 / 365);
+    let two = |a: i64, unit_a: &str, b: i64, unit_b: &str| match b {
+        0 => format!("{a}{unit_a}"),
+        _ => format!("{a}{unit_a}{b}{unit_b}"),
+    };
+    match () {
+        () if secs < 120 => format!("{secs}s"),
+        () if minutes < 10 => two(minutes, "m", secs % 60, "s"),
+        () if minutes < 180 => format!("{minutes}m"),
+        () if hours < 8 => two(hours, "h", minutes % 60, "m"),
+        () if hours < 48 => format!("{hours}h"),
+        () if hours < 24 * 8 => two(days, "d", hours % 24, "h"),
+        () if hours < 24 * 365 * 2 => format!("{days}d"),
+        () if hours < 24 * 365 * 8 => two(years, "y", days % 365, "d"),
+        () => format!("{years}y"),
+    }
+}
+// --- END FEATURE: format-age ---
 
 fn titled_block<'a>(name: impl Into<Cow<'a, str>>, t: &Theme) -> Block<'a> {
     Block::bordered()
@@ -211,12 +247,16 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
     }
 }
 
-fn draw_keys(frame: &mut Frame, area: Rect, help: bool, t: &Theme) {
-    let hints: &[&str] = if help {
-        &["? close help", "q quit"]
-    } else {
-        &["1-3 tabs", "? help", "q quit"]
-    };
+fn hints(app: &App) -> &'static [&'static str] {
+    match app.tab {
+        _ if app.help => &["? close help", "q quit"],
+        Tab::Nodes if app.detail => &["esc close", "? help", "q quit"],
+        Tab::Nodes => &["1-3 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
+        _ => &["1-3 tabs", "? help", "q quit"],
+    }
+}
+
+fn draw_keys(frame: &mut Frame, area: Rect, hints: &[&str], t: &Theme) {
     let sep = if area.width >= WIDE { "   " } else { "  " };
     let text = format!(" {}", hints.join(sep));
     frame.render_widget(Line::styled(text, t.muted), inset(area));
@@ -250,7 +290,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 mod tests {
     use super::*;
     use crate::certs::{CertInfo, CertKind, KubeCert};
-    use crate::k8s::{Counts, PodGroups};
+    use crate::k8s::{Counts, NodeRow, PodGroups};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::jiff::Timestamp;
     use ratatui::{Terminal, backend::TestBackend};
@@ -305,6 +345,41 @@ mod tests {
         let narrow = screen(80, 24, &connected());
         assert!(narrow[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0 "));
         assert!(narrow[0].ends_with("● connected "));
+    }
+
+    #[test]
+    fn format_age_matches_kubectl_human_duration() {
+        let at = |s: i64| Timestamp::from_second(s).unwrap();
+        let age = |s: i64| format_age(at(0), at(s));
+        let (m, h, d) = (60, 3600, 86_400);
+        let cases = [
+            (-2, "<invalid>"),
+            (-1, "0s"),
+            (0, "0s"),
+            (90, "90s"),
+            (119, "119s"),
+            (2 * m, "2m"),
+            (5 * m + 30, "5m30s"),
+            (10 * m - 1, "9m59s"),
+            (10 * m, "10m"),
+            (125 * m, "125m"),
+            (3 * h - 1, "179m"),
+            (3 * h, "3h"),
+            (8 * h - 1, "7h59m"),
+            (8 * h, "8h"),
+            (48 * h - 1, "47h"),
+            (2 * d, "2d"),
+            (2 * d + 3 * h, "2d3h"),
+            (8 * d - 1, "7d23h"),
+            (8 * d, "8d"),
+            (730 * d - 1, "729d"),
+            (730 * d, "2y"),
+            (731 * d, "2y1d"),
+            (2920 * d, "8y"),
+        ];
+        for (secs, want) in cases {
+            assert_eq!(age(secs), want, "{secs}s");
+        }
     }
 
     #[test]
@@ -411,6 +486,98 @@ mod tests {
         let rows = screen(80, 24, &app);
         assert!(rows[12].starts_with("│ This kubeconfig logs in without a client certificate"));
         assert!(rows[13].starts_with("╰"));
+    }
+
+    fn kind_node(name: &str) -> NodeRow {
+        NodeRow {
+            name: name.into(),
+            ready: true,
+            status: "Ready".into(),
+            roles: "control-plane".into(),
+            created: Some(Timestamp::UNIX_EPOCH),
+            version: "v1.37.0".into(),
+            internal_ip: "172.18.0.2".into(),
+            external_ip: "<none>".into(),
+            os_image: "Debian GNU/Linux 13 (trixie)".into(),
+            kernel: "7.3.8-1-cachyos (amd64)".into(),
+            runtime: "containerd://2.3.4".into(),
+            ..NodeRow::default()
+        }
+    }
+
+    fn on_nodes(nodes: Vec<NodeRow>) -> App {
+        let mut app = connected();
+        app.overview.as_mut().unwrap().fetched = Timestamp::from_second(300).unwrap();
+        app.tab = Tab::Nodes;
+        app.nodes = nodes;
+        app
+    }
+
+    #[test]
+    fn nodes_table_hides_columns_from_the_right_and_names_them() {
+        let app = on_nodes(vec![kind_node("k8rs-control-plane")]);
+        let wide = screen(120, 36, &app);
+        assert!(wide[3].starts_with("╭─ Nodes · 1/1 ready ─"));
+        assert!(wide[4].starts_with("│ NAME               STATUS ROLES         AGE VERSION"));
+        assert!(wide[4].contains("EXTERNAL-IP OS-IMAGE        KERNEL-VERSION "));
+        assert!(!wide[4].contains("CONTAINER-RUNTIME"));
+        assert!(wide[5].starts_with("│▶k8rs-control-plane Ready  control-plane 5m  v1.37.0"));
+        assert!(wide[5].contains("Debian GNU/Lin… 7.3.8-1-cachyos (amd64)"));
+        assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
+        assert_eq!(
+            wide[35].trim_end(),
+            "  1-3 tabs   j/k move   ⏎ detail   ? help   q quit"
+        );
+        let narrow = screen(80, 24, &app);
+        assert_eq!(
+            narrow[4],
+            "│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP  │"
+        );
+        assert!(
+            narrow[6].starts_with("│ → OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME: Enter, or ≥ ")
+        );
+        assert_eq!(
+            narrow[22].trim_end(),
+            " $ kubectl get nodes -o wide                                     kubectl parity"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_node_draws_its_detail_popup_and_describe_command() {
+        let mut app = on_nodes(vec![kind_node("a"), kind_node("k8rs-control-plane")]);
+        app.selected = 1;
+        app.detail = true;
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &app);
+            let all = rows.join("\n");
+            assert!(all.contains("╭─ Node · k8rs-control-plane ─"), "{all}");
+            assert!(all.contains("Conditions  ✓ Ready   ✓ no memory, disk or PID pressure"));
+            assert!(all.contains("Taints      none"));
+            assert!(all.contains(" esc close ─╯"));
+            let h = usize::from(h);
+            assert!(rows[h - 2].starts_with(" $ kubectl describe node k8rs-control-plane"));
+            assert!(rows[h - 1].starts_with("  esc close"));
+        }
+    }
+
+    #[test]
+    fn nodes_tab_shows_an_empty_cluster_and_a_scrollbar_when_rows_overflow() {
+        let empty = screen(80, 24, &on_nodes(vec![]));
+        assert!(empty[3].starts_with("╭─ Nodes · 0/0 ready ─"));
+        assert!(
+            empty
+                .iter()
+                .any(|r| r.contains("This cluster has no nodes."))
+        );
+        let many = (0..40)
+            .map(|i| kind_node(&format!("node-{i:02}")))
+            .collect();
+        let rows = screen(80, 24, &on_nodes(many));
+        let right: String = rows[4..20]
+            .iter()
+            .map(|r| r.chars().last().unwrap())
+            .collect();
+        assert!(right.chars().any(|c| c != '│'), "{right}");
     }
 
     #[test]

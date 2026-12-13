@@ -85,7 +85,7 @@ Rules:
   - Footer command: `kubectl cluster-info && kubectl get nodes && kubectl get pods -A`
   - Acceptance: matches the mockup at 120×36 and 80×24 against kind (paste a `tmux capture-pane` of each)
 
-- [ ] Nodes tab
+- [x] Nodes tab
   - Produces: `list_nodes(&Client) -> Result<Vec<NodeRow>>`; columns as `kubectl get nodes -o wide` (name, status, roles, age, version, internal IP, OS image, kernel, container runtime).
   - Table with selection + `Scrollbar`; `Enter` opens a `Clear` popup with conditions, capacity/allocatable, labels, taints.
   - Footer command: `kubectl get nodes -o wide` / `kubectl describe node <name>`
@@ -97,11 +97,11 @@ Rules:
   - Status is the same string kubectl prints (`CrashLoopBackOff`, `Pending`, `Completed`…), coloured from the palette, with a one-line plain-language explanation in the detail popup.
   - `n` picks a namespace (or all), `/` filters by name; `Enter` opens a detail popup (containers, images, restarts, last state reason).
   - Every API string is stripped of control characters before drawing.
-  - Produces: `format_age(created: Timestamp, now: Timestamp) -> String` (`k8s_openapi::jiff::Timestamp`), printing ages the way kubectl's human duration does. Pin the cases against kubectl output, for example `90s`, `5m30s`, `125m` and `2d3h`. The box confirms the thresholds in kubectl's source or output and cites them. It is a shared helper and goes in MAP. `PodRow` keeps the creation `Timestamp`, and AGE is drawn with it.
+  - Uses: `format_age` (src/ui.rs), built and pinned in the Nodes tab box because its AGE column needed it. `PodRow` keeps the creation `Timestamp`, and AGE is drawn with it.
   - Produces: `name_matches(name: &str, query: &str) -> bool`, the `/` filter of the Pods tab; a shared helper in MAP. Rule: case-insensitive substring of the name only (the namespace is not searched); an empty query matches everything.
   - Footer command: `kubectl get pods -A` / `kubectl get pods -n <ns>` / `kubectl describe pod <name> -n <ns>`
   - Acceptance: against seeded kind, rows and statuses match `kubectl get pods -A`
-  - Acceptance: unit tests for `PodRow::from(&Pod)` status logic (running, CrashLoopBackOff, Pending, Completed, terminating) and for the control-character strip, for `format_age` (the pinned kubectl cases, each boundary included) and for `name_matches` (`Web` matches `web-7d4`; `lab` does not match pod `lab/web-7d4`; `""` matches)
+  - Acceptance: unit tests for `PodRow::from(&Pod)` status logic (running, CrashLoopBackOff, Pending, Completed, terminating) and for the control-character strip, and for `name_matches` (`Web` matches `web-7d4`; `lab` does not match pod `lab/web-7d4`; `""` matches)
 
 - [ ] Overview: Needs attention
   - Uses: `PodRow` status and its plain-language explanation from the Pods tab box; the Overview layout of the previous Overview box.
