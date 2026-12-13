@@ -1,13 +1,16 @@
+mod overview;
+
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs, Wrap};
 
 use crate::app::{App, TABS, Tab};
-use crate::certs::{KubeCert, Level, level};
 use crate::k8s::Overview;
 use crate::theme::Theme;
+use overview::draw_overview;
 
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
@@ -15,7 +18,6 @@ const WIDE: u16 = 120;
 const HELP_WIDTH: u16 = 52;
 const HELP_KEY_COLUMN: usize = 16;
 const PARITY: &str = "kubectl parity";
-const PLACEHOLDER_HEIGHT: u16 = 6;
 
 const HELP_KEYS: [(&str, &str); 10] = [
     ("1 2 3 · Tab", "switch tab"),
@@ -71,7 +73,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
-    draw_placeholder(frame, body, app, t);
+    match (&app.overview, app.tab) {
+        (Some(o), Tab::Overview) => draw_overview(frame, body, o, t),
+        _ => draw_placeholder(frame, body, app, t),
+    }
     if app.help {
         draw_help(frame, body, t);
     }
@@ -131,7 +136,16 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(tabs, inset(area));
 }
 
-fn titled_block<'a>(name: &'a str, t: &Theme) -> Block<'a> {
+// ponytail: counts chars, not display width; wide (CJK) names may still overflow by a cell.
+fn fit_text(s: &str, width: usize) -> String {
+    if s.chars().count() <= width {
+        return s.to_owned();
+    }
+    let kept: String = s.chars().take(width.saturating_sub(1)).collect();
+    format!("{kept}…")
+}
+
+fn titled_block<'a>(name: impl Into<Cow<'a, str>>, t: &Theme) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(t.border)
@@ -142,86 +156,15 @@ fn titled_block<'a>(name: &'a str, t: &Theme) -> Block<'a> {
         ]))
 }
 
-// TODO: Overview tab box replaces this line with the cards of docs/screens.md.
-fn summary(o: &Overview) -> String {
-    let c = &o.counts;
-    let total: usize = c.pods_by_phase.values().sum();
-    let phases: Vec<String> = c
-        .pods_by_phase
-        .iter()
-        .map(|(p, n)| format!("{p} {n}"))
-        .collect();
-    let created = o
-        .created
-        .as_ref()
-        .map_or("unknown".into(), |t| t.0.to_string());
-    format!(
-        "nodes {}/{} ready · pods {total} ({}) · created {created}",
-        c.nodes_ready,
-        c.nodes_total,
-        phases.join(", ")
-    )
-}
-
-fn level_style(level: Level, t: &Theme) -> Style {
-    match level {
-        Level::Ok => t.ok,
-        Level::Warn => t.warn,
-        Level::Error => t.error,
-    }
-}
-
-fn days_text(days_left: i64) -> String {
-    if days_left < 0 {
-        "expired".into()
-    } else {
-        format!("{days_left} days left")
-    }
-}
-
-fn cert_line(cert: &KubeCert, t: &Theme) -> Line<'static> {
-    let name = Span::styled(format!("{}  ", cert.name), t.text);
-    match &cert.info {
-        Ok(info) => Line::from(vec![
-            name,
-            Span::styled(
-                days_text(info.days_left),
-                level_style(level(info.days_left), t),
-            ),
-            Span::styled(
-                format!(
-                    " · {} to {} · {}",
-                    info.not_before.strftime("%Y-%m-%d"),
-                    info.not_after.strftime("%Y-%m-%d"),
-                    info.subject
-                ),
-                t.muted,
-            ),
-        ]),
-        Err(e) => Line::from(vec![name, Span::styled(e.clone(), t.error)]),
-    }
-}
-
 fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let block = titled_block(title(app.tab), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let text = match (&app.overview, app.tab) {
-        (Some(o), Tab::Overview) => {
-            let certs = o.certs.iter().map(|c| cert_line(c, t));
-            Paragraph::new(
-                [Line::styled(summary(o), t.text)]
-                    .into_iter()
-                    .chain(certs)
-                    .collect::<Vec<_>>(),
-            )
-        }
-        _ => Paragraph::new("This tab fills in once k8rs connects to the cluster.").style(t.muted),
-    };
-    frame.render_widget(
-        text.alignment(Alignment::Center).wrap(Wrap { trim: true }),
-        inner.centered_vertically(Constraint::Length(PLACEHOLDER_HEIGHT)),
-    );
+    let text = Paragraph::new("This tab fills in once k8rs connects to the cluster.")
+        .style(t.muted)
+        .alignment(Alignment::Center)
+        .wrap(Wrap { trim: true });
+    frame.render_widget(text, inner.centered_vertically(Constraint::Length(2)));
 }
 
 fn help_lines(wide: bool, t: &Theme) -> Vec<Line<'static>> {
@@ -306,7 +249,10 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::certs::{CertInfo, CertKind, KubeCert};
+    use crate::k8s::{Counts, PodGroups};
     use crate::theme::{Flavour, theme};
+    use k8s_openapi::jiff::Timestamp;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
@@ -341,8 +287,10 @@ mod tests {
             server: "https://127.0.0.1:34263".into(),
             k8s_version: "v1.37.0".into(),
             counts: Default::default(),
+            namespaces: Ok(0),
             created: None,
             certs: vec![],
+            fetched: Timestamp::UNIX_EPOCH,
         });
         app
     }
@@ -360,47 +308,109 @@ mod tests {
     }
 
     #[test]
-    fn summary_counts_nodes_and_pods_by_phase() {
+    fn fit_text_cuts_with_an_ellipsis() {
+        assert_eq!(fit_text("kind-k8rs", 9), "kind-k8rs");
+        assert_eq!(fit_text("kind-k8rs", 5), "kind…");
+        assert_eq!(fit_text("abc", 0), "…");
+    }
+
+    fn day(d: i64) -> Timestamp {
+        Timestamp::from_second(d * 86_400).unwrap()
+    }
+
+    // The seeded kind cluster of docs/screens.md, observed on its creation day.
+    fn seeded() -> App {
         let mut app = connected();
         let o = app.overview.as_mut().unwrap();
-        o.counts.nodes_ready = 1;
-        o.counts.nodes_total = 2;
-        o.counts.pods_by_phase = [("Pending".to_owned(), 1), ("Running".to_owned(), 3)].into();
-        assert_eq!(
-            summary(o),
-            "nodes 1/2 ready · pods 4 (Pending 1, Running 3) · created unknown"
-        );
+        o.counts = Counts {
+            nodes_ready: 1,
+            nodes_total: 1,
+            pods: PodGroups {
+                running: 11,
+                pending: 1,
+                failing: 1,
+                completed: 1,
+                unknown: 0,
+            },
+        };
+        o.namespaces = Ok(7);
+        o.created = Some(day(20_800));
+        o.fetched = day(20_800);
+        let cert = |kind, age: i64, left: i64| KubeCert {
+            kind,
+            info: Ok(CertInfo {
+                not_before: day(20_800 - age),
+                not_after: day(20_800 + left),
+                days_left: left,
+            }),
+        };
+        o.certs = vec![
+            cert(CertKind::ClusterCa, 0, 3650),
+            cert(CertKind::Client, 3285, 365),
+        ];
+        app
     }
 
     #[test]
-    fn cert_line_shows_days_dates_and_errors() {
-        use crate::certs::CertInfo;
-        use k8s_openapi::jiff::Timestamp;
-        let t = theme(Flavour::Mocha, true);
-        let cert = |days_left| KubeCert {
-            name: "Cluster CA",
-            info: Ok(CertInfo {
-                subject: "CN=kubernetes".into(),
-                not_before: Timestamp::UNIX_EPOCH,
-                not_after: Timestamp::UNIX_EPOCH,
-                days_left,
-            }),
-        };
-        let text = |c: &KubeCert| cert_line(c, &t).to_string();
+    fn overview_draws_the_mockup_blocks_at_120_columns() {
+        let rows = screen(120, 36, &seeded());
+        let row = |n: usize| rows[n].trim_end();
+        assert!(row(3).starts_with(" ╭─ Cluster ─"));
+        assert!(row(3).contains("╮  ╭─ Pods by phase · 14 total ─"));
+        assert!(row(5).starts_with(" │  Context       kind-k8rs "));
+        assert!(row(5).contains("│  Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 11 "));
+        assert!(row(6).starts_with(" │  API server    https://127.0.0.1:34263 "));
+        assert!(row(8).starts_with(" │  Created       2026-12-13  (today) "));
+        assert!(row(9).starts_with(" │  Namespaces    7 "));
+        assert!(row(7).contains("│  Pending    ▇▇▇ 1 "));
+        assert!(row(11).starts_with(" │  Nodes ready   ████████████████████████  1 / 1  100% "));
+        assert!(row(15).starts_with(" ╭─ Certificates · from your kubeconfig ─"));
+        assert!(row(17).starts_with(" │  Cluster CA          ━━━"));
+        assert!(row(17).ends_with("━   3650 days left   expires 2036-12-10   │"));
+        assert!(row(18).starts_with(" │  Client certificate  ━"));
+        assert!(row(18).ends_with("─    365 days left   expires 2027-12-13   │"));
+    }
+
+    #[test]
+    fn overview_draws_the_mockup_blocks_at_80_columns() {
+        let rows = screen(80, 24, &seeded());
+        let row = |n: usize| rows[n].trim_end();
+        assert!(row(3).starts_with("╭─ Cluster ─"));
+        assert!(row(3).contains("╮  ╭─ Pods · 14 ─"));
+        assert!(row(4).starts_with("│ Context     kind-k8rs "));
+        assert!(row(4).contains("│ Running    ▇▇▇▇"));
+        assert!(row(5).starts_with("│ API         https://127.0.0.1:34263 │"));
+        assert!(row(7).starts_with("│ Created     2026-12-13 (today) "));
+        assert!(row(9).starts_with("│ Nodes ready ██████████ 1/1 "));
         assert_eq!(
-            text(&cert(365)),
-            "Cluster CA  365 days left · 1970-01-01 to 1970-01-01 · CN=kubernetes"
+            row(10),
+            "╰─────────────────────────────────────╯  ╰─────────────────────────────────────╯"
         );
-        assert!(text(&cert(-1)).starts_with("Cluster CA  expired · "));
-        assert_eq!(cert_line(&cert(7), &t).spans[1].style, t.error);
-        let broken = KubeCert {
-            name: "Client certificate",
-            info: Err("not an X.509 certificate".into()),
-        };
-        assert_eq!(
-            text(&broken),
-            "Client certificate  not an X.509 certificate"
-        );
+        assert!(row(11).starts_with("╭─ Certificates ─"));
+        assert!(row(12).starts_with("│ Cluster CA   ━"));
+        assert!(row(12).ends_with("━  3650 days left · 2036-12-10 │"));
+        assert!(row(13).starts_with("│ Client cert  ━"));
+        assert!(row(13).ends_with("─   365 days left · 2027-12-13 │"));
+    }
+
+    #[test]
+    fn overview_shows_unknowns_and_errors_inside_their_blocks() {
+        let mut app = seeded();
+        let o = app.overview.as_mut().unwrap();
+        o.created = None;
+        o.namespaces = Err(format!("list namespaces: forbidden {}", "x".repeat(200)));
+        o.certs[1].info = Err(format!("not an X.509 certificate {}", "y".repeat(200)));
+        let rows = screen(80, 24, &app);
+        let row = |n: usize| rows[n].trim_end();
+        assert!(row(7).starts_with("│ Created     unknown "));
+        assert!(row(8).starts_with("│ Namespaces  unknown: list namespa"));
+        assert!(row(8).contains("namespac… │  │"), "{}", row(8));
+        assert!(row(13).starts_with("│ Client cert  not an X.509 certificate yyy"));
+        assert!(row(13).ends_with("y… │"), "{}", row(13));
+        app.overview.as_mut().unwrap().certs.clear();
+        let rows = screen(80, 24, &app);
+        assert!(rows[12].starts_with("│ This kubeconfig logs in without a client certificate"));
+        assert!(rows[13].starts_with("╰"));
     }
 
     #[test]

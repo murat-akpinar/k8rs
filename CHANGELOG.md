@@ -11,6 +11,7 @@
 
 - Connect through the kubeconfig and show the cluster in the header
 - Show certificate expiry from the kubeconfig
+- Draw the overview tab
 
 ## 0.1.0 — 2026-12-13
 

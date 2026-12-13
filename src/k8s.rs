@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::api::core::v1::{ContainerStatus, Namespace, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
+use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Api, Client, Config};
@@ -12,7 +12,8 @@ use kube::{Api, Client, Config};
 use crate::certs::{KubeCert, kubeconfig_certs};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
-const UNKNOWN_PHASE: &str = "Unknown";
+// Waiting for these is a normal start; any other waiting reason is an error (CrashLoopBackOff…).
+const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 const PAGE_SIZE: u32 = 500;
 const MAX_ERROR_CHARS: usize = 400;
 
@@ -23,11 +24,47 @@ pub struct Cluster {
     pub certs: Vec<KubeCert>,
 }
 
+#[derive(Debug, PartialEq)]
+enum PodGroup {
+    Running,
+    Pending,
+    Failing,
+    Completed,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PodGroups {
+    pub running: usize,
+    pub pending: usize,
+    pub failing: usize,
+    pub completed: usize,
+    pub unknown: usize,
+}
+
+impl PodGroups {
+    fn add(&mut self, pods: &[Pod]) {
+        for pod in pods {
+            *match group(pod) {
+                PodGroup::Running => &mut self.running,
+                PodGroup::Pending => &mut self.pending,
+                PodGroup::Failing => &mut self.failing,
+                PodGroup::Completed => &mut self.completed,
+                PodGroup::Unknown => &mut self.unknown,
+            } += 1;
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.running + self.pending + self.failing + self.completed + self.unknown
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Counts {
     pub nodes_ready: usize,
     pub nodes_total: usize,
-    pub pods_by_phase: BTreeMap<String, usize>,
+    pub pods: PodGroups,
 }
 
 pub struct Overview {
@@ -35,8 +72,10 @@ pub struct Overview {
     pub server: String,
     pub k8s_version: String,
     pub counts: Counts,
-    pub created: Option<Time>,
+    pub namespaces: Result<usize, String>,
+    pub created: Option<Timestamp>,
     pub certs: Vec<KubeCert>,
+    pub fetched: Timestamp,
 }
 
 pub fn strip_control(s: &str) -> String {
@@ -86,11 +125,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
     config.read_timeout = Some(API_TIMEOUT);
     config.write_timeout = Some(API_TIMEOUT);
     config.reset_reader_on_write = true;
-    let server = config
-        .cluster_url
-        .to_string()
-        .trim_end_matches('/')
-        .to_owned();
+    let server = display_server(&config.cluster_url.to_string());
     let certs = kubeconfig_certs(&config, Timestamp::now());
     let client = Client::try_from(config).context("could not build the API client")?;
     Ok(Cluster {
@@ -102,51 +137,96 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
 }
 // --- END FEATURE: kube-connect ---
 
-// Pages, so only one page of pods is held while counting.
-async fn pod_phases(pods: &Api<Pod>) -> Result<BTreeMap<String, usize>> {
-    let mut phases = BTreeMap::new();
+// A URL may carry `user:password@`; only scheme, host and port are ever shown.
+fn display_server(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let shown = if scheme.is_empty() {
+        format!("{host}{path}")
+    } else {
+        format!("{scheme}://{host}{path}")
+    };
+    strip_control(shown.trim_end_matches('/'))
+}
+
+// Pages, so only one page is held at a time however large the cluster.
+async fn for_each_page<K>(api: &Api<K>, mut each: impl FnMut(&[K])) -> Result<()>
+where
+    K: Clone + DeserializeOwned + Debug,
+{
     let mut params = ListParams::default().limit(PAGE_SIZE);
     loop {
-        let page = pods.list(&params).await?;
-        add_phases(&mut phases, &page.items);
+        let page = api.list(&params).await?;
+        each(&page.items);
         match page.metadata.continue_.filter(|t| !t.is_empty()) {
             Some(token) => params = params.continue_token(&token),
-            None => return Ok(phases),
+            None => return Ok(()),
         }
     }
 }
 
+async fn node_counts(nodes: &Api<Node>) -> Result<Counts> {
+    let mut counts = Counts::default();
+    for_each_page(nodes, |page| {
+        let c = summarise(page, &[]);
+        counts.nodes_ready += c.nodes_ready;
+        counts.nodes_total += c.nodes_total;
+    })
+    .await?;
+    Ok(counts)
+}
+
+async fn pod_groups(pods: &Api<Pod>) -> Result<PodGroups> {
+    let mut groups = PodGroups::default();
+    for_each_page(pods, |page| groups.add(page)).await?;
+    Ok(groups)
+}
+
+// Only feeds a count, so a denied list shows its reason there instead of stopping k8rs.
+async fn namespace_count(namespaces: &Api<Namespace>) -> Result<usize, String> {
+    let mut count = 0;
+    for_each_page(namespaces, |page| count += page.len())
+        .await
+        .context("list namespaces")
+        .map_err(|e| error_text(&e))?;
+    Ok(count)
+}
+
 pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     let client = &cluster.client;
-    let all = ListParams::default();
     let nodes = Api::<Node>::all(client.clone());
     let pods = Api::<Pod>::all(client.clone());
     let namespaces = Api::<Namespace>::all(client.clone());
-    let (version, nodes, pods_by_phase, kube_system) = tokio::try_join!(
-        async { client.apiserver_version().await.context("get /version") },
-        async { nodes.list(&all).await.context("list nodes") },
-        async {
-            pod_phases(&pods)
-                .await
-                .context("list pods in all namespaces")
-        },
-        async {
-            namespaces
-                .get("kube-system")
-                .await
-                .context("get namespace kube-system")
-        },
-    )?;
+    let (namespace_count, fetched) = tokio::join!(namespace_count(&namespaces), async {
+        tokio::try_join!(
+            async { client.apiserver_version().await.context("get /version") },
+            async { node_counts(&nodes).await.context("list nodes") },
+            async {
+                pod_groups(&pods)
+                    .await
+                    .context("list pods in all namespaces")
+            },
+            async {
+                namespaces
+                    .get("kube-system")
+                    .await
+                    .context("get namespace kube-system")
+            },
+        )
+    });
+    let (version, nodes, pods, kube_system) = fetched?;
     Ok(Overview {
         context: strip_control(&cluster.context),
         server: strip_control(&cluster.server),
         k8s_version: strip_control(&version.git_version),
-        counts: Counts {
-            pods_by_phase,
-            ..summarise(&nodes.items, &[])
-        },
-        created: kube_system.metadata.creation_timestamp,
+        counts: Counts { pods, ..nodes },
+        namespaces: namespace_count,
+        created: kube_system.metadata.creation_timestamp.map(|t| t.0),
         certs: cluster.certs.clone(),
+        fetched: Timestamp::now(),
     })
 }
 
@@ -158,31 +238,49 @@ fn is_ready(node: &Node) -> bool {
         .any(|c| c.type_ == "Ready" && c.status == "True")
 }
 
-fn phase(pod: &Pod) -> String {
-    let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
-    strip_control(phase.unwrap_or(UNKNOWN_PHASE))
+// --- START FEATURE: pod-groups ---
+// Kubernetes reports CrashLoopBackOff pods as Running; a waiting error reason makes them Failing.
+fn waiting_on_error(statuses: Option<&Vec<ContainerStatus>>) -> bool {
+    let mut reasons = statuses
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c.state.as_ref()?.waiting.as_ref()?.reason.as_deref());
+    reasons.any(|r| !STARTING_REASONS.contains(&r))
 }
 
-fn add_phases(phases: &mut BTreeMap<String, usize>, pods: &[Pod]) {
-    for phase in pods.iter().map(phase) {
-        *phases.entry(phase).or_insert(0) += 1;
+fn group(pod: &Pod) -> PodGroup {
+    let Some(status) = pod.status.as_ref() else {
+        return PodGroup::Unknown;
+    };
+    let failing = waiting_on_error(status.container_statuses.as_ref())
+        || waiting_on_error(status.init_container_statuses.as_ref());
+    match status.phase.as_deref() {
+        Some("Failed") => PodGroup::Failing,
+        Some("Running" | "Pending") if failing => PodGroup::Failing,
+        Some("Running") => PodGroup::Running,
+        Some("Pending") => PodGroup::Pending,
+        Some("Succeeded") => PodGroup::Completed,
+        _ => PodGroup::Unknown,
     }
 }
+// --- END FEATURE: pod-groups ---
 
 pub fn summarise(nodes: &[Node], pods: &[Pod]) -> Counts {
-    let mut pods_by_phase = BTreeMap::new();
-    add_phases(&mut pods_by_phase, pods);
+    let mut groups = PodGroups::default();
+    groups.add(pods);
     Counts {
         nodes_ready: nodes.iter().filter(|n| is_ready(n)).count(),
         nodes_total: nodes.len(),
-        pods_by_phase,
+        pods: groups,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k8s_openapi::api::core::v1::{NodeCondition, NodeStatus, PodStatus};
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateWaiting, NodeCondition, NodeStatus, PodStatus,
+    };
 
     fn node(ready: Option<&str>) -> Node {
         let conditions = ready.map(|status| {
@@ -211,8 +309,28 @@ mod tests {
         }
     }
 
-    fn phases(list: &[(&str, usize)]) -> BTreeMap<String, usize> {
-        list.iter().map(|&(p, n)| (p.to_owned(), n)).collect()
+    fn waiting(reason: &str) -> Option<Vec<ContainerStatus>> {
+        Some(vec![ContainerStatus {
+            state: Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some(reason.into()),
+                    ..ContainerStateWaiting::default()
+                }),
+                ..ContainerState::default()
+            }),
+            ..ContainerStatus::default()
+        }])
+    }
+
+    fn pod_waiting(phase: &str, reason: &str, init: bool) -> Pod {
+        let mut pod = pod(Some(phase));
+        let status = pod.status.as_mut().unwrap();
+        if init {
+            status.init_container_statuses = waiting(reason);
+        } else {
+            status.container_statuses = waiting(reason);
+        }
+        pod
     }
 
     #[test]
@@ -226,7 +344,10 @@ mod tests {
             Counts {
                 nodes_ready: 1,
                 nodes_total: 1,
-                pods_by_phase: phases(&[("Running", 2)]),
+                pods: PodGroups {
+                    running: 2,
+                    ..PodGroups::default()
+                },
             }
         );
     }
@@ -248,21 +369,24 @@ mod tests {
             pod(None),
             Pod::default(),
             pod(Some("Pend\x1b[2Jing")),
+            pod_waiting("Running", "CrashLoopBackOff", false),
+            pod_waiting("Pending", "ImagePullBackOff", false),
+            pod_waiting("Pending", "CreateContainerConfigError", true),
+            pod_waiting("Pending", "ContainerCreating", false),
+            pod_waiting("Pending", "PodInitializing", true),
         ];
         let counts = summarise(&nodes, &pods);
         assert_eq!(counts.nodes_ready, 1);
         assert_eq!(counts.nodes_total, 5);
-        assert_eq!(
-            counts.pods_by_phase,
-            phases(&[
-                ("Failed", 1),
-                ("Pending", 1),
-                ("Pend[2Jing", 1),
-                ("Running", 1),
-                ("Succeeded", 1),
-                ("Unknown", 2),
-            ])
-        );
+        let expected = PodGroups {
+            running: 1,
+            pending: 3,
+            failing: 4,
+            completed: 1,
+            unknown: 3,
+        };
+        assert_eq!(counts.pods, expected);
+        assert_eq!(counts.pods.total(), pods.len());
     }
 
     #[test]
@@ -292,6 +416,19 @@ mod tests {
             let text = error_text(&anyhow::Error::new(err).context("get /version"));
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[test]
+    fn display_server_hides_userinfo_and_control_characters() {
+        let show = display_server;
+        assert_eq!(show("https://127.0.0.1:34263/"), "https://127.0.0.1:34263");
+        assert_eq!(show("https://user:pa@ss@host:6443/"), "https://host:6443");
+        assert_eq!(
+            show("https://u:p@host:6443/k8s/x"),
+            "https://host:6443/k8s/x"
+        );
+        assert_eq!(show("https://host/a@b"), "https://host/a@b");
+        assert_eq!(show("host\x1b[2J:6443"), "host[2J:6443");
     }
 
     #[test]
