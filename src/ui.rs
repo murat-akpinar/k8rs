@@ -1,9 +1,10 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Tabs, Wrap};
 
 use crate::app::{App, TABS, Tab};
+use crate::k8s::Overview;
 use crate::theme::Theme;
 
 const MIN_WIDTH: u16 = 80;
@@ -62,12 +63,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     ])
     .areas(area);
     let t = &app.theme;
-    draw_header(frame, header, t);
+    draw_header(frame, header, app.overview.as_ref(), t);
     draw_tabs(frame, tabs, app);
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
-    draw_placeholder(frame, body, app.tab, t);
+    draw_placeholder(frame, body, app, t);
     if app.help {
         draw_help(frame, body, t);
     }
@@ -75,15 +76,41 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_keys(frame, keys, app.help, t);
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, t: &Theme) {
+fn cluster_spans<'a>(o: &'a Overview, wide: bool, t: &Theme) -> Vec<Span<'a>> {
+    if wide {
+        vec![
+            Span::styled(" context ", t.muted),
+            Span::styled(o.context.as_str(), t.text),
+            Span::styled("  cluster ", t.muted),
+            Span::styled(o.server.as_str(), t.text),
+            Span::styled("  kubernetes ", t.muted),
+            Span::styled(o.k8s_version.as_str(), t.text),
+        ]
+    } else {
+        vec![
+            Span::styled(" ", t.text),
+            Span::styled(o.context.as_str(), t.text),
+            Span::styled(" · ", t.muted),
+            Span::styled(o.k8s_version.as_str(), t.text),
+        ]
+    }
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, overview: Option<&Overview>, t: &Theme) {
     let area = inset(area);
-    let name = Line::from(vec![
+    let mut name = vec![
         Span::styled("⬢ k8rs", t.accent),
         Span::styled(" │", t.border),
-    ]);
-    frame.render_widget(name, area);
-    let state = Line::from(Span::styled("○ not connected yet", t.muted)).right_aligned();
-    frame.render_widget(state, area);
+    ];
+    let state = match overview {
+        Some(o) => {
+            name.extend(cluster_spans(o, area.width + 2 >= WIDE, t));
+            Span::styled("● connected", t.ok)
+        }
+        None => Span::styled("○ not connected yet", t.muted),
+    };
+    frame.render_widget(Line::from(state).right_aligned(), area);
+    frame.render_widget(Line::from(name), area);
 }
 
 fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
@@ -112,14 +139,39 @@ fn titled_block<'a>(name: &'a str, t: &Theme) -> Block<'a> {
         ]))
 }
 
-fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab, t: &Theme) {
-    let block = titled_block(title(tab), t);
+// TODO: Overview tab box replaces this line with the cards of docs/screens.md.
+fn summary(o: &Overview) -> String {
+    let c = &o.counts;
+    let total: usize = c.pods_by_phase.values().sum();
+    let phases: Vec<String> = c
+        .pods_by_phase
+        .iter()
+        .map(|(p, n)| format!("{p} {n}"))
+        .collect();
+    let created = o
+        .created
+        .as_ref()
+        .map_or("unknown".into(), |t| t.0.to_string());
+    format!(
+        "nodes {}/{} ready · pods {total} ({}) · created {created}",
+        c.nodes_ready,
+        c.nodes_total,
+        phases.join(", ")
+    )
+}
+
+fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let block = titled_block(title(app.tab), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let text = Paragraph::new("This tab fills in once k8rs connects to the cluster.")
-        .style(t.muted)
-        .alignment(Alignment::Center);
-    frame.render_widget(text, inner.centered_vertically(Constraint::Length(1)));
+    let text = match (&app.overview, app.tab) {
+        (Some(o), Tab::Overview) => Paragraph::new(summary(o)).style(t.text),
+        _ => Paragraph::new("This tab fills in once k8rs connects to the cluster.").style(t.muted),
+    };
+    frame.render_widget(
+        text.alignment(Alignment::Center).wrap(Wrap { trim: true }),
+        inner.centered_vertically(Constraint::Length(2)),
+    );
 }
 
 fn help_lines(wide: bool, t: &Theme) -> Vec<Line<'static>> {
@@ -230,6 +282,43 @@ mod tests {
             " $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A"
         );
         assert_eq!(rows[23].trim_end(), "  1-3 tabs  ? help  q quit");
+    }
+
+    fn connected() -> App {
+        let mut app = App::new(theme(Flavour::Mocha, true));
+        app.overview = Some(Overview {
+            context: "kind-k8rs".into(),
+            server: "https://127.0.0.1:34263".into(),
+            k8s_version: "v1.37.0".into(),
+            counts: Default::default(),
+            created: None,
+        });
+        app
+    }
+
+    #[test]
+    fn header_shows_the_cluster_at_both_widths() {
+        let wide = screen(120, 36, &connected());
+        assert!(wide[0].starts_with(
+            " ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0 "
+        ));
+        assert!(wide[0].ends_with("● connected "));
+        let narrow = screen(80, 24, &connected());
+        assert!(narrow[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0 "));
+        assert!(narrow[0].ends_with("● connected "));
+    }
+
+    #[test]
+    fn summary_counts_nodes_and_pods_by_phase() {
+        let mut app = connected();
+        let o = app.overview.as_mut().unwrap();
+        o.counts.nodes_ready = 1;
+        o.counts.nodes_total = 2;
+        o.counts.pods_by_phase = [("Pending".to_owned(), 1), ("Running".to_owned(), 3)].into();
+        assert_eq!(
+            summary(o),
+            "nodes 1/2 ready · pods 4 (Pending 1, Running 3) · created unknown"
+        );
     }
 
     #[test]

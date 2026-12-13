@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- Connect through the kubeconfig and show the cluster in the header
+
 ## 0.1.0 — 2026-12-13
 
 ### Documentation

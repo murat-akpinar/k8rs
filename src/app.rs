@@ -1,5 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::k8s::Overview;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +17,7 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub theme: Theme,
+    pub overview: Option<Overview>,
 }
 
 impl App {
@@ -25,6 +27,7 @@ impl App {
             help: false,
             quit: false,
             theme,
+            overview: None,
         }
     }
 }
