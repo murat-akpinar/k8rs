@@ -138,7 +138,7 @@ Rules:
     - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table that matches the kubectl command on the `$` line.
   - Acceptance (manual): the user approved the lines → `grep -n "works when" docs/PROJECT.md` shows them
 
-- [ ] Test objects: problem pods, `seed-extra` and `unseed-extra`
+- [x] Test objects: problem pods, `seed-extra` and `unseed-extra`
   - Produces: `seed-extra`, which writes namespace `lab` only and leaves `seed` unchanged, so the approved mockups keep their numbers. It is idempotent (`kubectl apply`). This box creates the problem pods:
     - `crash` (exit 1)
     - `clean-exit` (exit 0 under `restartPolicy: Always`)

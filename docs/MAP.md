@@ -8,7 +8,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key)
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
-- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed` (context `kind-k8rs`)
+- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra`, `unseed-extra` (context `kind-k8rs`)
 
 ## Feature index
 Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To search:
