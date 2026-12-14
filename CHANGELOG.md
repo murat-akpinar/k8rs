@@ -20,6 +20,10 @@
 - Watch nodes and pods for live updates
 - Show error states for kubeconfig, unreachable, login and 403 failures
 
+### Fixes
+
+- Never print kubeconfig source lines in a parse error
+
 ## 0.1.0 — 2026-12-13
 
 ### Documentation

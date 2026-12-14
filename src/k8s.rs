@@ -120,7 +120,20 @@ pub fn error_text(err: &anyhow::Error) -> String {
     if is_auth(err) {
         return "authentication with the kubeconfig's credentials failed".into();
     }
+    if is_kubeconfig_parse(err) {
+        return "the kubeconfig is not valid YAML; check it with `kubectl config view`".into();
+    }
     bounded(&format!("{err:#}"))
+}
+
+// The parser's message quotes the source lines around the error, which can hold a token.
+fn is_kubeconfig_parse(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        matches!(
+            e.downcast_ref::<kube::config::KubeconfigError>(),
+            Some(kube::config::KubeconfigError::Parse(_))
+        )
+    })
 }
 
 fn bounded(text: &str) -> String {
@@ -397,6 +410,15 @@ mod tests {
     use k8s_openapi::api::core::v1::{
         ContainerState, ContainerStateWaiting, NodeCondition, NodeStatus, PodStatus,
     };
+
+    #[test]
+    fn malformed_kubeconfig_error_never_quotes_the_file() {
+        let yaml = "users:\n- user:\n    token: s3cretvalue12345\n  bad: [unclosed\n";
+        let err = Kubeconfig::from_yaml(yaml).expect_err("must not parse");
+        let text = error_text(&anyhow::Error::new(err).context("could not read the kubeconfig"));
+        assert!(!text.contains("s3cretvalue12345"), "{text}");
+        assert!(text.contains("not valid YAML"));
+    }
 
     fn node(ready: Option<&str>) -> Node {
         let conditions = ready.map(|status| {

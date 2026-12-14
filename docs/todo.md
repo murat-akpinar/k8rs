@@ -122,7 +122,7 @@ Rules:
   - Acceptance: run with `KUBECONFIG=/nonexistent`, with `--context nope`, with kind stopped (`docker stop k8rs-control-plane`), and with a read-only ServiceAccount kubeconfig denied `list pods`; paste each screen
   - Acceptance: unit tests for `classify` (401, 403, 404, connection refused, timeout)
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: run the binary against kind and paste the Overview, Nodes and Pods screens.
 
 ## Phase 3: Problems page (read-only)
