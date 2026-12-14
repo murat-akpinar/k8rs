@@ -5,14 +5,22 @@ mod theme;
 mod ui;
 
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::thread;
+
+use k8s_openapi::api::core::v1::{Node, Pod};
+use kube::{Api, Client};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc as async_mpsc;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
-use crate::app::{App, handle_key};
+use crate::app::{App, apply_nodes, apply_pods, handle_key};
 use crate::k8s::{
-    NodeRow, Overview, PodRow, connect, error_text, fetch_overview, list_nodes, list_pods,
+    KindUpdate, NodeRow, Overview, PodRow, connect, error_text, fetch_overview, list_nodes,
+    list_pods, watch_kind,
 };
 use crate::theme::{Flavour, theme, truecolor};
 
@@ -67,17 +75,54 @@ fn parse(args: &[String]) -> Command {
 
 type Loaded = (Overview, Vec<NodeRow>, Vec<PodRow>);
 
-// All pods are loaded once; the namespace picker scopes them in memory until Live updates.
-fn load(context: Option<&str>) -> anyhow::Result<Loaded> {
-    let runtime = tokio::runtime::Runtime::new()?;
+enum Msg {
+    Terminal(Event),
+    Nodes(Box<KindUpdate<NodeRow>>),
+    Pods(Box<KindUpdate<PodRow>>),
+}
+
+// All pods are watched cluster-wide; the namespace picker scopes them in memory.
+fn load(runtime: &Runtime, context: Option<&str>) -> anyhow::Result<(Loaded, Client)> {
     runtime.block_on(async {
         let cluster = connect(context).await?;
-        tokio::try_join!(
+        let loaded = tokio::try_join!(
             fetch_overview(&cluster),
             list_nodes(&cluster.client),
             list_pods(&cluster.client, None)
-        )
+        )?;
+        Ok((loaded, cluster.watch_client))
     })
+}
+
+// The watcher's LIST arrives first as `Listed`, then every change; each update is forwarded
+// into the one channel the event loop blocks on.
+fn start_watchers(runtime: &Runtime, client: Client, tx: mpsc::Sender<Msg>) {
+    let _guard = runtime.enter();
+    let (node_tx, node_rx) = async_mpsc::channel(64);
+    let (pod_tx, pod_rx) = async_mpsc::channel(64);
+    watch_kind(
+        Api::<Node>::all(client.clone()),
+        |n: &Node| NodeRow::from(n),
+        node_tx,
+    );
+    watch_kind(Api::<Pod>::all(client), |p: &Pod| PodRow::from(p), pod_tx);
+    forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
+    forward(runtime, pod_rx, tx, |u| Msg::Pods(Box::new(u)));
+}
+
+fn forward<K: Send + 'static>(
+    runtime: &Runtime,
+    mut rx: async_mpsc::Receiver<KindUpdate<K>>,
+    tx: mpsc::Sender<Msg>,
+    wrap: fn(KindUpdate<K>) -> Msg,
+) {
+    runtime.spawn(async move {
+        while let Some(update) = rx.recv().await {
+            if tx.send(wrap(update)).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 fn main() -> ExitCode {
@@ -98,7 +143,14 @@ fn main() -> ExitCode {
         }
     };
     // TODO: Error states box: show these failures on screen instead of exiting.
-    let (overview, nodes, pods) = match load(options.context.as_deref()) {
+    let runtime = match Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("k8rs: could not start the async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ((overview, nodes, pods), watch_client) = match load(&runtime, options.context.as_deref()) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("k8rs: {}", error_text(&err));
@@ -115,7 +167,10 @@ fn main() -> ExitCode {
     // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
     let result = match ratatui::try_init() {
         Ok(mut terminal) => {
-            let result = run(&mut terminal, app).map_err(|err| format!("terminal error: {err}"));
+            let (tx, rx) = mpsc::channel();
+            start_watchers(&runtime, watch_client, tx.clone());
+            let result =
+                run(&mut terminal, app, tx, &rx).map_err(|err| format!("terminal error: {err}"));
             ratatui::restore();
             result
         }
@@ -137,16 +192,35 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(terminal: &mut DefaultTerminal, mut app: App) -> std::io::Result<()> {
+fn run(
+    terminal: &mut DefaultTerminal,
+    mut app: App,
+    tx: mpsc::Sender<Msg>,
+    rx: &mpsc::Receiver<Msg>,
+) -> std::io::Result<()> {
+    thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if tx.send(Msg::Terminal(event)).is_err() {
+                return;
+            }
+        }
+    });
     while !app.quit {
         terminal.draw(|frame| ui::draw(frame, &app))?;
         #[cfg(debug_assertions)]
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {
             panic!("K8RS_TEST_PANIC is set");
         }
-        // Blocks until the next key or resize: no frame rate, no CPU use while idle.
-        if let Event::Key(key) = event::read()? {
-            handle_key(&mut app, key);
+        // Blocks until a key, a resize or a cluster change: no frame rate, no CPU use while idle.
+        // Whatever is already queued is applied before the next draw.
+        let Ok(first) = rx.recv() else { break };
+        for msg in std::iter::once(first).chain(rx.try_iter()) {
+            match msg {
+                Msg::Terminal(Event::Key(key)) => handle_key(&mut app, key),
+                Msg::Terminal(_) => {}
+                Msg::Nodes(update) => apply_nodes(&mut app, *update),
+                Msg::Pods(update) => apply_pods(&mut app, *update),
+            }
         }
     }
     Ok(())

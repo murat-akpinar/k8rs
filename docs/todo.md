@@ -109,7 +109,7 @@ Rules:
   - Acceptance: against seeded kind, `demo/api` (CrashLoopBackOff) and `shop/worker` (Pending) are listed and match `kubectl get pods -A`; paste a `tmux capture-pane` at 120×36 and 80×24
   - Acceptance: unit test for the pure selection of the listed pods (failing first, then pending; running and completed left out)
 
-- [ ] Live updates
+- [x] Live updates
   - Ask first: the watcher needs kube's `runtime` feature, and 001 pins kube to its default features. Ask the user, write `docs/decisions/NNN-kube-runtime.md` (next free number) and add it to the PROJECT.md Decisions list before writing code.
   - Nodes and pods are watched (LIST once, then stream changes), not polled; the screen redraws on change only.
   - Produces: `watch_kind<K>(api: Api<K>, tx: tokio::sync::mpsc::Sender<KindUpdate<K>>) -> tokio::task::JoinHandle<()>`, with `KindUpdate<K> { Listed(Vec<K>), Applied(K), Deleted(K), Failed(kube::Error) }`, generic over `K: kube::Resource + Clone + DeserializeOwned + Debug + Send + 'static`. It drops `managedFields`. Nodes and pods both use it, and it is a shared helper in MAP.

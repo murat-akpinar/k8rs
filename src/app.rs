@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::k8s::{NodeRow, Overview, PodRow};
+use crate::k8s::{KindUpdate, NodeRow, Overview, PodRow, apply_update};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,6 +22,9 @@ pub struct App {
     pub overview: Option<Overview>,
     pub nodes: Vec<NodeRow>,
     pub pods: Vec<PodRow>,
+    // TODO: Error states box: show these on screen.
+    pub nodes_error: Option<String>,
+    pub pods_error: Option<String>,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -40,6 +43,8 @@ impl App {
             overview: None,
             nodes: Vec::new(),
             pods: Vec::new(),
+            nodes_error: None,
+            pods_error: None,
             scope: None,
             filter: String::new(),
             typing: false,
@@ -93,6 +98,28 @@ pub fn namespaces(app: &App) -> Vec<String> {
             names
         }
     }
+}
+
+pub fn apply_nodes(app: &mut App, update: KindUpdate<NodeRow>) {
+    let failed = apply_update(&mut app.nodes, update, |a, b| a.name.cmp(&b.name));
+    app.nodes_error = failed.map(|text| format!("watch nodes: {text}"));
+    clamp_selection(app);
+}
+
+pub fn apply_pods(app: &mut App, update: KindUpdate<PodRow>) {
+    let by_name = |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
+    let failed = apply_update(&mut app.pods, update, by_name);
+    app.pods_error = failed.map(|text| format!("watch pods: {text}"));
+    clamp_selection(app);
+}
+
+fn clamp_selection(app: &mut App) {
+    let len = match app.tab {
+        Tab::Nodes => app.nodes.len(),
+        Tab::Pods => visible_pods(app).len(),
+        Tab::Overview => return,
+    };
+    app.selected = app.selected.min(len.saturating_sub(1));
 }
 
 // --- START FEATURE: key-map ---

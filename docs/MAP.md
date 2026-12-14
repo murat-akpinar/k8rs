@@ -3,7 +3,7 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `theme.rs` (the only place colours live), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`), `certs.rs` (certificate expiry, `cert_info`, thresholds)
+- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `theme.rs` (the only place colours live), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`), `certs.rs` (certificate expiry, `cert_info`, thresholds)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
@@ -28,6 +28,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | pod-row | src/k8s/pods.rs |
 | format-age | src/ui.rs |
 | needs-attention | src/ui/overview.rs |
+| watch-kind | src/k8s/watch.rs |
 
 ## Shared helpers
 Look here before writing something new. If something already does the job, don't write it again.
@@ -42,5 +43,6 @@ Look here before writing something new. If something already does the job, don't
 | drop control characters from API / kubeconfig text before drawing (`strip_control`) | src/k8s.rs |
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
 | the `/` filter: case-insensitive substring of the pod name only (`name_matches`); the rows on screen after scope and filter (`visible_pods`) | src/app.rs |
+| watch a kind (LIST once, then changes) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`) | src/k8s/watch.rs |
 | one or two plain-language sentences for a pod status (`explain`) | src/ui/pods.rs |
 | popup block with a key hint in its bottom border (`popup_block`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |

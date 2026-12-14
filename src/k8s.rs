@@ -13,17 +13,22 @@ use crate::certs::{KubeCert, kubeconfig_certs};
 
 mod nodes;
 mod pods;
+mod watch;
 pub use nodes::{NodeRow, list_nodes};
 pub use pods::{Health, PodRow, list_pods};
+pub use watch::{KindUpdate, apply_update, watch_kind};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Waiting for these is a normal start; any other waiting reason is an error (CrashLoopBackOff…).
 const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];
+// Just above the 290 s the watcher asks the server to end a watch after.
+const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
 const PAGE_SIZE: u32 = 500;
 const MAX_ERROR_CHARS: usize = 400;
 
 pub struct Cluster {
     pub client: Client,
+    pub watch_client: Client,
     pub context: String,
     pub server: String,
     pub certs: Vec<KubeCert>,
@@ -125,16 +130,20 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .with_context(|| format!("could not load context '{}'", strip_control(&context)))?;
-    // TODO: watches (Live updates) idle longer than API_TIMEOUT; give them their own client.
+    // A watch idles longer than API_TIMEOUT, so it gets its own read timeout.
     config.connect_timeout = Some(API_TIMEOUT);
     config.read_timeout = Some(API_TIMEOUT);
     config.write_timeout = Some(API_TIMEOUT);
     config.reset_reader_on_write = true;
+    let mut watch_config = config.clone();
+    watch_config.read_timeout = Some(WATCH_READ_TIMEOUT);
     let server = display_server(&config.cluster_url.to_string());
     let certs = kubeconfig_certs(&config, Timestamp::now());
     let client = Client::try_from(config).context("could not build the API client")?;
+    let watch_client = Client::try_from(watch_config).context("could not build the API client")?;
     Ok(Cluster {
         client,
+        watch_client,
         context,
         server,
         certs,
