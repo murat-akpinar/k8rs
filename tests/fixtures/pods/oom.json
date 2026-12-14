@@ -1,0 +1,239 @@
+{
+    "apiVersion": "v1",
+    "kind": "Pod",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"annotations\":{},\"name\":\"oom\",\"namespace\":\"lab\"},\"spec\":{\"containers\":[{\"command\":[\"sh\",\"-c\",\"x=$(head -c 100000000 /dev/zero | tr '\\\\0' x); sleep 1\"],\"image\":\"busybox:1.36.1\",\"name\":\"oom\",\"resources\":{\"limits\":{\"memory\":\"32Mi\"}}}]}}\n"
+        },
+        "creationTimestamp": "2026-12-14T19:26:53Z",
+        "generation": 1,
+        "name": "oom",
+        "namespace": "lab",
+        "resourceVersion": "41544",
+        "uid": "da8eee24-1343-43ba-a817-813c9bedcb16"
+    },
+    "spec": {
+        "containers": [
+            {
+                "command": [
+                    "sh",
+                    "-c",
+                    "x=$(head -c 100000000 /dev/zero | tr '\\0' x); sleep 1"
+                ],
+                "image": "busybox:1.36.1",
+                "imagePullPolicy": "IfNotPresent",
+                "name": "oom",
+                "resources": {
+                    "limits": {
+                        "memory": "32Mi"
+                    },
+                    "requests": {
+                        "memory": "32Mi"
+                    }
+                },
+                "terminationMessagePath": "/dev/termination-log",
+                "terminationMessagePolicy": "File",
+                "volumeMounts": [
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-69wvk",
+                        "readOnly": true
+                    }
+                ]
+            }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "nodeName": "k8rs-control-plane",
+        "preemptionPolicy": "PreemptLowerPriority",
+        "priority": 0,
+        "restartPolicy": "Always",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "serviceAccount": "default",
+        "serviceAccountName": "default",
+        "terminationGracePeriodSeconds": 30,
+        "tolerations": [
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/not-ready",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            },
+            {
+                "effect": "NoExecute",
+                "key": "node.kubernetes.io/unreachable",
+                "operator": "Exists",
+                "tolerationSeconds": 300
+            }
+        ],
+        "volumes": [
+            {
+                "name": "kube-api-access-69wvk",
+                "projected": {
+                    "defaultMode": 420,
+                    "sources": [
+                        {
+                            "serviceAccountToken": {
+                                "expirationSeconds": 3607,
+                                "path": "token"
+                            }
+                        },
+                        {
+                            "configMap": {
+                                "items": [
+                                    {
+                                        "key": "ca.crt",
+                                        "path": "ca.crt"
+                                    }
+                                ],
+                                "name": "kube-root-ca.crt"
+                            }
+                        },
+                        {
+                            "downwardAPI": {
+                                "items": [
+                                    {
+                                        "fieldRef": {
+                                            "apiVersion": "v1",
+                                            "fieldPath": "metadata.namespace"
+                                        },
+                                        "path": "namespace"
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "status": {
+        "allocatedResources": {
+            "memory": "32Mi"
+        },
+        "conditions": [
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-14T19:26:54Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodReadyToStartContainers"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-14T19:26:53Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "Initialized"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-14T19:28:25Z",
+                "message": "containers with unready status: [oom]",
+                "observedGeneration": 1,
+                "reason": "ContainersNotReady",
+                "status": "False",
+                "type": "Ready"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-14T19:28:25Z",
+                "message": "containers with unready status: [oom]",
+                "observedGeneration": 1,
+                "reason": "ContainersNotReady",
+                "status": "False",
+                "type": "ContainersReady"
+            },
+            {
+                "lastProbeTime": null,
+                "lastTransitionTime": "2026-12-14T19:26:53Z",
+                "observedGeneration": 1,
+                "status": "True",
+                "type": "PodScheduled"
+            }
+        ],
+        "containerStatuses": [
+            {
+                "allocatedResources": {
+                    "memory": "32Mi"
+                },
+                "containerID": "containerd://1fac48032764daf039c665bce5901b2cd80fc3720f389336cd12a981def37274",
+                "image": "docker.io/library/busybox:1.36.1",
+                "imageID": "docker.io/library/busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+                "lastState": {
+                    "terminated": {
+                        "containerID": "containerd://1fc9b6acec0c3c8d24e9602329923be7dd2c44fbcb7f6bac375986e2544d5fd7",
+                        "exitCode": 137,
+                        "finishedAt": "2026-12-14T19:27:37Z",
+                        "reason": "OOMKilled",
+                        "startedAt": "2026-12-14T19:27:37Z"
+                    }
+                },
+                "name": "oom",
+                "ready": false,
+                "resources": {
+                    "limits": {
+                        "memory": "32Mi"
+                    },
+                    "requests": {
+                        "memory": "32Mi"
+                    }
+                },
+                "restartCount": 4,
+                "started": false,
+                "state": {
+                    "terminated": {
+                        "containerID": "containerd://1fac48032764daf039c665bce5901b2cd80fc3720f389336cd12a981def37274",
+                        "exitCode": 137,
+                        "finishedAt": "2026-12-14T19:28:24Z",
+                        "reason": "OOMKilled",
+                        "startedAt": "2026-12-14T19:28:24Z"
+                    }
+                },
+                "user": {
+                    "linux": {
+                        "gid": 0,
+                        "supplementalGroups": [
+                            0,
+                            10
+                        ],
+                        "uid": 0
+                    }
+                },
+                "volumeMounts": [
+                    {
+                        "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount",
+                        "name": "kube-api-access-69wvk",
+                        "readOnly": true,
+                        "recursiveReadOnly": "Disabled"
+                    }
+                ]
+            }
+        ],
+        "hostIP": "172.18.0.2",
+        "hostIPs": [
+            {
+                "ip": "172.18.0.2"
+            }
+        ],
+        "observedGeneration": 1,
+        "phase": "Running",
+        "podIP": "10.244.0.55",
+        "podIPs": [
+            {
+                "ip": "10.244.0.55"
+            }
+        ],
+        "qosClass": "Burstable",
+        "resources": {
+            "limits": {
+                "memory": "32Mi"
+            },
+            "requests": {
+                "memory": "32Mi"
+            }
+        },
+        "startTime": "2026-12-14T19:26:53Z"
+    }
+}

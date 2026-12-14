@@ -297,6 +297,20 @@ limited_kubeconfig() {
   chmod 600 "$out"
 }
 
+# Pod JSON for the Problems tab tests. The hand-*.json files are built from these by hand and are not rewritten.
+capture() {
+  local dir=tests/fixtures/pods n pod
+  mkdir -p "$dir"
+  for n in crash clean-exit stopped killed oom bad-image bad-name bad-config init-crash unhealthy stuck; do
+    kubectl --context "$ctx" -n lab get pod "$n" -o json >"$dir/$n.json"
+  done
+  pod=$(kubectl --context "$ctx" -n lab get pod -l app=web -o jsonpath='{.items[0].metadata.name}')
+  kubectl --context "$ctx" -n lab get pod "$pod" -o json >"$dir/web.json"
+  kubectl --context "$ctx" -n shop get pod worker -o json >"$dir/worker.json"
+  pod=$(kubectl --context "$ctx" -n shop get pod -l job-name=migrate -o jsonpath='{.items[0].metadata.name}')
+  kubectl --context "$ctx" -n shop get pod "$pod" -o json >"$dir/migrate.json"
+}
+
 exit_pod() {
   kubectl --context "$ctx" apply -f - <<YAML
 apiVersion: v1
@@ -323,6 +337,7 @@ case "${1:-}" in
   seed) seed ;;
   seed-extra) seed_extra ;;
   unseed-extra) unseed_extra ;;
+  capture) capture ;;
   limited-kubeconfig) limited_kubeconfig "${2:-}" ;;
-  *) echo "usage: $0 up|down|seed|seed-extra|unseed-extra|limited-kubeconfig <path>" >&2; exit 2 ;;
+  *) echo "usage: $0 up|down|seed|seed-extra|unseed-extra|capture|limited-kubeconfig <path>" >&2; exit 2 ;;
 esac

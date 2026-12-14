@@ -180,7 +180,7 @@ Rules:
   - Acceptance: with `k=$(mktemp -d)/kc; scripts/cluster.sh limited-kubeconfig "$k"`, `kubectl --kubeconfig "$k" get events -A` is Forbidden and `get pods -A` works. Then `rm "$k"`.
   - Acceptance: after `unseed-extra`, `kubectl --context kind-k8rs get clusterrole` no longer lists the `limited` role
 
-- [ ] Fixtures: `scripts/cluster.sh capture` and hand-built cases
+- [x] Fixtures: `scripts/cluster.sh capture` and hand-built cases
   - Uses: the `lab` problem pods and the healthy `lab/web` Deployment from the test-object boxes
   - Produces: `capture`, which writes `kubectl get pod -o json` to `tests/fixtures/pods/<name>.json` for exactly these 14 pods:
     - the 11 `lab` problem pods

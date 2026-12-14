@@ -23,6 +23,7 @@
 - Add seed-extra and unseed-extra problem pods
 - Add healthy and report objects to seed-extra
 - Add limited service account and limited-kubeconfig to the test cluster
+- Add capture and pod fixtures for the Problems tab
 
 ### Fixes
 

@@ -6,9 +6,9 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `ui/failure.rs` (header connection state, failure block, denied-pods notice), `theme.rs` (the only place colours live), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`), `k8s/failure.rs` (`ApiFailure`, `Failure`, `classify`), `k8s/setup.rs` (kubeconfig errors before the TUI), `certs.rs` (certificate expiry, `cert_info`, thresholds)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
-- `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key)
+- `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
-- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra`, `unseed-extra`, `limited-kubeconfig <path>` (context `kind-k8rs`)
+- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra`, `unseed-extra`, `capture`, `limited-kubeconfig <path>` (context `kind-k8rs`)
 
 ## Feature index
 Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To search:
