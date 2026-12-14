@@ -5,11 +5,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::TableState;
 use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Paragraph, Row};
 
+use super::problems::{sentence, wrap};
 use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, height, popup_block,
     selectable_table, titled_block,
 };
-use crate::app::{App, in_scope, namespaces, visible_pods};
+use crate::app::{App, findings_of, in_scope, namespaces, visible_pods};
 use crate::k8s::{Health, PodRow};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -150,7 +151,7 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
         draw_prompt(frame, inner, app);
     }
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
-        draw_detail(frame, inner, pod, t);
+        draw_detail(frame, inner, app, pod);
     }
     if let Some(at) = app.picker {
         draw_picker(frame, inner, app, at);
@@ -247,118 +248,17 @@ fn draw_empty(frame: &mut Frame, body: Rect, app: &App) {
     draw_message(frame, body, &lines, &app.theme);
 }
 
-type Explanation = (&'static [&'static str], &'static [&'static str]);
-
-// One or two sentences per status kubectl prints; Init:* and exit codes are matched below.
-const EXPLANATIONS: [Explanation; 15] = [
-    (
-        &["ContainerCreating"],
-        &["The container is being set up: its image is pulled and its volumes mounted."],
-    ),
-    (
-        &["PodInitializing"],
-        &["The init containers have finished; the main containers start next."],
-    ),
-    (
-        &["Running"],
-        &["Every container has started and is running."],
-    ),
-    (
-        &["Pending"],
-        &[
-            "Kubernetes accepted the pod but has not started it yet:",
-            "it waits for a node with room, or for its images.",
-        ],
-    ),
-    (
-        &["Completed", "Succeeded"],
-        &[
-            "Every container finished its work and exited successfully.",
-            "This is normal for a Job; the pod does not run again.",
-        ],
-    ),
-    (
-        &["CrashLoopBackOff"],
-        &[
-            "The container starts, exits with an error, and is restarted.",
-            "Kubernetes waits longer before each new try (up to 5 minutes).",
-        ],
-    ),
-    (
-        &["Error"],
-        &[
-            "The container exited with an error.",
-            "Kubernetes restarts it if the pod's restart policy allows.",
-        ],
-    ),
-    (
-        &["OOMKilled"],
-        &["The container used more memory than its limit and was stopped."],
-    ),
-    (
-        &["ImagePullBackOff", "ErrImagePull"],
-        &[
-            "The container image could not be downloaded.",
-            "Check the image name and tag, and access to the registry.",
-        ],
-    ),
-    (
-        &["CreateContainerConfigError"],
-        &[
-            "The container cannot be created: a Secret or ConfigMap",
-            "it needs is missing or lacks a key.",
-        ],
-    ),
-    (
-        &["Terminating"],
-        &["The pod is being deleted and gives its containers time to stop."],
-    ),
-    (
-        &["NotReady"],
-        &[
-            "A container runs but does not pass its readiness check,",
-            "so the pod gets no traffic yet.",
-        ],
-    ),
-    (
-        &["Unknown"],
-        &["The node running this pod stopped reporting, so its state is unknown."],
-    ),
-    (
-        &["Evicted"],
-        &["The node ran short of memory or disk and removed this pod."],
-    ),
-    (
-        &["SchedulingGated"],
-        &[
-            "The pod waits for its scheduling gates to be removed",
-            "before Kubernetes picks a node for it.",
-        ],
-    ),
-];
-
-pub(super) fn explain(pod: &PodRow) -> &'static [&'static str] {
-    let status = pod.status.as_str();
-    if let Some((_, lines)) = EXPLANATIONS
-        .iter()
-        .find(|(names, _)| names.contains(&status))
-    {
-        return lines;
+// What the rules say about this pod, as wrapped lines; nothing when no rule flags it.
+fn why_lines(app: &App, pod: &PodRow, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    for f in findings_of(app, &pod.namespace, &pod.name) {
+        let text = match &f.container {
+            Some(c) => format!("{c}: {}", sentence(&f.why)),
+            None => sentence(&f.why),
+        };
+        lines.extend(wrap(&text, width));
     }
-    match status {
-        s if s.starts_with("Init:") && pod.health == Health::Waiting => &[
-            "Init containers run first, one after another, before the",
-            "main containers; they have not all finished yet.",
-        ],
-        s if s.starts_with("Init:") => &[
-            "An init container, which must finish before the main containers",
-            "start, failed. Its logs say why.",
-        ],
-        s if s.starts_with("ExitCode:") || s.starts_with("Signal:") => {
-            &["The container exited with an error."]
-        }
-        _ => &["Kubernetes reports this status; the Events of kubectl describe say why."],
-    }
+    lines
 }
 
 fn next_step(pod: &PodRow) -> (String, &'static str) {
@@ -418,18 +318,23 @@ fn container_lines(pod: &PodRow, width: usize, t: &Theme) -> Vec<Line<'static>> 
     lines
 }
 
-fn detail_lines(pod: &PodRow, wide: bool, width: usize, t: &Theme) -> Vec<Line<'static>> {
+fn detail_lines(
+    pod: &PodRow,
+    why: &[String],
+    wide: bool,
+    width: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let room = width.saturating_sub(INDENT.len() + LABEL);
     let status = Span::styled(fit_text(&pod.status, room), health_style(pod.health, t));
-    let mut lines = vec![
-        labelled("Status", status, t),
-        Line::styled(format!("{INDENT}What it means"), t.muted),
-    ];
-    lines.extend(
-        explain(pod)
-            .iter()
-            .map(|l| plain(format!("{DEEP}{l}"), t.text, width)),
-    );
+    let mut lines = vec![labelled("Status", status, t)];
+    if !why.is_empty() {
+        lines.push(Line::styled(format!("{INDENT}What it means"), t.muted));
+        lines.extend(
+            why.iter()
+                .map(|l| plain(format!("{DEEP}{l}"), t.text, width)),
+        );
+    }
     lines.push(Line::default());
     lines.extend(container_lines(pod, width, t));
     lines.push(Line::default());
@@ -454,11 +359,14 @@ fn detail_lines(pod: &PodRow, wide: bool, width: usize, t: &Theme) -> Vec<Line<'
     lines
 }
 
-fn draw_detail(frame: &mut Frame, inner: Rect, pod: &PodRow, t: &Theme) {
+fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
+    let t = &app.theme;
     // The body's borders take two columns.
     let wide = inner.width + 2 >= WIDE;
     let width = POPUP_WIDTH.min(inner.width.saturating_sub(2 * POPUP_MARGIN));
-    let lines = detail_lines(pod, wide, usize::from(width.saturating_sub(2)), t);
+    let room = usize::from(width.saturating_sub(2));
+    let why = why_lines(app, pod, room.saturating_sub(DEEP.len()));
+    let lines = detail_lines(pod, &why, wide, room, t);
     let height = height(&lines).saturating_add(2).min(inner.height);
     let area = inner.centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, area);
@@ -564,24 +472,33 @@ mod tests {
     }
 
     #[test]
-    fn explain_has_a_sentence_for_init_progress_and_failure() {
-        let pod = |status: &str, health| PodRow {
-            status: status.into(),
-            health,
-            ..PodRow::default()
-        };
-        assert!(
-            explain(&pod("Init:0/2", Health::Waiting))[0].starts_with("Init containers run first")
-        );
-        assert!(explain(&pod("Init:Error", Health::Failing))[0].starts_with("An init container"));
-        assert!(explain(&pod("Whatever", Health::Failing))[0].starts_with("Kubernetes reports"));
-        for status in [
-            "ContainerCreating",
-            "PodInitializing",
-            "Succeeded",
-            "ErrImagePull",
-        ] {
-            assert!(!explain(&pod(status, Health::Waiting))[0].starts_with("Kubernetes reports"));
+    fn the_popup_text_is_the_findings_why_for_every_fixture() {
+        use crate::app::refresh_problems;
+        use crate::rules::pod_findings;
+        use crate::theme::{Flavour, theme};
+        use k8s_openapi::api::core::v1::Pod;
+        use k8s_openapi::serde_json;
+        let dir = format!("{}/tests/fixtures/pods", env!("CARGO_MANIFEST_DIR"));
+        let now: Timestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (mut checked, mut explained) = (0, 0);
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let pod: Pod = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+            (app.pods, app.pod_objs) = (vec![PodRow::from(&pod)], vec![pod.clone()]);
+            refresh_problems(&mut app, now);
+            let shown = squash(&why_lines(&app, &app.pods[0], 70).join(" "));
+            let findings = pod_findings(&pod, now);
+            let wanted: Vec<String> = findings.iter().map(|f| sentence(&f.why)).collect();
+            assert_eq!(wanted.is_empty(), shown.is_empty(), "{path:?}");
+            assert!(
+                wanted.iter().all(|w| shown.contains(&squash(w))),
+                "{path:?}"
+            );
+            checked += 1;
+            explained += usize::from(!wanted.is_empty());
         }
+        assert!(checked >= 16 && explained >= 11, "{checked} {explained}");
     }
 }

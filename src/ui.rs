@@ -107,7 +107,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         None => body,
     };
     match (&app.overview, app.tab) {
-        (Some(o), Tab::Overview) => draw_overview(frame, body, o, &app.pods, t),
+        (Some(o), Tab::Overview) => draw_overview(frame, body, app, o),
         (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
         (Some(o), Tab::Pods) => draw_pods_tab(frame, body, app, o.fetched),
         (Some(_), Tab::Problems) => draw_problems(frame, body, app),
@@ -577,46 +577,55 @@ mod tests {
 
     fn attention_app() -> App {
         let mut app = seeded();
-        let pod = |ns: &str, name: &str, status: &str, health, restarts| PodRow {
-            namespace: ns.into(),
-            name: name.into(),
-            status: status.into(),
-            health,
-            restarts,
-            ..PodRow::default()
-        };
-        app.pods = vec![pod("demo", "api", "CrashLoopBackOff", Health::Failing, 5)];
-        app.pods
-            .push(pod("shop", "worker", "Pending", Health::Waiting, 0));
-        app.pods
-            .extend((0..11).map(|i| pod("demo", &format!("web-{i}"), "Running", Health::Fine, 0)));
+        app.pods_listed = true;
+        app.pods = (0..11)
+            .map(|i| kind_pod("demo", &format!("web-{i}"), "Running", Health::Fine))
+            .collect();
+        app.problems.findings = sample_findings();
         app
     }
 
     #[test]
-    fn needs_attention_lists_the_broken_pods_at_both_widths() {
-        let wide = screen(120, 36, &attention_app());
-        let all = wide.join("\n");
+    fn needs_attention_shows_the_problems_rows_at_both_widths() {
+        let all = screen(120, 36, &attention_app()).join("\n");
         assert!(all.contains("Needs attention · 2 "));
-        assert!(all.contains("× demo/api"));
-        assert!(all.contains("└ The container starts, exits with an error, and is restarted. Kub"));
-        assert!(all.contains("… (5 restarts)"));
-        assert!(all.contains("◷ shop/worker"));
-        assert!(all.contains("The 11 other pods are running. 3 Pods lists everything."));
+        assert!(all.contains("× demo/api     CrashLoopBackOff · it crashed (exit code 1)"));
+        assert!(all.contains("◷ shop/worker  Pending · no node can accept it: Insufficient cpu"));
+        assert!(all.contains("The 11 other pods are running. 4 Problems lists everything."));
         let narrow = screen(80, 24, &attention_app()).join("\n");
         assert!(narrow.contains("Needs attention · 2 · the other 11 pods are running"));
-        assert!(narrow.contains("× demo/api"));
-        assert!(narrow.contains("5 restarts"));
-        assert!(narrow.contains("◷ shop/worker"));
+        assert!(narrow.contains("× demo/api     CrashLoopBackOff · it crashed (exit code 1); Kub"));
+        assert!(
+            narrow.contains("◷ shop/worker  Pending · no node can accept it: Insufficient cpu")
+        );
     }
 
     #[test]
-    fn needs_attention_says_when_all_pods_run() {
+    fn needs_attention_waits_for_the_pod_list_then_says_nothing_is_wrong() {
         let mut app = attention_app();
-        app.pods.clear();
-        app.pods.push(PodRow::default());
+        app.problems.findings.clear();
+        app.pods_listed = false;
+        assert!(screen(120, 36, &app).join("\n").contains("Reading pods…"));
+        app.pods_listed = true;
         let all = screen(120, 36, &app).join("\n");
-        assert!(all.contains("The only pod is running."));
+        assert!(all.contains("✓ Nothing needs attention · 11 pods running"));
+    }
+
+    #[test]
+    fn needs_attention_says_how_many_more_when_the_rows_run_out() {
+        let mut app = attention_app();
+        app.problems.findings = (0..30)
+            .map(|i| {
+                let mut f = sample_findings().remove(0);
+                f.name = format!("p{i:02}");
+                f
+            })
+            .collect();
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains(" more · 4 Problems lists everything."),
+            "{all}"
+        );
     }
 
     #[test]
@@ -981,12 +990,14 @@ mod tests {
         app.filter = "a".into();
         app.selected = 0;
         app.detail = true;
+        app.problems.findings = sample_findings();
         for (w, h) in [(120, 36), (80, 24)] {
             let rows = screen(w, h, &app);
             let all = rows.join("\n");
             assert!(all.contains("╭─ Pod · demo/api ─"), "{all}");
             assert!(all.contains("Status     CrashLoopBackOff"));
-            assert!(all.contains("The container starts, exits with an error, and is restarted."));
+            assert!(all.contains("What it means"));
+            assert!(all.contains("It crashed (exit code 1); Kubernetes waits longer"));
             assert!(all.contains("Where      node k8rs-control-plane   pod IP 10.244.0.7"));
             assert!(all.contains("$ kubectl describe pod api -n demo"));
             let h = usize::from(h);
@@ -1037,7 +1048,7 @@ mod tests {
         assert!(rows[22].starts_with(" $ kubectl get pods -n default "));
     }
 
-    fn on_problems() -> App {
+    fn sample_findings() -> Vec<crate::rules::Finding> {
         use crate::rules::{Finding, Kind, Severity};
         let finding = |sev, ns: &str, name: &str, status: &str, why: &str, cmd: &str| Finding {
             severity: sev,
@@ -1049,16 +1060,14 @@ mod tests {
             why: why.into(),
             commands: vec![cmd.into()],
         };
-        let mut app = on_pods();
-        app.tab = Tab::Problems;
-        app.pods_listed = true;
-        app.problems.findings = vec![
+        let long = "it crashed (exit code 1); Kubernetes waits longer before each restart, and this sentence keeps going until it is cut";
+        vec![
             finding(
                 Severity::Error,
                 "demo",
                 "api",
                 "CrashLoopBackOff",
-                "it crashed (exit code 1); Kubernetes waits longer before each restart, and this sentence keeps going until it is cut",
+                long,
                 "kubectl logs api -n demo --previous",
             ),
             finding(
@@ -1069,7 +1078,14 @@ mod tests {
                 "no node can accept it: Insufficient cpu",
                 "kubectl describe pod worker -n shop",
             ),
-        ];
+        ]
+    }
+
+    fn on_problems() -> App {
+        let mut app = on_pods();
+        app.tab = Tab::Problems;
+        app.pods_listed = true;
+        app.problems.findings = sample_findings();
         app
     }
 

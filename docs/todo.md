@@ -274,7 +274,7 @@ Rules:
   - Acceptance: unit tests for the sort order, `next_wake`, and `handle_key` with `4`
   - security-reviewer (API text on screen)
 
-- [ ] One explanation source: the Overview and the Pods popup use the rules
+- [x] One explanation source: the Overview and the Pods popup use the rules
   - Uses: `problems`, `pod_findings`; Phase 2's `summarise` and the Pods detail popup
   - The Overview "Needs attention" block shows the first entries of `problems`.
   - The Pods popup "What it means" shows that pod's `pod_findings`, or the status line when there are none.

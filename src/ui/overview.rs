@@ -4,9 +4,12 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{LineGauge, Padding, Paragraph};
 
+use super::problems::{status_why, style, symbol, target};
 use super::{fit_text, titled_block};
+use crate::app::{App, running_pods};
 use crate::certs::{CertKind, KubeCert, Level, level, share_left};
-use crate::k8s::{Health, Overview, PodGroups, PodRow};
+use crate::k8s::{Overview, PodGroups};
+use crate::rules::Finding;
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -31,7 +34,7 @@ const NAME_CAP_WIDE: usize = 30;
 const NAME_CAP_NARROW: usize = 20;
 const MARK_GAP: usize = 2;
 const MORE_ROWS: usize = 1;
-const ARROW_WIDTH: usize = 2;
+const FOOTER_ROWS: usize = 2;
 
 // The theme plus the mockup geometry that differs between 120 and 80 columns.
 #[derive(Clone, Copy)]
@@ -54,13 +57,8 @@ impl Look<'_> {
     }
 }
 
-pub(super) fn draw_overview(
-    frame: &mut Frame,
-    area: Rect,
-    o: &Overview,
-    pods: &[PodRow],
-    t: &Theme,
-) {
+pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overview) {
+    let t = &app.theme;
     let look = Look {
         wide: area.width >= super::WIDE,
         t,
@@ -86,7 +84,7 @@ pub(super) fn draw_overview(
     draw_cluster(frame, left, o, look);
     draw_pods(frame, right, &o.counts.pods, look);
     draw_certs(frame, certs, o, look);
-    draw_attention(frame, attention, pods, look);
+    draw_attention(frame, attention, app, look);
 }
 
 fn age_text(created: Timestamp, now: Timestamp) -> String {
@@ -350,10 +348,82 @@ fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
 }
 
 // --- START FEATURE: needs-attention ---
-// Failing pods first, then waiting ones; running and completed pods are left out.
-fn needs_attention(pods: &[PodRow]) -> Vec<&PodRow> {
-    let of = |h| pods.iter().filter(move |p| p.health == h);
-    of(Health::Failing).chain(of(Health::Waiting)).collect()
+// The first findings of the rules, errors first: the same rows as the Problems tab.
+fn entry_line(f: &Finding, name_w: usize, width: usize, t: &Theme) -> Line<'static> {
+    let style = style(f.severity, t);
+    let name = fit_text(&target(f), name_w);
+    let (status, why) = status_why(f, width.saturating_sub(MARK_GAP + name_w + MARK_GAP));
+    Line::from(vec![
+        Span::styled(format!("{} ", symbol(f.severity)), style),
+        Span::styled(format!("{name:<name_w$}  "), t.text),
+        Span::styled(status, style),
+        Span::styled(why, t.muted),
+    ])
+}
+
+fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
+    let (t, findings) = (look.t, &app.problems.findings);
+    let running = running_pods(app);
+    if !app.pods_listed {
+        return vec![Line::styled("Reading pods…", t.muted)];
+    }
+    if findings.is_empty() {
+        let text = format!(
+            "✓ Nothing needs attention · {} running",
+            plural(running, "pod", "pods")
+        );
+        return vec![Line::styled(text, t.ok)];
+    }
+    let cap = if look.wide {
+        NAME_CAP_WIDE
+    } else {
+        NAME_CAP_NARROW
+    };
+    let longest = findings.iter().map(|f| target(f).chars().count());
+    let name_w = longest.max().unwrap_or(0).min(cap);
+    let footer_rows = if look.wide { FOOTER_ROWS } else { 0 };
+    let all = findings.len() + footer_rows <= rows;
+    let shown = if all {
+        findings.len()
+    } else {
+        rows.saturating_sub(MORE_ROWS)
+    };
+    let mut lines: Vec<Line> = findings
+        .iter()
+        .take(shown)
+        .map(|f| entry_line(f, name_w, width, t))
+        .collect();
+    let hint = "4 Problems lists everything.";
+    if !all {
+        let more = format!("+{} more · {hint}", findings.len() - shown);
+        lines.push(Line::styled(more, t.muted));
+    } else if look.wide {
+        let others = match running {
+            0 => String::new(),
+            n => format!(
+                "The {} running. ",
+                plural(n, "other pod is", "other pods are")
+            ),
+        };
+        lines.extend([
+            Line::default(),
+            Line::styled(format!("{others}{hint}"), t.muted),
+        ]);
+    }
+    lines
+}
+
+fn attention_title(app: &App, look: Look) -> String {
+    let listed = app.problems.findings.len();
+    let running = running_pods(app);
+    if listed == 0 {
+        return "Needs attention".into();
+    }
+    if look.wide || running == 0 {
+        return format!("Needs attention · {listed}");
+    }
+    let verb = if running == 1 { "pod is" } else { "pods are" };
+    format!("Needs attention · {listed} · the other {running} {verb} running")
 }
 // --- END FEATURE: needs-attention ---
 
@@ -361,125 +431,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn restarts_note(pod: &PodRow) -> Option<String> {
-    let n = usize::try_from(pod.restarts).ok().filter(|n| *n > 0)?;
-    Some(plural(n, "restart", "restarts"))
-}
-
-fn entry_lines(pod: &PodRow, name_w: usize, width: usize, look: Look) -> Vec<Line<'static>> {
-    let t = look.t;
-    let (mark, style) = match pod.health {
-        Health::Failing => ("×", t.error),
-        _ => ("◷", t.warn),
-    };
-    let name = fit_text(&format!("{}/{}", pod.namespace, pod.name), name_w);
-    let indent = " ".repeat(MARK_GAP + name_w + MARK_GAP);
-    let why = super::pods::explain(pod).join(" ");
-    let restarts = restarts_note(pod);
-    let status = Span::styled(pod.status.clone(), style);
-    let used = indent.chars().count() + pod.status.chars().count();
-    let head = |tail: Vec<Span<'static>>| {
-        let mut spans = vec![
-            Span::styled(format!("{mark} "), style),
-            Span::styled(format!("{name:<name_w$}  "), t.text),
-            status.clone(),
-        ];
-        spans.extend(tail);
-        Line::from(spans)
-    };
-    if look.wide {
-        let note = restarts.map_or(String::new(), |r| format!(" ({r})"));
-        let room = width.saturating_sub(MARK_GAP + ARROW_WIDTH + note.chars().count());
-        let reason = format!("{}{note}", fit_text(&why, room));
-        return vec![
-            head(vec![]),
-            Line::from(Span::styled(format!("  └ {reason}"), t.muted)),
-        ];
-    }
-    let first = fit_text(&format!(" · {why}"), width.saturating_sub(used));
-    let mut lines = vec![head(vec![Span::styled(first, t.muted)])];
-    if let Some(r) = restarts {
-        lines.push(Line::from(Span::styled(format!("{indent}{r}"), t.muted)));
-    }
-    lines
-}
-
-fn attention_lines(pods: &[PodRow], rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
-    let t = look.t;
-    let listed = needs_attention(pods);
-    if listed.is_empty() {
-        let text = if pods.is_empty() {
-            "There are no pods.".to_string()
-        } else {
-            match pods.len() {
-                1 => "The only pod is running.".into(),
-                n => format!("All {n} pods are running."),
-            }
-        };
-        return vec![Line::from(Span::styled(text, t.ok))];
-    }
-    let cap = if look.wide {
-        NAME_CAP_WIDE
-    } else {
-        NAME_CAP_NARROW
-    };
-    let name_w = listed
-        .iter()
-        .map(|p| p.namespace.chars().count() + 1 + p.name.chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(cap);
-    let sep = usize::from(look.wide);
-    let mut lines: Vec<Line> = Vec::new();
-    let mut shown = 0;
-    for (i, pod) in listed.iter().enumerate() {
-        let entry = entry_lines(pod, name_w, width, look);
-        let last = i + 1 == listed.len();
-        let reserve = if last && !look.wide { 0 } else { MORE_ROWS };
-        if lines.len() + entry.len() + sep + reserve > rows {
-            break;
-        }
-        lines.extend(entry);
-        lines.extend(std::iter::repeat_n(Line::default(), sep));
-        shown += 1;
-    }
-    if shown < listed.len() {
-        let more = format!("+{} more · 3 Pods lists everything", listed.len() - shown);
-        lines.push(Line::from(Span::styled(more, t.muted)));
-    } else if look.wide {
-        let others = pods.len() - listed.len();
-        let text = format!(
-            "The {} running. 3 Pods lists everything.",
-            plural(others, "other pod is", "other pods are")
-        );
-        lines.push(Line::from(Span::styled(text, t.muted)));
-    }
-    lines
-}
-
-fn attention_title(pods: &[PodRow], look: Look) -> String {
-    let listed = needs_attention(pods).len();
-    if listed == 0 {
-        return "Needs attention".into();
-    }
-    let others = pods.len() - listed;
-    if look.wide || others == 0 {
-        return format!("Needs attention · {listed}");
-    }
-    let verb = if others == 1 { "pod is" } else { "pods are" };
-    format!("Needs attention · {listed} · the other {others} {verb} running")
-}
-
-fn draw_attention(frame: &mut Frame, area: Rect, pods: &[PodRow], look: Look) {
-    let block = titled_block(attention_title(pods, look), look.t).padding(look.padding());
+fn draw_attention(frame: &mut Frame, area: Rect, app: &App, look: Look) {
+    let block = titled_block(attention_title(app, look), look.t).padding(look.padding());
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let lines = attention_lines(
-        pods,
-        usize::from(inner.height),
-        usize::from(inner.width),
-        look,
-    );
+    let (rows, width) = (usize::from(inner.height), usize::from(inner.width));
+    let lines = attention_lines(app, rows, width, look);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -489,31 +446,6 @@ mod tests {
 
     fn at(day: i64) -> Timestamp {
         Timestamp::from_second(day * SECONDS_PER_DAY).unwrap()
-    }
-
-    fn pod(name: &str, status: &str, health: Health) -> PodRow {
-        PodRow {
-            name: name.into(),
-            status: status.into(),
-            health,
-            ..PodRow::default()
-        }
-    }
-
-    #[test]
-    fn attention_lists_failing_then_waiting_and_skips_the_rest() {
-        let pods = [
-            pod("a", "Running", Health::Fine),
-            pod("b", "Pending", Health::Waiting),
-            pod("c", "Completed", Health::Done),
-            pod("d", "CrashLoopBackOff", Health::Failing),
-        ];
-        let names: Vec<_> = needs_attention(&pods)
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect();
-        assert_eq!(names, ["d", "b"]);
-        assert!(needs_attention(&pods[..1]).is_empty());
     }
 
     #[test]

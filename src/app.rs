@@ -4,8 +4,10 @@ use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::k8s::{Failure, Fallback, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update};
-use crate::rules::{Problems, problems};
+use crate::k8s::{
+    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update,
+};
+use crate::rules::{Finding, Problems, problems};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +103,20 @@ fn numbered(c: char) -> Option<Tab> {
 
 pub fn name_matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(&query.to_lowercase())
+}
+
+// Pods that are Running and ready; the count the Overview and Problems tabs call "running".
+pub fn running_pods(app: &App) -> usize {
+    app.pods.iter().filter(|p| p.health == Health::Fine).count()
+}
+
+pub fn findings_of<'a>(
+    app: &'a App,
+    namespace: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = &'a Finding> {
+    let same = move |f: &&Finding| f.namespace.as_deref() == Some(namespace) && f.name == name;
+    app.problems.findings.iter().filter(same)
 }
 
 pub fn in_scope(app: &App) -> impl Iterator<Item = &PodRow> {

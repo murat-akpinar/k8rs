@@ -10,8 +10,8 @@ use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, height, popup_block,
     selectable_table, titled_block,
 };
-use crate::app::App;
-use crate::k8s::{ContainerRow, Health, PodRow};
+use crate::app::{App, running_pods};
+use crate::k8s::{ContainerRow, PodRow};
 use crate::rules::{Finding, Severity};
 use crate::theme::Theme;
 
@@ -34,7 +34,7 @@ pub(super) fn command(app: &App) -> Cow<'static, str> {
     first.map_or(Cow::Borrowed(ALL_PODS), |c| Cow::Owned(c.clone()))
 }
 
-fn symbol(severity: Severity) -> &'static str {
+pub(super) fn symbol(severity: Severity) -> &'static str {
     match severity {
         Severity::Error => "×",
         Severity::Warn => "◷",
@@ -48,14 +48,14 @@ fn word(severity: Severity) -> &'static str {
     }
 }
 
-fn style(severity: Severity, t: &Theme) -> Style {
+pub(super) fn style(severity: Severity, t: &Theme) -> Style {
     match severity {
         Severity::Error => t.error,
         Severity::Warn => t.warn,
     }
 }
 
-fn target(f: &Finding) -> String {
+pub(super) fn target(f: &Finding) -> String {
     let base = match &f.namespace {
         Some(ns) => format!("{ns}/{}", f.name),
         None => f.name.clone(),
@@ -97,10 +97,15 @@ fn split_status(text: &str, width: usize, status_len: usize) -> (String, String)
     (head, tail)
 }
 
+// `STATUS · why` cut to `width`, split so the caller can colour the status.
+pub(super) fn status_why(f: &Finding, width: usize) -> (String, String) {
+    let text = format!("{}{SEPARATOR}{}", f.status, f.why);
+    split_status(&text, width, f.status.chars().count())
+}
+
 fn row<'a>(f: &Finding, widths: &[usize; 3], t: &Theme) -> Row<'a> {
     let status = style(f.severity, t);
-    let text = format!("{}{SEPARATOR}{}", f.status, f.why);
-    let (head, tail) = split_status(&text, widths[2], f.status.chars().count());
+    let (head, tail) = status_why(f, widths[2]);
     Row::new([
         Cell::from(symbol(f.severity)).style(status),
         Cell::from(fit_text(&target(f), widths[1])).style(t.text),
@@ -116,10 +121,6 @@ fn widths(findings: &[Finding], room: usize) -> [usize; 3] {
     let target = (longest.max().unwrap_or(0) + 1).min(TARGET_MAX);
     let text = room.saturating_sub(SYMBOL_WIDTH + target + 2 * SPACING);
     [SYMBOL_WIDTH, target, text]
-}
-
-fn running(app: &App) -> usize {
-    app.pods.iter().filter(|p| p.health == Health::Fine).count()
 }
 
 // TODO: say "pods and nodes" in these messages when the Node rules land.
@@ -139,7 +140,7 @@ fn message(app: &App) -> Vec<(String, bool)> {
             ),
         ],
         _ => {
-            let n = running(app);
+            let n = running_pods(app);
             let noun = if n == 1 { "pod" } else { "pods" };
             vec![
                 (
@@ -205,7 +206,7 @@ fn purpose(command: &str) -> &'static str {
     }
 }
 
-fn sentence(text: &str) -> String {
+pub(super) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
@@ -213,7 +214,7 @@ fn sentence(text: &str) -> String {
 }
 
 // Greedy word wrap; a word longer than the line is cut with `…`.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {

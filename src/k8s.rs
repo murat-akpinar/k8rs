@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use k8s_openapi::api::core::v1::{ContainerStatus, Namespace, Node, Pod};
+use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
@@ -10,6 +10,7 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Api, Client, Config};
 
 use crate::certs::{KubeCert, kubeconfig_certs};
+use crate::rules::{Severity, pod_findings};
 
 mod failure;
 mod nodes;
@@ -23,8 +24,6 @@ pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
-// Waiting for these is a normal start; any other waiting reason is an error (CrashLoopBackOff…).
-const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 // Just above the 290 s the watcher asks the server to end a watch after.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
 const PAGE_SIZE: u32 = 500;
@@ -58,9 +57,9 @@ pub struct PodGroups {
 }
 
 impl PodGroups {
-    fn add(&mut self, pods: &[Pod]) {
+    fn add(&mut self, pods: &[Pod], now: Timestamp) {
         for pod in pods {
-            *match group(pod) {
+            *match group(pod, now) {
                 PodGroup::Running => &mut self.running,
                 PodGroup::Pending => &mut self.pending,
                 PodGroup::Failing => &mut self.failing,
@@ -233,10 +232,10 @@ where
     }
 }
 
-async fn node_counts(nodes: &Api<Node>) -> Result<Counts> {
+async fn node_counts(nodes: &Api<Node>, now: Timestamp) -> Result<Counts> {
     let mut counts = Counts::default();
     for_each_page(nodes, |page| {
-        let c = summarise(page, &[]);
+        let c = summarise(page, &[], now);
         counts.nodes_ready += c.nodes_ready;
         counts.nodes_total += c.nodes_total;
     })
@@ -244,9 +243,9 @@ async fn node_counts(nodes: &Api<Node>) -> Result<Counts> {
     Ok(counts)
 }
 
-async fn pod_groups(pods: &Api<Pod>) -> Result<PodGroups> {
+async fn pod_groups(pods: &Api<Pod>, now: Timestamp) -> Result<PodGroups> {
     let mut groups = PodGroups::default();
-    for_each_page(pods, |page| groups.add(page)).await?;
+    for_each_page(pods, |page| groups.add(page, now)).await?;
     Ok(groups)
 }
 
@@ -280,12 +279,13 @@ async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Resul
     let nodes = Api::<Node>::all(client.clone());
     let pods = pod_api(client, pod_namespace);
     let namespaces = Api::<Namespace>::all(client.clone());
+    let now = Timestamp::now();
     let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {
         tokio::try_join!(
             async { client.apiserver_version().await.context("get /version") },
-            async { node_counts(&nodes).await.context("list nodes") },
+            async { node_counts(&nodes, now).await.context("list nodes") },
             async {
-                pod_groups(&pods)
+                pod_groups(&pods, now)
                     .await
                     .with_context(|| format!("list pods in {}", pod_scope(pod_namespace)))
             },
@@ -301,7 +301,7 @@ async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Resul
         namespaces: namespace_names,
         created,
         certs: cluster.certs.clone(),
-        fetched: Timestamp::now(),
+        fetched: now,
     })
 }
 
@@ -368,21 +368,14 @@ fn is_ready(node: &Node) -> bool {
 }
 
 // --- START FEATURE: pod-groups ---
-// Kubernetes reports CrashLoopBackOff pods as Running; a waiting error reason makes them Failing.
-fn waiting_on_error(statuses: Option<&Vec<ContainerStatus>>) -> bool {
-    let mut reasons = statuses
-        .into_iter()
-        .flatten()
-        .filter_map(|c| c.state.as_ref()?.waiting.as_ref()?.reason.as_deref());
-    reasons.any(|r| !STARTING_REASONS.contains(&r))
-}
-
-fn group(pod: &Pod) -> PodGroup {
+// Kubernetes reports CrashLoopBackOff pods as Running; an Error finding of the rules makes them Failing.
+fn group(pod: &Pod, now: Timestamp) -> PodGroup {
     let Some(status) = pod.status.as_ref() else {
         return PodGroup::Unknown;
     };
-    let failing = waiting_on_error(status.container_statuses.as_ref())
-        || waiting_on_error(status.init_container_statuses.as_ref());
+    let failing = pod_findings(pod, now)
+        .iter()
+        .any(|f| f.severity == Severity::Error);
     match status.phase.as_deref() {
         Some("Failed") => PodGroup::Failing,
         Some("Running" | "Pending") if failing => PodGroup::Failing,
@@ -394,9 +387,9 @@ fn group(pod: &Pod) -> PodGroup {
 }
 // --- END FEATURE: pod-groups ---
 
-pub fn summarise(nodes: &[Node], pods: &[Pod]) -> Counts {
+pub fn summarise(nodes: &[Node], pods: &[Pod], now: Timestamp) -> Counts {
     let mut groups = PodGroups::default();
-    groups.add(pods);
+    groups.add(pods, now);
     Counts {
         nodes_ready: nodes.iter().filter(|n| is_ready(n)).count(),
         nodes_total: nodes.len(),
@@ -408,7 +401,8 @@ pub fn summarise(nodes: &[Node], pods: &[Pod]) -> Counts {
 mod tests {
     use super::*;
     use k8s_openapi::api::core::v1::{
-        ContainerState, ContainerStateWaiting, NodeCondition, NodeStatus, PodStatus,
+        ContainerState, ContainerStateWaiting, ContainerStatus, NodeCondition, NodeStatus,
+        PodStatus,
     };
 
     #[test]
@@ -476,6 +470,7 @@ mod tests {
         let counts = summarise(
             &[node(Some("True"))],
             &[pod(Some("Running")), pod(Some("Running"))],
+            Timestamp::UNIX_EPOCH,
         );
         assert_eq!(
             counts,
@@ -513,7 +508,7 @@ mod tests {
             pod_waiting("Pending", "ContainerCreating", false),
             pod_waiting("Pending", "PodInitializing", true),
         ];
-        let counts = summarise(&nodes, &pods);
+        let counts = summarise(&nodes, &pods, Timestamp::UNIX_EPOCH);
         assert_eq!(counts.nodes_ready, 1);
         assert_eq!(counts.nodes_total, 5);
         let expected = PodGroups {
@@ -529,7 +524,10 @@ mod tests {
 
     #[test]
     fn empty_cluster_has_zero_counts() {
-        assert_eq!(summarise(&[], &[]), Counts::default());
+        assert_eq!(
+            summarise(&[], &[], Timestamp::UNIX_EPOCH),
+            Counts::default()
+        );
     }
 
     #[test]

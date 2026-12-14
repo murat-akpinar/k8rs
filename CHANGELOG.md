@@ -34,6 +34,10 @@
 
 - Never print kubeconfig source lines in a parse error
 
+### Refactoring
+
+- Take Needs attention, pod popup text and pod groups from the rules
+
 ## 0.1.0 — 2026-12-13
 
 ### Documentation

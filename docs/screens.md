@@ -323,7 +323,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 
 ### Pod detail popup
 
-The popup explains the status in one or two sentences (one explanation per status reason) and suggests the next `kubectl` command to learn. The command is shown, never run.
+"What it means" is the `why` sentence of the rules' finding for this pod (one per finding; a container's finding starts with its name), the same text the Problems tab and Overview use. A pod no rule flags has no "What it means" section, only its status. The popup also suggests the next `kubectl` command to learn. The command is shown, never run.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -338,8 +338,7 @@ The popup explains the status in one or two sentences (one explanation per statu
 │ kube-system        c│                                                                          │  5m                 │
 │ kube-system        e│  Status    CrashLoopBackOff                                              │  5m                 │
 │ kube-system        k│  What it means                                                           │  5m                 │
-│ kube-system        k│    The container starts, exits with an error, and is restarted.          │  5m                 │
-│ kube-system        k│    Kubernetes waits longer before each new try (up to 5 minutes).        │  5m                 │
+│ kube-system        k│    It crashed (exit code 1); Kubernetes waits longer before each restart │  5m                 │
 │ kube-system        k│                                                                          │  5m                 │
 │ kube-system        k│  Container  api   busybox:1.36.1                                         │  5m                 │
 │ local-path-storage l│    restarts 5   last run Terminated · Error · exit code 1                │  5m                 │
@@ -352,6 +351,7 @@ The popup explains the status in one or two sentences (one explanation per statu
 │                     │    shows why the last run crashed                                        │                     │
 │                     │                                                                          │                     │
 │                     ╰────────────────────────────────────────────────────────────── esc close ─╯                     │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -372,8 +372,8 @@ The popup explains the status in one or two sentences (one explanation per statu
 │ NA╭─ Pod · demo/api ─────────────────────────────────────────────────────╮AGE│
 │▶de│  Status    CrashLoopBackOff                                          │5m │
 │ de│  What it means                                                       │5m │
-│ de│    The container starts, exits with an error, and is restarted.      │5m │
-│ ku│    Kubernetes waits longer before each new try (up to 5 minutes).    │5m │
+│ de│    It crashed (exit code 1); Kubernetes waits longer before each     │5m │
+│ ku│    restart                                                           │5m │
 │ ku│                                                                      │5m │
 │ ku│  Container  api   busybox:1.36.1                                     │5m │
 │ ku│    restarts 5   last run Terminated · Error · exit code 1            │5m │
