@@ -87,7 +87,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
     match (&app.overview, app.tab) {
-        (Some(o), Tab::Overview) => draw_overview(frame, body, o, t),
+        (Some(o), Tab::Overview) => draw_overview(frame, body, o, &app.pods, t),
         (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
         (Some(o), Tab::Pods) => draw_pods(frame, body, app, o.fetched),
         _ => draw_placeholder(frame, body, app, t),
@@ -485,6 +485,50 @@ mod tests {
             cert(CertKind::Client, 3285, 365),
         ];
         app
+    }
+
+    fn attention_app() -> App {
+        let mut app = seeded();
+        let pod = |ns: &str, name: &str, status: &str, health, restarts| PodRow {
+            namespace: ns.into(),
+            name: name.into(),
+            status: status.into(),
+            health,
+            restarts,
+            ..PodRow::default()
+        };
+        app.pods = vec![pod("demo", "api", "CrashLoopBackOff", Health::Failing, 5)];
+        app.pods
+            .push(pod("shop", "worker", "Pending", Health::Waiting, 0));
+        app.pods
+            .extend((0..11).map(|i| pod("demo", &format!("web-{i}"), "Running", Health::Fine, 0)));
+        app
+    }
+
+    #[test]
+    fn needs_attention_lists_the_broken_pods_at_both_widths() {
+        let wide = screen(120, 36, &attention_app());
+        let all = wide.join("\n");
+        assert!(all.contains("Needs attention · 2 "));
+        assert!(all.contains("× demo/api"));
+        assert!(all.contains("└ The container starts, exits with an error, and is restarted. Kub"));
+        assert!(all.contains("… (5 restarts)"));
+        assert!(all.contains("◷ shop/worker"));
+        assert!(all.contains("The 11 other pods are running. 3 Pods lists everything."));
+        let narrow = screen(80, 24, &attention_app()).join("\n");
+        assert!(narrow.contains("Needs attention · 2 · the other 11 pods are running"));
+        assert!(narrow.contains("× demo/api"));
+        assert!(narrow.contains("5 restarts"));
+        assert!(narrow.contains("◷ shop/worker"));
+    }
+
+    #[test]
+    fn needs_attention_says_when_all_pods_run() {
+        let mut app = attention_app();
+        app.pods.clear();
+        app.pods.push(PodRow::default());
+        let all = screen(120, 36, &app).join("\n");
+        assert!(all.contains("The only pod is running."));
     }
 
     #[test]

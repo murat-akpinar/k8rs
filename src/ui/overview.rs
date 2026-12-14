@@ -6,7 +6,7 @@ use ratatui::widgets::{LineGauge, Padding, Paragraph};
 
 use super::{fit_text, titled_block};
 use crate::certs::{CertKind, KubeCert, Level, level, share_left};
-use crate::k8s::{Overview, PodGroups};
+use crate::k8s::{Health, Overview, PodGroups, PodRow};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -27,6 +27,11 @@ const CERT_LABEL_NARROW: usize = 13;
 const CERT_DAYS_WIDE: usize = 17;
 const CERT_DAYS_NARROW: usize = 16;
 const DATE: &str = "%Y-%m-%d";
+const NAME_CAP_WIDE: usize = 30;
+const NAME_CAP_NARROW: usize = 20;
+const MARK_GAP: usize = 2;
+const MORE_ROWS: usize = 1;
+const ARROW_WIDTH: usize = 2;
 
 // The theme plus the mockup geometry that differs between 120 and 80 columns.
 #[derive(Clone, Copy)]
@@ -49,7 +54,13 @@ impl Look<'_> {
     }
 }
 
-pub(super) fn draw_overview(frame: &mut Frame, area: Rect, o: &Overview, t: &Theme) {
+pub(super) fn draw_overview(
+    frame: &mut Frame,
+    area: Rect,
+    o: &Overview,
+    pods: &[PodRow],
+    t: &Theme,
+) {
     let look = Look {
         wide: area.width >= super::WIDE,
         t,
@@ -62,10 +73,11 @@ pub(super) fn draw_overview(frame: &mut Frame, area: Rect, o: &Overview, t: &The
     };
     let cert_rows = u16::try_from(o.certs.len().max(1)).unwrap_or(u16::MAX);
     let cert_rows = cert_rows.saturating_add(look.padding().top * 2 + 2);
-    let [top, _, certs] = Layout::vertical([
+    let [top, _, certs, attention] = Layout::vertical([
         Constraint::Length(top_rows),
         Constraint::Length(gap),
         Constraint::Length(cert_rows),
+        Constraint::Min(0),
     ])
     .areas(area);
     let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
@@ -74,6 +86,7 @@ pub(super) fn draw_overview(frame: &mut Frame, area: Rect, o: &Overview, t: &The
     draw_cluster(frame, left, o, look);
     draw_pods(frame, right, &o.counts.pods, look);
     draw_certs(frame, certs, o, look);
+    draw_attention(frame, attention, pods, look);
 }
 
 fn age_text(created: Timestamp, now: Timestamp) -> String {
@@ -336,12 +349,171 @@ fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
     }
 }
 
+// --- START FEATURE: needs-attention ---
+// Failing pods first, then waiting ones; running and completed pods are left out.
+fn needs_attention(pods: &[PodRow]) -> Vec<&PodRow> {
+    let of = |h| pods.iter().filter(move |p| p.health == h);
+    of(Health::Failing).chain(of(Health::Waiting)).collect()
+}
+// --- END FEATURE: needs-attention ---
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn restarts_note(pod: &PodRow) -> Option<String> {
+    let n = usize::try_from(pod.restarts).ok().filter(|n| *n > 0)?;
+    Some(plural(n, "restart", "restarts"))
+}
+
+fn entry_lines(pod: &PodRow, name_w: usize, width: usize, look: Look) -> Vec<Line<'static>> {
+    let t = look.t;
+    let (mark, style) = match pod.health {
+        Health::Failing => ("×", t.error),
+        _ => ("◷", t.warn),
+    };
+    let name = fit_text(&format!("{}/{}", pod.namespace, pod.name), name_w);
+    let indent = " ".repeat(MARK_GAP + name_w + MARK_GAP);
+    let why = super::pods::explain(pod).join(" ");
+    let restarts = restarts_note(pod);
+    let status = Span::styled(pod.status.clone(), style);
+    let used = indent.chars().count() + pod.status.chars().count();
+    let head = |tail: Vec<Span<'static>>| {
+        let mut spans = vec![
+            Span::styled(format!("{mark} "), style),
+            Span::styled(format!("{name:<name_w$}  "), t.text),
+            status.clone(),
+        ];
+        spans.extend(tail);
+        Line::from(spans)
+    };
+    if look.wide {
+        let note = restarts.map_or(String::new(), |r| format!(" ({r})"));
+        let room = width.saturating_sub(MARK_GAP + ARROW_WIDTH + note.chars().count());
+        let reason = format!("{}{note}", fit_text(&why, room));
+        return vec![
+            head(vec![]),
+            Line::from(Span::styled(format!("  └ {reason}"), t.muted)),
+        ];
+    }
+    let first = fit_text(&format!(" · {why}"), width.saturating_sub(used));
+    let mut lines = vec![head(vec![Span::styled(first, t.muted)])];
+    if let Some(r) = restarts {
+        lines.push(Line::from(Span::styled(format!("{indent}{r}"), t.muted)));
+    }
+    lines
+}
+
+fn attention_lines(pods: &[PodRow], rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
+    let t = look.t;
+    let listed = needs_attention(pods);
+    if listed.is_empty() {
+        let text = if pods.is_empty() {
+            "There are no pods.".to_string()
+        } else {
+            match pods.len() {
+                1 => "The only pod is running.".into(),
+                n => format!("All {n} pods are running."),
+            }
+        };
+        return vec![Line::from(Span::styled(text, t.ok))];
+    }
+    let cap = if look.wide {
+        NAME_CAP_WIDE
+    } else {
+        NAME_CAP_NARROW
+    };
+    let name_w = listed
+        .iter()
+        .map(|p| p.namespace.chars().count() + 1 + p.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(cap);
+    let sep = usize::from(look.wide);
+    let mut lines: Vec<Line> = Vec::new();
+    let mut shown = 0;
+    for (i, pod) in listed.iter().enumerate() {
+        let entry = entry_lines(pod, name_w, width, look);
+        let last = i + 1 == listed.len();
+        let reserve = if last && !look.wide { 0 } else { MORE_ROWS };
+        if lines.len() + entry.len() + sep + reserve > rows {
+            break;
+        }
+        lines.extend(entry);
+        lines.extend(std::iter::repeat_n(Line::default(), sep));
+        shown += 1;
+    }
+    if shown < listed.len() {
+        let more = format!("+{} more · 3 Pods lists everything", listed.len() - shown);
+        lines.push(Line::from(Span::styled(more, t.muted)));
+    } else if look.wide {
+        let others = pods.len() - listed.len();
+        let text = format!(
+            "The {} running. 3 Pods lists everything.",
+            plural(others, "other pod is", "other pods are")
+        );
+        lines.push(Line::from(Span::styled(text, t.muted)));
+    }
+    lines
+}
+
+fn attention_title(pods: &[PodRow], look: Look) -> String {
+    let listed = needs_attention(pods).len();
+    if listed == 0 {
+        return "Needs attention".into();
+    }
+    let others = pods.len() - listed;
+    if look.wide || others == 0 {
+        return format!("Needs attention · {listed}");
+    }
+    let verb = if others == 1 { "pod is" } else { "pods are" };
+    format!("Needs attention · {listed} · the other {others} {verb} running")
+}
+
+fn draw_attention(frame: &mut Frame, area: Rect, pods: &[PodRow], look: Look) {
+    let block = titled_block(attention_title(pods, look), look.t).padding(look.padding());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = attention_lines(
+        pods,
+        usize::from(inner.height),
+        usize::from(inner.width),
+        look,
+    );
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn at(day: i64) -> Timestamp {
         Timestamp::from_second(day * SECONDS_PER_DAY).unwrap()
+    }
+
+    fn pod(name: &str, status: &str, health: Health) -> PodRow {
+        PodRow {
+            name: name.into(),
+            status: status.into(),
+            health,
+            ..PodRow::default()
+        }
+    }
+
+    #[test]
+    fn attention_lists_failing_then_waiting_and_skips_the_rest() {
+        let pods = [
+            pod("a", "Running", Health::Fine),
+            pod("b", "Pending", Health::Waiting),
+            pod("c", "Completed", Health::Done),
+            pod("d", "CrashLoopBackOff", Health::Failing),
+        ];
+        let names: Vec<_> = needs_attention(&pods)
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["d", "b"]);
+        assert!(needs_attention(&pods[..1]).is_empty());
     }
 
     #[test]

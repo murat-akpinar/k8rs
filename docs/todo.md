@@ -103,7 +103,7 @@ Rules:
   - Acceptance: against seeded kind, rows and statuses match `kubectl get pods -A`
   - Acceptance: unit tests for `PodRow::from(&Pod)` status logic (running, CrashLoopBackOff, Pending, Completed, terminating) and for the control-character strip, and for `name_matches` (`Web` matches `web-7d4`; `lab` does not match pod `lab/web-7d4`; `""` matches)
 
-- [ ] Overview: Needs attention
+- [x] Overview: Needs attention
   - Uses: `PodRow` status and its plain-language explanation from the Pods tab box; the Overview layout of the previous Overview box.
   - Draws the "Needs attention" block of the `docs/screens.md` Overview mockup: failing and pending pods with a one-line reason (restarts, the scheduler's message), or "All N pods are running." when there are none; at 80×24 each entry takes at most two lines.
   - Acceptance: against seeded kind, `demo/api` (CrashLoopBackOff) and `shop/worker` (Pending) are listed and match `kubectl get pods -A`; paste a `tmux capture-pane` at 120×36 and 80×24
