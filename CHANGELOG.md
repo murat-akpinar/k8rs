@@ -7,6 +7,7 @@
 - Drop phase-closure releases; the only release is v2.0.0
 - Track the todo list in git
 - Add a demo gif to the README
+- Add a demo gif to the README
 
 ### Features
 
