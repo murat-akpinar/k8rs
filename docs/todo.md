@@ -283,7 +283,7 @@ Rules:
   - Acceptance: `grep -rn` for the Phase 2 explanation function (name in MAP) returns nothing in `src`
   - Acceptance: tests: for every pod fixture, the popup text equals the finding's `why`, and the `summarise` tests still pass. An Overview `tui-snapshot` matches the approved mockup.
 
-- [ ] Node problems
+- [x] Node problems
   - Uses: the node watch store from Phase 2 (one copy of each `Node`, `NodeRow` derived); `Finding`; `Problems`
   - Produces:
     - `node_findings(node: &Node, now: Timestamp) -> Vec<Finding>`

@@ -29,6 +29,7 @@
 - Add rules for unusable images, config errors and high restart counts
 - Add rules for unschedulable pods and stuck Terminating
 - Add the Problems tab with live findings and a deadline timer
+- Add node rules for not-ready and pressure with a deadline wake
 
 ### Fixes
 

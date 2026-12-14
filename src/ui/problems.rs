@@ -123,7 +123,6 @@ fn widths(findings: &[Finding], room: usize) -> [usize; 3] {
     [SYMBOL_WIDTH, target, text]
 }
 
-// TODO: say "pods and nodes" in these messages when the Node rules land.
 fn message(app: &App) -> Vec<(String, bool)> {
     match (&app.pods_error, app.pods_listed) {
         (Some(failure), false) => vec![
@@ -132,7 +131,7 @@ fn message(app: &App) -> Vec<(String, bool)> {
             (failure.text.clone(), false),
         ],
         (None, false) => vec![
-            ("Reading pods…".into(), true),
+            ("Reading pods and nodes…".into(), true),
             (String::new(), false),
             (
                 "Nothing is wrong until this finishes; the list is not empty yet.".into(),
@@ -149,7 +148,12 @@ fn message(app: &App) -> Vec<(String, bool)> {
                 ),
                 (String::new(), false),
                 (
-                    "Pods were checked; none is failing, waiting or stuck.".into(),
+                    if app.nodes_error.is_some() {
+                        "Pods were checked; the nodes could not be read."
+                    } else {
+                        "Pods and nodes were checked; none is failing, waiting or stuck."
+                    }
+                    .into(),
                     false,
                 ),
                 ("3 Pods lists all of them.".into(), false),

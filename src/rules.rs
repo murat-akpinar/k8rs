@@ -1,9 +1,10 @@
 use k8s_openapi::api::core::v1::{
-    Container, ContainerStateTerminated, ContainerStatus, Pod, PodSpec, PodStatus,
+    Container, ContainerStateTerminated, ContainerStatus, Node, NodeCondition, Pod, PodSpec,
+    PodStatus,
 };
-use k8s_openapi::jiff::Timestamp;
+use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use crate::k8s::{bounded, strip_control};
+use crate::k8s::{PRESSURES, bounded, strip_control};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
@@ -32,7 +33,6 @@ pub enum Severity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Pod,
-    #[allow(dead_code)] // TODO: the Node rules box constructs it
     Node,
 }
 
@@ -60,6 +60,9 @@ const IMAGE_REASONS: [&str; 7] = [
     "RegistryUnavailable",
     "SignatureValidationFailed",
 ];
+const NOT_READY_AFTER: SignedDuration = SignedDuration::from_mins(5);
+// Memory, disk and PID pressure; NetworkUnavailable is not a pressure.
+const PRESSURE_RULES: usize = 3;
 const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
 
 // --- START FEATURE: pod-rules ---
@@ -101,15 +104,97 @@ pub struct Problems {
 
 // Errors first, then warnings, then namespace and name. `next_wake` is the soonest moment a
 // finding appears without any cluster event: the caller sleeps until then.
-pub fn problems(pods: &[Pod], now: Timestamp) -> Problems {
+pub fn problems(pods: &[Pod], nodes: &[Node], now: Timestamp) -> Problems {
     let mut findings: Vec<Finding> = pods.iter().flat_map(|p| pod_findings(p, now)).collect();
+    findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     Problems {
         findings,
-        next_wake: pods.iter().filter_map(|p| pod_deadline(p, now)).min(),
+        next_wake: pods
+            .iter()
+            .filter_map(|p| pod_deadline(p, now))
+            .chain(nodes.iter().filter_map(|n| node_deadline(n, now)))
+            .min(),
     }
 }
+
+// --- START FEATURE: node-rules ---
+// Every string from the API goes through strip_control before it reaches a Finding.
+pub fn node_findings(node: &Node, now: Timestamp) -> Vec<Finding> {
+    let conditions = node_conditions(node);
+    let not_ready = not_ready_since(conditions)
+        .filter(|since| *since <= now)
+        .map(|_| not_ready_finding(node, conditions));
+    let pressures = PRESSURES[..PRESSURE_RULES]
+        .iter()
+        .filter(|(kind, _)| {
+            conditions
+                .iter()
+                .any(|c| c.type_ == *kind && c.status == "True")
+        })
+        .map(|(kind, words)| pressure_finding(node, kind, words));
+    not_ready.into_iter().chain(pressures).collect()
+}
+
+pub fn node_deadline(node: &Node, now: Timestamp) -> Option<Timestamp> {
+    not_ready_since(node_conditions(node)).filter(|d| *d > now)
+}
+
+fn node_conditions(node: &Node) -> &[NodeCondition] {
+    node.status
+        .as_ref()
+        .and_then(|s| s.conditions.as_deref())
+        .unwrap_or_default()
+}
+
+// The moment a Ready condition that is not True has lasted NOT_READY_AFTER.
+fn not_ready_since(conditions: &[NodeCondition]) -> Option<Timestamp> {
+    let ready = conditions.iter().find(|c| c.type_ == "Ready")?;
+    let changed = ready.last_transition_time.as_ref()?.0;
+    if ready.status == "True" {
+        return None;
+    }
+    changed.checked_add(NOT_READY_AFTER).ok()
+}
+
+fn node_finding(node: &Node, severity: Severity, status: &str, why: String) -> Finding {
+    let name = strip_control(node.metadata.name.as_deref().unwrap_or_default());
+    Finding {
+        severity,
+        kind: Kind::Node,
+        namespace: None,
+        commands: vec![format!("kubectl describe node {name}")],
+        name,
+        container: None,
+        status: status.to_owned(),
+        why: strip_control(&why),
+    }
+}
+
+fn not_ready_finding(node: &Node, conditions: &[NodeCondition]) -> Finding {
+    let message = conditions
+        .iter()
+        .find(|c| c.type_ == "Ready")
+        .and_then(|c| c.message.as_deref())
+        .map(bounded)
+        .filter(|m| !m.is_empty());
+    let mut why = format!(
+        "the kubelet has not reported it ready for over {} minutes",
+        NOT_READY_AFTER.as_mins()
+    );
+    if let Some(m) = message {
+        why += &format!("; {m}");
+    }
+    node_finding(node, Severity::Error, "NotReady", why)
+}
+
+fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
+    let why = format!("{words}; evictions are coming");
+    node_finding(node, Severity::Warn, kind, why)
+}
+
+// --- END FEATURE: node-rules ---
 
 fn deletion_deadline(pod: &Pod) -> Option<Timestamp> {
     pod.metadata.deletion_timestamp.as_ref().map(|t| t.0)
@@ -625,14 +710,117 @@ mod tests {
         let names = ["worker", "stuck", "oom", "crash", "web"];
         let pods: Vec<Pod> = names.iter().map(|n| fixture(n)).collect();
         let before = at("2026-12-14T19:27:24Z");
-        let p = problems(&pods, before);
+        let p = problems(&pods, &[], before);
         let order: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "worker"]);
         assert_eq!(p.next_wake, Some(at("2026-12-14T19:27:25Z")));
-        let after = problems(&pods, at("2026-12-14T19:27:25Z"));
+        let after = problems(&pods, &[], at("2026-12-14T19:27:25Z"));
         let order: Vec<&str> = after.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "stuck", "worker"]);
         assert_eq!(after.next_wake, None);
-        assert_eq!(problems(&[], before), Problems::default());
+        assert_eq!(problems(&[], &[], before), Problems::default());
+    }
+
+    fn node(name: &str) -> Node {
+        let path = format!(
+            "{}/tests/fixtures/nodes/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    // Hand-built from ready.json: one condition set to the given status.
+    fn with_condition(kind: &str, status: &str) -> Node {
+        let mut v = serde_json::to_value(node("ready")).unwrap();
+        for c in v["status"]["conditions"].as_array_mut().unwrap() {
+            if c["type"] == kind {
+                c["status"] = status.into();
+            }
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    // Ready turned Unknown at this moment in not-ready.json.
+    const WENT_UNKNOWN: &str = "2026-12-14T20:23:11Z";
+
+    #[test]
+    fn a_ready_node_has_no_finding_and_no_deadline() {
+        let n = node("ready");
+        assert!(node_findings(&n, at("2027-01-01T00:00:00Z")).is_empty());
+        assert_eq!(node_deadline(&n, Timestamp::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn not_ready_is_an_error_only_after_five_minutes() {
+        let n = node("not-ready");
+        assert!(node_findings(&n, at("2026-12-14T20:27:11Z")).is_empty());
+        let f = node_findings(&n, at("2026-12-14T20:29:11Z")).remove(0);
+        assert_eq!(
+            (f.severity, f.kind, f.status.as_str()),
+            (Severity::Error, Kind::Node, "NotReady")
+        );
+        assert_eq!((f.namespace, f.name.as_str()), (None, "k8rs-control-plane"));
+        assert_eq!(
+            f.why,
+            "the kubelet has not reported it ready for over 5 minutes; Kubelet stopped posting node status."
+        );
+        assert_eq!(f.commands, ["kubectl describe node k8rs-control-plane"]);
+    }
+
+    #[test]
+    fn node_deadline_is_the_transition_plus_five_minutes_until_it_passes() {
+        let n = node("not-ready");
+        let due = at("2026-12-14T20:28:11Z");
+        assert_eq!(node_deadline(&n, at(WENT_UNKNOWN)), Some(due));
+        assert_eq!(node_deadline(&n, due), None);
+        assert_eq!(node_findings(&n, due).len(), 1);
+    }
+
+    #[test]
+    fn each_pressure_is_a_warning() {
+        let cases = [
+            ("MemoryPressure", "low on memory"),
+            ("DiskPressure", "low on disk space"),
+            ("PIDPressure", "low on process IDs"),
+        ];
+        for (kind, words) in cases {
+            let f = node_findings(&with_condition(kind, "True"), Timestamp::UNIX_EPOCH).remove(0);
+            assert_eq!((f.severity, f.status.as_str()), (Severity::Warn, kind));
+            assert_eq!(f.why, format!("{words}; evictions are coming"));
+        }
+        let off = with_condition("DiskPressure", "False");
+        assert!(node_findings(&off, Timestamp::UNIX_EPOCH).is_empty());
+    }
+
+    #[test]
+    fn the_nearest_wake_can_come_from_a_node() {
+        let pods = [fixture("stuck")];
+        let nodes = [node("not-ready")];
+        let early = at("2026-12-14T19:27:00Z");
+        assert_eq!(
+            problems(&pods, &nodes, early).next_wake,
+            Some(at("2026-12-14T19:27:25Z"))
+        );
+        let p = problems(&pods, &nodes, at("2026-12-14T20:00:00Z"));
+        assert_eq!(p.next_wake, Some(at("2026-12-14T20:28:11Z")));
+        let late = problems(&pods, &nodes, at("2026-12-14T20:30:00Z"));
+        let names: Vec<&str> = late.findings.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["k8rs-control-plane", "stuck"]);
+        assert_eq!(late.next_wake, None);
+    }
+
+    #[test]
+    fn node_text_from_the_api_is_stripped_and_cut() {
+        let mut v = serde_json::to_value(node("not-ready")).unwrap();
+        v["metadata"]["name"] = "n\u{1b}[2J\nx".into();
+        let long = format!("a\u{1b}[2J\nb{}", "z".repeat(1000));
+        for c in v["status"]["conditions"].as_array_mut().unwrap() {
+            c["message"] = long.clone().into();
+        }
+        let n: Node = serde_json::from_value(v).unwrap();
+        let f = node_findings(&n, at("2027-01-01T00:00:00Z")).remove(0);
+        let text = format!("{} {} {:?}", f.name, f.why, f.commands);
+        assert!(!text.contains(|c: char| c.is_control()), "{text:?}");
+        assert!(f.why.chars().count() < 500);
     }
 }

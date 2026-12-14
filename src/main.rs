@@ -26,7 +26,7 @@ use crate::app::{
     refresh_problems, wake_in, wants_retry,
 };
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, NodeRow, connect, load, pod_api, slim, strip_control,
+    Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_node, strip_control,
     watch_kind,
 };
 use crate::theme::{Flavour, theme, truecolor};
@@ -86,7 +86,7 @@ const WATCH_BUFFER: usize = 64;
 
 enum Msg {
     Terminal(Event),
-    Nodes(Box<KindUpdate<NodeRow>>),
+    Nodes(Box<KindUpdate<Node>>),
     Pods(Box<KindUpdate<Pod>>),
     Loaded(Box<Result<Loaded, Failure>>),
     Retry,
@@ -141,11 +141,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let client = session.cluster.watch_client.clone();
     let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
-    watch_kind(
-        Api::<Node>::all(client.clone()),
-        |n: &Node| NodeRow::from(n),
-        node_tx,
-    );
+    watch_kind(Api::<Node>::all(client.clone()), slim_node, node_tx);
     let pods = pod_api(&client, pod_namespace);
     watch_kind(pods, slim, pod_tx);
     let tx = &session.tx;
@@ -290,7 +286,10 @@ fn run(
             match msg {
                 Msg::Terminal(Event::Key(key)) => handle_key(&mut app, key),
                 Msg::Terminal(_) => {}
-                Msg::Nodes(update) => apply_nodes(&mut app, *update),
+                Msg::Nodes(update) => {
+                    apply_nodes(&mut app, *update);
+                    problems_stale = true;
+                }
                 Msg::Pods(update) => {
                     apply_pods(&mut app, *update);
                     problems_stale = true;

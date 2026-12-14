@@ -1139,7 +1139,7 @@ mod tests {
         app.problems.findings.clear();
         app.pods_listed = false;
         let loading = screen(80, 24, &app).join("\n");
-        assert!(loading.contains("Reading pods…"));
+        assert!(loading.contains("Reading pods and nodes…"));
         assert!(!loading.contains("Nothing needs attention"));
         app.pods_listed = true;
         app.pods = vec![kind_pod("demo", "web", "Running", Health::Fine)];

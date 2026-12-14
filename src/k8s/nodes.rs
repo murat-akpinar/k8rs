@@ -20,7 +20,7 @@ const BINARY_UNITS: [(&str, f64); 5] = [
     ("Gi", GIB),
     ("Ti", GIB * 1024.0),
 ];
-const PRESSURES: [(&str, &str); 4] = [
+pub const PRESSURES: [(&str, &str); 4] = [
     ("MemoryPressure", "low on memory"),
     ("DiskPressure", "low on disk space"),
     ("PIDPressure", "low on process IDs"),
@@ -211,6 +211,19 @@ fn taints(node: &Node) -> Vec<String> {
         .collect()
 }
 
+// What the store keeps of a watched node: everything the rules and `NodeRow::from` read, and
+// none of the fields that can be huge (annotations, the image list, volume lists).
+pub fn slim_node(node: &Node) -> Node {
+    let mut node = node.clone();
+    node.metadata.annotations = None;
+    if let Some(status) = node.status.as_mut() {
+        status.images = None;
+        (status.volumes_attached, status.volumes_in_use) = (None, None);
+        status.config = None;
+    }
+    node
+}
+
 pub async fn list_nodes(client: &Client) -> Result<Vec<NodeRow>> {
     let mut rows = Vec::new();
     for_each_page(&Api::<Node>::all(client.clone()), |page| {
@@ -364,6 +377,17 @@ mod tests {
         assert_eq!(row.kernel, "<unknown>");
         assert_eq!(row.capacity.memory, "<unknown>");
         assert_eq!(row.created, None);
+    }
+
+    #[test]
+    fn slim_node_drops_the_bulky_fields_and_keeps_what_the_row_reads() {
+        let mut node = kind_node();
+        node.metadata.annotations = Some([("a".to_owned(), "x".repeat(1000))].into());
+        node.status.as_mut().unwrap().images = Some(vec![Default::default()]);
+        let slim = slim_node(&node);
+        assert_eq!(slim.metadata.annotations, None);
+        assert_eq!(slim.status.as_ref().unwrap().images, None);
+        assert_eq!(NodeRow::from(&slim), NodeRow::from(&kind_node()));
     }
 
     #[test]

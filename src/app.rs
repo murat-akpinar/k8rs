@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -36,6 +36,7 @@ pub struct App {
     pub pods: Vec<PodRow>,
     // The watched objects the rules read; `pods` is derived from them.
     pub pod_objs: Vec<Pod>,
+    pub node_objs: Vec<Node>,
     pub pods_listed: bool,
     pub problems: Problems,
     pub loading: bool,
@@ -66,6 +67,7 @@ impl App {
             nodes: Vec::new(),
             pods: Vec::new(),
             pod_objs: Vec::new(),
+            node_objs: Vec::new(),
             pods_listed: false,
             problems: Problems::default(),
             loading: true,
@@ -144,9 +146,12 @@ pub fn namespaces(app: &App) -> Vec<String> {
     }
 }
 
-pub fn apply_nodes(app: &mut App, update: KindUpdate<NodeRow>) {
-    let failed = apply_update(&mut app.nodes, update, |a, b| a.name.cmp(&b.name));
-    app.nodes_error = failed;
+pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
+    let rows = update.map(|n| NodeRow::from(n));
+    apply_update(&mut app.node_objs, update, |a, b| {
+        a.metadata.name.cmp(&b.metadata.name)
+    });
+    app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
     clamp_selection(app);
 }
 
@@ -165,7 +170,7 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
 
 // Once per batch of updates, and again when `next_wake` passes.
 pub fn refresh_problems(app: &mut App, now: Timestamp) {
-    app.problems = problems(&app.pod_objs, now);
+    app.problems = problems(&app.pod_objs, &app.node_objs, now);
     clamp_selection(app);
 }
 

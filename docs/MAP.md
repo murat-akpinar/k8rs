@@ -3,10 +3,10 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `ui/problems.rs` (Problems tab and its popup), `ui/failure.rs` (header connection state, failure block, denied-pods notice), `theme.rs` (the only place colours live), `rules.rs` (`Finding`, `Problems`, `problems`, `explain_exit`, `pod_findings`, `pod_deadline`), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`, `slim`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`); the pod store holds the watched `Pod` objects (`App.pod_objs`) and derives `PodRow`s from them, `k8s/failure.rs` (`ApiFailure`, `Failure`, `classify`), `k8s/setup.rs` (kubeconfig errors before the TUI), `certs.rs` (certificate expiry, `cert_info`, thresholds)
+- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `ui/problems.rs` (Problems tab and its popup), `ui/failure.rs` (header connection state, failure block, denied-pods notice), `theme.rs` (the only place colours live), `rules.rs` (`Finding`, `Problems`, `problems`, `explain_exit`, `pod_findings`, `pod_deadline`, `node_findings`, `node_deadline`), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`, `slim_node`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`, `slim`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`); the pod and node stores hold the watched `Pod` / `Node` objects (`App.pod_objs`, `App.node_objs`) and derive the rows from them, `k8s/failure.rs` (`ApiFailure`, `Failure`, `classify`), `k8s/setup.rs` (kubeconfig errors before the TUI), `certs.rs` (certificate expiry, `cert_info`, thresholds)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
-- `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
+- `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
 - `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra`, `unseed-extra`, `capture`, `limited-kubeconfig <path>` (context `kind-k8rs`)
 
@@ -33,6 +33,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | pods-fallback | src/k8s.rs |
 | failure-screen | src/ui/failure.rs |
 | pod-rules | src/rules.rs |
+| node-rules | src/rules.rs |
 
 ## Shared helpers
 Look here before writing something new. If something already does the job, don't write it again.
@@ -52,4 +53,4 @@ Look here before writing something new. If something already does the job, don't
 | popup block with a key hint in its bottom border (`popup_block`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |
 | any API error as `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |
 | centred message lines in a block body: loading, empty, error (`draw_message`) | src/ui.rs |
-| findings of every pod, sorted, plus the next moment one appears (`problems`); the event loop sleeps until `wake_in` | src/rules.rs, src/app.rs |
+| findings of every pod and node, sorted, plus the next moment one appears (`problems`); the event loop sleeps until `wake_in` | src/rules.rs, src/app.rs |
