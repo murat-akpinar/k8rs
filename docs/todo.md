@@ -259,7 +259,7 @@ Rules:
     - `stuck` fires for a fixed `now` after its deadline and not before
     - `pod_deadline` returns the deadline before it passes and `None` after
 
-- [ ] Problems tab
+- [x] Problems tab
   - Uses: `pod_findings`, `pod_deadline`; the pod watch store from Phase 2 Live updates (name in MAP); the Problems mockup
   - The store keeps one copy of each `Pod`, with `managedFields` dropped, and `PodRow` is derived from it. If Phase 2 stores only rows, this box changes the store that way.
   - Produces: `problems(pods: &[Pod], now: Timestamp) -> Problems`, with `Problems { findings: Vec<Finding>, next_wake: Option<Timestamp> }`. Findings are sorted, and `next_wake` is the minimum of every deadline. The Node box and the events box add parameters later.

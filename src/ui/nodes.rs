@@ -151,7 +151,7 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &App, rows: &[Cells], widths: 
         .iter()
         .zip(&app.nodes)
         .map(|(cells, node)| table_row(cells, widths, status_style(node, t), t));
-    let table = selectable_table(body, header, widths, SPACING, t);
+    let table = selectable_table(body, Some(header), widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
 }

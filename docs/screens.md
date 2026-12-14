@@ -566,7 +566,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs oom -n lab --previous                                                                    kubectl parity
-  1-4 tabs   j/k move   esc close   ? help   q quit
+  esc close   ? help   q quit
 ```
 
 ```text
@@ -593,7 +593,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs oom -n lab --previous                            kubectl parity
-  1-4 tabs  j/k move  esc close  ? help  q quit
+  esc close  ? help  q quit
 ```
 
 ### Problems states

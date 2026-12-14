@@ -32,6 +32,7 @@ pub enum Severity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Pod,
+    #[allow(dead_code)] // TODO: the Node rules box constructs it
     Node,
 }
 
@@ -90,6 +91,24 @@ pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
 
 pub fn pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp> {
     deletion_deadline(pod).filter(|d| *d > now)
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Problems {
+    pub findings: Vec<Finding>,
+    pub next_wake: Option<Timestamp>,
+}
+
+// Errors first, then warnings, then namespace and name. `next_wake` is the soonest moment a
+// finding appears without any cluster event: the caller sleeps until then.
+pub fn problems(pods: &[Pod], now: Timestamp) -> Problems {
+    let mut findings: Vec<Finding> = pods.iter().flat_map(|p| pod_findings(p, now)).collect();
+    let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
+    findings.sort_by_cached_key(key);
+    Problems {
+        findings,
+        next_wake: pods.iter().filter_map(|p| pod_deadline(p, now)).min(),
+    }
 }
 
 fn deletion_deadline(pod: &Pod) -> Option<Timestamp> {
@@ -599,5 +618,21 @@ mod tests {
         );
         assert_eq!(pod_deadline(&pod, deadline), None);
         assert_eq!(pod_deadline(&fixture("web"), Timestamp::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn problems_sort_errors_first_and_wake_at_the_earliest_deadline() {
+        let names = ["worker", "stuck", "oom", "crash", "web"];
+        let pods: Vec<Pod> = names.iter().map(|n| fixture(n)).collect();
+        let before = at("2026-12-14T19:27:24Z");
+        let p = problems(&pods, before);
+        let order: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(order, ["crash", "oom", "worker"]);
+        assert_eq!(p.next_wake, Some(at("2026-12-14T19:27:25Z")));
+        let after = problems(&pods, at("2026-12-14T19:27:25Z"));
+        let order: Vec<&str> = after.findings.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(order, ["crash", "oom", "stuck", "worker"]);
+        assert_eq!(after.next_wake, None);
+        assert_eq!(problems(&[], before), Problems::default());
     }
 }

@@ -1,6 +1,11 @@
+use std::time::Duration;
+
+use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{Failure, Fallback, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update};
+use crate::rules::{Problems, problems};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -8,9 +13,10 @@ pub enum Tab {
     Overview,
     Nodes,
     Pods,
+    Problems,
 }
 
-pub const TABS: [Tab; 3] = [Tab::Overview, Tab::Nodes, Tab::Pods];
+pub const TABS: [Tab; 4] = [Tab::Overview, Tab::Nodes, Tab::Pods, Tab::Problems];
 // The longest name Kubernetes allows; nothing longer can match.
 const MAX_FILTER: usize = 253;
 pub const RETRY_SECONDS: u64 = 30;
@@ -26,6 +32,10 @@ pub struct App {
     pub overview: Option<Overview>,
     pub nodes: Vec<NodeRow>,
     pub pods: Vec<PodRow>,
+    // The watched objects the rules read; `pods` is derived from them.
+    pub pod_objs: Vec<Pod>,
+    pub pods_listed: bool,
+    pub problems: Problems,
     pub loading: bool,
     pub failure: Option<Failure>,
     pub retry_now: bool,
@@ -53,6 +63,9 @@ impl App {
             overview: None,
             nodes: Vec::new(),
             pods: Vec::new(),
+            pod_objs: Vec::new(),
+            pods_listed: false,
+            problems: Problems::default(),
             loading: true,
             failure: None,
             retry_now: false,
@@ -121,11 +134,33 @@ pub fn apply_nodes(app: &mut App, update: KindUpdate<NodeRow>) {
     clamp_selection(app);
 }
 
-pub fn apply_pods(app: &mut App, update: KindUpdate<PodRow>) {
+pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
+    let rows = update.map(|p| PodRow::from(p));
+    app.pods_listed |= matches!(update, KindUpdate::Listed(_));
+    let by_key = |a: &Pod, b: &Pod| {
+        let key = |p: &Pod| (p.metadata.namespace.clone(), p.metadata.name.clone());
+        key(a).cmp(&key(b))
+    };
+    apply_update(&mut app.pod_objs, update, by_key);
     let by_name = |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
-    let failed = apply_update(&mut app.pods, update, by_name);
-    app.pods_error = failed;
+    app.pods_error = apply_update(&mut app.pods, rows, by_name);
     clamp_selection(app);
+}
+
+// Once per batch of updates, and again when `next_wake` passes.
+pub fn refresh_problems(app: &mut App, now: Timestamp) {
+    app.problems = problems(&app.pod_objs, now);
+    clamp_selection(app);
+}
+
+// How long the event loop may sleep before a finding appears on its own; None = until an event.
+pub fn wake_in(app: &App, now: Timestamp) -> Option<Duration> {
+    let left = app.problems.next_wake?.duration_since(now);
+    Some(if left.is_negative() {
+        Duration::ZERO
+    } else {
+        left.unsigned_abs()
+    })
 }
 
 pub fn apply_loaded(app: &mut App, loaded: Loaded) {
@@ -160,9 +195,11 @@ fn clamp_selection(app: &mut App) {
     let len = match app.tab {
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
+        Tab::Problems => app.problems.findings.len(),
         Tab::Overview => return,
     };
     app.selected = app.selected.min(len.saturating_sub(1));
+    app.detail &= len > 0;
 }
 
 // --- START FEATURE: key-map ---
@@ -184,6 +221,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code => match app.tab {
             Tab::Nodes => table_key(app, code, app.nodes.len()),
             Tab::Pods => pod_key(app, code),
+            Tab::Problems => table_key(app, code, app.problems.findings.len()),
             Tab::Overview => tab_key(app, code),
         },
     }
@@ -285,6 +323,7 @@ mod tests {
     use super::*;
     use crate::k8s::ApiFailure;
     use crate::theme::{Flavour, theme};
+    use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
 
     fn app() -> App {
@@ -301,13 +340,19 @@ mod tests {
         press(&mut a, KeyCode::Char('3'));
         assert_eq!(a.tab, Tab::Pods);
         press(&mut a, KeyCode::Tab);
+        assert_eq!(a.tab, Tab::Problems);
+        press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Nodes);
         press(&mut a, KeyCode::Char('1'));
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Char('0'));
+        press(&mut a, KeyCode::Char('5'));
+        assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Char('4'));
+        assert_eq!(a.tab, Tab::Problems);
+        press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Overview);
     }
 
@@ -589,5 +634,84 @@ mod tests {
         a.tab = Tab::Pods;
         press(&mut a, KeyCode::Enter);
         assert!(!a.detail);
+    }
+
+    fn finding(name: &str) -> crate::rules::Finding {
+        crate::rules::Finding {
+            severity: crate::rules::Severity::Error,
+            kind: crate::rules::Kind::Pod,
+            namespace: Some("lab".into()),
+            name: name.into(),
+            container: None,
+            status: "Error".into(),
+            why: "it crashed".into(),
+            commands: vec![],
+        }
+    }
+
+    #[test]
+    fn the_problems_tab_moves_through_findings_and_opens_a_popup() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('4'));
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.detail);
+        a.problems.findings = vec![finding("a"), finding("b"), finding("c")];
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.selected, 2);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.detail);
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('/'));
+        assert!(!a.typing);
+        press(&mut a, KeyCode::Char('n'));
+        assert_eq!(a.picker, None);
+        a.problems.findings.truncate(1);
+        a.detail = true;
+        refresh_problems(&mut a, Timestamp::UNIX_EPOCH);
+        assert_eq!((a.selected, a.detail), (0, false));
+    }
+
+    fn pod_json(name: &str, deleted: Option<&str>) -> Pod {
+        let mut v = serde_json::json!({
+            "metadata": {"name": name, "namespace": "lab"},
+            "spec": {"containers": [{"name": "c", "image": "busybox"}]},
+            "status": {"phase": "Running", "containerStatuses": [{
+                "name": "c", "image": "busybox", "imageID": "", "ready": false, "restartCount": 1,
+                "state": {"terminated": {"exitCode": 1, "reason": "Error"}}}]},
+        });
+        if let Some(at) = deleted {
+            v["metadata"]["deletionTimestamp"] = at.into();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn pod_updates_keep_objects_rows_and_findings_in_step_and_set_the_wake_up() {
+        let mut a = app();
+        let now: Timestamp = "2026-12-14T10:00:00Z".parse().unwrap();
+        assert!(!a.pods_listed);
+        let listed = vec![
+            pod_json("b", Some("2026-12-14T10:00:30Z")),
+            pod_json("a", None),
+        ];
+        apply_pods(&mut a, KindUpdate::Listed(listed));
+        refresh_problems(&mut a, now);
+        assert!(a.pods_listed);
+        let names: Vec<&str> = a
+            .pod_objs
+            .iter()
+            .map(|p| p.metadata.name.as_deref().unwrap())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(a.pods.len(), 2);
+        assert_eq!(a.problems.findings.len(), 1);
+        assert_eq!(wake_in(&a, now), Some(Duration::from_secs(30)));
+        apply_pods(&mut a, KindUpdate::Deleted(pod_json("b", None)));
+        refresh_problems(&mut a, now);
+        assert_eq!((a.pods.len(), a.problems.findings.len()), (1, 1));
+        assert_eq!(wake_in(&a, now), None);
+        let later = "2026-12-14T11:00:00Z".parse().unwrap();
+        a.problems.next_wake = Some(now);
+        assert_eq!(wake_in(&a, later), Some(Duration::ZERO));
     }
 }

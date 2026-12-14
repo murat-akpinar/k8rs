@@ -1,12 +1,12 @@
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::TableState;
 use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Paragraph, Row};
 
 use super::{
-    MARKER_WIDTH, WIDE, draw_scrollbar, fit_text, format_age, height, popup_block,
+    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, height, popup_block,
     selectable_table, titled_block,
 };
 use crate::app::{App, in_scope, namespaces, visible_pods};
@@ -177,7 +177,7 @@ fn draw_table(
         };
         Row::new(cells.iter().zip(widths).enumerate().map(cell))
     });
-    let table = selectable_table(body, header, widths, SPACING, t);
+    let table = selectable_table(body, Some(header), widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
 }
@@ -243,17 +243,8 @@ fn empty_lines(app: &App, width: usize) -> Vec<(String, bool)> {
 }
 
 fn draw_empty(frame: &mut Frame, body: Rect, app: &App) {
-    let t = &app.theme;
-    let width = usize::from(body.width);
-    let lines: Vec<Line> = empty_lines(app, width)
-        .into_iter()
-        .map(|(text, main)| {
-            Line::styled(fit_text(&text, width), if main { t.text } else { t.muted })
-        })
-        .collect();
-    let height = height(&lines);
-    let text = Paragraph::new(lines).alignment(Alignment::Center);
-    frame.render_widget(text, body.centered_vertically(Constraint::Length(height)));
+    let lines = empty_lines(app, usize::from(body.width));
+    draw_message(frame, body, &lines, &app.theme);
 }
 
 type Explanation = (&'static [&'static str], &'static [&'static str]);

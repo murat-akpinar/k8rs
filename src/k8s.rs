@@ -18,7 +18,7 @@ mod setup;
 mod watch;
 pub use failure::{ApiFailure, Failure};
 pub use nodes::{NodeRow, list_nodes};
-pub use pods::{Health, PodRow, list_pods};
+pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
 

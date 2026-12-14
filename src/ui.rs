@@ -2,6 +2,7 @@ mod failure;
 mod nodes;
 mod overview;
 mod pods;
+mod problems;
 
 use std::borrow::Cow;
 
@@ -21,6 +22,7 @@ use k8s_openapi::jiff::Timestamp;
 use nodes::draw_nodes;
 use overview::draw_overview;
 use pods::draw_pods;
+use problems::draw_problems;
 
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
@@ -32,13 +34,13 @@ const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
 
 const HELP_KEYS: [(&str, &str); 10] = [
-    ("1 2 3 · Tab", "switch tab"),
+    ("1 2 3 4 · Tab", "switch tab"),
     ("j k · ↑ ↓", "move selection"),
     ("g G", "first / last row"),
     ("Enter", "open detail"),
     ("Esc", "close popup / clear filter"),
-    ("/", "filter by name"),
-    ("n", "pick namespace (or all)"),
+    ("/", "filter by name (Pods)"),
+    ("n", "pick namespace (Pods)"),
     ("r", "retry now (when disconnected)"),
     ("?", "this help"),
     ("q", "quit"),
@@ -49,6 +51,7 @@ fn title(tab: Tab) -> &'static str {
         Tab::Overview => "Overview",
         Tab::Nodes => "Nodes",
         Tab::Pods => "Pods",
+        Tab::Problems => "Problems",
     }
 }
 
@@ -61,6 +64,7 @@ fn command(app: &App) -> Cow<'static, str> {
             _ => "kubectl get nodes -o wide".into(),
         },
         Tab::Pods => pods::command(app).into(),
+        Tab::Problems => problems::command(app),
     }
 }
 
@@ -106,6 +110,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (Some(o), Tab::Overview) => draw_overview(frame, body, o, &app.pods, t),
         (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
         (Some(o), Tab::Pods) => draw_pods_tab(frame, body, app, o.fetched),
+        (Some(_), Tab::Problems) => draw_problems(frame, body, app),
         _ => match &app.failure {
             Some(failure) => draw_failure(frame, body, app, failure),
             None => draw_placeholder(frame, body, app, t),
@@ -270,7 +275,7 @@ fn popup_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> B
 
 fn selectable_table<'a>(
     rows: impl IntoIterator<Item = Row<'a>>,
-    header: Row<'a>,
+    header: Option<Row<'a>>,
     widths: &[usize],
     spacing: usize,
     t: &Theme,
@@ -278,12 +283,30 @@ fn selectable_table<'a>(
     let constraints = widths
         .iter()
         .map(|&w| Constraint::Length(u16::try_from(w).unwrap_or(u16::MAX)));
-    Table::new(rows, constraints)
-        .header(header)
+    let table = Table::new(rows, constraints);
+    let table = match header {
+        Some(header) => table.header(header),
+        None => table,
+    };
+    table
         .column_spacing(u16::try_from(spacing).unwrap_or(1))
         .highlight_symbol(MARKER)
         .highlight_spacing(HighlightSpacing::Always)
         .row_highlight_style(t.selected)
+}
+
+// Centred lines in a block's body; `true` marks the main line, the rest are muted.
+fn draw_message(frame: &mut Frame, body: Rect, lines: &[(String, bool)], t: &Theme) {
+    let width = usize::from(body.width);
+    let lines: Vec<Line> = lines
+        .iter()
+        .map(|(text, main)| {
+            Line::styled(fit_text(text, width), if *main { t.text } else { t.muted })
+        })
+        .collect();
+    let height = height(&lines);
+    let text = Paragraph::new(lines).alignment(Alignment::Center);
+    frame.render_widget(text, body.centered_vertically(Constraint::Length(height)));
 }
 
 fn draw_scrollbar(frame: &mut Frame, area: Rect, selected: usize, len: usize, t: &Theme) {
@@ -356,10 +379,13 @@ fn hints(app: &App) -> &'static [&'static str] {
         _ if app.overview.is_none() => &["? help", "q quit"],
         Tab::Pods if app.typing => &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"],
         Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
-        Tab::Nodes | Tab::Pods if app.detail => &["esc close", "? help", "q quit"],
-        Tab::Nodes => &["1-3 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
+        Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
+        Tab::Nodes => &["1-4 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
+        Tab::Problems if !app.problems.findings.is_empty() => {
+            &["1-4 tabs", "j/k move", "⏎ detail", "? help", "q quit"]
+        }
         Tab::Pods => &[
-            "1-3 tabs",
+            "1-4 tabs",
             "j/k move",
             "⏎ detail",
             "/ filter",
@@ -367,7 +393,7 @@ fn hints(app: &App) -> &'static [&'static str] {
             "? help",
             "q quit",
         ],
-        _ => &["1-3 tabs", "? help", "q quit"],
+        _ => &["1-4 tabs", "? help", "q quit"],
     }
 }
 
@@ -793,7 +819,7 @@ mod tests {
         assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
         assert_eq!(
             wide[35].trim_end(),
-            "  1-3 tabs   j/k move   ⏎ detail   ? help   q quit"
+            "  1-4 tabs   j/k move   ⏎ detail   ? help   q quit"
         );
         let narrow = screen(80, 24, &app);
         assert_eq!(
@@ -941,7 +967,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+            "  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -1009,5 +1035,114 @@ mod tests {
         assert!(all.contains("No pods in namespace default."));
         assert!(all.contains("n  pick another namespace (demo and shop have pods)"));
         assert!(rows[22].starts_with(" $ kubectl get pods -n default "));
+    }
+
+    fn on_problems() -> App {
+        use crate::rules::{Finding, Kind, Severity};
+        let finding = |sev, ns: &str, name: &str, status: &str, why: &str, cmd: &str| Finding {
+            severity: sev,
+            kind: Kind::Pod,
+            namespace: Some(ns.into()),
+            name: name.into(),
+            container: None,
+            status: status.into(),
+            why: why.into(),
+            commands: vec![cmd.into()],
+        };
+        let mut app = on_pods();
+        app.tab = Tab::Problems;
+        app.pods_listed = true;
+        app.problems.findings = vec![
+            finding(
+                Severity::Error,
+                "demo",
+                "api",
+                "CrashLoopBackOff",
+                "it crashed (exit code 1); Kubernetes waits longer before each restart, and this sentence keeps going until it is cut",
+                "kubectl logs api -n demo --previous",
+            ),
+            finding(
+                Severity::Warn,
+                "shop",
+                "worker",
+                "Pending",
+                "no node can accept it: Insufficient cpu",
+                "kubectl describe pod worker -n shop",
+            ),
+        ];
+        app
+    }
+
+    #[test]
+    fn problems_tab_lists_findings_cuts_long_text_and_follows_the_selection() {
+        let wide = screen(120, 36, &on_problems());
+        assert!(wide[3].starts_with("╭─ Problems · 2 · 1 error · 1 warning ─"));
+        assert!(
+            wide[4].starts_with("│▶× demo/api     CrashLoopBackOff · it crashed (exit code 1)")
+        );
+        assert!(wide[4].contains("and this se…│"));
+        assert!(
+            wide[5]
+                .starts_with("│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu")
+        );
+        assert!(wide[34].starts_with(" $ kubectl logs api -n demo --previous "));
+        assert!(wide[35].starts_with("  1-4 tabs   j/k move   ⏎ detail   ? help   q quit"));
+        let narrow = screen(80, 24, &on_problems());
+        assert!(narrow[3].starts_with("╭─ Problems · 2 ─"));
+        assert!(
+            narrow[4].contains("it crashed (exit code 1); Kubernetes waits…│"),
+            "{}",
+            narrow[4]
+        );
+        let mut second = on_problems();
+        second.selected = 1;
+        assert!(screen(80, 24, &second)[22].starts_with(" $ kubectl describe pod worker -n shop "));
+    }
+
+    #[test]
+    fn problems_popup_explains_the_finding_and_hides_where_at_80_columns() {
+        let mut app = on_problems();
+        app.detail = true;
+        app.pods = vec![kind_pod("demo", "api", "CrashLoopBackOff", Health::Failing)];
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(wide.contains("╭─ Problem · demo/api ─"));
+        assert!(wide.contains("Status      × error · CrashLoopBackOff"));
+        assert!(wide.contains("Where       node k8rs-control-plane   pod IP 10.244.0.7"));
+        assert!(wide.contains("$ kubectl logs api -n demo --previous"));
+        assert!(wide.contains("shows the output of the run that was stopped"));
+        let narrow = screen(80, 24, &app);
+        let all = narrow.join("\n");
+        assert!(all.contains("╭─ Problem · demo/api ─"));
+        assert!(!all.contains("Where"));
+        assert_eq!(narrow[23].trim_end(), "  esc close  ? help  q quit");
+    }
+
+    #[test]
+    fn problems_tab_says_loading_then_empty_then_unreadable() {
+        let mut app = on_problems();
+        app.problems.findings.clear();
+        app.pods_listed = false;
+        let loading = screen(80, 24, &app).join("\n");
+        assert!(loading.contains("Reading pods…"));
+        assert!(!loading.contains("Nothing needs attention"));
+        app.pods_listed = true;
+        app.pods = vec![kind_pod("demo", "web", "Running", Health::Fine)];
+        let empty = screen(80, 24, &app).join("\n");
+        assert!(empty.contains("╭─ Problems · 0 ─"));
+        assert!(empty.contains("✓ Nothing needs attention · 1 pod running"));
+        assert_eq!(
+            screen(80, 24, &app)[22].trim_end().split("  ").next(),
+            Some(" $ kubectl get pods -A")
+        );
+        app.pods_listed = false;
+        app.pods_error = Some(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "refused".into(),
+        });
+        assert!(
+            screen(80, 24, &app)
+                .join("\n")
+                .contains("The pods could not be read.")
+        );
     }
 }

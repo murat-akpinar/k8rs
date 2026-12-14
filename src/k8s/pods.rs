@@ -299,6 +299,23 @@ impl From<&Pod> for PodRow {
     }
 }
 
+// What the store keeps of a watched pod: everything the rules and `PodRow::from` read, and none
+// of the fields that can be huge or secret-bearing (annotations, env values, command, volumes).
+pub fn slim(pod: &Pod) -> Pod {
+    let mut pod = pod.clone();
+    let meta = &mut pod.metadata;
+    (meta.annotations, meta.labels, meta.owner_references) = (None, None, None);
+    if let Some(spec) = pod.spec.as_mut() {
+        spec.volumes = None;
+        let all = spec.containers.iter_mut();
+        for c in all.chain(spec.init_containers.iter_mut().flatten()) {
+            (c.env, c.env_from, c.command, c.args) = (None, None, None, None);
+            (c.volume_mounts, c.ports) = (None, None);
+        }
+    }
+    pod
+}
+
 pub async fn list_pods(client: &Client, ns: Option<&str>) -> Result<Vec<PodRow>> {
     let (api, scope) = match ns {
         Some(ns) => (Api::<Pod>::namespaced(client.clone(), ns), ns.to_owned()),
@@ -552,5 +569,22 @@ mod tests {
             ("evil]0;xpod", "nsx")
         );
         assert_eq!(r.status, "Crash[2JLoop");
+    }
+
+    #[test]
+    fn slim_drops_the_bulk_and_keeps_what_the_row_and_rules_read() {
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        p.metadata
+            .annotations
+            .get_or_insert_default()
+            .insert("big".into(), "x".repeat(100_000));
+        let c = &mut p.spec.as_mut().unwrap().containers[0];
+        c.command = Some(vec!["sh".into(); 100]);
+        c.env = Some(vec![Default::default()]);
+        let slim = slim(&p);
+        assert!(slim.metadata.annotations.is_none());
+        let c = &slim.spec.as_ref().unwrap().containers[0];
+        assert!(c.command.is_none() && c.env.is_none());
+        assert_eq!(PodRow::from(&slim), PodRow::from(&p));
     }
 }

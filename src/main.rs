@@ -1,17 +1,18 @@
 mod app;
 mod certs;
 mod k8s;
-#[allow(dead_code)] // TODO: the Problems tab box uses it
 mod rules;
 mod theme;
 mod ui;
 
 use std::process::ExitCode;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{Node, Pod};
+use k8s_openapi::jiff::Timestamp;
 use kube::Api;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
@@ -22,10 +23,10 @@ use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
     App, RETRY_SECONDS, apply_load_failure, apply_loaded, apply_nodes, apply_pods, handle_key,
-    wants_retry,
+    refresh_problems, wake_in, wants_retry,
 };
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, NodeRow, PodRow, connect, load, pod_api, strip_control,
+    Cluster, Failure, KindUpdate, Loaded, NodeRow, connect, load, pod_api, slim, strip_control,
     watch_kind,
 };
 use crate::theme::{Flavour, theme, truecolor};
@@ -86,7 +87,7 @@ const WATCH_BUFFER: usize = 64;
 enum Msg {
     Terminal(Event),
     Nodes(Box<KindUpdate<NodeRow>>),
-    Pods(Box<KindUpdate<PodRow>>),
+    Pods(Box<KindUpdate<Pod>>),
     Loaded(Box<Result<Loaded, Failure>>),
     Retry,
 }
@@ -146,7 +147,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
         node_tx,
     );
     let pods = pod_api(&client, pod_namespace);
-    watch_kind(pods, |p: &Pod| PodRow::from(p), pod_tx);
+    watch_kind(pods, slim, pod_tx);
     let tx = &session.tx;
     forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
     forward(runtime, pod_rx, tx.clone(), |u| Msg::Pods(Box::new(u)));
@@ -238,6 +239,24 @@ fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Resul
 }
 // --- END FEATURE: terminal-lifecycle ---
 
+enum Wait {
+    Msg(Msg),
+    Woke,
+    Closed,
+}
+
+fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
+    let got = match wake {
+        Some(after) => rx.recv_timeout(after),
+        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    match got {
+        Ok(msg) => Wait::Msg(msg),
+        Err(RecvTimeoutError::Timeout) => Wait::Woke,
+        Err(RecvTimeoutError::Disconnected) => Wait::Closed,
+    }
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
     mut app: App,
@@ -258,19 +277,31 @@ fn run(
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {
             panic!("K8RS_TEST_PANIC is set");
         }
-        // Blocks until a key, a resize or a cluster change: no frame rate, no CPU use while idle.
-        // Whatever is already queued is applied before the next draw.
-        let Ok(first) = rx.recv() else { break };
-        for msg in std::iter::once(first).chain(rx.try_iter()) {
+        // Blocks until a key, a resize or a cluster change, or until the next finding is due:
+        // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
+        let wake = wake_in(&app, Timestamp::now());
+        let first = match wait(rx, wake) {
+            Wait::Closed => break,
+            Wait::Woke => None,
+            Wait::Msg(msg) => Some(msg),
+        };
+        let mut problems_stale = first.is_none();
+        for msg in first.into_iter().chain(rx.try_iter()) {
             match msg {
                 Msg::Terminal(Event::Key(key)) => handle_key(&mut app, key),
                 Msg::Terminal(_) => {}
                 Msg::Nodes(update) => apply_nodes(&mut app, *update),
-                Msg::Pods(update) => apply_pods(&mut app, *update),
+                Msg::Pods(update) => {
+                    apply_pods(&mut app, *update);
+                    problems_stale = true;
+                }
                 Msg::Loaded(result) => on_loaded(&mut app, session, *result),
                 Msg::Retry if wants_retry(&mut app, true) => begin_load(session),
                 Msg::Retry => {}
             }
+        }
+        if problems_stale {
+            refresh_problems(&mut app, Timestamp::now());
         }
         if wants_retry(&mut app, false) {
             begin_load(session);

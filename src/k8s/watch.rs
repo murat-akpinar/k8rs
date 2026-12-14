@@ -12,13 +12,24 @@ use tokio::task::JoinHandle;
 
 use super::Failure;
 
-// Rows, not API objects: a LIST is converted object by object so the whole cluster is never
-// held at once. `Failed` carries only the sanitised `Failure`, never the error itself.
+// Converted rows (or slimmed objects): a LIST is converted object by object so the whole
+// cluster is never held at once in its full form. `Failed` carries only the sanitised `Failure`, never the error itself.
 pub enum KindUpdate<R> {
     Listed(Vec<R>),
     Applied(R),
     Deleted(R),
     Failed(Failure),
+}
+
+impl<R> KindUpdate<R> {
+    pub fn map<T>(&self, f: impl Fn(&R) -> T) -> KindUpdate<T> {
+        match self {
+            Self::Listed(rows) => KindUpdate::Listed(rows.iter().map(f).collect()),
+            Self::Applied(row) => KindUpdate::Applied(f(row)),
+            Self::Deleted(row) => KindUpdate::Deleted(f(row)),
+            Self::Failed(failure) => KindUpdate::Failed(failure.clone()),
+        }
+    }
 }
 
 // --- START FEATURE: watch-kind ---
@@ -116,6 +127,24 @@ mod tests {
 
     fn row(s: &str) -> String {
         s.to_string()
+    }
+
+    #[test]
+    fn map_converts_every_row_and_keeps_a_failure() {
+        let upper = |s: &String| s.to_uppercase();
+        let mut rows = Vec::new();
+        apply_update(
+            &mut rows,
+            KindUpdate::Listed(vec![row("b")]).map(upper),
+            |a, b| a.cmp(b),
+        );
+        assert_eq!(rows, ["B"]);
+        let failure = Failure {
+            kind: ApiFailure::Denied,
+            text: row("forbidden"),
+        };
+        let failed = KindUpdate::Failed(failure.clone()).map(upper);
+        assert!(matches!(failed, KindUpdate::Failed(f) if f == failure));
     }
 
     #[test]
