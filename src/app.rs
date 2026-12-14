@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::k8s::{KindUpdate, NodeRow, Overview, PodRow, apply_update};
+use crate::k8s::{Failure, Fallback, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -13,18 +13,26 @@ pub enum Tab {
 pub const TABS: [Tab; 3] = [Tab::Overview, Tab::Nodes, Tab::Pods];
 // The longest name Kubernetes allows; nothing longer can match.
 const MAX_FILTER: usize = 253;
+pub const RETRY_SECONDS: u64 = 30;
 
 pub struct App {
     pub tab: Tab,
     pub help: bool,
     pub quit: bool,
     pub theme: Theme,
+    // What the header names before the first load has answered.
+    pub context: String,
+    pub server: String,
     pub overview: Option<Overview>,
     pub nodes: Vec<NodeRow>,
     pub pods: Vec<PodRow>,
-    // TODO: Error states box: show these on screen.
-    pub nodes_error: Option<String>,
-    pub pods_error: Option<String>,
+    pub loading: bool,
+    pub failure: Option<Failure>,
+    pub retry_now: bool,
+    pub timer_pending: bool,
+    pub fallback: Option<Fallback>,
+    pub nodes_error: Option<Failure>,
+    pub pods_error: Option<Failure>,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -34,15 +42,22 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(theme: Theme) -> Self {
+    pub fn new(theme: Theme, context: String, server: String) -> Self {
         Self {
             tab: Tab::Overview,
             help: false,
             quit: false,
             theme,
+            context,
+            server,
             overview: None,
             nodes: Vec::new(),
             pods: Vec::new(),
+            loading: true,
+            failure: None,
+            retry_now: false,
+            timer_pending: false,
+            fallback: None,
             nodes_error: None,
             pods_error: None,
             scope: None,
@@ -102,15 +117,43 @@ pub fn namespaces(app: &App) -> Vec<String> {
 
 pub fn apply_nodes(app: &mut App, update: KindUpdate<NodeRow>) {
     let failed = apply_update(&mut app.nodes, update, |a, b| a.name.cmp(&b.name));
-    app.nodes_error = failed.map(|text| format!("watch nodes: {text}"));
+    app.nodes_error = failed;
     clamp_selection(app);
 }
 
 pub fn apply_pods(app: &mut App, update: KindUpdate<PodRow>) {
     let by_name = |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
     let failed = apply_update(&mut app.pods, update, by_name);
-    app.pods_error = failed.map(|text| format!("watch pods: {text}"));
+    app.pods_error = failed;
     clamp_selection(app);
+}
+
+pub fn apply_loaded(app: &mut App, loaded: Loaded) {
+    app.overview = Some(loaded.overview);
+    app.nodes = loaded.nodes;
+    app.pods = loaded.pods;
+    app.failure = None;
+    app.loading = false;
+    app.scope = loaded.fallback.as_ref().map(|f| f.namespace.clone());
+    app.fallback = loaded.fallback;
+}
+
+// True when the caller should start the 30 s timer: one at a time, however often `r` is pressed.
+pub fn apply_load_failure(app: &mut App, failure: Failure) -> bool {
+    let schedule = failure.kind.retries_on_its_own() && !app.timer_pending;
+    app.timer_pending |= schedule;
+    app.failure = Some(failure);
+    app.loading = false;
+    schedule
+}
+
+// Asked for by `r` or by the 30 s timer, and only while a failure is on screen.
+pub fn wants_retry(app: &mut App, timer: bool) -> bool {
+    app.timer_pending &= !timer;
+    let asked = timer || std::mem::take(&mut app.retry_now);
+    let start = asked && app.failure.is_some() && !app.loading;
+    app.loading |= start;
+    start
 }
 
 fn clamp_selection(app: &mut App) {
@@ -135,6 +178,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => close(app),
+        KeyCode::Char('r') if app.overview.is_none() && !app.help => app.retry_now = true,
         _ if app.help || app.detail => {}
         code if app.picker.is_some() => picker_key(app, code),
         code => match app.tab {
@@ -239,11 +283,12 @@ fn tab_key(app: &mut App, code: KeyCode) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::ApiFailure;
     use crate::theme::{Flavour, theme};
     use ratatui::crossterm::event::KeyEventState;
 
     fn app() -> App {
-        App::new(theme(Flavour::Mocha, true))
+        App::new(theme(Flavour::Mocha, true), String::new(), String::new())
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -359,6 +404,77 @@ mod tests {
         handle_key(&mut a, release);
         assert!(!a.quit);
     }
+    fn refused() -> Failure {
+        Failure {
+            kind: ApiFailure::Unreachable,
+            text: "refused".into(),
+        }
+    }
+
+    #[test]
+    fn r_asks_for_a_retry_only_while_a_failure_is_on_screen_and_none_runs() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!wants_retry(&mut a, false));
+        apply_load_failure(&mut a, refused());
+        assert!(!wants_retry(&mut a, false));
+        press(&mut a, KeyCode::Char('r'));
+        assert!(wants_retry(&mut a, false));
+        assert!(a.loading);
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!wants_retry(&mut a, false));
+        assert!(!wants_retry(&mut a, true));
+        apply_load_failure(&mut a, refused());
+        assert!(wants_retry(&mut a, true));
+    }
+
+    #[test]
+    fn one_timer_runs_at_a_time_and_a_denied_start_sets_none() {
+        let mut a = app();
+        assert!(apply_load_failure(&mut a, refused()));
+        assert!(!apply_load_failure(&mut a, refused()));
+        assert!(wants_retry(&mut a, true));
+        assert!(apply_load_failure(&mut a, refused()));
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "x".into(),
+        };
+        let mut b = app();
+        assert!(!apply_load_failure(&mut b, denied));
+    }
+
+    #[test]
+    fn a_fallback_load_scopes_the_pods_and_a_later_failure_is_not_a_load() {
+        let mut a = app();
+        let overview = Overview {
+            context: String::new(),
+            server: String::new(),
+            k8s_version: String::new(),
+            counts: Default::default(),
+            namespaces: Ok(vec![]),
+            created: None,
+            certs: vec![],
+            fetched: k8s_openapi::jiff::Timestamp::UNIX_EPOCH,
+        };
+        let fallback = Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        };
+        let loaded = Loaded {
+            overview,
+            nodes: vec![],
+            pods: vec![pod("shop", "w")],
+            fallback: Some(fallback),
+        };
+        apply_loaded(&mut a, loaded);
+        assert_eq!(
+            (a.scope.as_deref(), a.loading, a.failure.is_none()),
+            (Some("shop"), false, true)
+        );
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!wants_retry(&mut a, false));
+    }
+
     #[test]
     fn name_matches_the_name_only_ignoring_case() {
         assert!(name_matches("web-7d4", "Web"));

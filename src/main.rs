@@ -5,11 +5,12 @@ mod theme;
 mod ui;
 
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{Node, Pod};
-use kube::{Api, Client};
+use kube::Api;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
 
@@ -17,10 +18,13 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
-use crate::app::{App, apply_nodes, apply_pods, handle_key};
+use crate::app::{
+    App, RETRY_SECONDS, apply_load_failure, apply_loaded, apply_nodes, apply_pods, handle_key,
+    wants_retry,
+};
 use crate::k8s::{
-    KindUpdate, NodeRow, Overview, PodRow, connect, error_text, fetch_overview, list_nodes,
-    list_pods, watch_kind,
+    Cluster, Failure, KindUpdate, Loaded, NodeRow, PodRow, connect, load, pod_api, strip_control,
+    watch_kind,
 };
 use crate::theme::{Flavour, theme, truecolor};
 
@@ -73,41 +77,77 @@ fn parse(args: &[String]) -> Command {
     Command::Run(options)
 }
 
-type Loaded = (Overview, Vec<NodeRow>, Vec<PodRow>);
+const RETRY_EVERY: Duration = Duration::from_secs(RETRY_SECONDS);
+// Updates a watcher may queue before the event loop catches up.
+const WATCH_BUFFER: usize = 64;
 
 enum Msg {
     Terminal(Event),
     Nodes(Box<KindUpdate<NodeRow>>),
     Pods(Box<KindUpdate<PodRow>>),
+    Loaded(Box<Result<Loaded, Failure>>),
+    Retry,
 }
 
-// All pods are watched cluster-wide; the namespace picker scopes them in memory.
-fn load(runtime: &Runtime, context: Option<&str>) -> anyhow::Result<(Loaded, Client)> {
-    runtime.block_on(async {
-        let cluster = connect(context).await?;
-        let loaded = tokio::try_join!(
-            fetch_overview(&cluster),
-            list_nodes(&cluster.client),
-            list_pods(&cluster.client, None)
-        )?;
-        Ok((loaded, cluster.watch_client))
-    })
+struct Session {
+    runtime: Runtime,
+    cluster: Arc<Cluster>,
+    tx: mpsc::Sender<Msg>,
+}
+
+// The load runs off the event loop, so a dead API server shows its screen at once.
+fn begin_load(session: &Session) {
+    let (cluster, tx) = (session.cluster.clone(), session.tx.clone());
+    session.runtime.spawn(async move {
+        let result = load(&cluster)
+            .await
+            .map_err(|err| Failure::from_error(&err));
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::Loaded(Box::new(result)));
+    });
+}
+
+// A plain thread: one sleep per failure, never a poll loop.
+fn retry_later(tx: mpsc::Sender<Msg>) {
+    thread::spawn(move || {
+        thread::sleep(RETRY_EVERY);
+        let _ = tx.send(Msg::Retry);
+    });
+}
+
+fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) {
+    match result {
+        Ok(loaded) => {
+            let namespace = loaded.fallback.as_ref().map(|f| f.namespace.clone());
+            apply_loaded(app, loaded);
+            start_watchers(session, namespace.as_deref());
+        }
+        Err(failure) => {
+            if apply_load_failure(app, failure) {
+                retry_later(session.tx.clone());
+            }
+        }
+    }
 }
 
 // The watcher's LIST arrives first as `Listed`, then every change; each update is forwarded
-// into the one channel the event loop blocks on.
-fn start_watchers(runtime: &Runtime, client: Client, tx: mpsc::Sender<Msg>) {
+// into the one channel the event loop blocks on. Pods follow the load's fallback namespace.
+fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
+    let runtime = &session.runtime;
     let _guard = runtime.enter();
-    let (node_tx, node_rx) = async_mpsc::channel(64);
-    let (pod_tx, pod_rx) = async_mpsc::channel(64);
+    let client = session.cluster.watch_client.clone();
+    let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
+    let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
     watch_kind(
         Api::<Node>::all(client.clone()),
         |n: &Node| NodeRow::from(n),
         node_tx,
     );
-    watch_kind(Api::<Pod>::all(client), |p: &Pod| PodRow::from(p), pod_tx);
+    let pods = pod_api(&client, pod_namespace);
+    watch_kind(pods, |p: &Pod| PodRow::from(p), pod_tx);
+    let tx = &session.tx;
     forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
-    forward(runtime, pod_rx, tx, |u| Msg::Pods(Box::new(u)));
+    forward(runtime, pod_rx, tx.clone(), |u| Msg::Pods(Box::new(u)));
 }
 
 fn forward<K: Send + 'static>(
@@ -142,35 +182,46 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // TODO: Error states box: show these failures on screen instead of exiting.
-    let runtime = match Runtime::new() {
-        Ok(runtime) => runtime,
+    match start(options) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("k8rs: could not start the async runtime: {err}");
-            return ExitCode::FAILURE;
+            eprintln!("k8rs: {err}");
+            ExitCode::FAILURE
         }
-    };
-    let ((overview, nodes, pods), watch_client) = match load(&runtime, options.context.as_deref()) {
-        Ok(loaded) => loaded,
-        Err(err) => {
-            eprintln!("k8rs: {}", error_text(&err));
-            return ExitCode::FAILURE;
-        }
-    };
+    }
+}
+
+fn start(options: Options) -> Result<(), String> {
+    let runtime =
+        Runtime::new().map_err(|err| format!("could not start the async runtime: {err}"))?;
+    let cluster = runtime
+        .block_on(connect(options.context.as_deref()))
+        .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
-    let mut app = App::new(theme(options.flavour, truecolor(colorterm.as_deref())));
-    app.overview = Some(overview);
-    app.nodes = nodes;
-    app.pods = pods;
-    // --- START FEATURE: terminal-lifecycle ---
-    // try_init installs a panic hook that restores the terminal; restore() covers the normal
-    // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
-    let result = match ratatui::try_init() {
+    let theme = theme(options.flavour, truecolor(colorterm.as_deref()));
+    let app = App::new(
+        theme,
+        strip_control(&cluster.context),
+        cluster.server.clone(),
+    );
+    let (tx, rx) = mpsc::channel();
+    let session = Session {
+        runtime,
+        cluster: Arc::new(cluster),
+        tx,
+    };
+    run_in_terminal(app, session, rx)
+}
+
+// --- START FEATURE: terminal-lifecycle ---
+// try_init installs a panic hook that restores the terminal; restore() covers the normal
+// and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
+fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
+    match ratatui::try_init() {
         Ok(mut terminal) => {
-            let (tx, rx) = mpsc::channel();
-            start_watchers(&runtime, watch_client, tx.clone());
-            let result =
-                run(&mut terminal, app, tx, &rx).map_err(|err| format!("terminal error: {err}"));
+            begin_load(&session);
+            let result = run(&mut terminal, app, &session, &rx)
+                .map_err(|err| format!("terminal error: {err}"));
             ratatui::restore();
             result
         }
@@ -181,23 +232,17 @@ fn main() -> ExitCode {
             }
             Err(format!("needs an interactive terminal ({err})"))
         }
-    };
-    // --- END FEATURE: terminal-lifecycle ---
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("k8rs: {err}");
-            ExitCode::FAILURE
-        }
     }
 }
+// --- END FEATURE: terminal-lifecycle ---
 
 fn run(
     terminal: &mut DefaultTerminal,
     mut app: App,
-    tx: mpsc::Sender<Msg>,
+    session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
+    let tx = session.tx.clone();
     thread::spawn(move || {
         while let Ok(event) = event::read() {
             if tx.send(Msg::Terminal(event)).is_err() {
@@ -220,7 +265,13 @@ fn run(
                 Msg::Terminal(_) => {}
                 Msg::Nodes(update) => apply_nodes(&mut app, *update),
                 Msg::Pods(update) => apply_pods(&mut app, *update),
+                Msg::Loaded(result) => on_loaded(&mut app, session, *result),
+                Msg::Retry if wants_retry(&mut app, true) => begin_load(session),
+                Msg::Retry => {}
             }
+        }
+        if wants_retry(&mut app, false) {
+            begin_load(session);
         }
     }
     Ok(())

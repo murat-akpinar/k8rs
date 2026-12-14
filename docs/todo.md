@@ -116,7 +116,7 @@ Rules:
   - Acceptance: `kubectl delete pod <x>` in another terminal shows up in the Pods tab within 2 s without a keypress
   - Acceptance: idle CPU still ≈ 0%
 
-- [ ] Error states
+- [x] Error states
   - No kubeconfig, unknown context, API server unreachable, 403 on a list: each shows the screen from `docs/screens.md`, in plain language, naming what is missing (e.g. "this kubeconfig may not `list pods` in all namespaces"); nothing crashes, nothing retries in a tight loop.
   - Produces: `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other(String) }` and a pure `classify(err: &kube::Error) -> ApiFailure` (401, 403, 404, connection or timeout, anything else with its text through `strip_control`). Every error screen goes through it, and it is a shared helper in MAP.
   - Acceptance: run with `KUBECONFIG=/nonexistent`, with `--context nope`, with kind stopped (`docker stop k8rs-control-plane`), and with a read-only ServiceAccount kubeconfig denied `list pods`; paste each screen

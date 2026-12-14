@@ -1,0 +1,176 @@
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Rect};
+use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::widgets::{Clear, Paragraph};
+
+use super::{fit_text, titled_block};
+use crate::app::{App, RETRY_SECONDS, Tab};
+use crate::k8s::{ApiFailure, Failure, Fallback};
+use crate::theme::Theme;
+
+const BOX_WIDTH: u16 = 64;
+const BOX_FRAME: usize = 4;
+// Four text lines and the two borders.
+pub(super) const FALLBACK_HEIGHT: u16 = 6;
+
+// The header's connection state: what the user should believe about the data on screen.
+pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
+    if app.overview.is_none() {
+        return match (&app.failure, app.loading) {
+            (Some(_), false) => failed_state(app.failure.as_ref(), t),
+            _ => ("◌ loading", t.muted),
+        };
+    }
+    let watchers = [&app.nodes_error, &app.pods_error];
+    if watchers
+        .iter()
+        .any(|f| f.as_ref().is_some_and(|f| f.kind == ApiFailure::Denied))
+    {
+        return ("× access denied", t.error);
+    }
+    if watchers.iter().any(|f| f.is_some()) {
+        return ("◌ reconnecting", t.warn);
+    }
+    ("● connected", t.ok)
+}
+
+fn failed_state(failure: Option<&Failure>, t: &Theme) -> (&'static str, Style) {
+    let label = match failure.map(|f| &f.kind) {
+        Some(ApiFailure::Unreachable) => "× unreachable",
+        Some(ApiFailure::LoginExpired) => "× login expired",
+        Some(ApiFailure::Denied) => "× access denied",
+        Some(ApiFailure::NotFound) => "× not found",
+        _ => "× error",
+    };
+    (label, t.error)
+}
+
+fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
+    let (server, context) = (&app.server, &app.context);
+    let text = failure.text.clone();
+    match &failure.kind {
+        ApiFailure::Unreachable => (
+            "Can't reach the API server",
+            vec![
+                format!("k8rs could not connect to {server}"),
+                format!("for context {context}."),
+                String::new(),
+                "Likely causes".into(),
+                "• the cluster is stopped (for kind: docker ps)".into(),
+                "• a VPN or proxy is blocking the address".into(),
+                "• the kubeconfig points at an old address".into(),
+            ],
+        ),
+        ApiFailure::LoginExpired => (
+            "Your login has expired",
+            vec![
+                format!("{server} did not accept the credentials"),
+                format!("of context {context}."),
+                String::new(),
+                "Log in again the way you normally do for this".into(),
+                "cluster (your cloud CLI or kubelogin), then press r.".into(),
+                "Check it yourself:  kubectl get nodes".into(),
+            ],
+        ),
+        ApiFailure::Denied => (
+            "You may not read this cluster",
+            vec![
+                "Kubernetes answered 403 Forbidden:".into(),
+                text,
+                String::new(),
+                "Ask for a role that allows get / list / watch on it.".into(),
+                "Check it yourself:  kubectl auth can-i --list".into(),
+            ],
+        ),
+        ApiFailure::NotFound => (
+            "The API server does not know this address",
+            vec![
+                "Kubernetes answered 404 Not Found:".into(),
+                text,
+                String::new(),
+                format!("{server} may not be a Kubernetes API server"),
+                "(a wrong port or path in the kubeconfig?).".into(),
+                "Check it yourself:  kubectl cluster-info".into(),
+            ],
+        ),
+        ApiFailure::Other(_) => ("Something went wrong talking to the cluster", vec![text]),
+    }
+}
+
+fn retry_line(failure: &Failure) -> String {
+    let again = if failure.kind.retries_on_its_own() {
+        format!("Retrying every {RETRY_SECONDS} s")
+    } else {
+        "Press r to try again".into()
+    };
+    match failure.kind {
+        ApiFailure::Unreachable => format!("{again} · last error: {}", failure.text),
+        _ => again,
+    }
+}
+
+// A watch the server refused after the first load worked: the rows stay, but are no longer live.
+pub(super) fn stale_notice(app: &App) -> Option<String> {
+    let failure = match app.tab {
+        Tab::Nodes => app.nodes_error.as_ref(),
+        Tab::Pods => app.pods_error.as_ref(),
+        Tab::Overview => None,
+    }?;
+    (failure.kind == ApiFailure::Denied).then(|| {
+        format!(
+            "Kubernetes answered 403 Forbidden: {} · live updates stopped, rows may be stale",
+            failure.text
+        )
+    })
+}
+
+// --- START FEATURE: failure-screen ---
+// Shown in place of the tab body when the first load failed. Text comes from `Failure`, which is
+// already stripped and bounded; the server and context come from the kubeconfig and are stripped.
+pub(super) fn draw_failure(frame: &mut Frame, body: Rect, app: &App, failure: &Failure) {
+    let t = &app.theme;
+    let (title, lines) = content(app, failure);
+    let width = BOX_WIDTH.min(body.width);
+    let room = usize::from(width).saturating_sub(BOX_FRAME);
+    let mut shown: Vec<Line> = lines
+        .iter()
+        .map(|l| Line::styled(format!(" {}", fit_text(l, room)), t.text))
+        .collect();
+    shown.extend([
+        Line::default(),
+        Line::styled(
+            format!(" {}", fit_text(&retry_line(failure), room)),
+            t.muted,
+        ),
+    ]);
+    let height = u16::try_from(shown.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(body.height);
+    let area = body.centered(Constraint::Length(width), Constraint::Length(height));
+    let block = titled_block(title, t);
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    frame.render_widget(Paragraph::new(shown).alignment(Alignment::Left), inner);
+}
+// --- END FEATURE: failure-screen ---
+
+pub(super) fn draw_fallback(frame: &mut Frame, area: Rect, fallback: &Fallback, t: &Theme) {
+    let block = titled_block("You may not list pods in all namespaces", t);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let room = usize::from(inner.width).saturating_sub(2);
+    let ns = &fallback.namespace;
+    let lines = [
+        format!("Kubernetes answered 403 Forbidden: {}", fallback.reason),
+        format!("Showing namespace {ns} instead (from your kubeconfig context)."),
+        "Missing permission: list + watch on pods, all namespaces (a ClusterRole).".into(),
+        "Check it yourself:  kubectl auth can-i list pods --all-namespaces".into(),
+    ];
+    let lines: Vec<Line> = lines
+        .iter()
+        .map(|l| Line::styled(format!(" {}", fit_text(l, room)), t.text))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}

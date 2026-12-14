@@ -47,6 +47,9 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
 | `◌ reconnecting` (warn) | a watch dropped and is being restored; data on screen may be stale |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
+| `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
+| `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
+| `× error` (error) | any other failure, with its text |
 | `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403) |
 
 ## Palette
@@ -668,8 +671,8 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
   1 Overview   2 Nodes  [3 Pods]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────────────────────────────────────────────╮
-│ Kubernetes answered 403 Forbidden: user "dev" cannot list pods at the cluster scope.                                 │
-│ Showing namespace shop instead: the namespace set in your kubeconfig context.                                        │
+│ Kubernetes answered 403 Forbidden: pods is forbidden: User "dev" cannot list resource "pods" in API group "" at the… │
+│ Showing namespace shop instead (from your kubeconfig context).                                                       │
 │ Missing permission: list + watch on pods, all namespaces (a ClusterRole).                                            │
 │ Check it yourself:  kubectl auth can-i list pods --all-namespaces                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -707,10 +710,10 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
   1 Overview   2 Nodes  [3 Pods]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────╮
-│ Kubernetes answered 403 Forbidden for pods in all namespaces.                │
+│ Kubernetes answered 403 Forbidden: pods is forbidden: User "dev" cannot li… │
 │ Showing namespace shop instead (from your kubeconfig context).               │
-│ Missing: list + watch on pods in all namespaces (a ClusterRole).             │
-│ Check:  kubectl auth can-i list pods --all-namespaces                        │
+│ Missing permission: list + watch on pods, all namespaces (a ClusterRole).    │
+│ Check it yourself:  kubectl auth can-i list pods --all-namespaces            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭─ Pods · namespace shop · 2 ──────────────────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -731,7 +734,7 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 
 ### API server unreachable
 
-This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s. `r` retries at once. If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible.
+This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                          × unreachable
@@ -746,7 +749,6 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
 
 
                             ╭─ Can't reach the API server ─────────────────────────────────╮
-                            │                                                              │
                             │  k8rs could not connect to https://127.0.0.1:34263           │
                             │  for context kind-k8rs.                                      │
                             │                                                              │
@@ -755,7 +757,7 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
                             │  • a VPN or proxy is blocking the address                    │
                             │  • the kubeconfig points at an old address                   │
                             │                                                              │
-                            │  Retrying in 30 s · last error: connection refused           │
+                            │  Retrying every 30 s · last error: Connection refused (os er…           │
                             │                                                              │
                             ╰──────────────────────────────────────────────────────────────╯
 
@@ -788,7 +790,7 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
         │  • a VPN or proxy is blocking the address                    │
         │  • the kubeconfig points at an old address                   │
         │                                                              │
-        │  Retrying in 30 s · last error: connection refused           │
+        │  Retrying every 30 s · last error: Connection refused (os er…           │
         │                                                              │
         ╰──────────────────────────────────────────────────────────────╯
 
@@ -808,6 +810,7 @@ $ k8rs
 k8rs: no kubeconfig found
 
   Looked in: $KUBECONFIG (not set), ~/.kube/config (missing)
+  (with KUBECONFIG=/x it reads: Looked in: $KUBECONFIG = /x (missing))
   k8rs needs a kubeconfig to know which cluster to read.
 
   For the local test cluster:  kind create cluster --name k8rs

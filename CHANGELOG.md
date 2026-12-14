@@ -18,6 +18,7 @@
 - Add the pods tab with filter, namespace picker and pod detail
 - Add the needs attention block to the overview tab
 - Watch nodes and pods for live updates
+- Show error states for kubeconfig, unreachable, login and 403 failures
 
 ## 0.1.0 — 2026-12-13
 

@@ -1,3 +1,4 @@
+mod failure;
 mod nodes;
 mod overview;
 mod pods;
@@ -15,6 +16,7 @@ use ratatui::widgets::{
 use crate::app::{App, TABS, Tab};
 use crate::k8s::Overview;
 use crate::theme::Theme;
+use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
 use k8s_openapi::jiff::Timestamp;
 use nodes::draw_nodes;
 use overview::draw_overview;
@@ -52,6 +54,7 @@ fn title(tab: Tab) -> &'static str {
 
 fn command(app: &App) -> Cow<'static, str> {
     match app.tab {
+        _ if app.overview.is_none() => "kubectl cluster-info".into(),
         Tab::Overview => "kubectl cluster-info && kubectl get nodes && kubectl get pods -A".into(),
         Tab::Nodes => match app.nodes.get(app.selected) {
             Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
@@ -86,17 +89,59 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
+    let body = match stale_notice(app) {
+        Some(notice) => {
+            let [line, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+            let text = format!(
+                " {}",
+                fit_text(&notice, usize::from(line.width).saturating_sub(2))
+            );
+            frame.render_widget(Line::styled(text, t.error), inset(line));
+            rest
+        }
+        None => body,
+    };
     match (&app.overview, app.tab) {
         (Some(o), Tab::Overview) => draw_overview(frame, body, o, &app.pods, t),
         (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
-        (Some(o), Tab::Pods) => draw_pods(frame, body, app, o.fetched),
-        _ => draw_placeholder(frame, body, app, t),
+        (Some(o), Tab::Pods) => draw_pods_tab(frame, body, app, o.fetched),
+        _ => match &app.failure {
+            Some(failure) => draw_failure(frame, body, app, failure),
+            None => draw_placeholder(frame, body, app, t),
+        },
     }
     if app.help {
         draw_help(frame, body, t);
     }
     draw_command(frame, dollar, &command(app), t);
     draw_keys(frame, keys, hints(app), t);
+}
+
+fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
+    let Some(fallback) = &app.fallback else {
+        return draw_pods(frame, body, app, now);
+    };
+    let [notice, table] =
+        Layout::vertical([Constraint::Length(FALLBACK_HEIGHT), Constraint::Min(0)]).areas(body);
+    draw_fallback(frame, notice, fallback, &app.theme);
+    draw_pods(frame, table, app, now);
+}
+
+fn target_spans<'a>(app: &'a App, wide: bool, t: &Theme) -> Vec<Span<'a>> {
+    if wide {
+        vec![
+            Span::styled(" context ", t.muted),
+            Span::styled(app.context.as_str(), t.text),
+            Span::styled("  cluster ", t.muted),
+            Span::styled(app.server.as_str(), t.text),
+        ]
+    } else {
+        vec![
+            Span::styled(" ", t.text),
+            Span::styled(app.context.as_str(), t.text),
+        ]
+    }
 }
 
 fn cluster_spans<'a>(o: &'a Overview, wide: bool, t: &Theme) -> Vec<Span<'a>> {
@@ -125,19 +170,24 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Span::styled("⬢ k8rs", t.accent),
         Span::styled(" │", t.border),
     ];
-    let state = match &app.overview {
-        Some(o) => {
-            name.extend(cluster_spans(o, area.width + 2 >= WIDE, t));
-            if let Some(ns) = &app.scope {
-                name.extend([
-                    Span::styled("  ns ", t.muted),
-                    Span::styled(ns.as_str(), t.text),
-                ]);
-            }
-            Span::styled("● connected", t.ok)
-        }
-        None => Span::styled("○ not connected yet", t.muted),
-    };
+    let wide = area.width + 2 >= WIDE;
+    name.extend(match &app.overview {
+        Some(o) => cluster_spans(o, wide, t),
+        None => target_spans(app, wide, t),
+    });
+    if let Some(ns) = &app.scope {
+        let label = if app.fallback.is_some() {
+            "  scope: ns "
+        } else {
+            "  ns "
+        };
+        name.extend([
+            Span::styled(label, t.muted),
+            Span::styled(ns.as_str(), t.text),
+        ]);
+    }
+    let (label, style) = state(app, t);
+    let state = Span::styled(label, style);
     frame.render_widget(Line::from(state).right_aligned(), area);
     frame.render_widget(Line::from(name), area);
 }
@@ -300,6 +350,10 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
 fn hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
+        _ if app.overview.is_none() && app.failure.is_some() => {
+            &["r retry now", "? help", "q quit"]
+        }
+        _ if app.overview.is_none() => &["? help", "q quit"],
         Tab::Pods if app.typing => &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"],
         Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
         Tab::Nodes | Tab::Pods if app.detail => &["esc close", "? help", "q quit"],
@@ -351,7 +405,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 mod tests {
     use super::*;
     use crate::certs::{CertInfo, CertKind, KubeCert};
-    use crate::k8s::{Counts, Health, NodeRow, PodGroups, PodRow};
+    use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::jiff::Timestamp;
     use ratatui::{Terminal, backend::TestBackend};
@@ -365,24 +419,32 @@ mod tests {
             .collect()
     }
 
+    fn blank() -> App {
+        App::new(
+            theme(Flavour::Mocha, true),
+            "kind-k8rs".into(),
+            "https://127.0.0.1:34263".into(),
+        )
+    }
+
     #[test]
     fn draws_the_frame_rows_at_the_minimum_size() {
-        let rows = screen(80, 24, &App::new(theme(Flavour::Mocha, true)));
+        let rows = screen(80, 24, &blank());
         assert!(rows[0].starts_with(" ⬢ k8rs │"));
-        assert!(rows[0].ends_with("○ not connected yet "));
+        assert!(rows[0].ends_with("◌ loading "));
         assert!(rows[1].starts_with("  1 Overview   2 Nodes   3 Pods"));
         assert!(rows[2].chars().all(|c| c == '─'));
         assert!(rows[3].starts_with("╭─ Overview ─"));
         assert!(rows[21].chars().all(|c| c == '─'));
         assert_eq!(
-            rows[22].trim_end(),
-            " $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A"
+            rows[22].split("  ").next().unwrap(),
+            " $ kubectl cluster-info"
         );
-        assert_eq!(rows[23].trim_end(), "  1-3 tabs  ? help  q quit");
+        assert_eq!(rows[23].trim_end(), "  ? help  q quit");
     }
 
     fn connected() -> App {
-        let mut app = App::new(theme(Flavour::Mocha, true));
+        let mut app = blank();
         app.overview = Some(Overview {
             context: "kind-k8rs".into(),
             server: "https://127.0.0.1:34263".into(),
@@ -593,6 +655,106 @@ mod tests {
         assert!(rows[13].starts_with("╰"));
     }
 
+    fn failed(kind: ApiFailure, text: &str) -> App {
+        let mut app = blank();
+        app.loading = false;
+        app.failure = Some(Failure {
+            kind,
+            text: text.into(),
+        });
+        app
+    }
+
+    #[test]
+    fn unreachable_draws_the_block_header_state_and_retry_hint_at_both_sizes() {
+        let app = failed(ApiFailure::Unreachable, "connection refused");
+        for (width, height) in [(120, 36), (80, 24)] {
+            let rows = screen(width, height, &app);
+            let text = rows.join("\n");
+            assert!(rows[0].ends_with("× unreachable "), "{}", rows[0]);
+            assert!(text.contains("─ Can't reach the API server ─"));
+            assert!(text.contains("k8rs could not connect to https://127.0.0.1:34263"));
+            assert!(text.contains("for context kind-k8rs."));
+            assert!(text.contains("Retrying every 30 s · last error: connection refused"));
+            assert_eq!(
+                rows[height as usize - 2].split("  ").next().unwrap(),
+                " $ kubectl cluster-info"
+            );
+            let sep = if width >= WIDE { "   " } else { "  " };
+            let keys = format!("  r retry now{sep}? help{sep}q quit");
+            assert_eq!(rows[height as usize - 1].trim_end(), keys);
+        }
+    }
+
+    #[test]
+    fn a_denied_start_does_not_promise_a_retry_and_a_login_failure_says_to_log_in() {
+        let denied = screen(
+            80,
+            24,
+            &failed(ApiFailure::Denied, "nodes is forbidden: cannot list nodes"),
+        );
+        let text = denied.join("\n");
+        assert!(denied[0].ends_with("× access denied "));
+        assert!(text.contains("nodes is forbidden: cannot list nodes"));
+        assert!(!text.contains("Retrying every"));
+        let login = screen(80, 24, &failed(ApiFailure::LoginExpired, "x")).join("\n");
+        assert!(login.contains("Your login has expired"));
+        assert!(login.contains("Retrying every 30 s"));
+    }
+
+    #[test]
+    fn header_says_loading_while_a_retry_runs_and_reconnecting_when_a_watch_drops() {
+        let mut app = failed(ApiFailure::Unreachable, "x");
+        app.loading = true;
+        assert!(screen(80, 24, &app)[0].ends_with("◌ loading "));
+        let mut live = connected();
+        let dropped = Failure {
+            kind: ApiFailure::Unreachable,
+            text: "x".into(),
+        };
+        live.pods_error = Some(dropped);
+        assert!(screen(80, 24, &live)[0].ends_with("◌ reconnecting "));
+        live.nodes_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "nodes is forbidden".into(),
+        });
+        assert!(screen(80, 24, &live)[0].ends_with("× access denied "));
+    }
+
+    #[test]
+    fn a_watch_denied_after_loading_says_the_rows_are_stale_on_its_own_tab_only() {
+        let mut app = on_pods();
+        app.pods_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "pods is forbidden: cannot watch".into(),
+        });
+        let rows = screen(80, 24, &app);
+        assert!(rows[3].contains("403 Forbidden: pods is forbidden: cannot watch"));
+        assert!(rows[4].starts_with("╭─ Pods"));
+        app.tab = Tab::Nodes;
+        assert!(!screen(80, 24, &app)[3].contains("403"));
+    }
+
+    #[test]
+    fn a_denied_pod_list_shows_the_reason_and_the_namespace_in_scope() {
+        let mut app = on_pods();
+        app.scope = Some("shop".into());
+        app.fallback = Some(Fallback {
+            namespace: "shop".into(),
+            reason: "pods is forbidden: User \"dev\" cannot list pods".into(),
+        });
+        for (width, height) in [(120, 36), (80, 24)] {
+            let rows = screen(width, height, &app);
+            let text = rows.join("\n");
+            assert!(rows[0].contains("scope: ns shop"), "{}", rows[0]);
+            assert!(text.contains("─ You may not list pods in all namespaces ─"));
+            assert!(text.contains("Kubernetes answered 403 Forbidden: pods is forbidden"));
+            assert!(text.contains("Showing namespace shop instead"));
+            assert!(text.contains("kubectl auth can-i list pods --all-namespaces"));
+            assert!(text.contains("─ Pods · namespace shop"));
+        }
+    }
+
     fn kind_node(name: &str) -> NodeRow {
         NodeRow {
             name: name.into(),
@@ -687,7 +849,7 @@ mod tests {
 
     #[test]
     fn shows_kubectl_parity_when_the_command_fits() {
-        let mut app = App::new(theme(Flavour::Mocha, true));
+        let mut app = blank();
         app.tab = Tab::Pods;
         let rows = screen(80, 24, &app);
         assert!(rows[22].trim_end().ends_with(PARITY));
@@ -695,7 +857,7 @@ mod tests {
 
     #[test]
     fn help_popup_draws_keys_note_and_footer_at_both_widths() {
-        let mut app = App::new(theme(Flavour::Mocha, true));
+        let mut app = blank();
         app.help = true;
         let narrow = screen(80, 24, &app);
         let wide = screen(120, 36, &app);
@@ -720,12 +882,12 @@ mod tests {
 
     #[test]
     fn shows_terminal_too_small_below_80_by_24() {
-        let rows = screen(50, 12, &App::new(theme(Flavour::Mocha, true)));
+        let rows = screen(50, 12, &blank());
         let trimmed: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
         assert!(trimmed.contains(&"Terminal too small"));
         assert!(trimmed.contains(&"now: 50 × 12"));
         assert!(
-            screen(79, 24, &App::new(theme(Flavour::Mocha, true)))
+            screen(79, 24, &blank())
                 .iter()
                 .any(|r| r.contains("Terminal too small"))
         );

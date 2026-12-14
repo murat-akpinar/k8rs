@@ -11,11 +11,15 @@ use kube::{Api, Client, Config};
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 
+mod failure;
 mod nodes;
 mod pods;
+mod setup;
 mod watch;
+pub use failure::{ApiFailure, Failure};
 pub use nodes::{NodeRow, list_nodes};
 pub use pods::{Health, PodRow, list_pods};
+pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,6 +35,7 @@ pub struct Cluster {
     pub watch_client: Client,
     pub context: String,
     pub server: String,
+    pub namespace: String,
     pub certs: Vec<KubeCert>,
 }
 
@@ -88,6 +93,17 @@ pub struct Overview {
     pub fetched: Timestamp,
 }
 
+pub fn pod_api(client: &Client, namespace: Option<&str>) -> Api<Pod> {
+    match namespace {
+        Some(ns) => Api::namespaced(client.clone(), ns),
+        None => Api::all(client.clone()),
+    }
+}
+
+fn pod_scope(namespace: Option<&str>) -> String {
+    namespace.map_or_else(|| "all namespaces".into(), |ns| format!("namespace {ns}"))
+}
+
 pub fn strip_control(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
@@ -104,10 +120,11 @@ pub fn error_text(err: &anyhow::Error) -> String {
     if is_auth(err) {
         return "authentication with the kubeconfig's credentials failed".into();
     }
-    strip_control(&format!("{err:#}"))
-        .chars()
-        .take(MAX_ERROR_CHARS)
-        .collect()
+    bounded(&format!("{err:#}"))
+}
+
+fn bounded(text: &str) -> String {
+    strip_control(text).chars().take(MAX_ERROR_CHARS).collect()
 }
 // --- END FEATURE: safe-error-text ---
 
@@ -120,9 +137,28 @@ fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String
 // --- START FEATURE: kube-connect ---
 // Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
 // TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
-pub async fn connect(context: Option<&str>) -> Result<Cluster> {
+pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+    let env = std::env::var_os("KUBECONFIG");
+    let home = std::env::home_dir();
+    let paths = setup::kubeconfig_paths(env.as_deref(), home.as_deref());
+    if !paths.iter().any(|p| p.exists()) {
+        let looked_in = setup::looked_in(env.as_deref(), &paths, home.as_deref());
+        return Err(SetupError::NoKubeconfig { looked_in });
+    }
     let kubeconfig = Kubeconfig::read().context("could not read the kubeconfig")?;
     let context = resolve_context(context, kubeconfig.current_context.clone())?;
+    if !kubeconfig.contexts.iter().any(|c| c.name == context) {
+        let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
+        return Err(SetupError::UnknownContext {
+            name: context,
+            kubeconfig: shown.collect::<Vec<_>>().join(":"),
+            available: kubeconfig
+                .contexts
+                .iter()
+                .map(|c| strip_control(&c.name))
+                .collect(),
+        });
+    }
     let options = KubeConfigOptions {
         context: Some(context.clone()),
         ..KubeConfigOptions::default()
@@ -138,6 +174,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
     let mut watch_config = config.clone();
     watch_config.read_timeout = Some(WATCH_READ_TIMEOUT);
     let server = display_server(&config.cluster_url.to_string());
+    let namespace = strip_control(&config.default_namespace);
     let certs = kubeconfig_certs(&config, Timestamp::now());
     let client = Client::try_from(config).context("could not build the API client")?;
     let watch_client = Client::try_from(watch_config).context("could not build the API client")?;
@@ -146,6 +183,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster> {
         watch_client,
         context,
         server,
+        namespace,
         certs,
     })
 }
@@ -214,10 +252,20 @@ async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, Str
     Ok(names)
 }
 
-pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
+// A denied read only leaves the date unknown; the Cluster block says "unknown".
+async fn created_at(namespaces: &Api<Namespace>) -> Result<Option<Timestamp>> {
+    match namespaces.get("kube-system").await {
+        Ok(ns) => Ok(ns.metadata.creation_timestamp.map(|t| t.0)),
+        Err(err) if failure::classify(&err) == ApiFailure::Denied => Ok(None),
+        Err(err) => Err(err).context("get namespace kube-system"),
+    }
+}
+
+// `pod_namespace` is the fallback of a denied cluster-wide pod list: the counts then cover it only.
+async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Result<Overview> {
     let client = &cluster.client;
     let nodes = Api::<Node>::all(client.clone());
-    let pods = Api::<Pod>::all(client.clone());
+    let pods = pod_api(client, pod_namespace);
     let namespaces = Api::<Namespace>::all(client.clone());
     let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {
         tokio::try_join!(
@@ -226,26 +274,75 @@ pub async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
             async {
                 pod_groups(&pods)
                     .await
-                    .context("list pods in all namespaces")
+                    .with_context(|| format!("list pods in {}", pod_scope(pod_namespace)))
             },
-            async {
-                namespaces
-                    .get("kube-system")
-                    .await
-                    .context("get namespace kube-system")
-            },
+            created_at(&namespaces),
         )
     });
-    let (version, nodes, pods, kube_system) = fetched?;
+    let (version, nodes, pods, created) = fetched?;
     Ok(Overview {
         context: strip_control(&cluster.context),
         server: strip_control(&cluster.server),
         k8s_version: strip_control(&version.git_version),
         counts: Counts { pods, ..nodes },
         namespaces: namespace_names,
-        created: kube_system.metadata.creation_timestamp.map(|t| t.0),
+        created,
         certs: cluster.certs.clone(),
         fetched: Timestamp::now(),
+    })
+}
+
+// The cluster-wide pod list was refused: the pods shown are those of `namespace` only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fallback {
+    pub namespace: String,
+    pub reason: String,
+}
+
+pub struct Loaded {
+    pub overview: Overview,
+    pub nodes: Vec<NodeRow>,
+    pub pods: Vec<PodRow>,
+    pub fallback: Option<Fallback>,
+}
+
+// --- START FEATURE: pods-fallback ---
+// A denied cluster-wide pod list is the one failure that keeps the tool usable: the kubeconfig
+// context's namespace is shown instead and the screen says why. Any other failure is returned.
+fn denied_reason(err: &anyhow::Error) -> Option<String> {
+    let failure = Failure::from_error(err);
+    (failure.kind == ApiFailure::Denied).then_some(failure.text)
+}
+
+async fn pods_or_fallback(cluster: &Cluster) -> Result<(Vec<PodRow>, Option<Fallback>)> {
+    let denied = match list_pods(&cluster.client, None).await {
+        Ok(pods) => return Ok((pods, None)),
+        Err(err) => denied_reason(&err).ok_or(err)?,
+    };
+    let namespace = cluster.namespace.clone();
+    let pods = list_pods(&cluster.client, Some(&namespace)).await?;
+    Ok((
+        pods,
+        Some(Fallback {
+            namespace,
+            reason: denied,
+        }),
+    ))
+}
+// --- END FEATURE: pods-fallback ---
+
+pub async fn load(cluster: &Cluster) -> Result<Loaded> {
+    let (pods, fallback) = pods_or_fallback(cluster).await?;
+    let namespace = fallback.as_ref().map(|f| f.namespace.as_str());
+    let (overview, nodes) = tokio::try_join!(
+        fetch_overview(cluster, namespace),
+        list_nodes(&cluster.client)
+    )?;
+    Ok(Loaded {
+        overview,
+        nodes,
+        pods,
+        fallback,
     })
 }
 
@@ -448,6 +545,20 @@ mod tests {
         );
         assert_eq!(show("https://host/a@b"), "https://host/a@b");
         assert_eq!(show("host\x1b[2J:6443"), "host[2J:6443");
+    }
+
+    #[test]
+    fn only_a_403_falls_back_to_the_namespace() {
+        let status = |code| {
+            let status = kube::core::Status::failure("pods is forbidden", "R").with_code(code);
+            anyhow!(kube::Error::Api(Box::new(status))).context("list pods")
+        };
+        assert_eq!(
+            denied_reason(&status(403)).as_deref(),
+            Some("pods is forbidden")
+        );
+        assert_eq!(denied_reason(&status(401)), None);
+        assert_eq!(denied_reason(&anyhow!("boom")), None);
     }
 
     #[test]

@@ -1,0 +1,139 @@
+use std::error::Error;
+use std::iter::successors;
+
+use kube::client::AuthError;
+
+use super::{bounded, error_text};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApiFailure {
+    LoginExpired,
+    Denied,
+    NotFound,
+    Unreachable,
+    Other(String),
+}
+
+impl ApiFailure {
+    // A 403 or 404 does not fix itself, so only `r` asks again; the rest are tried every 30 s.
+    pub fn retries_on_its_own(&self) -> bool {
+        !matches!(self, Self::Denied | Self::NotFound)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub kind: ApiFailure,
+    pub text: String,
+}
+
+// --- START FEATURE: classify-failure ---
+// Every error screen and the watcher's stop-on-403 go through here. Auth errors can carry an
+// exec plugin's output (tokens), so they never reach `Other`; the text is already stripped.
+pub fn classify(err: &kube::Error) -> ApiFailure {
+    use kube::Error::{Api, Auth, HyperError, ReadEvents, Service};
+    let has_auth = successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
+        .any(|e| e.is::<AuthError>());
+    match err {
+        _ if has_auth => ApiFailure::LoginExpired,
+        Api(status) => match status.code {
+            401 => ApiFailure::LoginExpired,
+            403 => ApiFailure::Denied,
+            404 => ApiFailure::NotFound,
+            _ => ApiFailure::Other(bounded(&status.message)),
+        },
+        Auth(_) => ApiFailure::LoginExpired,
+        HyperError(_) | Service(_) | ReadEvents(_) => ApiFailure::Unreachable,
+        other => ApiFailure::Other(bounded(&other.to_string())),
+    }
+}
+// --- END FEATURE: classify-failure ---
+
+impl Failure {
+    pub fn from_error(err: &anyhow::Error) -> Self {
+        let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
+            let text = error_text(err);
+            return Self {
+                kind: ApiFailure::Other(text.clone()),
+                text,
+            };
+        };
+        let kind = classify(kube);
+        let text = match kube {
+            kube::Error::Api(status) if !status.message.is_empty() => bounded(&status.message),
+            _ if kind == ApiFailure::Unreachable => bounded(&err.root_cause().to_string()),
+            _ => error_text(err),
+        };
+        Self { kind, text }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error as IoError, ErrorKind};
+
+    fn api(code: u16, message: &str) -> kube::Error {
+        let status = kube::core::Status::failure(message, "Reason").with_code(code);
+        kube::Error::Api(Box::new(status))
+    }
+
+    fn transport(kind: ErrorKind) -> kube::Error {
+        kube::Error::Service(Box::new(IoError::from(kind)))
+    }
+
+    #[test]
+    fn classifies_http_statuses() {
+        assert_eq!(classify(&api(401, "x")), ApiFailure::LoginExpired);
+        assert_eq!(classify(&api(403, "x")), ApiFailure::Denied);
+        assert_eq!(classify(&api(404, "x")), ApiFailure::NotFound);
+        assert_eq!(
+            classify(&api(500, "boom\x1b[2J")),
+            ApiFailure::Other("boom[2J".into())
+        );
+    }
+
+    #[test]
+    fn classifies_connection_refused_and_timeouts_as_unreachable() {
+        for kind in [ErrorKind::ConnectionRefused, ErrorKind::TimedOut] {
+            assert_eq!(classify(&transport(kind)), ApiFailure::Unreachable);
+        }
+    }
+
+    #[test]
+    fn auth_errors_are_a_login_problem_and_never_show_their_text() {
+        let auth = || AuthError::AuthExecStart(IoError::other("token=secret"));
+        for err in [
+            kube::Error::Auth(auth()),
+            kube::Error::Service(Box::new(auth())),
+        ] {
+            assert_eq!(classify(&err), ApiFailure::LoginExpired);
+            let failure = Failure::from_error(&anyhow::Error::new(err).context("get /version"));
+            assert!(!failure.text.contains("secret"), "{}", failure.text);
+        }
+    }
+
+    #[test]
+    fn failure_text_is_the_server_message_the_root_cause_or_the_whole_chain() {
+        let denied = anyhow::Error::new(api(403, "pods is forbidden")).context("list pods");
+        let failure = Failure::from_error(&denied);
+        assert_eq!(failure.kind, ApiFailure::Denied);
+        assert_eq!(failure.text, "pods is forbidden");
+        let refused =
+            anyhow::Error::new(transport(ErrorKind::ConnectionRefused)).context("get /version");
+        let failure = Failure::from_error(&refused);
+        assert_eq!(failure.kind, ApiFailure::Unreachable);
+        assert_eq!(failure.text, "connection refused");
+        let plain = Failure::from_error(&anyhow::anyhow!("no luck"));
+        assert_eq!(plain.kind, ApiFailure::Other("no luck".into()));
+    }
+
+    #[test]
+    fn only_unreachable_login_and_other_failures_retry_on_their_own() {
+        assert!(ApiFailure::Unreachable.retries_on_its_own());
+        assert!(ApiFailure::LoginExpired.retries_on_its_own());
+        assert!(ApiFailure::Other(String::new()).retries_on_its_own());
+        assert!(!ApiFailure::Denied.retries_on_its_own());
+        assert!(!ApiFailure::NotFound.retries_on_its_own());
+    }
+}

@@ -10,24 +10,15 @@ use kube::{Api, Resource};
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
-use super::error_text;
+use super::Failure;
 
 // Rows, not API objects: a LIST is converted object by object so the whole cluster is never
-// held at once. `Failed` carries only `error_text`, never the error itself.
+// held at once. `Failed` carries only the sanitised `Failure`, never the error itself.
 pub enum KindUpdate<R> {
     Listed(Vec<R>),
     Applied(R),
     Deleted(R),
-    Failed(String),
-}
-
-fn is_forbidden(err: &watcher::Error) -> bool {
-    use kube::Error::Api;
-    use watcher::Error::{InitialListFailed, WatchFailed, WatchStartFailed};
-    matches!(
-        err,
-        InitialListFailed(Api(s)) | WatchStartFailed(Api(s)) | WatchFailed(Api(s)) if s.code == 403
-    )
+    Failed(Failure),
 }
 
 // --- START FEATURE: watch-kind ---
@@ -47,24 +38,8 @@ where
         let mut events = pin!(events);
         let mut listing = Vec::new();
         while let Some(event) = events.next().await {
-            let (update, stop) = match event {
-                Ok(event) => match event.modify(|obj| obj.meta_mut().managed_fields = None) {
-                    Event::Init => {
-                        listing.clear();
-                        continue;
-                    }
-                    Event::InitApply(obj) => {
-                        listing.push(to_row(&obj));
-                        continue;
-                    }
-                    Event::InitDone => (KindUpdate::Listed(std::mem::take(&mut listing)), false),
-                    Event::Apply(obj) => (KindUpdate::Applied(to_row(&obj)), false),
-                    Event::Delete(obj) => (KindUpdate::Deleted(to_row(&obj)), false),
-                },
-                Err(err) => {
-                    let stop = is_forbidden(&err);
-                    (KindUpdate::Failed(error_text(&err.into())), stop)
-                }
+            let Some((update, stop)) = step(event, &mut listing, to_row) else {
+                continue;
             };
             if tx.send(update).await.is_err() || stop {
                 return;
@@ -72,14 +47,45 @@ where
         }
     })
 }
+
+// What one watcher event sends on, and whether the watcher stops after it. A failure that
+// cannot fix itself (403, 404) stops it; the rest are retried with backoff.
+fn step<K: Resource, R>(
+    event: Result<Event<K>, watcher::Error>,
+    listing: &mut Vec<R>,
+    to_row: fn(&K) -> R,
+) -> Option<(KindUpdate<R>, bool)> {
+    let event = match event {
+        Ok(event) => event.modify(|obj| obj.meta_mut().managed_fields = None),
+        Err(err) => {
+            let failure = Failure::from_error(&err.into());
+            let stop = !failure.kind.retries_on_its_own();
+            return Some((KindUpdate::Failed(failure), stop));
+        }
+    };
+    let update = match event {
+        Event::Init => {
+            listing.clear();
+            return None;
+        }
+        Event::InitApply(obj) => {
+            listing.push(to_row(&obj));
+            return None;
+        }
+        Event::InitDone => KindUpdate::Listed(std::mem::take(listing)),
+        Event::Apply(obj) => KindUpdate::Applied(to_row(&obj)),
+        Event::Delete(obj) => KindUpdate::Deleted(to_row(&obj)),
+    };
+    Some((update, false))
+}
 // --- END FEATURE: watch-kind ---
 
-// Keeps `rows` sorted by `cmp`. Returns the failure text, if the update was one.
+// Keeps `rows` sorted by `cmp`. Returns the failure, if the update was one.
 pub fn apply_update<R>(
     rows: &mut Vec<R>,
     update: KindUpdate<R>,
     cmp: impl Fn(&R, &R) -> Ordering,
-) -> Option<String> {
+) -> Option<Failure> {
     match update {
         KindUpdate::Listed(mut listed) => {
             listed.sort_by(&cmp);
@@ -94,7 +100,7 @@ pub fn apply_update<R>(
                 rows.remove(at);
             }
         }
-        KindUpdate::Failed(text) => return Some(text),
+        KindUpdate::Failed(failure) => return Some(failure),
     }
     None
 }
@@ -102,8 +108,9 @@ pub fn apply_update<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::ApiFailure;
 
-    fn apply(rows: &mut Vec<String>, update: KindUpdate<String>) -> Option<String> {
+    fn apply(rows: &mut Vec<String>, update: KindUpdate<String>) -> Option<Failure> {
         apply_update(rows, update, |a, b| a.cmp(b))
     }
 
@@ -122,7 +129,11 @@ mod tests {
         apply(&mut rows, KindUpdate::Deleted(row("ab")));
         apply(&mut rows, KindUpdate::Deleted(row("missing")));
         assert_eq!(rows, ["a", "b"]);
-        let failed = apply(&mut rows, KindUpdate::Failed(row("forbidden")));
-        assert_eq!((failed.as_deref(), rows.len()), (Some("forbidden"), 2));
+        let failure = Failure {
+            kind: ApiFailure::Denied,
+            text: row("forbidden"),
+        };
+        let failed = apply(&mut rows, KindUpdate::Failed(failure.clone()));
+        assert_eq!((failed, rows.len()), (Some(failure), 2));
     }
 }
