@@ -136,7 +136,7 @@ fn is_kubeconfig_parse(err: &anyhow::Error) -> bool {
     })
 }
 
-fn bounded(text: &str) -> String {
+pub(crate) fn bounded(text: &str) -> String {
     strip_control(text).chars().take(MAX_ERROR_CHARS).collect()
 }
 // --- END FEATURE: safe-error-text ---

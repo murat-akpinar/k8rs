@@ -1,7 +1,9 @@
-use k8s_openapi::api::core::v1::{ContainerStateTerminated, ContainerStatus, Pod, PodSpec};
+use k8s_openapi::api::core::v1::{
+    Container, ContainerStateTerminated, ContainerStatus, Pod, PodSpec,
+};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::strip_control;
+use crate::k8s::{bounded, strip_control};
 
 const OOM_KILLED: &str = "OOMKilled";
 const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
@@ -45,6 +47,17 @@ pub struct Finding {
 }
 
 const CRASH_LOOP: &str = "CrashLoopBackOff";
+const CONFIG_ERROR: &str = "CreateContainerConfigError";
+const RESTART_WARN: i32 = 5;
+const IMAGE_REASONS: [&str; 7] = [
+    "ErrImagePull",
+    "ImagePullBackOff",
+    "InvalidImageName",
+    "ErrImageNeverPull",
+    "ImageInspectError",
+    "RegistryUnavailable",
+    "SignatureValidationFailed",
+];
 const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
 
 // --- START FEATURE: pod-rules ---
@@ -64,7 +77,43 @@ pub fn pod_findings(pod: &Pod, _now: Timestamp) -> Vec<Finding> {
         .collect()
 }
 
+struct Diagnosis {
+    severity: Severity,
+    status: String,
+    why: String,
+    describe: bool,
+}
+
 fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Finding> {
+    let d = exit_diagnosis(pod, cs)
+        .or_else(|| waiting_diagnosis(pod, cs))
+        .or_else(|| restart_diagnosis(cs))?;
+    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
+    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
+    let container = named.then(|| strip_control(&cs.name));
+    let command = if d.describe {
+        describe_command(&name, namespace.as_deref())
+    } else {
+        logs_command(
+            &name,
+            namespace.as_deref(),
+            container.as_deref(),
+            cs.restart_count > 0,
+        )
+    };
+    Some(Finding {
+        severity: d.severity,
+        kind: Kind::Pod,
+        commands: vec![command],
+        namespace,
+        name,
+        container,
+        status: strip_control(&d.status),
+        why: strip_control(&d.why),
+    })
+}
+
+fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref().and_then(|s| s.waiting.as_ref());
     let looping = waiting.and_then(|w| w.reason.as_deref()) == Some(CRASH_LOOP);
     let run = if looping {
@@ -86,24 +135,60 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
     if looping {
         why = format!("{why}; {BACK_OFF_NOTE}");
     }
-    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
-    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
-    let container = named.then(|| strip_control(&cs.name));
-    Some(Finding {
+    Some(Diagnosis {
         severity: Severity::Error,
-        kind: Kind::Pod,
-        commands: vec![logs_command(
-            &name,
-            namespace.as_deref(),
-            container.as_deref(),
-            cs.restart_count > 0,
-        )],
-        namespace,
-        name,
-        container,
-        status: strip_control(status),
-        why: strip_control(&why),
+        status: status.to_owned(),
+        why,
+        describe: false,
     })
+}
+
+fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
+    let waiting = cs.state.as_ref()?.waiting.as_ref()?;
+    let reason = waiting.reason.as_deref()?;
+    let message = bounded(waiting.message.as_deref().unwrap_or_default());
+    let why = if IMAGE_REASONS.contains(&reason) {
+        let image = spec_container(pod.spec.as_ref(), &cs.name)
+            .and_then(|c| c.image.as_deref())
+            .unwrap_or(&cs.image);
+        let lead = if reason == "InvalidImageName" {
+            format!("the image name {image} is not valid")
+        } else {
+            format!("the image {image} could not be pulled")
+        };
+        format!("{lead}; kubelet says: {message}")
+    } else if reason == CONFIG_ERROR {
+        missing_object(&message).unwrap_or_else(|| format!("its configuration is wrong: {message}"))
+    } else {
+        return None;
+    };
+    Some(Diagnosis {
+        severity: Severity::Error,
+        status: reason.to_owned(),
+        why,
+        describe: true,
+    })
+}
+
+fn restart_diagnosis(cs: &ContainerStatus) -> Option<Diagnosis> {
+    let running = cs.state.as_ref()?.running.is_some();
+    (running && cs.restart_count >= RESTART_WARN).then(|| Diagnosis {
+        severity: Severity::Warn,
+        status: "Running".to_owned(),
+        why: format!("it has restarted {} times", cs.restart_count),
+        describe: false,
+    })
+}
+
+fn missing_object(message: &str) -> Option<String> {
+    let (kind, rest) = message.split_once(' ')?;
+    let name = rest.strip_prefix('"')?.strip_suffix("\" not found")?;
+    let kind = match kind {
+        "configmap" => "ConfigMap",
+        "secret" => "Secret",
+        _ => return None,
+    };
+    Some(format!("the {kind} {name} does not exist"))
 }
 
 fn run_sentence(t: &ContainerStateTerminated, limit: Option<String>) -> String {
@@ -120,19 +205,26 @@ fn run_sentence(t: &ContainerStateTerminated, limit: Option<String>) -> String {
     format!("{meaning} (exit code {code}){tail}")
 }
 
-fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
+fn spec_container<'a>(spec: Option<&'a PodSpec>, name: &str) -> Option<&'a Container> {
     let spec = spec?;
-    let mut all = spec
-        .containers
+    spec.containers
         .iter()
-        .chain(spec.init_containers.iter().flatten());
-    let limits = all
-        .find(|c| c.name == container)?
+        .chain(spec.init_containers.iter().flatten())
+        .find(|c| c.name == name)
+}
+
+fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
+    let limits = spec_container(spec, container)?
         .resources
         .as_ref()?
         .limits
         .as_ref()?;
     limits.get("memory").map(|q| q.0.clone())
+}
+
+fn describe_command(pod: &str, namespace: Option<&str>) -> String {
+    let ns = namespace.map_or_else(String::new, |ns| format!(" -n {ns}"));
+    format!("kubectl describe pod {pod}{ns}")
 }
 
 fn logs_command(
@@ -310,6 +402,61 @@ mod tests {
     fn healthy_and_completed_pods_give_nothing() {
         assert!(findings(&fixture("web")).is_empty());
         assert!(findings(&fixture("migrate")).is_empty());
+    }
+
+    #[test]
+    fn image_family_gives_one_finding_with_the_kubelet_message() {
+        let f = one("bad-image");
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.status, "ImagePullBackOff");
+        assert!(
+            f.why
+                .starts_with("the image busybox:doesnotexist could not be pulled; kubelet says: "),
+            "{}",
+            f.why
+        );
+        assert_eq!(f.commands, ["kubectl describe pod bad-image -n lab"]);
+        let f = one("bad-name");
+        assert_eq!(f.status, "InvalidImageName");
+        assert!(
+            f.why
+                .starts_with("the image name NGINX:::latest is not valid")
+        );
+    }
+
+    #[test]
+    fn missing_config_names_the_object() {
+        let f = one("bad-config");
+        assert_eq!(f.status, "CreateContainerConfigError");
+        assert_eq!(f.why, "the ConfigMap no-such-config does not exist");
+        assert_eq!(
+            missing_object("secret \"s\" not found").unwrap(),
+            "the Secret s does not exist"
+        );
+        assert_eq!(missing_object("couldn't find key k"), None);
+    }
+
+    #[test]
+    fn many_restarts_warn_only_while_running() {
+        let f = one("hand-restarts");
+        assert_eq!(f.severity, Severity::Warn);
+        assert_eq!(f.why, "it has restarted 12 times");
+        assert_eq!(
+            f.commands,
+            ["kubectl logs web-55ff88695f-6v7jr -n lab --previous"]
+        );
+        let mut v = serde_json::to_value(fixture("hand-restarts")).unwrap();
+        v["status"]["containerStatuses"][0]["restartCount"] = (RESTART_WARN - 1).into();
+        assert!(findings(&serde_json::from_value(v).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_huge_kubelet_message_is_cut() {
+        let mut v = serde_json::to_value(fixture("bad-image")).unwrap();
+        v["status"]["containerStatuses"][0]["state"]["waiting"]["message"] =
+            "x".repeat(5000).into();
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert!(f.why.chars().count() < 500, "{}", f.why.chars().count());
     }
 
     #[test]

@@ -26,6 +26,7 @@
 - Add limited service account and limited-kubeconfig to the test cluster
 - Add capture and pod fixtures for the Problems tab
 - Add rules for exit codes, CrashLoopBackOff and OOMKilled
+- Add rules for unusable images, config errors and high restart counts
 
 ### Fixes
 

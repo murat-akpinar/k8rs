@@ -242,7 +242,7 @@ Rules:
     - code 42 giving no meaning text
   - security-reviewer (API text on screen)
 
-- [ ] Rules: image not usable, CreateContainerConfigError, high restart count
+- [x] Rules: image not usable, CreateContainerConfigError, high restart count
   - Uses: `Finding`, `pod_findings`
   - The whole image family gives one finding, with the kubelet's message and `kubectl describe pod`: `ErrImagePull`, `ImagePullBackOff`, `InvalidImageName`, `ErrImageNeverPull`, `ImageInspectError`, `RegistryUnavailable`, `SignatureValidationFailed`.
   - CreateContainerConfigError gives a plain sentence naming the missing ConfigMap or Secret from the message.
