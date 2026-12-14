@@ -1,6 +1,6 @@
 # Screens
 
-**Approved:** 2026-12-13 by the user, with the three choices in "Decided at approval" below.
+**Approved:** 2026-12-13 by the user, with the three choices in "Decided at approval" below. **Problems tab (tab 4) approved 2026-12-14:** the user left the decision to Claude, who approved it (cluster-wide list without `/` and `n`, `lab/stuck` and `shop/worker` as warnings, popup over the table's full width).
 
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
@@ -22,7 +22,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | Row | Height | Content | Widget |
 |---|---|---|---|
 | header | 1 | `⬢ k8rs │` context, cluster URL, Kubernetes version · connection state on the right | `Line` of `Span`s |
-| tabs | 1 | `1 Overview` `2 Nodes` `3 Pods`, selected tab highlighted | `Tabs` |
+| tabs | 1 | `1 Overview` `2 Nodes` `3 Pods` `4 Problems`, selected tab highlighted | `Tabs` |
 | rule | 1 | `─` across | `Block` top border |
 | body | rest | the tab's blocks | `Block::bordered().border_type(Rounded)` + widget |
 | rule | 1 | `─` across | |
@@ -92,10 +92,10 @@ The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the defau
 
 | Key | Action | Where |
 |---|---|---|
-| `1` `2` `3` · `Tab` | switch tab | everywhere except an open popup |
+| `1` `2` `3` `4` · `Tab` | switch tab | everywhere except an open popup |
 | `j` `k` · `↑` `↓` | move selection | tables, lists |
 | `g` `G` | first / last row | tables |
-| `Enter` | open detail popup | Nodes, Pods |
+| `Enter` | open detail popup | Nodes, Pods, Problems |
 | `Esc` | close popup · clear filter | popup, filter |
 | `/` | filter by name | Pods (Nodes later, when clusters have many) |
 | `n` | pick namespace, or all | Pods |
@@ -104,7 +104,7 @@ The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the defau
 | `q` | quit | everywhere; inside the filter prompt `q` is text, `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-The box listed `1/2/3`, `Tab`, `j/k`, arrows, `Enter`, `/`, `n`, `?` and `q`. The canvas adds `g` `G`, `Esc` and `r`.
+The box listed `1/2/3` (`4` joins them with the Problems tab), `Tab`, `j/k`, arrows, `Enter`, `/`, `n`, `?` and `q`. The canvas adds `g` `G`, `Esc` and `r`.
 
 ## Overview (tab 1)
 
@@ -114,11 +114,11 @@ The Cluster block is key/value lines plus a `Gauge` for nodes ready. "Pods by ph
 - **Failing:** phase Failed, or any container waiting with an error reason such as `CrashLoopBackOff` or `ImagePullBackOff`.
 - **Completed:** phase Succeeded.
 
-Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods, each with a one-line plain-language reason. When nothing needs attention it says "All N pods are running."
+Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods, each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
- [1 Overview]  2 Nodes   3 Pods
+ [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ╭─ Cluster ──────────────────────────────────────────────╮  ╭─ Pods by phase · 14 total ─────────────────────────────╮
  │                                                        │  │                                                        │
@@ -140,24 +140,21 @@ Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  ╭─ Needs attention · 2 ──────────────────────────────────────────────────────────────────────────────────────────────╮
  │                                                                                                                    │
- │  × demo/api        CrashLoopBackOff                                                                                │
- │    └ keeps crashing right after it starts; Kubernetes waits longer before each restart (5 restarts)                │
+ │  × demo/api     CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart           │
+ │  ◷ shop/worker  Pending · no node can accept it: Insufficient cpu                                                  │
  │                                                                                                                    │
- │  ◷ shop/worker     Pending                                                                                         │
- │    └ not started yet: no node has enough free CPU for it (the scheduler says: Insufficient cpu)                    │
- │                                                                                                                    │
- │  The 11 other pods are running. 3 Pods lists everything.                                                           │
+ │  The 11 other pods are running. 4 Problems lists everything.                                                       │
  │                                                                                                                    │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A                                      kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
- [1 Overview]  2 Nodes   3 Pods
+ [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Cluster ───────────────────────────╮  ╭─ Pods · 14 ─────────────────────────╮
 │ Context     kind-k8rs               │  │ Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 11    │
@@ -172,17 +169,17 @@ Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase 
 │ Client cert  ━━━───────────────────────────────   365 days left · 2027-12-13 │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭─ Needs attention · 2 · the other 11 pods are running ────────────────────────╮
-│ × demo/api      CrashLoopBackOff · keeps crashing right after it starts      │
-│                 5 restarts; Kubernetes waits longer before each one          │
-│ ◷ shop/worker   Pending · no node has enough free CPU for it                 │
+│ × demo/api     CrashLoopBackOff · it crashed (exit code 1); Kubernetes …     │
+│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu             │
+│                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
-At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose the "expires" label, and each "Needs attention" entry takes at most two lines.
+At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose the "expires" label, and each "Needs attention" entry is one line, cut with `…`.
 
 ## Nodes (tab 2) and node detail popup
 
@@ -190,7 +187,7 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview   2 Nodes   3 Pods
+  1 Overview   2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ NAME               STATUS ROLES         AGE   VERSION INTERNAL-IP EXTERNAL-IP OS-IMAGE        KERNEL-VERSION         │
@@ -229,7 +226,7 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes   3 Pods
+  1 Overview   2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────╮
 │ NAME               STATUS ROLES         AGE   VERSION INTERNAL-IP EXTERNAL-IP│
@@ -260,7 +257,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
@@ -294,12 +291,12 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                                                                   kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -321,7 +318,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ### Pod detail popup
@@ -330,7 +327,7 @@ The popup explains the status in one or two sentences (one explanation per statu
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
@@ -364,12 +361,12 @@ The popup explains the status in one or two sentences (one explanation per statu
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                                                                      kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
 │ NA╭─ Pod · demo/api ─────────────────────────────────────────────────────╮AGE│
@@ -391,7 +388,7 @@ The popup explains the status in one or two sentences (one explanation per statu
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                              kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ### Filter (`/`) and namespace picker (`n`)
@@ -400,7 +397,7 @@ The filter prompt takes the last body row. It matches on name as the user types,
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 2 of 14 match ──────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -427,7 +424,7 @@ The filter prompt takes the last body row. It matches on name as the user types,
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -452,11 +449,368 @@ The filter prompt takes the last body row. It matches on name as the user types,
   j/k move   ⏎ pick   esc close   q quit
 ```
 
+## Problems (tab 4)
+
+Everything the rules flag, and nothing healthy, in one list. The rules are the ones in `src/rules.rs`; this file fixes only how they look. A row is `× namespace/pod[/container]  STATUS · one-line why`:
+- `×` is an error, `◷` a warning (waiting or stuck). Rows are sorted errors first, then warnings, then namespace/name.
+- `/container` is shown for init containers and for pods with more than one container.
+- STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text.
+- The title counts findings. The list is always cluster-wide: `n` (namespace) and `/` (filter) are not offered here, and are left out of the key hints.
+- The `$` line follows the selected row: the first command of its finding (`kubectl logs … --previous`, `kubectl describe pod …`), or `kubectl get pods -A` when the list is empty.
+- Node findings (not ready, pressure) and probe failures from events use the same row, with `Node` or the pod name. The sample below has none of them: probe failures arrive with the events box, and `lab/unhealthy` joins the list then.
+- Sample data: kind with `seed` + `seed-extra` (12 findings: the 10 `lab` problem pods other than `unhealthy`, `demo/api` and `shop/worker`).
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+│▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
+│ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
+│ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could not be pulled                             │
+│ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is not valid                                 │
+│ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit code 0) and is started again               │
+│ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
+│ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (exit code 1); the app has not started    │
+│ × lab/killed           CrashLoopBackOff · it was killed (exit code 137); the code does not say by whom               │
+│ × lab/oom              OOMKilled · it used more memory than its limit (32Mi) and was stopped                         │
+│ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)                                             │
+│ ◷ lab/stuck            Terminating · still shutting down after its grace period; finalizer k8rs.test/hold holds it   │
+│ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu                                             │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo --previous                                                                   kubectl parity
+  1-4 tabs   j/k move   ⏎ detail   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+│▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
+│ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│
+│ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could n…│
+│ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is n…│
+│ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit co…│
+│ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
+│ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (…│
+│ × lab/killed           CrashLoopBackOff · it was killed (exit code 137); the…│
+│ × lab/oom              OOMKilled · it used more memory than its limit (32Mi)…│
+│ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)     │
+│ ◷ lab/stuck            Terminating · still shutting down after its grace per…│
+│ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo --previous                           kubectl parity
+  1-4 tabs  j/k move  ⏎ detail  ? help  q quit
+```
+
+### Problem detail popup
+
+`Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. The sample is `lab/oom`. At 80 columns the "Where" line is dropped.
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+│ × demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
+│╭─ Problem · lab/oom ────────────────────────────────────────────────────────────────────────────────────────────────╮│
+││                                                                                                                    ││
+││  Status      × error · OOMKilled                                                                                   ││
+││                                                                                                                    ││
+││  What it means                                                                                                     ││
+││    The container used more memory than its limit (32Mi) and Kubernetes                                             ││
+││    stopped it. The limit is set in resources.limits.memory.                                                        ││
+││                                                                                                                    ││
+││  Container   oom   busybox:1.36.1                                                                                  ││
+││    restarts 3   last run Terminated · OOMKilled · exit code 137                                                    ││
+││                                                                                                                    ││
+││  Where       node k8rs-control-plane   pod IP 10.244.0.12                                                          ││
+││                                                                                                                    ││
+││  Next step to learn                                                                                                ││
+││    $ kubectl logs oom -n lab --previous                                                                            ││
+││    shows the output of the run that was stopped                                                                    ││
+││                                                                                                                    ││
+│╰──────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯│
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs oom -n lab --previous                                                                    kubectl parity
+  1-4 tabs   j/k move   esc close   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+│╭─ Problem · lab/oom ────────────────────────────────────────────────────────╮│
+││                                                                            ││
+││  Status     × error · OOMKilled                                            ││
+││                                                                            ││
+││  What it means                                                             ││
+││    It used more memory than its limit (32Mi) and was stopped.              ││
+││    The limit is set in resources.limits.memory.                            ││
+││                                                                            ││
+││  Container  oom   busybox:1.36.1                                           ││
+││    restarts 3   last run Terminated · OOMKilled · exit code 137            ││
+││                                                                            ││
+││  Next step to learn                                                        ││
+││    $ kubectl logs oom -n lab --previous                                    ││
+││    shows the output of the run that was stopped                            ││
+│╰──────────────────────────────────────────────────────────────── esc close ─╯│
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs oom -n lab --previous                            kubectl parity
+  1-4 tabs  j/k move  esc close  ? help  q quit
+```
+
+### Problems states
+
+- **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
+- **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
+- **Events denied (403):** one `Note` line at the top of the block; pod and node findings still show, and probe failures are simply absent. No retry loop.
+
+Loading, 120×36 and 80×24:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                              ◌ loading
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Problems ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                               Reading pods and nodes…                                                │
+│                                                                                                                      │
+│                           Nothing is wrong until this finishes; the list is not empty yet.                           │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A                                                                                   kubectl parity
+  1-4 tabs   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Problems ───────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                           Reading pods and nodes…                            │
+│                                                                              │
+│       Nothing is wrong until this finishes; the list is not empty yet.       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A                                           kubectl parity
+  1-4 tabs   ? help   q quit
+```
+
+Empty:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 0 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                     ✓ Nothing needs attention · 14 pods running                                      │
+│                                                                                                                      │
+│                           Pods and nodes were checked; none is failing, waiting or stuck.                            │
+│                                              3 Pods lists all of them.                                               │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A                                                                                   kubectl parity
+  1-4 tabs   j/k move   ⏎ detail   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 0 ───────────────────────────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                 ✓ Nothing needs attention · 14 pods running                  │
+│                                                                              │
+│       Pods and nodes were checked; none is failing, waiting or stuck.        │
+│                          3 Pods lists all of them.                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A                                           kubectl parity
+  1-4 tabs  j/k move  ⏎ detail  ? help  q quit
+```
+
+Events denied (403):
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+│ Note  Events are denied (403), so probe failures are not shown.                                                      │
+│                                                                                                                      │
+│▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
+│ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
+│ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could not be pulled                             │
+│ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is not valid                                 │
+│ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit code 0) and is started again               │
+│ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
+│ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (exit code 1); the app has not started    │
+│ × lab/killed           CrashLoopBackOff · it was killed (exit code 137); the code does not say by whom               │
+│ × lab/oom              OOMKilled · it used more memory than its limit (32Mi) and was stopped                         │
+│ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)                                             │
+│ ◷ lab/stuck            Terminating · still shutting down after its grace period; finalizer k8rs.test/hold holds it   │
+│ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu                                             │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo --previous                                                                   kubectl parity
+  1-4 tabs   j/k move   ⏎ detail   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods  [4 Problems]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+│ Note  Events are denied (403), so probe failures are not shown.              │
+│                                                                              │
+│▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
+│ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│
+│ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could n…│
+│ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is n…│
+│ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit co…│
+│ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
+│ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (…│
+│ × lab/killed           CrashLoopBackOff · it was killed (exit code 137); the…│
+│ × lab/oom              OOMKilled · it used more memory than its limit (32Mi)…│
+│ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)     │
+│ ◷ lab/stuck            Terminating · still shutting down after its grace per…│
+│ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu     │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo --previous                           kubectl parity
+  1-4 tabs  j/k move  ⏎ detail  ? help  q quit
+```
+
 ## Help popup (`?`)
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
@@ -466,13 +820,13 @@ The filter prompt takes the last body row. It matches on name as the user types,
 │ kube-system        coredns-559f6c778d-czsx4                   1/1   Running          0            5m                 │
 │ kube-system        coredns-559f6╭─ Keys ───────────────────────────────────────────╮ 0            5m                 │
 │ kube-system        etcd-k8rs-con│                                                  │ 0            5m                 │
-│ kube-system        kindnet-wxdz7│  1 2 3 · Tab     switch tab                      │ 0            5m                 │
+│ kube-system        kindnet-wxdz7│  1 2 3 4 · Tab   switch tab                      │ 0            5m                 │
 │ kube-system        kube-apiserve│  j k · ↑ ↓       move selection                  │ 0            5m                 │
 │ kube-system        kube-controll│  g G             first / last row                │ 0            5m                 │
 │ kube-system        kube-proxy-lb│  Enter           open detail                     │ 0            5m                 │
 │ kube-system        kube-schedule│  Esc             close popup / clear filter      │ 0            5m                 │
-│ local-path-storage local-path-pr│  /               filter by name                  │ 0            5m                 │
-│ shop               migrate-rl95t│  n               pick namespace (or all)         │ 0            5m                 │
+│ local-path-storage local-path-pr│  /               filter by name (Pods)           │ 0            5m                 │
+│ shop               migrate-rl95t│  n               pick namespace (Pods)           │ 0            5m                 │
 │ shop               worker       │  r               retry now (when disconnected)   │ 0            5m                 │
 │                                 │  ?               this help                       │                                 │
 │                                 │  q               quit                            │                                 │
@@ -495,17 +849,17 @@ The filter prompt takes the last body row. It matches on name as the user types,
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
 │ NAMESPACE   ╭─ Keys ───────────────────────────────────────────╮ESTARTS   AGE│
-│▶demo        │  1 2 3 · Tab     switch tab                      │ (2m ago) 5m │
+│▶demo        │  1 2 3 4 · Tab   switch tab                      │ (2m ago) 5m │
 │ demo        │  j k · ↑ ↓       move selection                  │          5m │
 │ demo        │  g G             first / last row                │          5m │
 │ kube-system │  Enter           open detail                     │          5m │
 │ kube-system │  Esc             close popup / clear filter      │          5m │
-│ kube-system │  /               filter by name                  │          5m │
-│ kube-system │  n               pick namespace (or all)         │          5m │
+│ kube-system │  /               filter by name (Pods)           │          5m │
+│ kube-system │  n               pick namespace (Pods)           │          5m │
 │ kube-system │  r               retry now (when disconnected)   │          5m │
 │ kube-system │  ?               this help                       │          5m │
 │ kube-system │  q               quit                            │          5m │
@@ -528,7 +882,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                              ◌ loading
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces ──────────────────────────────────────────────────────────────────────────────────────────────╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
@@ -562,12 +916,12 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                                                                   kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces ──────────────────────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -589,7 +943,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ### Empty
@@ -598,7 +952,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0  ns default                ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · namespace default · 0 ───────────────────────────────────────────────────────────────────────────────────────╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
@@ -632,12 +986,12 @@ This is shown only after the list has loaded with zero items. It says the answer
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n default                                                                           kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0  ns default                           ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · namespace default · 0 ───────────────────────────────────────────────╮
 │ NAMESPACE    NAME                       READY STATUS           RESTARTS   AGE│
@@ -659,7 +1013,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n default                                   kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ### Permission denied (403)
@@ -668,7 +1022,7 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0  scope: ns shop            ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────────────────────────────────────────────╮
 │ Kubernetes answered 403 Forbidden: pods is forbidden: User "dev" cannot list resource "pods" in API group "" at the… │
@@ -702,12 +1056,12 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n shop                                                                              kubectl parity
-  1-3 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0  scope: ns shop                       ● connected
-  1 Overview   2 Nodes  [3 Pods]
+  1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────╮
 │ Kubernetes answered 403 Forbidden: pods is forbidden: User "dev" cannot li… │
@@ -729,7 +1083,7 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n shop                                      kubectl parity
-  1-3 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ### API server unreachable
@@ -738,7 +1092,7 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                          × unreachable
- [1 Overview]  2 Nodes   3 Pods
+ [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -776,7 +1130,7 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                     × unreachable
- [1 Overview]  2 Nodes   3 Pods
+ [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 
 

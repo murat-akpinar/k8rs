@@ -194,7 +194,7 @@ Rules:
   - Acceptance: `ls tests/fixtures/pods | sort` lists exactly those files, plus `hand-oom.json` only if the OOM capture came out as `Error`
   - Acceptance: no credentials → this prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}" tests/fixtures`
 
-- [ ] Screen design: Problems tab
+- [x] Screen design: Problems tab
   - Change `docs/screens.md` first (tui.md):
     - tab `4 Problems`, key `4`
     - rows `× ns/pod[/container]  STATUS · one-line why`, sorted error, then warn, then namespace/name

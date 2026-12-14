@@ -9,6 +9,7 @@
 - Add a demo gif to the README
 - Add a demo gif to the README
 - Add the v2 read scope to PROJECT.md
+- Design the Problems tab and update tabs, keys and Overview wording
 
 ### Features
 
