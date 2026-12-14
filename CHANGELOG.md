@@ -8,6 +8,7 @@
 - Track the todo list in git
 - Add a demo gif to the README
 - Add a demo gif to the README
+- Add the v2 read scope to PROJECT.md
 
 ### Features
 

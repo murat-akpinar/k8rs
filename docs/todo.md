@@ -127,7 +127,7 @@ Rules:
 
 ## Phase 3: Problems page (read-only)
 
-- [ ] Scope: add the read-only phases to `docs/PROJECT.md`
+- [x] Scope: add the read-only phases to `docs/PROJECT.md`
   - Ask the user to approve one "works when" line per flow, then add them under a new "v2 read scope" heading and take "Logs, events, describe, other kinds" out of "Out of v1". Writes stay out until the Phase 6 decision. Metrics stay out: Capacity uses requests only.
   - Draft lines:
     - Problems: works when the Problems tab lists every pod and node the rules flag, each with a plain-language reason and the kubectl command to look closer, and lists nothing healthy.

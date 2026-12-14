@@ -19,9 +19,29 @@ v1 is **read-only**: it shows the cluster and changes nothing.
 - Teaching: works when the footer always shows the `kubectl` command that
   produces the same data.
 
+## v2 read scope
+Still read-only. Writes stay out until the Phase 6 decision. Metrics stay out: Capacity uses requests only.
+- Problems: works when the Problems tab lists every pod and node the rules flag, each with a
+  plain-language reason and the kubectl command to look closer, and lists nothing healthy.
+- Read depth: works when logs (follow, previous, container), describe with events, and YAML open
+  from a selected object, and the Deployments, StatefulSets, DaemonSets and Services views in the
+  Resources tab match `kubectl get <kind> -A`.
+- More kinds: works when the Resources tab lists Jobs, CronJobs, Events, HorizontalPodAutoscalers,
+  PersistentVolumeClaims, PersistentVolumes, StorageClasses, Ingresses, IngressClasses,
+  NetworkPolicies, ConfigMaps (values hidden until revealed), ServiceAccounts, Roles, RoleBindings,
+  ClusterRoles, ClusterRoleBindings, GatewayClasses, Gateways and HTTPRoutes with the rows
+  `kubectl get <kind> -A` prints; a pod's describe lists the NetworkPolicies that select it; a
+  failed Job and an HPA that cannot scale show in the Problems tab; and a cluster without Gateway
+  API shows "not installed", not an error.
+- Context: works when switching context or namespace restarts the views without restarting k8rs.
+- Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table
+  that matches the kubectl command on the `$` line.
+
 ## Out of v1 (deliberately not done)
 - Any write (delete, scale, edit, exec): read-only first; writes come after the show views are solid.
-- Logs, events, describe, other kinds: next phases.
+- Secret view, a generic CRD browser, ResourceQuota/LimitRange, webhooks, ReplicaSets, control-plane
+  health, and permission checks (SelfSubjectAccessReview and SelfSubjectRulesReview are create
+  calls): not planned.
 - Metrics (CPU/memory usage): needs metrics-server; later.
 - API server serving-certificate expiry: needs its own TLS handshake; later.
 
