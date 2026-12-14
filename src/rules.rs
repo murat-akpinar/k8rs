@@ -1,10 +1,11 @@
 use k8s_openapi::api::core::v1::{
-    Container, ContainerStateTerminated, ContainerStatus, Pod, PodSpec,
+    Container, ContainerStateTerminated, ContainerStatus, Pod, PodSpec, PodStatus,
 };
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::{bounded, strip_control};
 
+const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
 const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
 
@@ -62,12 +63,22 @@ const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
 
 // --- START FEATURE: pod-rules ---
 // Every string from the API goes through strip_control before it reaches a Finding.
-pub fn pod_findings(pod: &Pod, _now: Timestamp) -> Vec<Finding> {
+pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
     let Some(status) = &pod.status else {
         return Vec::new();
     };
+    if let Some(deadline) = deletion_deadline(pod) {
+        return if deadline <= now {
+            vec![stuck_finding(pod)]
+        } else {
+            Vec::new()
+        };
+    }
     if status.phase.as_deref() == Some("Succeeded") {
         return Vec::new();
+    }
+    if let Some(d) = unschedulable_diagnosis(status) {
+        return vec![pod_finding(pod, d, None)];
     }
     let init = status.init_container_statuses.iter().flatten();
     let main = status.container_statuses.iter().flatten();
@@ -75,6 +86,14 @@ pub fn pod_findings(pod: &Pod, _now: Timestamp) -> Vec<Finding> {
     init.chain(main)
         .filter_map(|cs| container_finding(pod, cs, named))
         .collect()
+}
+
+pub fn pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp> {
+    deletion_deadline(pod).filter(|d| *d > now)
+}
+
+fn deletion_deadline(pod: &Pod) -> Option<Timestamp> {
+    pod.metadata.deletion_timestamp.as_ref().map(|t| t.0)
 }
 
 struct Diagnosis {
@@ -88,29 +107,85 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
     let d = exit_diagnosis(pod, cs)
         .or_else(|| waiting_diagnosis(pod, cs))
         .or_else(|| restart_diagnosis(cs))?;
-    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
-    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
     let container = named.then(|| strip_control(&cs.name));
-    let command = if d.describe {
-        describe_command(&name, namespace.as_deref())
-    } else {
+    let logs = (!d.describe).then(|| {
         logs_command(
-            &name,
-            namespace.as_deref(),
+            &strip_control(pod.metadata.name.as_deref().unwrap_or_default()),
+            pod.metadata
+                .namespace
+                .as_deref()
+                .map(strip_control)
+                .as_deref(),
             container.as_deref(),
             cs.restart_count > 0,
         )
-    };
+    });
     Some(Finding {
+        container,
+        ..pod_finding(pod, d, logs)
+    })
+}
+
+fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<String>) -> Finding {
+    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
+    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
+    let command = command.unwrap_or_else(|| describe_command(&name, namespace.as_deref()));
+    Finding {
         severity: d.severity,
         kind: Kind::Pod,
         commands: vec![command],
         namespace,
         name,
-        container,
+        container: None,
         status: strip_control(&d.status),
         why: strip_control(&d.why),
+    }
+}
+
+fn unschedulable_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
+    let c = status.conditions.iter().flatten().find(|c| {
+        c.type_ == "PodScheduled"
+            && c.status == "False"
+            && c.reason.as_deref() == Some(UNSCHEDULABLE)
+    })?;
+    let message = bounded(c.message.as_deref().unwrap_or_default());
+    Some(Diagnosis {
+        severity: Severity::Warn,
+        status: "Pending".to_owned(),
+        why: format!("no node can accept it: {message}"),
+        describe: true,
     })
+}
+
+fn stuck_finding(pod: &Pod) -> Finding {
+    let finalizers = pod.metadata.finalizers.iter().flatten().collect::<Vec<_>>();
+    let holder = match finalizers.as_slice() {
+        [] => "the kubelet has not confirmed that it stopped".to_owned(),
+        [one] => format!("finalizer {} holds it", bounded(one)),
+        many => format!(
+            "finalizers {} hold it",
+            bounded(
+                &many
+                    .iter()
+                    .map(|f| f.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        ),
+    };
+    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
+    let mut command = format!("kubectl get pod {name}");
+    if let Some(ns) = pod.metadata.namespace.as_deref() {
+        command += &format!(" -n {}", strip_control(ns));
+    }
+    command += " -o jsonpath='{.metadata.finalizers}'";
+    let d = Diagnosis {
+        severity: Severity::Warn,
+        status: "Terminating".to_owned(),
+        why: format!("still shutting down after its grace period; {holder}"),
+        describe: false,
+    };
+    pod_finding(pod, d, Some(command))
 }
 
 fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
@@ -466,5 +541,63 @@ mod tests {
             "Er\u{1b}[31mror".into();
         let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
         assert_eq!(f.status, "Er[31mror");
+    }
+
+    fn at(ts: &str) -> Timestamp {
+        ts.parse().unwrap()
+    }
+
+    #[test]
+    fn unschedulable_pod_carries_the_schedulers_message() {
+        let f = one("worker");
+        assert_eq!(f.severity, Severity::Warn);
+        assert_eq!(f.status, "Pending");
+        assert!(f.why.starts_with("no node can accept it: "), "{}", f.why);
+        assert!(f.why.contains("Insufficient cpu"), "{}", f.why);
+        assert_eq!(f.commands, ["kubectl describe pod worker -n shop"]);
+    }
+
+    #[test]
+    fn stuck_fires_only_after_its_deadline_and_names_the_finalizer() {
+        let pod = fixture("stuck");
+        let deadline = at("2026-12-14T19:27:25Z");
+        assert!(pod_findings(&pod, at("2026-12-14T19:27:24Z")).is_empty());
+        let f = pod_findings(&pod, deadline).remove(0);
+        assert_eq!(
+            (f.status.as_str(), f.severity),
+            ("Terminating", Severity::Warn)
+        );
+        assert_eq!(
+            f.why,
+            "still shutting down after its grace period; finalizer k8rs.test/hold holds it"
+        );
+        assert_eq!(
+            f.commands,
+            ["kubectl get pod stuck -n lab -o jsonpath='{.metadata.finalizers}'"]
+        );
+    }
+
+    #[test]
+    fn stuck_without_finalizers_blames_the_kubelet() {
+        let mut v = serde_json::to_value(fixture("stuck")).unwrap();
+        v["metadata"]["finalizers"] = serde_json::json!([]);
+        let pod: Pod = serde_json::from_value(v).unwrap();
+        let f = pod_findings(&pod, at("2027-01-01T00:00:00Z")).remove(0);
+        assert!(
+            f.why
+                .ends_with("the kubelet has not confirmed that it stopped")
+        );
+    }
+
+    #[test]
+    fn deadline_is_known_only_until_it_passes() {
+        let pod = fixture("stuck");
+        let deadline = at("2026-12-14T19:27:25Z");
+        assert_eq!(
+            pod_deadline(&pod, at("2026-12-14T19:27:24Z")),
+            Some(deadline)
+        );
+        assert_eq!(pod_deadline(&pod, deadline), None);
+        assert_eq!(pod_deadline(&fixture("web"), Timestamp::UNIX_EPOCH), None);
     }
 }

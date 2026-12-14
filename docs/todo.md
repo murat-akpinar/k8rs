@@ -249,7 +249,7 @@ Rules:
   - High restart count: Running, `restartCount ≥ RESTART_WARN` (= 5), and no CrashLoopBackOff finding already → Warn.
   - Acceptance: tests over `bad-image`, `bad-name`, `bad-config` and `hand-restarts`; `web` and `migrate` give none → `cargo test --locked --all-targets rules::`
 
-- [ ] Rules: Pending with the scheduler's reason, stuck Terminating
+- [x] Rules: Pending with the scheduler's reason, stuck Terminating
   - Uses: `Finding`, `pod_findings`
   - Produces: `pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp>`, the earliest future instant at which `pod_findings` would change by time alone. Today that is only a future `deletionTimestamp`.
   - Pending: `PodScheduled=False` with reason `Unschedulable` → "no node can accept it", plus the scheduler's own message (stripped). A scheduled pod is not counted again here.

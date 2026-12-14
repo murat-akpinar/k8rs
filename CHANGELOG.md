@@ -27,6 +27,7 @@
 - Add capture and pod fixtures for the Problems tab
 - Add rules for exit codes, CrashLoopBackOff and OOMKilled
 - Add rules for unusable images, config errors and high restart counts
+- Add rules for unschedulable pods and stuck Terminating
 
 ### Fixes
 
