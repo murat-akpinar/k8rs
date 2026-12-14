@@ -1,6 +1,8 @@
 mod app;
 mod certs;
 mod k8s;
+#[allow(dead_code)] // TODO: the Problems tab box uses it
+mod rules;
 mod theme;
 mod ui;
 

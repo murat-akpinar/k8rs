@@ -207,7 +207,7 @@ Rules:
   - Also update the key table, the help popup, and the Overview "Needs attention" text so it uses the same wording as the Problems tab. Sample data: kind with `seed` + `seed-extra`.
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24 (approval date at the top of the section)
 
-- [ ] Rules: exit codes, CrashLoopBackOff, OOMKilled
+- [x] Rules: exit codes, CrashLoopBackOff, OOMKilled
   - Uses: the fixtures; `k8s_openapi::serde_json` to load them in tests; `now: k8s_openapi::jiff::Timestamp`; the control-character strip from Phase 2 (name in MAP Shared helpers)
   - Produces in `src/rules.rs`:
     - `Severity { Error, Warn }`, with Ord putting error first

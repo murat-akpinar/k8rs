@@ -1,0 +1,323 @@
+use k8s_openapi::api::core::v1::{ContainerStateTerminated, ContainerStatus, Pod, PodSpec};
+use k8s_openapi::jiff::Timestamp;
+
+use crate::k8s::strip_control;
+
+const OOM_KILLED: &str = "OOMKilled";
+const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
+
+pub fn explain_exit(code: i32, reason: Option<&str>) -> Option<&'static str> {
+    Some(match (code, reason) {
+        (0, _) => "it ended without an error",
+        (1 | 2, _) => "it crashed",
+        (126, _) => "the command was found but could not be run",
+        (127, _) => "the command was not found",
+        (137, Some(OOM_KILLED)) => "it ran out of memory and was stopped",
+        (137, Some(STATUS_UNKNOWN)) => "no exit status was read: Kubernetes lost track of it",
+        (137, _) => "it was killed; the code does not say by whom",
+        (143, _) => "it was stopped",
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Pod,
+    Node,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub severity: Severity,
+    pub kind: Kind,
+    pub namespace: Option<String>,
+    pub name: String,
+    pub container: Option<String>,
+    pub status: String,
+    pub why: String,
+    pub commands: Vec<String>,
+}
+
+const CRASH_LOOP: &str = "CrashLoopBackOff";
+const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
+
+// --- START FEATURE: pod-rules ---
+// Every string from the API goes through strip_control before it reaches a Finding.
+pub fn pod_findings(pod: &Pod, _now: Timestamp) -> Vec<Finding> {
+    let Some(status) = &pod.status else {
+        return Vec::new();
+    };
+    if status.phase.as_deref() == Some("Succeeded") {
+        return Vec::new();
+    }
+    let init = status.init_container_statuses.iter().flatten();
+    let main = status.container_statuses.iter().flatten();
+    let named = init.clone().count() + main.clone().count() > 1;
+    init.chain(main)
+        .filter_map(|cs| container_finding(pod, cs, named))
+        .collect()
+}
+
+fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Finding> {
+    let waiting = cs.state.as_ref().and_then(|s| s.waiting.as_ref());
+    let looping = waiting.and_then(|w| w.reason.as_deref()) == Some(CRASH_LOOP);
+    let run = if looping {
+        cs.last_state.as_ref().and_then(|s| s.terminated.as_ref())
+    } else {
+        let t = cs.state.as_ref()?.terminated.as_ref()?;
+        Some(Some(t).filter(|t| t.exit_code != 0 || cs.restart_count > 0)?)
+    };
+    let status = if looping {
+        CRASH_LOOP
+    } else {
+        run.and_then(|t| t.reason.as_deref())
+            .unwrap_or("Terminated")
+    };
+    let mut why = run.map_or_else(
+        || "it keeps crashing".to_owned(),
+        |t| run_sentence(t, memory_limit(pod.spec.as_ref(), &cs.name)),
+    );
+    if looping {
+        why = format!("{why}; {BACK_OFF_NOTE}");
+    }
+    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
+    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
+    let container = named.then(|| strip_control(&cs.name));
+    Some(Finding {
+        severity: Severity::Error,
+        kind: Kind::Pod,
+        commands: vec![logs_command(
+            &name,
+            namespace.as_deref(),
+            container.as_deref(),
+            cs.restart_count > 0,
+        )],
+        namespace,
+        name,
+        container,
+        status: strip_control(status),
+        why: strip_control(&why),
+    })
+}
+
+fn run_sentence(t: &ContainerStateTerminated, limit: Option<String>) -> String {
+    let code = t.exit_code;
+    let reason = t.reason.as_deref();
+    let Some(meaning) = explain_exit(code, reason) else {
+        return format!("it exited with code {code}");
+    };
+    let tail = match (code, reason, limit) {
+        (137, Some(OOM_KILLED), Some(l)) => format!("; resources.limits.memory is {l}"),
+        (137, Some(OOM_KILLED), None) => "; no resources.limits.memory is set".to_owned(),
+        _ => String::new(),
+    };
+    format!("{meaning} (exit code {code}){tail}")
+}
+
+fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
+    let spec = spec?;
+    let mut all = spec
+        .containers
+        .iter()
+        .chain(spec.init_containers.iter().flatten());
+    let limits = all
+        .find(|c| c.name == container)?
+        .resources
+        .as_ref()?
+        .limits
+        .as_ref()?;
+    limits.get("memory").map(|q| q.0.clone())
+}
+
+fn logs_command(
+    pod: &str,
+    namespace: Option<&str>,
+    container: Option<&str>,
+    previous: bool,
+) -> String {
+    let mut cmd = format!("kubectl logs {pod}");
+    if let Some(ns) = namespace {
+        cmd += &format!(" -n {ns}");
+    }
+    if let Some(c) = container {
+        cmd += &format!(" -c {c}");
+    }
+    if previous {
+        cmd += " --previous";
+    }
+    cmd
+}
+// --- END FEATURE: pod-rules ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_table_rows() {
+        let cases: [(i32, Option<&str>, Option<&str>); 9] = [
+            (0, None, Some("it ended without an error")),
+            (1, Some("Error"), Some("it crashed")),
+            (2, None, Some("it crashed")),
+            (
+                126,
+                None,
+                Some("the command was found but could not be run"),
+            ),
+            (127, None, Some("the command was not found")),
+            (
+                137,
+                Some("OOMKilled"),
+                Some("it ran out of memory and was stopped"),
+            ),
+            (
+                137,
+                Some("ContainerStatusUnknown"),
+                Some("no exit status was read: Kubernetes lost track of it"),
+            ),
+            (
+                137,
+                Some("Error"),
+                Some("it was killed; the code does not say by whom"),
+            ),
+            (143, Some("Error"), Some("it was stopped")),
+        ];
+        for (code, reason, want) in cases {
+            assert_eq!(
+                explain_exit(code, reason),
+                want,
+                "code {code} reason {reason:?}"
+            );
+        }
+        assert_eq!(explain_exit(42, Some("Error")), None);
+    }
+
+    use k8s_openapi::serde_json;
+
+    fn fixture(name: &str) -> Pod {
+        let path = format!(
+            "{}/tests/fixtures/pods/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn findings(pod: &Pod) -> Vec<Finding> {
+        pod_findings(pod, Timestamp::UNIX_EPOCH)
+    }
+
+    fn one(name: &str) -> Finding {
+        let mut f = findings(&fixture(name));
+        assert_eq!(f.len(), 1, "{name}: {f:?}");
+        f.remove(0)
+    }
+
+    #[test]
+    fn crash_names_the_exit_and_the_logs_command() {
+        let f = one("crash");
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.kind, Kind::Pod);
+        assert_eq!(f.namespace.as_deref(), Some("lab"));
+        assert_eq!(
+            (f.name.as_str(), f.container, f.status.as_str()),
+            ("crash", None, "Error")
+        );
+        assert_eq!(f.why, "it crashed (exit code 1)");
+        assert_eq!(f.commands, ["kubectl logs crash -n lab --previous"]);
+    }
+
+    #[test]
+    fn clean_exit_stopped_and_killed_each_get_their_sentence() {
+        assert_eq!(
+            one("clean-exit").why,
+            "it ended without an error (exit code 0)"
+        );
+        assert_eq!(one("stopped").why, "it was stopped (exit code 143)");
+        assert_eq!(
+            one("killed").why,
+            "it was killed; the code does not say by whom (exit code 137)"
+        );
+    }
+
+    #[test]
+    fn oom_names_the_memory_limit() {
+        let f = one("oom");
+        assert_eq!(f.status, "OOMKilled");
+        assert_eq!(
+            f.why,
+            "it ran out of memory and was stopped (exit code 137); resources.limits.memory is 32Mi"
+        );
+    }
+
+    #[test]
+    fn oom_without_a_limit_says_so() {
+        let mut v = serde_json::to_value(fixture("oom")).unwrap();
+        v["spec"]["containers"][0]["resources"] = serde_json::json!({});
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert!(
+            f.why.ends_with("no resources.limits.memory is set"),
+            "{}",
+            f.why
+        );
+    }
+
+    #[test]
+    fn status_unknown_says_no_status_was_read() {
+        let f = one("hand-status-unknown");
+        assert_eq!(f.status, "ContainerStatusUnknown");
+        assert!(f.why.starts_with("no exit status was read"), "{}", f.why);
+    }
+
+    #[test]
+    fn an_unlisted_exit_code_gets_no_meaning() {
+        let mut v = serde_json::to_value(fixture("crash")).unwrap();
+        v["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"] = 42.into();
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert_eq!(f.why, "it exited with code 42");
+    }
+
+    #[test]
+    fn crash_loop_back_off_adds_the_wait_sentence_and_uses_the_last_run() {
+        let mut v = serde_json::to_value(fixture("crash")).unwrap();
+        let cs = &mut v["status"]["containerStatuses"][0];
+        cs["state"] = serde_json::json!({"waiting": {"reason": "CrashLoopBackOff"}});
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert_eq!(f.status, "CrashLoopBackOff");
+        assert_eq!(
+            f.why,
+            "it crashed (exit code 1); Kubernetes waits longer before each restart"
+        );
+    }
+
+    #[test]
+    fn init_container_is_named_and_the_waiting_app_container_is_not_reported() {
+        let f = one("init-crash");
+        assert_eq!(f.container.as_deref(), Some("init"));
+        assert_eq!(f.why, "it crashed (exit code 1)");
+        assert_eq!(
+            f.commands,
+            ["kubectl logs init-crash -n lab -c init --previous"]
+        );
+    }
+
+    #[test]
+    fn healthy_and_completed_pods_give_nothing() {
+        assert!(findings(&fixture("web")).is_empty());
+        assert!(findings(&fixture("migrate")).is_empty());
+    }
+
+    #[test]
+    fn api_text_loses_its_control_characters() {
+        let mut v = serde_json::to_value(fixture("crash")).unwrap();
+        v["status"]["containerStatuses"][0]["state"]["terminated"]["reason"] =
+            "Er\u{1b}[31mror".into();
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert_eq!(f.status, "Er[31mror");
+    }
+}
