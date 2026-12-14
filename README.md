@@ -17,6 +17,8 @@ while you use it.
 
 > **Alpha.** v1 is being built and is **read-only**: k8rs never changes your cluster.
 
+![k8rs: Overview, Nodes and Pods tabs](docs/demo.gif)
+
 ## v1 scope
 - **Overview:** context, Kubernetes version, ready/total nodes, pods by phase, cluster creation date.
 - **Certificates:** days left on the kubeconfig's cluster CA and client certificate, in green, yellow or red.
