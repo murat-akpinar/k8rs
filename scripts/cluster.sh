@@ -159,6 +159,103 @@ spec:
     - {name: c, image: "busybox:1.36.1", command: ["sh", "-c", "sleep infinity"]}
 YAML
   kubectl --context "$ctx" delete pod stuck -n lab --grace-period=30 --wait=false
+  seed_healthy
+  seed_reports
+  seed_csr
+}
+
+# Healthy objects the Problems tab must leave out, plus a pod to read logs from.
+seed_healthy() {
+  kubectl --context "$ctx" apply -f - <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: lab}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - {name: c, image: "busybox:1.36.1", command: ["sh", "-c", "sleep infinity"]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: lab}
+spec:
+  serviceName: db
+  replicas: 1
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers:
+        - {name: c, image: "busybox:1.36.1", command: ["sh", "-c", "sleep infinity"]}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: chatty, namespace: lab}
+spec:
+  containers:
+    - name: c
+      image: busybox:1.36.1
+      command: ["sh", "-c", "i=0; while true; do i=$((i+1)); echo line $i; usleep 100000; done"]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: http, namespace: lab}
+spec:
+  containers:
+    - {name: c, image: "busybox:1.36.1", command: ["busybox", "httpd", "-f", "-p", "8080"]}
+YAML
+}
+
+# Objects that are valid but flagged: a PDB with no room, a Service with no pods, a PVC nothing can bind.
+seed_reports() {
+  kubectl --context "$ctx" apply -f - <<'YAML'
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: web, namespace: lab}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {app: web}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orphan, namespace: lab}
+spec:
+  selector: {app: nothing}
+  ports: [{port: 80}]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: unbound, namespace: lab}
+spec:
+  storageClassName: none-such
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Mi}}
+YAML
+}
+
+# A CSR's request is immutable, so create it once. Only the CSR object is posted; the key is removed by name.
+seed_csr() {
+  if kubectl --context "$ctx" get csr k8rs-pending >/dev/null 2>&1; then return; fi
+  local dir
+  dir=$(mktemp -d)
+  openssl genrsa -out "$dir/k.pem" 2048 2>/dev/null
+  local req
+  req=$(openssl req -new -key "$dir/k.pem" -subj "/CN=k8rs-pending" | base64 -w0)
+  rm "$dir/k.pem"
+  rmdir "$dir"
+  kubectl --context "$ctx" apply -f - <<YAML
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: k8rs-pending}
+spec:
+  request: $req
+  signerName: kubernetes.io/kube-apiserver-client
+  usages: [client auth]
+YAML
 }
 
 exit_pod() {
@@ -175,6 +272,7 @@ YAML
 unseed_extra() {
   kubectl --context "$ctx" patch pod stuck -n lab --type=merge \
     -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
+  kubectl --context "$ctx" delete csr k8rs-pending --ignore-not-found
   kubectl --context "$ctx" delete namespace lab --ignore-not-found
 }
 

@@ -163,7 +163,7 @@ Rules:
   - Acceptance: `seed-extra` run twice exits 0 both times. `unseed-extra` leaves `kubectl --context kind-k8rs get ns lab` failing with NotFound.
   - Acceptance: `kubectl --context kind-k8rs get pod oom -n lab -o jsonpath='{.status.containerStatuses[0].lastState.terminated.reason}'` prints `OOMKilled`. If it prints `Error` (a memory-starved host does that, see `tmp/reference/product-notes.md`, exit-code table), the fixtures box hand-builds the OOM fixture and says so.
 
-- [ ] Test objects: healthy and report objects in `seed-extra`
+- [x] Test objects: healthy and report objects in `seed-extra`
   - Uses: `seed-extra` and `unseed-extra` from the previous box
   - Produces, added to `seed-extra` (all in namespace `lab`):
     - **Healthy objects:** Deployment `web` (2 replicas), StatefulSet `db` (1 replica), `chatty` (prints a numbered line every 100 ms), `http` (`busybox httpd -f -p 8080`)

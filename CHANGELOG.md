@@ -21,6 +21,7 @@
 - Watch nodes and pods for live updates
 - Show error states for kubeconfig, unreachable, login and 403 failures
 - Add seed-extra and unseed-extra problem pods
+- Add healthy and report objects to seed-extra
 
 ### Fixes
 
