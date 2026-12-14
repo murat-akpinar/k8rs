@@ -162,6 +162,7 @@ YAML
   seed_healthy
   seed_reports
   seed_csr
+  seed_limited
 }
 
 # Healthy objects the Problems tab must leave out, plus a pod to read logs from.
@@ -258,6 +259,44 @@ spec:
 YAML
 }
 
+# A ServiceAccount that may only read pods, nodes and namespaces: events and the rest answer 403.
+seed_limited() {
+  kubectl --context "$ctx" apply -f - <<'YAML'
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: limited, namespace: lab}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: limited}
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes, namespaces]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: limited}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: limited}
+subjects:
+  - {kind: ServiceAccount, name: limited, namespace: lab}
+YAML
+}
+
+# Writes a kubeconfig for lab/limited to $1. The token never reaches stdout.
+limited_kubeconfig() {
+  local out=${1:?usage: $0 limited-kubeconfig <path>}
+  local server
+  server=$(kubectl --context "$ctx" config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+  kubectl --kubeconfig "$out" config set-cluster "$ctx" --server="$server" --embed-certs \
+    --certificate-authority=<(kubectl --context "$ctx" -n lab get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}') >/dev/null
+  kubectl --kubeconfig "$out" config set-credentials limited \
+    --token="$(kubectl --context "$ctx" -n lab create token limited)" >/dev/null
+  kubectl --kubeconfig "$out" config set-context limited --cluster="$ctx" --user=limited >/dev/null
+  kubectl --kubeconfig "$out" config use-context limited >/dev/null
+  chmod 600 "$out"
+}
+
 exit_pod() {
   kubectl --context "$ctx" apply -f - <<YAML
 apiVersion: v1
@@ -273,6 +312,8 @@ unseed_extra() {
   kubectl --context "$ctx" patch pod stuck -n lab --type=merge \
     -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
   kubectl --context "$ctx" delete csr k8rs-pending --ignore-not-found
+  kubectl --context "$ctx" delete clusterrolebinding limited --ignore-not-found
+  kubectl --context "$ctx" delete clusterrole limited --ignore-not-found
   kubectl --context "$ctx" delete namespace lab --ignore-not-found
 }
 
@@ -282,5 +323,6 @@ case "${1:-}" in
   seed) seed ;;
   seed-extra) seed_extra ;;
   unseed-extra) unseed_extra ;;
-  *) echo "usage: $0 up|down|seed|seed-extra|unseed-extra" >&2; exit 2 ;;
+  limited-kubeconfig) limited_kubeconfig "${2:-}" ;;
+  *) echo "usage: $0 up|down|seed|seed-extra|unseed-extra|limited-kubeconfig <path>" >&2; exit 2 ;;
 esac

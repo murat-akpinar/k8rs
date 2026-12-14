@@ -22,6 +22,7 @@
 - Show error states for kubeconfig, unreachable, login and 403 failures
 - Add seed-extra and unseed-extra problem pods
 - Add healthy and report objects to seed-extra
+- Add limited service account and limited-kubeconfig to the test cluster
 
 ### Fixes
 

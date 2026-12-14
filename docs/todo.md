@@ -173,7 +173,7 @@ Rules:
   - Acceptance: after `seed-extra`, `kubectl --context kind-k8rs get pods -n lab` shows Running for `web-*`, `db-0`, `chatty` and `http`; `get pdb,svc,pvc -n lab` shows `web` (ALLOWED DISRUPTIONS 0), `orphan` and `unbound` (Pending); `get csr k8rs-pending` shows Pending
   - Acceptance: `seed-extra` run twice exits 0; after `unseed-extra`, `kubectl --context kind-k8rs get csr k8rs-pending` is NotFound
 
-- [ ] Test objects: limited ServiceAccount and `limited-kubeconfig`
+- [x] Test objects: limited ServiceAccount and `limited-kubeconfig`
   - Uses: `seed-extra` and `unseed-extra`
   - Produces, added to `seed-extra`: ServiceAccount `lab/limited` with a ClusterRole that may only get/list/watch pods, nodes and namespaces. `unseed-extra` also deletes the ClusterRole and its binding.
   - Produces: `limited-kubeconfig <path>`, which writes a kubeconfig for `lab/limited`. The token goes straight from `kubectl create token` into `kubectl --kubeconfig <path> config set-credentials --token=…` and is never printed. The file lives in `$(mktemp -d)`, is never committed, and is removed by name after use.
