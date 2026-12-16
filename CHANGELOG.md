@@ -13,6 +13,7 @@
 - Close phase 3 after security and test closure
 - Add the pre-closure re-check rule and a box for the clean-exit wording
 - Add the it-cannot-start sentence to the Problems screen text
+- Close the selection and event cloning perf box as not needed, with the measured times
 
 ### Features
 

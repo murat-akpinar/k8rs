@@ -352,11 +352,12 @@ Rules:
   - Behaviour does not change: the tests stay as they are.
   - Acceptance: `cargo test --locked --all-targets` and clippy pass; `tui-snapshot` of the Problems tab and the Overview at 120×36 and 80×24 is identical to before
 
-- [ ] Perf: selection keeping and event cloning per watch message (only if measured)
+- [x] Perf: selection keeping and event cloning per watch message (only if measured)
   - Found at the Phase 3 code review, as a risk and not as a measured problem: `keeping_selection` builds the keys of every visible row twice per message, and `events_of_listed_pods` clones the events on every `refresh_problems`.
   - First measure on a large list (for example 2000 hand-built pods in a test or a `--release` run) and write the numbers down. If a message takes under 10 ms, close this box as "not needed" with the numbers.
   - If it is slow: find the selected row's key first and compare by position, and return references from `events_of_listed_pods`.
   - Acceptance: the measured time before and after, and tests pass
+  - Closed as not needed. Measured with a throwaway test, `--release`, 20 runs of `refresh_problems`: 2000 pods of which 20 broken (+ 20 probe events) → 1.08 ms per message (40 findings). Worst case, 2000 pods all crashing with 2000 probe events (4000 findings) → 19.7 ms: `problems` 14.1 ms (5.4 ms of it without events), `row_keys` 1.9 ms, called twice. Only that unrealistic case passes 10 ms; if a cluster ever looks like it, reopen with these numbers as the baseline.
 
 - [ ] Decision: `seed-extra` fetches the pinned Gateway API YAML
   - It comes first in Phase 4 because the Resources screen design, the listing decision and Phase 4b all count the three Gateway kinds.
