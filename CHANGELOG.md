@@ -34,6 +34,7 @@
 ### Fixes
 
 - Never print kubeconfig source lines in a parse error
+- Count AGE from the live clock and keep the selection on its object as rows arrive
 
 ### Refactoring
 

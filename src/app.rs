@@ -28,6 +28,8 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub theme: Theme,
+    // Set by the event loop before every draw; AGE and certificate days count from it.
+    pub now: Timestamp,
     // What the header names before the first load has answered.
     pub context: String,
     pub server: String,
@@ -61,6 +63,7 @@ impl App {
             help: false,
             quit: false,
             theme,
+            now: Timestamp::UNIX_EPOCH,
             context,
             server,
             overview: None,
@@ -147,31 +150,35 @@ pub fn namespaces(app: &App) -> Vec<String> {
 }
 
 pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
-    let rows = update.map(|n| NodeRow::from(n));
-    apply_update(&mut app.node_objs, update, |a, b| {
-        a.metadata.name.cmp(&b.metadata.name)
+    keeping_selection(app, |app| {
+        let rows = update.map(|n| NodeRow::from(n));
+        apply_update(&mut app.node_objs, update, |a, b| {
+            a.metadata.name.cmp(&b.metadata.name)
+        });
+        app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
     });
-    app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
-    clamp_selection(app);
 }
 
 pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
-    let rows = update.map(|p| PodRow::from(p));
-    app.pods_listed |= matches!(update, KindUpdate::Listed(_));
-    let by_key = |a: &Pod, b: &Pod| {
-        let key = |p: &Pod| (p.metadata.namespace.clone(), p.metadata.name.clone());
-        key(a).cmp(&key(b))
-    };
-    apply_update(&mut app.pod_objs, update, by_key);
-    let by_name = |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
-    app.pods_error = apply_update(&mut app.pods, rows, by_name);
-    clamp_selection(app);
+    keeping_selection(app, |app| {
+        let rows = update.map(|p| PodRow::from(p));
+        app.pods_listed |= matches!(update, KindUpdate::Listed(_));
+        let by_key = |a: &Pod, b: &Pod| {
+            let key = |p: &Pod| (p.metadata.namespace.clone(), p.metadata.name.clone());
+            key(a).cmp(&key(b))
+        };
+        apply_update(&mut app.pod_objs, update, by_key);
+        let by_name =
+            |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
+        app.pods_error = apply_update(&mut app.pods, rows, by_name);
+    });
 }
 
 // Once per batch of updates, and again when `next_wake` passes.
 pub fn refresh_problems(app: &mut App, now: Timestamp) {
-    app.problems = problems(&app.pod_objs, &app.node_objs, now);
-    clamp_selection(app);
+    keeping_selection(app, |app| {
+        app.problems = problems(&app.pod_objs, &app.node_objs, now);
+    });
 }
 
 // How long the event loop may sleep before a finding appears on its own; None = until an event.
@@ -210,6 +217,42 @@ pub fn wants_retry(app: &mut App, timer: bool) -> bool {
     let start = asked && app.failure.is_some() && !app.loading;
     app.loading |= start;
     start
+}
+
+// What identifies each row of the current tab, so a row arriving above the cursor does not
+// move the selection (or an open popup) to another object.
+fn row_keys(app: &App) -> Vec<String> {
+    match app.tab {
+        Tab::Nodes => app.nodes.iter().map(|n| n.name.clone()).collect(),
+        Tab::Pods => visible_pods(app)
+            .iter()
+            .map(|p| format!("{}/{}", p.namespace, p.name))
+            .collect(),
+        Tab::Problems => app
+            .problems
+            .findings
+            .iter()
+            .map(|f| {
+                format!(
+                    "{:?}/{}/{:?}/{}",
+                    f.namespace, f.name, f.container, f.status
+                )
+            })
+            .collect(),
+        Tab::Overview => vec![],
+    }
+}
+
+fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
+    let before = row_keys(app).into_iter().nth(app.selected);
+    change(app);
+    if let Some(key) = before {
+        match row_keys(app).iter().position(|k| *k == key) {
+            Some(at) => app.selected = at,
+            None => app.detail = false,
+        }
+    }
+    clamp_selection(app);
 }
 
 fn clamp_selection(app: &mut App) {
@@ -520,7 +563,6 @@ mod tests {
             namespaces: Ok(vec![]),
             created: None,
             certs: vec![],
-            fetched: k8s_openapi::jiff::Timestamp::UNIX_EPOCH,
         };
         let fallback = Fallback {
             namespace: "shop".into(),
@@ -704,6 +746,26 @@ mod tests {
             v["metadata"]["deletionTimestamp"] = at.into();
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_row_arriving_above_the_cursor_keeps_the_selection_on_its_object() {
+        let mut a = app();
+        a.tab = Tab::Pods;
+        apply_pods(
+            &mut a,
+            KindUpdate::Listed(vec![pod_json("b", None), pod_json("c", None)]),
+        );
+        a.selected = 1;
+        a.detail = true;
+        apply_pods(&mut a, KindUpdate::Applied(pod_json("a", None)));
+        assert_eq!(
+            (a.selected, visible_pods(&a)[a.selected].name.as_str()),
+            (2, "c")
+        );
+        assert!(a.detail);
+        apply_pods(&mut a, KindUpdate::Deleted(pod_json("c", None)));
+        assert!(!a.detail);
     }
 
     #[test]

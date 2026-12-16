@@ -268,6 +268,7 @@ fn run(
         }
     });
     while !app.quit {
+        app.now = Timestamp::now();
         terminal.draw(|frame| ui::draw(frame, &app))?;
         #[cfg(debug_assertions)]
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {

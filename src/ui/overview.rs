@@ -81,9 +81,9 @@ pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overvi
     let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
         .spacing(BLOCK_GAP)
         .areas(top);
-    draw_cluster(frame, left, o, look);
+    draw_cluster(frame, left, o, app.now, look);
     draw_pods(frame, right, &o.counts.pods, look);
-    draw_certs(frame, certs, o, look);
+    draw_certs(frame, certs, o, app.now, look);
     draw_attention(frame, attention, app, look);
 }
 
@@ -95,13 +95,13 @@ fn age_text(created: Timestamp, now: Timestamp) -> String {
     }
 }
 
-fn created_text(o: &Overview, look: Look) -> String {
+fn created_text(o: &Overview, now: Timestamp, look: Look) -> String {
     let Some(created) = o.created else {
         return "unknown".into();
     };
     let gap = if look.wide { "  " } else { " " };
     let date = created.strftime(DATE);
-    format!("{date}{gap}({})", age_text(created, o.fetched))
+    format!("{date}{gap}({})", age_text(created, now))
 }
 
 fn namespaces_text(namespaces: &Result<Vec<String>, String>) -> String {
@@ -120,7 +120,7 @@ fn key_value(label: &str, value: String, width: usize, look: Look) -> Line<'stat
     ])
 }
 
-fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
+fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, look: Look) {
     let t = look.t;
     let block = titled_block("Cluster", t).padding(look.padding());
     let inner = block.inner(area);
@@ -131,7 +131,7 @@ fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
         ("Context", o.context.clone()),
         (api, o.server.clone()),
         ("Kubernetes", o.k8s_version.clone()),
-        ("Created", created_text(o, look)),
+        ("Created", created_text(o, now, look)),
         ("Namespaces", namespaces_text(&o.namespaces)),
     ];
     let lines: Vec<Line> = rows
@@ -327,7 +327,7 @@ fn draw_cert(frame: &mut Frame, row: Rect, cert: &KubeCert, now: Timestamp, look
     frame.render_widget(Span::styled(right, style), text);
 }
 
-fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
+fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, look: Look) {
     let t = look.t;
     let title = if look.wide {
         "Certificates · from your kubeconfig"
@@ -343,7 +343,7 @@ fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, look: Look) {
     }
     let rows = Layout::vertical(vec![Constraint::Length(1); o.certs.len()]).split(inner);
     for (cert, row) in o.certs.iter().zip(rows.iter()) {
-        draw_cert(frame, *row, cert, o.fetched, look);
+        draw_cert(frame, *row, cert, now, look);
     }
 }
 

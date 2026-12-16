@@ -89,7 +89,6 @@ pub struct Overview {
     pub namespaces: Result<Vec<String>, String>,
     pub created: Option<Timestamp>,
     pub certs: Vec<KubeCert>,
-    pub fetched: Timestamp,
 }
 
 pub fn pod_api(client: &Client, namespace: Option<&str>) -> Api<Pod> {
@@ -301,7 +300,6 @@ async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Resul
         namespaces: namespace_names,
         created,
         certs: cluster.certs.clone(),
-        fetched: now,
     })
 }
 

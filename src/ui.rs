@@ -108,8 +108,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     };
     match (&app.overview, app.tab) {
         (Some(o), Tab::Overview) => draw_overview(frame, body, app, o),
-        (Some(o), Tab::Nodes) => draw_nodes(frame, body, app, o.fetched),
-        (Some(o), Tab::Pods) => draw_pods_tab(frame, body, app, o.fetched),
+        (Some(_), Tab::Nodes) => draw_nodes(frame, body, app, app.now),
+        (Some(_), Tab::Pods) => draw_pods_tab(frame, body, app, app.now),
         (Some(_), Tab::Problems) => draw_problems(frame, body, app),
         _ => match &app.failure {
             Some(failure) => draw_failure(frame, body, app, failure),
@@ -479,7 +479,6 @@ mod tests {
             namespaces: Ok(vec![]),
             created: None,
             certs: vec![],
-            fetched: Timestamp::UNIX_EPOCH,
         });
         app
     }
@@ -559,7 +558,6 @@ mod tests {
         };
         o.namespaces = Ok((0..7).map(|i| format!("ns-{i}")).collect());
         o.created = Some(day(20_800));
-        o.fetched = day(20_800);
         let cert = |kind, age: i64, left: i64| KubeCert {
             kind,
             info: Ok(CertInfo {
@@ -572,6 +570,7 @@ mod tests {
             cert(CertKind::ClusterCa, 0, 3650),
             cert(CertKind::Client, 3285, 365),
         ];
+        app.now = day(20_800);
         app
     }
 
@@ -809,7 +808,7 @@ mod tests {
 
     fn on_nodes(nodes: Vec<NodeRow>) -> App {
         let mut app = connected();
-        app.overview.as_mut().unwrap().fetched = Timestamp::from_second(300).unwrap();
+        app.now = Timestamp::from_second(300).unwrap();
         app.tab = Tab::Nodes;
         app.nodes = nodes;
         app
@@ -944,7 +943,7 @@ mod tests {
 
     fn on_pods() -> App {
         let mut app = connected();
-        app.overview.as_mut().unwrap().fetched = Timestamp::from_second(300).unwrap();
+        app.now = Timestamp::from_second(300).unwrap();
         app.overview.as_mut().unwrap().namespaces =
             Ok(vec!["default".into(), "demo".into(), "shop".into()]);
         app.tab = Tab::Pods;
@@ -982,6 +981,13 @@ mod tests {
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
         assert!(!narrow[3].contains("/ filter"));
         assert!(narrow[5].starts_with("│▶demo      api "));
+    }
+
+    #[test]
+    fn pod_age_follows_the_clock_of_the_draw() {
+        let mut app = on_pods();
+        app.now = Timestamp::from_second(7_200).unwrap();
+        assert!(screen(120, 36, &app)[5].contains(" 120m"));
     }
 
     #[test]
