@@ -8,7 +8,7 @@ use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update,
     trim_events,
 };
-use crate::rules::{Finding, Problems, problems};
+use crate::rules::{Finding, Problems, is_probe_event, problems};
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,6 +189,7 @@ pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
         key(a).cmp(&key(b))
     };
     app.events_error = apply_update(&mut app.event_objs, update, by_key);
+    app.event_objs.retain(is_probe_event);
     trim_events(&mut app.event_objs);
 }
 
@@ -772,6 +773,31 @@ mod tests {
         a.detail = true;
         keeping_selection(&mut a, |a| a.problems.findings[1].status = "Error".into());
         assert_eq!((a.selected, a.detail), (1, true));
+    }
+
+    #[test]
+    fn only_probe_events_are_kept_so_other_warnings_cannot_push_them_out() {
+        let event = |name: &str, reason: &str, kind: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": name, "namespace": "lab"}, "reason": reason,
+                "involvedObject": {"kind": kind, "name": "p"}}))
+            .unwrap()
+        };
+        let mut a = app();
+        apply_events(
+            &mut a,
+            KindUpdate::Listed(vec![
+                event("a", "BackOff", "Pod"),
+                event("b", "Unhealthy", "Pod"),
+                event("c", "Unhealthy", "Node"),
+            ]),
+        );
+        let names: Vec<_> = a
+            .event_objs
+            .iter()
+            .filter_map(|e| e.metadata.name.as_deref())
+            .collect();
+        assert_eq!(names, ["b"]);
     }
 
     fn pod_json(name: &str, deleted: Option<&str>) -> Pod {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use k8s_openapi::api::core::v1::{
     Container, ContainerStateTerminated, ContainerStatus, Event as CoreEvent, Node, NodeCondition,
@@ -206,20 +206,47 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 const PROBE_FAILED: &str = "Unhealthy";
 const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
 
-// Events of a pod that is gone (or was replaced under the same name) are dropped: they
-// outlive the pod by up to an hour.
+pub fn is_probe_event(e: &CoreEvent) -> bool {
+    e.reason.as_deref() == Some(PROBE_FAILED) && e.involved_object.kind.as_deref() == Some("Pod")
+}
+
+// Events of a pod that is gone (or was replaced under the same name) are dropped, and so are
+// those of a pod that has recovered: they outlive the failure by up to an hour.
 fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod]) -> Vec<CoreEvent> {
-    let uids: HashSet<&str> = pods
+    let by_uid: HashMap<&str, &Pod> = pods
         .iter()
-        .filter_map(|p| p.metadata.uid.as_deref())
+        .filter_map(|p| Some((p.metadata.uid.as_deref()?, p)))
         .collect();
-    let alive = |e: &&CoreEvent| {
-        e.involved_object
-            .uid
-            .as_deref()
-            .is_none_or(|uid| uids.contains(uid))
+    let current = |e: &&CoreEvent| match e.involved_object.uid.as_deref() {
+        None => true,
+        Some(uid) => by_uid
+            .get(uid)
+            .is_some_and(|p| !recovered(p, crate::k8s::event_time(e))),
     };
-    events.iter().filter(alive).cloned().collect()
+    events.iter().filter(current).cloned().collect()
+}
+
+// Ready now and no container stopped since the event: a liveness failure that kills the
+// container leaves a stop after it, so a pod that keeps failing never counts as recovered.
+fn recovered(pod: &Pod, since: Option<Timestamp>) -> bool {
+    let Some(since) = since else {
+        return false;
+    };
+    let Some(status) = pod.status.as_ref() else {
+        return false;
+    };
+    let ready = status
+        .conditions
+        .iter()
+        .flatten()
+        .any(|c| c.type_ == "Ready" && c.status == "True");
+    let stopped_since = status.container_statuses.iter().flatten().any(|cs| {
+        let stopped = cs.last_state.as_ref().and_then(|s| s.terminated.as_ref());
+        stopped
+            .and_then(|t| t.finished_at.as_ref())
+            .is_some_and(|f| f.0 >= since)
+    });
+    ready && !stopped_since
 }
 
 fn event_count(e: &CoreEvent) -> i32 {
@@ -233,7 +260,7 @@ pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
     let mut by_pod: BTreeMap<(Option<&str>, &str), Vec<&CoreEvent>> = BTreeMap::new();
     for e in events {
         let o = &e.involved_object;
-        if e.reason.as_deref() == Some(PROBE_FAILED) && o.kind.as_deref() == Some("Pod") {
+        if is_probe_event(e) {
             let key = (
                 o.namespace.as_deref(),
                 o.name.as_deref().unwrap_or_default(),
@@ -1021,6 +1048,46 @@ mod tests {
         let text = format!("{} {}", f.name, f.why);
         assert!(!text.contains(|c: char| c.is_control()), "{text:?}");
         assert!(f.why.chars().count() < 500);
+    }
+
+    #[test]
+    fn a_probe_failure_ends_when_the_pod_is_ready_and_nothing_stopped_after_it() {
+        let mut pod = fixture("web");
+        let uid = pod.metadata.uid.clone().unwrap();
+        let at = "2026-12-14T10:00:00Z";
+        let event = probe_event(serde_json::json!({
+            "lastTimestamp": at,
+            "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": uid}
+        }));
+        let shown = |pod: &Pod| {
+            problems(
+                std::slice::from_ref(pod),
+                &[],
+                std::slice::from_ref(&event),
+                Timestamp::UNIX_EPOCH,
+            )
+            .findings
+            .len()
+        };
+        assert_eq!(shown(&pod), 0, "ready, never stopped");
+        let stopped = |finished: &str| {
+            let mut v = serde_json::to_value(&pod).unwrap();
+            v["status"]["containerStatuses"][0]["lastState"] =
+                serde_json::json!({"terminated": {"exitCode": 137, "finishedAt": finished}});
+            serde_json::from_value::<Pod>(v).unwrap()
+        };
+        assert_eq!(
+            shown(&stopped("2026-12-14T10:00:30Z")),
+            1,
+            "stopped after it"
+        );
+        assert_eq!(
+            shown(&stopped("2026-12-14T09:00:00Z")),
+            0,
+            "stopped before it"
+        );
+        pod.status.as_mut().unwrap().conditions = None;
+        assert_eq!(shown(&pod), 1, "not ready");
     }
 
     #[test]

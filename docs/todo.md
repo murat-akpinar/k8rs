@@ -338,6 +338,26 @@ Rules:
   - Acceptance: against kind, the `lab/clean-exit` row matches `docs/screens.md` (tui-snapshot)
   - security-reviewer not needed (no new API text)
 
+- [ ] Screen text: the "it cannot start" sentence for unlisted waiting reasons
+  - Found at the Phase 3 code review: `waiting_diagnosis` (`src/rules.rs`) now flags any waiting reason that is not `ContainerCreating` / `PodInitializing` or an image or config reason, with `it cannot start (<reason>); kubelet says: <message>`. The sentence is not in `docs/screens.md`.
+  - `docs/screens.md` first (tui.md): add the sentence and one example row to the Problems section; ask the user to approve it.
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`; the wording in the test equals the one in `docs/screens.md`
+  - Acceptance (manual): the user approved the screens.md line
+
+- [ ] Refactor: function size and named constants in Phase 3 code
+  - Found at the Phase 3 code review; `.claude/rules/security.md` (Code quality) limits a function to 50 lines and 3 levels of nesting, and bans magic numbers.
+  - `run` in `src/main.rs` is 60 lines and its message `match` sits inside a `for` inside a `while`: move the message-to-state step into its own function.
+  - `attention_lines` in `src/ui/overview.rs` is 51 lines: move the empty and loading text out.
+  - `src/ui/problems.rs`: name the bare numbers in `draw_events_note` (`5`), `widths` (`2 * SPACING`) and `draw_detail` (`+ 2`, `- 2`).
+  - Behaviour does not change: the tests stay as they are.
+  - Acceptance: `cargo test --locked --all-targets` and clippy pass; `tui-snapshot` of the Problems tab and the Overview at 120×36 and 80×24 is identical to before
+
+- [ ] Perf: selection keeping and event cloning per watch message (only if measured)
+  - Found at the Phase 3 code review, as a risk and not as a measured problem: `keeping_selection` builds the keys of every visible row twice per message, and `events_of_listed_pods` clones the events on every `refresh_problems`.
+  - First measure on a large list (for example 2000 hand-built pods in a test or a `--release` run) and write the numbers down. If a message takes under 10 ms, close this box as "not needed" with the numbers.
+  - If it is slow: find the selected row's key first and compare by position, and return references from `events_of_listed_pods`.
+  - Acceptance: the measured time before and after, and tests pass
+
 - [ ] Decision: `seed-extra` fetches the pinned Gateway API YAML
   - It comes first in Phase 4 because the Resources screen design, the listing decision and Phase 4b all count the three Gateway kinds.
   - The plan assumes yes; ask the user. Then write `docs/decisions/NNN-gateway-api-seed.md` (next free number) and add it to the PROJECT.md Decisions list. It records:

@@ -55,4 +55,4 @@ Look here before writing something new. If something already does the job, don't
 | popup block with a key hint in its bottom border (`popup_block`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |
 | any API error as `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |
 | centred message lines in a block body: loading, empty, error (`draw_message`) | src/ui.rs |
-| findings of every pod, node and probe-failing pod (events), sorted, plus the next moment one appears (`problems`); the event loop sleeps until `wake_in` | src/rules.rs, src/app.rs |
+| findings of every pod, node and probe-failing pod (events), sorted, plus the next moment one appears (`problems`); the event loop sleeps until `wake_in`; a probe event is `is_probe_event`, and one of a pod that is ready with no stop since is dropped | src/rules.rs, src/app.rs |
