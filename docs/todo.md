@@ -338,7 +338,7 @@ Rules:
   - Acceptance: against kind, the `lab/clean-exit` row matches `docs/screens.md` (tui-snapshot)
   - security-reviewer not needed (no new API text)
 
-- [ ] Screen text: the "it cannot start" sentence for unlisted waiting reasons
+- [x] Screen text: the "it cannot start" sentence for unlisted waiting reasons
   - Found at the Phase 3 code review: `waiting_diagnosis` (`src/rules.rs`) now flags any waiting reason that is not `ContainerCreating` / `PodInitializing` or an image or config reason, with `it cannot start (<reason>); kubelet says: <message>`. The sentence is not in `docs/screens.md`.
   - `docs/screens.md` first (tui.md): add the sentence and one example row to the Problems section; ask the user to approve it.
   - Acceptance: tests pass → `cargo test --locked --all-targets rules::`; the wording in the test equals the one in `docs/screens.md`

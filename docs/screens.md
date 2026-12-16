@@ -457,6 +457,8 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text.
 - The title counts findings. The list is always cluster-wide: `n` (namespace) and `/` (filter) are not offered here, and are left out of the key hints.
 - The `$` line follows the selected row: the first command of its finding (`kubectl logs … --previous`, `kubectl describe pod …`), or `kubectl get pods -A` when the list is empty.
+- A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out: those are normal starting up, not a problem. Example row (not in the sample data below):
+  `× lab/broken  CreateContainerError · it cannot start (CreateContainerError); kubelet says: failed to create c…`
 - Node findings (not ready, pressure) and probe failures from events use the same row, with `Node` or the pod name. The sample below has none of them: probe failures arrive with the events box, and `lab/unhealthy` joins the list then.
 - Sample data: kind with `seed` + `seed-extra` (12 findings: the 10 `lab` problem pods other than `unhealthy`, `demo/api` and `shop/worker`).
 
