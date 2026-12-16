@@ -3,7 +3,7 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `ui/problems.rs` (Problems tab and its popup), `ui/failure.rs` (header connection state, failure block, denied-pods notice), `theme.rs` (the only place colours live), `rules.rs` (`Finding`, `Problems`, `problems`, `explain_exit`, `pod_findings`, `pod_deadline`, `node_findings`, `node_deadline`), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`, `slim_node`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`, `slim`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`); the pod and node stores hold the watched `Pod` / `Node` objects (`App.pod_objs`, `App.node_objs`) and derive the rows from them, `k8s/failure.rs` (`ApiFailure`, `Failure`, `classify`), `k8s/setup.rs` (kubeconfig errors before the TUI), `certs.rs` (certificate expiry, `cert_info`, thresholds)
+- `src/` → Rust sources: `main.rs` (arguments, terminal setup, event loop), `app.rs` (`App` state, `handle_key`), `ui.rs` (`draw`), `ui/overview.rs` (Overview tab, Needs attention block), `ui/nodes.rs` (Nodes tab and node popup), `ui/pods.rs` (Pods tab, pod popup, filter prompt, namespace picker), `ui/problems.rs` (Problems tab and its popup), `ui/failure.rs` (header connection state, failure block, denied-pods notice), `theme.rs` (the only place colours live; the saved theme file), `rules.rs` (`Finding`, `Problems`, `problems`, `explain_exit`, `pod_findings`, `pod_deadline`, `node_findings`, `node_deadline`), `k8s.rs` (kubeconfig client, API reads, `summarise`, pod groups), `k8s/nodes.rs` (`NodeRow`, `list_nodes`, `slim_node`), `k8s/pods.rs` (`PodRow`, `Health`, `list_pods`, `slim`), `k8s/watch.rs` (`watch_kind`, `KindUpdate`, `apply_update`); the pod and node stores hold the watched `Pod` / `Node` objects (`App.pod_objs`, `App.node_objs`) and derive the rows from them, `k8s/failure.rs` (`ApiFailure`, `Failure`, `classify`), `k8s/setup.rs` (kubeconfig errors before the TUI), `certs.rs` (certificate expiry, `cert_info`, thresholds)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `tests/fixtures/` → test data: `cert.pem` (self-signed certificate, no key), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
@@ -34,6 +34,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | failure-screen | src/ui/failure.rs |
 | pod-rules | src/rules.rs |
 | node-rules | src/rules.rs |
+| saved-theme | src/theme.rs |
 
 ## Shared helpers
 Look here before writing something new. If something already does the job, don't write it again.

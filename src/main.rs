@@ -5,6 +5,7 @@ mod rules;
 mod theme;
 mod ui;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, mpsc};
@@ -29,7 +30,7 @@ use crate::k8s::{
     Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_node, strip_control,
     watch_kind,
 };
-use crate::theme::{Flavour, theme, truecolor};
+use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 
 const USAGE: &str = "\
 k8rs - a read-only Kubernetes terminal UI
@@ -38,13 +39,14 @@ Usage: k8rs [OPTIONS]
 
 Options:
       --context <NAME>  kubeconfig context to use (default: current-context)
-      --theme <NAME>    latte, frappe, macchiato or mocha (default: mocha)
+      --theme <NAME>    latte, frappe, macchiato or mocha; remembered for next time
+                        (default: mocha)
   -h, --help            Print help
   -V, --version         Print version";
 
 #[derive(Debug, PartialEq)]
 struct Options {
-    flavour: Flavour,
+    flavour: Option<Flavour>,
     context: Option<String>,
 }
 
@@ -58,7 +60,7 @@ enum Command {
 
 fn parse(args: &[String]) -> Command {
     let mut options = Options {
-        flavour: Flavour::Mocha,
+        flavour: None,
         context: None,
     };
     let mut args = args.iter().map(String::as_str).peekable();
@@ -67,7 +69,7 @@ fn parse(args: &[String]) -> Command {
             ("-h" | "--help", _) => return Command::Help,
             ("-V" | "--version", _) => return Command::Version,
             ("--theme", Some(name)) => match name.parse() {
-                Ok(flavour) => options.flavour = flavour,
+                Ok(flavour) => options.flavour = Some(flavour),
                 Err(()) => return Command::Invalid(format!("unknown theme '{name}'")),
             },
             ("--context", Some(name)) => options.context = Some(name.to_owned()),
@@ -190,6 +192,23 @@ fn main() -> ExitCode {
     }
 }
 
+// A theme given on the command line is saved for the next start; without one the saved theme is used.
+fn choose_flavour(chosen: Option<Flavour>, path: Option<&Path>) -> Flavour {
+    match (chosen, path) {
+        (Some(flavour), Some(path)) => {
+            if let Err(err) = write_saved(path, flavour) {
+                eprintln!(
+                    "k8rs: could not save the theme to {}: {err}",
+                    path.display()
+                );
+            }
+            flavour
+        }
+        (Some(flavour), None) => flavour,
+        (None, path) => path.and_then(read_saved).unwrap_or(Flavour::Mocha),
+    }
+}
+
 fn start(options: Options) -> Result<(), String> {
     let runtime =
         Runtime::new().map_err(|err| format!("could not start the async runtime: {err}"))?;
@@ -197,7 +216,12 @@ fn start(options: Options) -> Result<(), String> {
         .block_on(connect(options.context.as_deref()))
         .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
-    let theme = theme(options.flavour, truecolor(colorterm.as_deref()));
+    let saved = saved_theme_path(
+        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    );
+    let flavour = choose_flavour(options.flavour, saved.as_deref());
+    let theme = theme(flavour, truecolor(colorterm.as_deref()));
     let app = App::new(
         theme,
         strip_control(&cluster.context),
@@ -318,7 +342,7 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    fn run(flavour: Flavour, context: Option<&str>) -> Command {
+    fn run(flavour: Option<Flavour>, context: Option<&str>) -> Command {
         Command::Run(Options {
             flavour,
             context: context.map(str::to_owned),
@@ -326,15 +350,36 @@ mod tests {
     }
 
     #[test]
+    fn a_given_theme_is_saved_and_a_plain_start_uses_it() {
+        let dir = std::env::temp_dir().join(format!("k8rs-choose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("theme");
+        assert_eq!(choose_flavour(None, Some(&path)), Flavour::Mocha);
+        assert_eq!(
+            choose_flavour(Some(Flavour::Latte), Some(&path)),
+            Flavour::Latte
+        );
+        assert_eq!(choose_flavour(None, Some(&path)), Flavour::Latte);
+        assert_eq!(choose_flavour(None, None), Flavour::Mocha);
+        assert_eq!(choose_flavour(Some(Flavour::Frappe), None), Flavour::Frappe);
+        let blocked = path.join("inside");
+        assert_eq!(
+            choose_flavour(Some(Flavour::Mocha), Some(&blocked)),
+            Flavour::Mocha
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn parses_run_theme_context_help_version_and_invalid() {
-        assert_eq!(parse(&args(&[])), run(Flavour::Mocha, None));
+        assert_eq!(parse(&args(&[])), run(None, None));
         assert_eq!(
             parse(&args(&["--theme", "latte"])),
-            run(Flavour::Latte, None)
+            run(Some(Flavour::Latte), None)
         );
         assert_eq!(
             parse(&args(&["--context", "kind-k8rs", "--theme", "frappe"])),
-            run(Flavour::Frappe, Some("kind-k8rs"))
+            run(Some(Flavour::Frappe), Some("kind-k8rs"))
         );
         assert_eq!(parse(&args(&["--help"])), Command::Help);
         assert_eq!(parse(&args(&["-V"])), Command::Version);

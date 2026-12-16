@@ -57,6 +57,7 @@ Kept under `docs/decisions/`. Current list:
 - 002-dependency-policy.md — `deny.toml`: minimal license allowlist, crates.io only (accepted 2026-12-13)
 - 003-tls-licenses.md — allow ISC, BSD-3-Clause and CDLA-Permissive-2.0 for kube's TLS stack (accepted 2026-12-13)
 - 004-kube-runtime.md — kube `runtime` feature + `futures` for watching nodes and pods (accepted 2026-12-14)
+- 005-saved-theme.md — `--theme` is remembered in `~/.config/k8rs/theme` (accepted 2026-12-17)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

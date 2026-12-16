@@ -82,7 +82,7 @@ The canvas also has Frappé and Macchiato. They are dark flavours with the same 
 | popup | `#292c3c` | `#1e2030` |
 | text | `#c6d0f5` | `#cad3f5` |
 
-The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the default is `mocha`.
+The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the default is `mocha`. A flavour given with `--theme` is remembered in `~/.config/k8rs/theme` (decision 005), so the next plain `k8rs` opens with it.
 
 - **Colour is never the only carrier of meaning.** Every status keeps its word (`CrashLoopBackOff`, `Pending`), and lists add a symbol: `×` failing, `◷` waiting, `✓` fine, `●` connected, `◌` in progress. The selected row has `▶` as well as its background.
 - Bold is never the only signal, because each terminal renders it differently (`PRIOR-ART.md` D2).
@@ -1200,7 +1200,7 @@ Below 80×24 nothing else is drawn. The message shows the current size and redra
 
 ## Decided at approval
 
-1. **Flavour:** Mocha by default, with `--theme latte|frappe|macchiato|mocha` for light terminals. The light background is not detected automatically, because detection is not reliable on every terminal.
+1. **Flavour:** Mocha by default, with `--theme latte|frappe|macchiato|mocha` for light terminals; the choice is remembered (decision 005). The light background is not detected automatically, because detection is not reliable on every terminal.
 2. **Failing group on Overview:** kept. It is not a Kubernetes phase, but without it `CrashLoopBackOff` pods would be counted as Running.
 3. **Nodes at 120 columns:** CONTAINER-RUNTIME is hidden and shown in the detail popup. All ten `-o wide` columns need about 140 columns.
 4. **Nodes `→` line, key hints, labels (user, 2026-12-14):** the `→` line names every hidden column (EXTERNAL-IP too) and the width the current rows need, not a fixed 140. Key hints show only the keys that work on Nodes, `esc close` with the popup open. The popup lists all labels, cut with `…`.

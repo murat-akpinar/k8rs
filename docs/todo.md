@@ -304,6 +304,12 @@ Rules:
     - `node_deadline` cases, and a `problems` test where the nearest `next_wake` comes from a node
   - Acceptance: with the kubelet stopped, the node row appears 5 min after the transition with no keypress, and disappears after `systemctl start kubelet` (tui-snapshot)
 
+- [x] Saved theme
+  - Decision 005. Produces: `Flavour::ALL`, `Flavour::name`, `saved_theme_path(xdg, home)`, `read_saved`, `write_saved` in `src/theme.rs` (marker `saved-theme`); `choose_flavour` in `src/main.rs`; `Options.flavour` becomes `Option<Flavour>`; usage text and `docs/screens.md` say the choice is remembered.
+  - Tests: path (absolute XDG, relative XDG ignored, HOME fallback, none), `read_saved` (valid, padded, unknown, empty, huge file), write then read round trip, `parse` with and without `--theme`.
+  - Acceptance: tests pass → `cargo test --locked --all-targets theme`
+  - Acceptance: `XDG_CONFIG_HOME=$(mktemp -d) k8rs --theme latte`, quit, then `k8rs` again opens in latte; an unknown word in the file opens mocha (tui-snapshot)
+
 - [ ] Warning events and probe failures
   - Uses: `Problems`, `Finding`; the Phase 2 watch pattern; `scripts/cluster.sh limited-kubeconfig`
   - Produces:
