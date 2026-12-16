@@ -174,7 +174,7 @@ pub fn log_rows(app: &App) -> usize {
     usize::from(app.height.saturating_sub(LOG_CHROME_ROWS))
 }
 
-fn selected_pod(app: &App) -> Option<(String, String)> {
+pub(super) fn selected_pod(app: &App) -> Option<(String, String)> {
     match app.tab {
         Tab::Pods => visible_pods(app)
             .get(app.selected)

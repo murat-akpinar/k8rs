@@ -1,5 +1,6 @@
 mod app;
 mod certs;
+mod describe;
 mod k8s;
 mod rules;
 mod theme;
@@ -26,9 +27,11 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
-    App, LogEvent, LogRequest, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded,
-    apply_log, apply_nodes, apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
+    App, DescribeEvent, DescribeRequest, LogEvent, LogRequest, Object, RETRY_SECONDS, Subject,
+    apply_describe, apply_events, apply_load_failure, apply_loaded, apply_log, apply_nodes,
+    apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
 };
+use crate::describe::{mask_env, trim_meta};
 use crate::k8s::{
     Cluster, Failure, KindUpdate, Loaded, LogBuffer, Signal, connect, load, pod_api, slim,
     slim_event, slim_node, stream_logs, strip_control, watch_kind,
@@ -98,6 +101,8 @@ enum Msg {
     Loaded(Box<Result<Loaded, Failure>>),
     LogSignal(u64, Signal),
     LogEnd(u64, Box<Result<(), Failure>>),
+    DescribeObject(u64, Box<KindUpdate<Object>>),
+    DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
     Retry,
 }
 
@@ -106,6 +111,13 @@ struct Session {
     cluster: Arc<Cluster>,
     tx: mpsc::Sender<Msg>,
     log_task: RefCell<Option<LogTask>>,
+    describe_task: RefCell<Option<DescribeTask>>,
+}
+
+// The two watches of the open describe view; aborting them ends the forwarders too.
+struct DescribeTask {
+    id: u64,
+    handles: [JoinHandle<()>; 2],
 }
 
 // The one running log read: aborting it drops the connection.
@@ -173,6 +185,69 @@ fn drain_log(session: &Session, id: u64) -> LogBuffer {
         })
 }
 
+// The object and its events are watched only while the describe view is open.
+fn begin_describe(session: &Session, request: DescribeRequest) {
+    stop_describe(session);
+    let DescribeRequest { id, subject, uid } = request;
+    let runtime = &session.runtime;
+    let _guard = runtime.enter();
+    let client = session.cluster.watch_client.clone();
+    let (object_tx, object_rx) = async_mpsc::channel(WATCH_BUFFER);
+    let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
+    let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
+    let object = match &subject {
+        Subject::Pod { namespace, .. } => {
+            let api = Api::<Pod>::namespaced(client.clone(), namespace);
+            watch_kind(api, by_name, whole_pod, object_tx)
+        }
+        Subject::Node { .. } => {
+            let api = Api::<Node>::all(client.clone());
+            watch_kind(api, by_name, whole_node, object_tx)
+        }
+    };
+    let api = Api::<CoreEvent>::namespaced(client, subject.event_namespace());
+    let selector = watcher::Config::default().fields(&subject.event_selector(&uid));
+    let events = watch_kind(api, selector, slim_event, event_tx);
+    let tx = &session.tx;
+    forward(runtime, object_rx, tx.clone(), move |u| {
+        Msg::DescribeObject(id, Box::new(u))
+    });
+    forward(runtime, event_rx, tx.clone(), move |u| {
+        Msg::DescribeEvents(id, Box::new(u))
+    });
+    *session.describe_task.borrow_mut() = Some(DescribeTask {
+        id,
+        handles: [object, events],
+    });
+}
+
+// Env values are blanked before the object is kept at all (security.md).
+fn whole_pod(pod: &Pod) -> Object {
+    let mut pod = pod.clone();
+    pod.spec.iter_mut().for_each(mask_env);
+    trim_meta(&mut pod.metadata);
+    Object::Pod(Box::new(pod))
+}
+
+fn whole_node(node: &Node) -> Object {
+    let mut node = node.clone();
+    trim_meta(&mut node.metadata);
+    Object::Node(Box::new(node))
+}
+
+fn stop_describe(session: &Session) {
+    if let Some(task) = session.describe_task.borrow_mut().take() {
+        task.handles.iter().for_each(JoinHandle::abort);
+    }
+}
+
+fn sync_describe(app: &App, session: &Session) {
+    let wanted = app.describe.as_ref().map(|v| v.id);
+    if session.describe_task.borrow().as_ref().map(|t| t.id) != wanted {
+        stop_describe(session);
+    }
+}
+
 // A plain thread: one sleep per failure, never a poll loop.
 fn retry_later(tx: mpsc::Sender<Msg>) {
     thread::spawn(move || {
@@ -227,7 +302,7 @@ fn forward<K: Send + 'static>(
     runtime: &Runtime,
     mut rx: async_mpsc::Receiver<KindUpdate<K>>,
     tx: mpsc::Sender<Msg>,
-    wrap: fn(KindUpdate<K>) -> Msg,
+    wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
 ) {
     runtime.spawn(async move {
         while let Some(update) = rx.recv().await {
@@ -305,6 +380,7 @@ fn start(options: Options) -> Result<(), String> {
         cluster: Arc::new(cluster),
         tx,
         log_task: RefCell::new(None),
+        describe_task: RefCell::new(None),
     };
     run_in_terminal(app, session, rx)
 }
@@ -376,6 +452,12 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
             apply_log(app, id, LogEvent::End(*result));
         }
+        Msg::DescribeObject(id, update) => {
+            apply_describe(app, id, DescribeEvent::Object(update));
+        }
+        Msg::DescribeEvents(id, update) => {
+            apply_describe(app, id, DescribeEvent::Events(update));
+        }
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
     }
@@ -426,6 +508,10 @@ fn run(
             begin_log(session, request);
         }
         sync_log(&app, session);
+        if let Some(request) = app.describe_request.take() {
+            begin_describe(session, request);
+        }
+        sync_describe(&app, session);
     }
     Ok(())
 }

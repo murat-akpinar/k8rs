@@ -1,0 +1,453 @@
+use std::collections::BTreeMap;
+
+use k8s_openapi::api::core::v1::{
+    ContainerStatus, Event, Node, NodeCondition, Pod, PodCondition, PodSpec, ResourceRequirements,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
+use k8s_openapi::jiff::Timestamp;
+
+use crate::k8s::{NodeRow, PodRow, bounded, event_time, strip_control};
+use crate::rules::pod_findings;
+use crate::ui::format_age;
+
+const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+const NONE: &str = "none";
+const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
+// A node condition that is bad when it is "True"; Ready is the other way round.
+const NODE_CONDITIONS: [&str; 5] = [
+    "Ready",
+    "MemoryPressure",
+    "DiskPressure",
+    "PIDPressure",
+    "NetworkUnavailable",
+];
+
+pub type Row = (String, String);
+pub type Section = (String, Vec<Row>);
+
+// An empty key is a free line (indented two columns); a key is padded to one column of values.
+// An empty section title is the unlabelled block at the top.
+#[derive(Debug, Default, PartialEq)]
+pub struct Describe {
+    pub title: String,
+    pub sections: Vec<Section>,
+    pub events: Vec<EventRow>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct EventRow {
+    pub kind: String,
+    pub reason: String,
+    pub age: String,
+    pub from: String,
+    pub message: String,
+}
+
+fn row(key: &str, value: &str) -> Row {
+    (key.to_owned(), strip_control(value))
+}
+
+fn pairs(map: &BTreeMap<String, String>) -> String {
+    let all: Vec<String> = map.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    strip_control(&all.join(", "))
+}
+
+fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
+    created.map_or_else(
+        || "<unknown>".into(),
+        |at| {
+            let when = at.strftime("%Y-%m-%d %H:%M");
+            format!("{when} UTC ({} ago)", format_age(at, now))
+        },
+    )
+}
+
+// --- START FEATURE: describe-meta ---
+// Name, namespace, creation time, labels and annotations of any object. The last-applied
+// annotation repeats every applied value (env included), so it is never shown.
+pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
+    let name = meta.name.as_deref().unwrap_or_default();
+    let mut rows = vec![row("Name", name)];
+    if let Some(namespace) = &meta.namespace {
+        rows.push(row("Namespace", namespace));
+    }
+    let created = meta.creation_timestamp.as_ref().map(|t| t.0);
+    rows.push(row("Created", &created_text(created, now)));
+    if let Some(labels) = meta.labels.as_ref().filter(|l| !l.is_empty()) {
+        rows.push(row("Labels", &pairs(labels)));
+    }
+    let annotations = meta.annotations.iter().flatten();
+    for (key, value) in annotations.filter(|(k, _)| k.as_str() != LAST_APPLIED) {
+        rows.push(row("Annotation", &format!("{key}={value}")));
+    }
+    (String::new(), rows)
+}
+// --- END FEATURE: describe-meta ---
+
+// Puts `new` after the last row whose key is one of `keys`, or at the end when none is.
+fn insert_after(rows: &mut Vec<Row>, keys: &[&str], new: Vec<Row>) {
+    let at = rows
+        .iter()
+        .rposition(|(k, _)| keys.contains(&k.as_str()))
+        .map_or(rows.len(), |i| i + 1);
+    rows.splice(at..at, new);
+}
+
+// TODO: used by describe_deployment and the other workload describes
+#[allow(dead_code)]
+// A selector as kubectl prints it: `a=b,key in (x,y),!other`, `<none>` when it selects by nothing.
+pub fn selector_text(selector: &LabelSelector) -> String {
+    let labels = selector.match_labels.iter().flatten();
+    let mut parts: Vec<(String, String)> = labels
+        .map(|(k, v)| (k.clone(), format!("{k}={v}")))
+        .collect();
+    for e in selector.match_expressions.iter().flatten() {
+        let mut values = e.values.clone().unwrap_or_default();
+        values.sort();
+        let list = values.join(",");
+        let text = match e.operator.as_str() {
+            "In" => format!("{} in ({list})", e.key),
+            "NotIn" => format!("{} notin ({list})", e.key),
+            "DoesNotExist" => format!("!{}", e.key),
+            _ => e.key.clone(),
+        };
+        parts.push((e.key.clone(), text));
+    }
+    if parts.is_empty() {
+        return "<none>".into();
+    }
+    parts.sort();
+    let texts: Vec<String> = parts.into_iter().map(|(_, t)| t).collect();
+    strip_control(&texts.join(","))
+}
+
+// What a describe view keeps of an object's metadata: the last-applied annotation repeats
+// every applied value (env included), so it is dropped, and the others are cut to a bounded size.
+pub fn trim_meta(meta: &mut ObjectMeta) {
+    let Some(annotations) = meta.annotations.as_mut() else {
+        return;
+    };
+    annotations.remove(LAST_APPLIED);
+    annotations.values_mut().for_each(|v| *v = bounded(v));
+}
+
+// --- START FEATURE: mask-env ---
+// Env values can be secrets: they are blanked as soon as an object is taken, and only names
+// and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
+pub fn mask_env(spec: &mut PodSpec) {
+    let init = spec.init_containers.iter_mut().flatten();
+    let ephemeral = spec.ephemeral_containers.iter_mut().flatten();
+    for container in spec.containers.iter_mut().chain(init) {
+        for var in container.env.iter_mut().flatten() {
+            var.value = var.value.as_ref().map(|_| String::new());
+        }
+    }
+    for container in ephemeral {
+        for var in container.env.iter_mut().flatten() {
+            var.value = var.value.as_ref().map(|_| String::new());
+        }
+    }
+}
+// --- END FEATURE: mask-env ---
+
+fn quantities(list: Option<&BTreeMap<String, Quantity>>) -> String {
+    let all: Vec<String> = list
+        .into_iter()
+        .flatten()
+        .map(|(k, q)| format!("{k} {}", q.0))
+        .collect();
+    if all.is_empty() {
+        NONE.into()
+    } else {
+        all.join(", ")
+    }
+}
+
+fn resources_text(r: Option<&ResourceRequirements>) -> String {
+    let requests = quantities(r.and_then(|r| r.requests.as_ref()));
+    let limits = quantities(r.and_then(|r| r.limits.as_ref()));
+    format!("requests {requests}   limits {limits}")
+}
+
+fn state_text(status: Option<&ContainerStatus>) -> String {
+    let state = status.and_then(|s| s.state.as_ref());
+    let reason = |r: &Option<String>| r.as_deref().filter(|r| !r.is_empty()).map(str::to_owned);
+    if let Some(t) = state.and_then(|s| s.terminated.as_ref()) {
+        return match (t.exit_code, reason(&t.reason)) {
+            (0, _) => "✓ completed".into(),
+            (code, Some(r)) => format!("× terminated · {r} · exit code {code}"),
+            (code, None) => format!("× terminated · exit code {code}"),
+        };
+    }
+    if state.is_some_and(|s| s.running.is_some()) {
+        return "● running".into();
+    }
+    match state
+        .and_then(|s| s.waiting.as_ref())
+        .and_then(|w| reason(&w.reason))
+    {
+        Some(r) if !NOT_STARTING.contains(&r.as_str()) => format!("× waiting · {r}"),
+        Some(r) => format!("◷ waiting · {r}"),
+        None => "◷ waiting".into(),
+    }
+}
+
+fn last_run_text(status: &ContainerStatus) -> Option<String> {
+    let t = status.last_state.as_ref()?.terminated.as_ref()?;
+    let reason = t.reason.as_deref().filter(|r| !r.is_empty());
+    let mut text = String::from("Terminated");
+    if let Some(r) = reason {
+        text.push_str(&format!(" · {r}"));
+    }
+    text.push_str(&format!(" · exit code {}", t.exit_code));
+    if let (Some(start), Some(end)) = (&t.started_at, &t.finished_at) {
+        text.push_str(&format!(" · ran {}", format_age(start.0, end.0)));
+    }
+    Some(text)
+}
+
+fn container_rows(
+    c: &k8s_openapi::api::core::v1::Container,
+    status: Option<&ContainerStatus>,
+    init: bool,
+) -> Vec<Row> {
+    let kind = if init { " (init)" } else { "" };
+    let image = c.image.as_deref().unwrap_or(NONE);
+    let head = format!(
+        "  {}{kind}   {image}   {}",
+        c.name,
+        resources_text(c.resources.as_ref())
+    );
+    let ready = if status.is_some_and(|s| s.ready) {
+        "yes"
+    } else {
+        "no"
+    };
+    let restarts = status.map_or(0, |s| s.restart_count);
+    let mut rows = vec![row("", &head), row("    state", &state_text(status))];
+    if let Some(run) = status.and_then(last_run_text) {
+        rows.push(row("    last run", &run));
+    }
+    rows.push(row("    restarts", &format!("{restarts}   ready {ready}")));
+    rows
+}
+
+fn containers_section(pod: &Pod) -> Section {
+    let spec = pod.spec.clone().unwrap_or_default();
+    let status = pod.status.clone().unwrap_or_default();
+    let init_status = status.init_container_statuses.unwrap_or_default();
+    let main_status = status.container_statuses.unwrap_or_default();
+    let find = |all: &[ContainerStatus], name: &str| all.iter().position(|s| s.name == name);
+    let init = spec.init_containers.unwrap_or_default();
+    let mut rows = Vec::new();
+    for c in &init {
+        let s = find(&init_status, &c.name).map(|i| &init_status[i]);
+        rows.extend(container_rows(c, s, true));
+    }
+    for c in &spec.containers {
+        let s = find(&main_status, &c.name).map(|i| &main_status[i]);
+        rows.extend(container_rows(c, s, false));
+    }
+    ("Containers".into(), rows)
+}
+
+fn pod_conditions(conditions: &[PodCondition]) -> Section {
+    let is_ok = |c: &&PodCondition| c.status == "True";
+    let ok: Vec<String> = conditions
+        .iter()
+        .filter(is_ok)
+        .map(|c| format!("✓ {}", c.type_))
+        .collect();
+    let mut rows = Vec::new();
+    if !ok.is_empty() {
+        rows.push(row("", &format!("  {}", ok.join("   "))));
+    }
+    for c in conditions.iter().filter(|c| !is_ok(c)) {
+        let message = c.message.as_deref().or(c.reason.as_deref());
+        let text = format!("  × {}  {}", c.type_, message.unwrap_or_default());
+        rows.push(row("", text.trim_end()));
+    }
+    ("Conditions".into(), rows)
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+fn why_section(pod: &Pod, now: Timestamp) -> Option<Section> {
+    let mut why: Vec<String> = pod_findings(pod, now).into_iter().map(|f| f.why).collect();
+    why.dedup();
+    if why.is_empty() {
+        return None;
+    }
+    let rows = why
+        .iter()
+        .map(|w| row("", &format!("  {}", capitalised(w))))
+        .collect();
+    Some(("What it means".into(), rows))
+}
+
+fn event_from(e: &Event) -> &str {
+    let source = e.source.as_ref().and_then(|s| s.component.as_deref());
+    source
+        .or(e.reporting_component.as_deref())
+        .unwrap_or_default()
+}
+
+fn event_row(e: &Event, now: Timestamp) -> EventRow {
+    let count = e.series.as_ref().and_then(|s| s.count).or(e.count);
+    let age = event_time(e).map_or_else(|| "<unknown>".into(), |t| format_age(t, now));
+    let age = match count {
+        Some(n) if n > 1 => format!("{age} (x{n})"),
+        _ => age,
+    };
+    let message = e.message.as_deref().unwrap_or_default();
+    EventRow {
+        kind: strip_control(e.type_.as_deref().unwrap_or_default()),
+        reason: strip_control(e.reason.as_deref().unwrap_or_default()),
+        age,
+        from: strip_control(event_from(e)),
+        message: strip_control(message.lines().next().unwrap_or_default()),
+    }
+}
+
+// Oldest first, like kubectl.
+pub fn event_rows(events: &[Event], now: Timestamp) -> Vec<EventRow> {
+    let mut sorted: Vec<&Event> = events.iter().collect();
+    sorted.sort_by_key(|e| event_time(e));
+    sorted.into_iter().map(|e| event_row(e, now)).collect()
+}
+
+// --- START FEATURE: describe-pod ---
+// Facts first, in plain words. Env values never appear: describe does not read them.
+pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
+    let summary = PodRow::from(pod);
+    let status = pod.status.clone().unwrap_or_default();
+    let qos = status.qos_class.as_deref().unwrap_or("<unknown>");
+    let (_, mut rows) = meta_section(&pod.metadata, now);
+    let node = format!("{}   pod IP {}", summary.node, summary.ip);
+    insert_after(&mut rows, &["Namespace"], vec![row("Node", &node)]);
+    let state = format!("{}   QoS {qos}", summary.status);
+    insert_after(
+        &mut rows,
+        &["Created", "Labels"],
+        vec![row("Status", &state)],
+    );
+    let conditions = status.conditions.unwrap_or_default();
+    let mut sections = vec![(String::new(), rows)];
+    sections.extend(why_section(pod, now));
+    sections.push(containers_section(pod));
+    sections.push(pod_conditions(&conditions));
+    Describe {
+        title: strip_control(&format!("Pod · {}/{}", summary.namespace, summary.name)),
+        sections,
+        events: event_rows(events, now),
+    }
+}
+// --- END FEATURE: describe-pod ---
+
+fn condition_state(c: &NodeCondition) -> (bool, String) {
+    let bad_when_true = c.type_ != "Ready";
+    let ok = (c.status == "True") != bad_when_true;
+    let reason = c.reason.as_deref().unwrap_or_default();
+    let detail = match (ok, c.message.as_deref()) {
+        (false, Some(m)) if !m.is_empty() => format!("{reason} · {m}"),
+        _ => reason.to_owned(),
+    };
+    if c.type_ == "Ready" {
+        return (ok, detail);
+    }
+    let answer = match c.status.as_str() {
+        "True" => "yes",
+        "False" => "no",
+        _ => "unknown",
+    };
+    (ok, format!("{answer} · {detail}"))
+}
+
+fn node_conditions(conditions: &[NodeCondition]) -> Section {
+    let find = |kind: &&str| conditions.iter().find(|c| c.type_ == **kind);
+    let shown: Vec<&NodeCondition> = NODE_CONDITIONS.iter().filter_map(find).collect();
+    let width = shown.iter().map(|c| c.type_.chars().count()).max();
+    let rows = shown
+        .iter()
+        .map(|c| {
+            let (ok, detail) = condition_state(c);
+            let mark = if ok { '✓' } else { '×' };
+            let pad = width.unwrap_or(0) - c.type_.chars().count();
+            let text = format!("  {mark} {}{}  {detail}", c.type_, " ".repeat(pad));
+            row("", text.trim_end())
+        })
+        .collect();
+    ("Conditions".into(), rows)
+}
+
+fn capacity_text(row: &NodeRow) -> String {
+    let (c, a) = (&row.capacity, &row.allocatable);
+    let text = |r: &crate::k8s::NodeResources| {
+        format!("{} CPU · {} memory · {} pods", r.cpu, r.memory, r.pods)
+    };
+    if c == a {
+        format!("{}   (allocatable is the same)", text(c))
+    } else {
+        format!("{}   allocatable {}", text(c), text(a))
+    }
+}
+
+// --- START FEATURE: describe-node ---
+// `pods_on` is None when the pod list is only one namespace, so a count would be wrong.
+pub fn describe_node(
+    node: &Node,
+    pods_on: Option<usize>,
+    events: &[Event],
+    now: Timestamp,
+) -> Describe {
+    let summary = NodeRow::from(node);
+    let (_, meta) = meta_section(&node.metadata, now);
+    let mut rows: Vec<Row> = meta
+        .into_iter()
+        .filter(|(k, _)| k == "Name" || k == "Created")
+        .collect();
+    insert_after(&mut rows, &["Name"], vec![row("Roles", &summary.roles)]);
+    let taints = if summary.taints.is_empty() {
+        NONE.to_owned()
+    } else {
+        summary.taints.join(", ")
+    };
+    let system = format!(
+        "{} · kernel {} · {}",
+        summary.os_image, summary.kernel, summary.runtime
+    );
+    let facts = vec![
+        row(
+            "Status",
+            &format!("{}   kubelet {}", summary.status, summary.version),
+        ),
+        row("Addresses", &summary.addresses.join("   ")),
+        row("System", &system),
+        row("Taints", &taints),
+    ];
+    insert_after(&mut rows, &["Created"], facts);
+    let mut sizes = vec![row("Capacity", &capacity_text(&summary))];
+    if let Some(n) = pods_on {
+        sizes.push(row("Pods", &format!("{n} on this node")));
+    }
+    let conditions = node.status.as_ref().and_then(|s| s.conditions.as_deref());
+    Describe {
+        title: strip_control(&format!("Node · {}", summary.name)),
+        sections: vec![
+            (String::new(), rows),
+            (String::new(), sizes),
+            node_conditions(conditions.unwrap_or_default()),
+        ],
+        events: event_rows(events, now),
+    }
+}
+// --- END FEATURE: describe-node ---
+
+#[cfg(test)]
+mod tests;

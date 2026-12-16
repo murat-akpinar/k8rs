@@ -1871,7 +1871,7 @@ Pod describe (`d` on `demo/api`), 120×36:
 │  Name          api                                                                                                   │
 │  Namespace     demo                                                                                                  │
 │  Node          k8rs-control-plane   pod IP 10.244.0.5                                                                │
-│  Created       2026-12-16 21:50 (18m ago)                                                                            │
+│  Created       2026-12-16 21:50 UTC (18m ago)                                                                            │
 │  Status        CrashLoopBackOff   QoS BestEffort                                                                     │
 │  What it means                                                                                                       │
 │    It crashed (exit code 1); Kubernetes waits longer before each restart                                             │
@@ -1912,7 +1912,7 @@ The same at 80×24, at the top:
 │  Name          api                                                           ▲
 │  Namespace     demo                                                          █
 │  Node          k8rs-control-plane   pod IP 10.244.0.5                        █
-│  Created       2026-12-16 21:50 (18m ago)                                    █
+│  Created       2026-12-16 21:50 UTC (18m ago)                                    █
 │  Status        CrashLoopBackOff   QoS BestEffort                             █
 │  What it means                                                               █
 │    It crashed (exit code 1); Kubernetes waits longer before each restart     █
@@ -1969,9 +1969,9 @@ Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────────────────────────────────────────────╮
 │  Name          k8rs-control-plane                                                                                    │
 │  Roles         control-plane                                                                                         │
-│  Created       2026-12-16 21:49 (18m ago)                                                                            │
+│  Created       2026-12-16 21:49 UTC (18m ago)                                                                            │
 │  Status        Ready   kubelet v1.37.0                                                                               │
-│  Addresses     InternalIP 172.18.0.3   hostname k8rs-control-plane                                                   │
+│  Addresses     InternalIP 172.18.0.3                                                   │
 │  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · containerd://2.3.4                            │
 │  Taints        none                                                                                                  │
 │                                                                                                                      │
@@ -2010,9 +2010,9 @@ The same at 80×24:
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────╮
 │  Name          k8rs-control-plane                                            ▲
 │  Roles         control-plane                                                 █
-│  Created       2026-12-16 21:49 (18m ago)                                    █
+│  Created       2026-12-16 21:49 UTC (18m ago)                                    █
 │  Status        Ready   kubelet v1.37.0                                       █
-│  Addresses     InternalIP 172.18.0.3   hostname k8rs-control-plane           █
+│  Addresses     InternalIP 172.18.0.3           █
 │  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · conta…█
 │  Taints        none                                                          █
 │                                                                              █

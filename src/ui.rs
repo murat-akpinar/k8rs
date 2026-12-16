@@ -1,3 +1,4 @@
+mod describe;
 mod failure;
 mod logs;
 mod nodes;
@@ -18,6 +19,7 @@ use ratatui::widgets::{
 use crate::app::{App, TABS, Tab};
 use crate::k8s::Overview;
 use crate::theme::Theme;
+use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
 use k8s_openapi::jiff::Timestamp;
 use logs::draw_logs;
@@ -61,6 +63,11 @@ fn title(tab: Tab) -> &'static str {
 fn command(app: &App) -> Cow<'static, str> {
     match app.tab {
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
+        _ if app.describe.is_some() => app
+            .describe
+            .as_ref()
+            .map_or_else(String::new, describe::command)
+            .into(),
         _ if app.log.is_some() => app
             .log
             .as_ref()
@@ -115,6 +122,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         None => body,
     };
     match (&app.overview, app.tab) {
+        (Some(_), _) if app.describe.is_some() => {
+            if let Some(view) = &app.describe {
+                draw_describe(frame, body, app, view);
+            }
+        }
         (Some(_), _) if app.log.is_some() => {
             if let Some(view) = &app.log {
                 draw_logs(frame, body, app, view);
@@ -133,9 +145,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_help(frame, body, t);
     }
     draw_command(frame, dollar, &command(app), t);
-    match &app.log {
-        Some(view) => draw_keys(frame, keys, &logs::hints(app, view), t),
-        None => draw_keys(frame, keys, hints(app), t),
+    match (&app.describe, &app.log) {
+        (Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
+        (None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
+        (None, None) => draw_keys(frame, keys, hints(app), t),
     }
 }
 
@@ -240,7 +253,7 @@ fn fit_text(s: &str, width: usize) -> String {
 // --- START FEATURE: format-age ---
 // kubectl's HumanDuration (apimachinery pkg/util/duration/duration.go), thresholds copied
 // as they are, so AGE columns read the same as `kubectl get`.
-fn format_age(created: Timestamp, now: Timestamp) -> String {
+pub(crate) fn format_age(created: Timestamp, now: Timestamp) -> String {
     let secs = now.duration_since(created).as_secs();
     if secs < -1 {
         return "<invalid>".into();
@@ -396,10 +409,18 @@ fn hints(app: &App) -> &'static [&'static str] {
         Tab::Pods if app.typing => &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"],
         Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
-        Tab::Nodes => &["1-4 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
+        Tab::Nodes => &[
+            "1-4 tabs",
+            "d describe",
+            "j/k move",
+            "⏎ detail",
+            "? help",
+            "q quit",
+        ],
         Tab::Problems if !app.problems.findings.is_empty() => &[
             "1-4 tabs",
             "l logs",
+            "d describe",
             "j/k move",
             "⏎ detail",
             "? help",
@@ -408,6 +429,7 @@ fn hints(app: &App) -> &'static [&'static str] {
         Tab::Pods => &[
             "1-4 tabs",
             "l logs",
+            "d describe",
             "j/k move",
             "⏎ detail",
             "/ filter",
@@ -872,7 +894,7 @@ mod tests {
         assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
         assert_eq!(
             wide[35].trim_end(),
-            "  1-4 tabs   j/k move   ⏎ detail   ? help   q quit"
+            "  1-4 tabs   d describe   j/k move   ⏎ detail   ? help   q quit"
         );
         let narrow = screen(80, 24, &app);
         assert_eq!(
@@ -1020,7 +1042,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  1-4 tabs   l logs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+            "  1-4 tabs   l logs   d describe   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -1153,9 +1175,9 @@ mod tests {
                 .starts_with("│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu")
         );
         assert!(wide[34].starts_with(" $ kubectl logs api -n demo --previous "));
-        assert!(
-            wide[35].starts_with("  1-4 tabs   l logs   j/k move   ⏎ detail   ? help   q quit")
-        );
+        assert!(wide[35].starts_with(
+            "  1-4 tabs   l logs   d describe   j/k move   ⏎ detail   ? help   q quit"
+        ));
         let narrow = screen(80, 24, &on_problems());
         assert!(narrow[3].starts_with("╭─ Problems · 2 ─"));
         assert!(
@@ -1519,5 +1541,160 @@ mod tests {
         assert!(screen(80, 24, &app)[4].contains("line 0"));
         press(&mut app, 'G');
         assert!(screen(80, 24, &app)[19].contains("line 99"));
+    }
+
+    fn event_of(reason: &str, kind: &str, last: &str) -> k8s_openapi::api::core::v1::Event {
+        k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+            "metadata": {"name": reason}, "type": kind, "reason": reason, "count": 3,
+            "lastTimestamp": last, "source": {"component": "kubelet"},
+            "message": format!("{reason} happened to the container and this is a long message")
+        }))
+        .unwrap()
+    }
+
+    fn feed_describe(app: &mut App, event: crate::app::DescribeEvent) {
+        let id = app.describe.as_ref().unwrap().id;
+        crate::app::apply_describe(app, id, event);
+    }
+
+    fn describing(width_rows: u16) -> App {
+        use crate::app::DescribeEvent::{Events, Object};
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = on_logs(&["crash"], width_rows);
+        app.now = "2026-12-14T20:00:00Z".parse().unwrap();
+        press(&mut app, 'd');
+        let pod = fixture_pod("crash");
+        let object = crate::app::Object::Pod(Box::new(pod));
+        feed_describe(&mut app, Object(Box::new(Listed(vec![object]))));
+        let events = vec![
+            event_of("BackOff", "Warning", "2026-12-14T19:59:00Z"),
+            event_of("Started", "Normal", "2026-12-14T19:30:00Z"),
+        ];
+        feed_describe(&mut app, Events(Box::new(Listed(events))));
+        app
+    }
+
+    #[test]
+    fn d_opens_the_describe_of_a_pod_and_asks_for_its_events_by_uid() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'd');
+        let request = app.describe_request.take().unwrap();
+        assert_eq!(request.subject.name(), "crash");
+        assert_eq!(
+            request.subject.event_selector(&request.uid),
+            format!("involvedObject.uid={}", request.uid)
+        );
+        assert!(!request.uid.is_empty());
+        let rows = screen(120, 36, &app);
+        assert!(
+            rows[3].starts_with("╭─ Pod · lab/crash · describe"),
+            "{}",
+            rows[3]
+        );
+        assert!(rows[34].contains("kubectl describe pod crash -n lab"));
+    }
+
+    #[test]
+    fn the_describe_view_shows_facts_conditions_and_the_events_table() {
+        let app = describing(36);
+        let rows = screen(120, 36, &app);
+        let all = rows.join("\n");
+        assert!(all.contains("Name          crash"), "{all}");
+        assert!(all.contains("What it means"));
+        assert!(all.contains("× ContainersReady") || all.contains("× Ready"));
+        assert!(all.contains("Events (2)"));
+        assert!(all.contains("TYPE    REASON"));
+        assert!(all.contains("Started"));
+        assert!(all.contains("Warning BackOff"));
+        assert!(all.contains("(x3)"));
+        assert!(rows[35].starts_with("  j/k scroll   g/G top / bottom   esc close"));
+    }
+
+    #[test]
+    fn at_80_by_24_the_view_scrolls_to_the_events_and_back() {
+        let mut app = describing(24);
+        let top = screen(80, 24, &app).join("\n");
+        assert!(top.contains("Name          crash") && !top.contains("TYPE"));
+        press(&mut app, 'G');
+        let bottom = screen(80, 24, &app).join("\n");
+        assert!(bottom.contains("TYPE    REASON") && bottom.contains("BackOff"));
+        assert!(!bottom.contains("Name          crash"));
+        press(&mut app, 'g');
+        assert!(
+            screen(80, 24, &app)
+                .join("\n")
+                .contains("Name          crash")
+        );
+        press(&mut app, 'k');
+        assert_eq!(app.describe.as_ref().unwrap().top, 0);
+    }
+
+    #[test]
+    fn the_events_heading_says_reading_none_and_denied() {
+        use crate::app::DescribeEvent::Events;
+        use crate::k8s::KindUpdate::{Failed, Listed};
+        let mut app = describing(36);
+        let heading = |app: &App| screen(120, 36, app).join("\n");
+        feed_describe(&mut app, Events(Box::new(Listed(vec![]))));
+        assert!(heading(&app).contains("Events  none"));
+        let denied = Failed(crate::k8s::Failure {
+            kind: ApiFailure::Denied,
+            text: "list events in namespace lab".into(),
+        });
+        feed_describe(&mut app, Events(Box::new(denied)));
+        let text = heading(&app);
+        assert!(
+            text.contains("Events  × cannot be read: 403 Forbidden (list events in namespace lab)")
+        );
+        assert!(text.contains("Containers"));
+        let mut fresh = on_logs(&["crash"], 36);
+        press(&mut fresh, 'd');
+        assert!(screen(120, 36, &fresh).join("\n").contains("reading crash"));
+    }
+
+    #[test]
+    fn a_deleted_object_keeps_its_content_and_says_so() {
+        use crate::app::DescribeEvent::Object;
+        use crate::k8s::KindUpdate::Deleted;
+        let mut app = describing(36);
+        let gone = crate::app::Object::Pod(Box::new(fixture_pod("crash")));
+        feed_describe(&mut app, Object(Box::new(Deleted(gone))));
+        let rows = screen(120, 36, &app);
+        assert!(rows[3].contains("describe · deleted"), "{}", rows[3]);
+        assert!(rows.join("\n").contains("Name          crash"));
+    }
+
+    #[test]
+    fn esc_closes_the_view_and_a_stale_update_is_ignored() {
+        use crate::app::DescribeEvent::Events;
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = describing(36);
+        let id = app.describe.as_ref().unwrap().id;
+        crate::app::handle_key(
+            &mut app,
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Esc),
+        );
+        assert!(app.describe.is_none());
+        crate::app::apply_describe(&mut app, id, Events(Box::new(Listed(vec![]))));
+        assert!(app.describe.is_none());
+    }
+
+    #[test]
+    fn d_on_a_node_row_describes_the_node_and_selects_its_events_by_name() {
+        let mut app = on_nodes(vec![kind_node("n1")]);
+        app.node_objs.push(
+            k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+                "metadata": {"name": "n1", "uid": "u-1"}
+            }))
+            .unwrap(),
+        );
+        press(&mut app, 'd');
+        let request = app.describe_request.take().unwrap();
+        assert_eq!(request.subject.command(), "kubectl describe node n1");
+        assert_eq!(request.subject.event_namespace(), "default");
+        assert_eq!(
+            request.subject.event_selector(&request.uid),
+            "involvedObject.kind=Node,involvedObject.name=n1"
+        );
     }
 }

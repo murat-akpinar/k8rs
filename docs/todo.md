@@ -489,7 +489,7 @@ Rules:
   - Acceptance: idle CPU on a quiet stream ≈ 0%
   - Acceptance: following `lab/crash`, its restart shows as "the container restarted", and resume works (tui-snapshot)
 
-- [ ] Describe with events (pods, nodes)
+- [x] Describe with events (pods, nodes)
   - Uses: the pod and node stores; the describe mockup
   - Produces:
     - `Describe { title: String, sections: Vec<(String, Vec<(String, String)>)>, events: Vec<EventRow> }`

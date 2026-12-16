@@ -25,7 +25,7 @@ pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, default_container, log_targets,
     stream_logs,
 };
-pub use nodes::{NodeRow, PRESSURES, list_nodes, slim_node};
+pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
