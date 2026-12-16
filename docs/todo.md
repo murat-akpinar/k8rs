@@ -324,7 +324,7 @@ Rules:
   - Acceptance: `k=$(mktemp -d)/kc; scripts/cluster.sh limited-kubeconfig "$k"; KUBECONFIG="$k" cargo run --locked` shows the events note while the pod rows stay (tui-snapshot). Then `rm "$k"`.
   - security-reviewer (API text on screen)
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of the Problems tab, its detail popup and the Overview, each at 120×36 and at 80×24.
 
 ## Phase 4: Read depth (read-only)
