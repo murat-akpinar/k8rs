@@ -1122,6 +1122,38 @@ mod tests {
     }
 
     #[test]
+    fn denied_events_add_one_note_line_above_the_findings_that_still_show() {
+        let mut app = on_problems();
+        app.events_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "events is forbidden".into(),
+        });
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &app);
+            assert!(
+                rows[4].starts_with(
+                    "│ Note  Events are denied (403), so probe failures are not shown."
+                ),
+                "{}",
+                rows[4]
+            );
+            assert!(rows[6].starts_with("│▶× demo/api"), "{}", rows[6]);
+        }
+        app.events_error = Some(Failure {
+            kind: ApiFailure::Other("boom".into()),
+            text: "boom".into(),
+        });
+        let other = screen(80, 24, &app);
+        assert!(
+            other[4].contains("Events could not be read (boom)"),
+            "{}",
+            other[4]
+        );
+        app.events_error = None;
+        assert!(!screen(80, 24, &app).join("\n").contains("Note"));
+    }
+
+    #[test]
     fn problems_popup_explains_the_finding_and_hides_where_at_80_columns() {
         let mut app = on_problems();
         app.detail = true;

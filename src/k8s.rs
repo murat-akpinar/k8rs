@@ -12,11 +12,13 @@ use kube::{Api, Client, Config};
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
 
+mod events;
 mod failure;
 mod nodes;
 mod pods;
 mod setup;
 mod watch;
+pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
 pub use nodes::{NodeRow, PRESSURES, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};

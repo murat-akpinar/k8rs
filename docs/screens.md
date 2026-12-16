@@ -601,6 +601,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
 - **Events denied (403):** one `Note` line at the top of the block; pod and node findings still show, and probe failures are simply absent. No retry loop.
+- **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away when the watch recovers.
 
 Loading, 120×36 and 80×24:
 

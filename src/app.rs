@@ -1,11 +1,12 @@
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{Node, Pod};
+use k8s_openapi::api::core::v1::{Event, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update,
+    trim_events,
 };
 use crate::rules::{Finding, Problems, problems};
 use crate::theme::Theme;
@@ -39,6 +40,7 @@ pub struct App {
     // The watched objects the rules read; `pods` is derived from them.
     pub pod_objs: Vec<Pod>,
     pub node_objs: Vec<Node>,
+    pub event_objs: Vec<Event>,
     pub pods_listed: bool,
     pub problems: Problems,
     pub loading: bool,
@@ -48,6 +50,7 @@ pub struct App {
     pub fallback: Option<Fallback>,
     pub nodes_error: Option<Failure>,
     pub pods_error: Option<Failure>,
+    pub events_error: Option<Failure>,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -71,6 +74,7 @@ impl App {
             pods: Vec::new(),
             pod_objs: Vec::new(),
             node_objs: Vec::new(),
+            event_objs: Vec::new(),
             pods_listed: false,
             problems: Problems::default(),
             loading: true,
@@ -80,6 +84,7 @@ impl App {
             fallback: None,
             nodes_error: None,
             pods_error: None,
+            events_error: None,
             scope: None,
             filter: String::new(),
             typing: false,
@@ -174,10 +179,19 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
     });
 }
 
+pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
+    let by_key = |a: &Event, b: &Event| {
+        let key = |e: &Event| (e.metadata.namespace.clone(), e.metadata.name.clone());
+        key(a).cmp(&key(b))
+    };
+    app.events_error = apply_update(&mut app.event_objs, update, by_key);
+    trim_events(&mut app.event_objs);
+}
+
 // Once per batch of updates, and again when `next_wake` passes.
 pub fn refresh_problems(app: &mut App, now: Timestamp) {
     keeping_selection(app, |app| {
-        app.problems = problems(&app.pod_objs, &app.node_objs, now);
+        app.problems = problems(&app.pod_objs, &app.node_objs, &app.event_objs, now);
     });
 }
 

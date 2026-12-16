@@ -38,6 +38,7 @@ impl<R> KindUpdate<R> {
 // A 403 stops this watcher (no retry loop); the failure is reported once.
 pub fn watch_kind<K, R: Send + 'static>(
     api: Api<K>,
+    config: watcher::Config,
     to_row: fn(&K) -> R,
     tx: Sender<KindUpdate<R>>,
 ) -> JoinHandle<()>
@@ -45,7 +46,7 @@ where
     K: Resource + Clone + DeserializeOwned + Debug + Send + 'static,
 {
     tokio::spawn(async move {
-        let events = watcher::watcher(api, watcher::Config::default()).default_backoff();
+        let events = watcher::watcher(api, config).default_backoff();
         let mut events = pin!(events);
         let mut listing = Vec::new();
         while let Some(event) = events.next().await {

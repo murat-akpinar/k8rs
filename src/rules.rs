@@ -1,6 +1,8 @@
+use std::collections::{BTreeMap, HashSet};
+
 use k8s_openapi::api::core::v1::{
-    Container, ContainerStateTerminated, ContainerStatus, Node, NodeCondition, Pod, PodSpec,
-    PodStatus,
+    Container, ContainerStateTerminated, ContainerStatus, Event as CoreEvent, Node, NodeCondition,
+    Pod, PodSpec, PodStatus,
 };
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
@@ -104,9 +106,10 @@ pub struct Problems {
 
 // Errors first, then warnings, then namespace and name. `next_wake` is the soonest moment a
 // finding appears without any cluster event: the caller sleeps until then.
-pub fn problems(pods: &[Pod], nodes: &[Node], now: Timestamp) -> Problems {
+pub fn problems(pods: &[Pod], nodes: &[Node], events: &[CoreEvent], now: Timestamp) -> Problems {
     let mut findings: Vec<Finding> = pods.iter().flat_map(|p| pod_findings(p, now)).collect();
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
+    findings.extend(event_findings(&events_of_listed_pods(events, pods)));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     Problems {
@@ -195,6 +198,79 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 }
 
 // --- END FEATURE: node-rules ---
+
+// --- START FEATURE: event-rules ---
+// Every string from the API goes through bounded / strip_control before it reaches a Finding.
+const PROBE_FAILED: &str = "Unhealthy";
+const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
+
+// Events of a pod that is gone (or was replaced under the same name) are dropped: they
+// outlive the pod by up to an hour.
+fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod]) -> Vec<CoreEvent> {
+    let uids: HashSet<&str> = pods
+        .iter()
+        .filter_map(|p| p.metadata.uid.as_deref())
+        .collect();
+    let alive = |e: &&CoreEvent| {
+        e.involved_object
+            .uid
+            .as_deref()
+            .is_none_or(|uid| uids.contains(uid))
+    };
+    events.iter().filter(alive).cloned().collect()
+}
+
+fn event_count(e: &CoreEvent) -> i32 {
+    let series = e.series.as_ref().and_then(|s| s.count);
+    i32::max(series.or(e.count).unwrap_or(1), 1)
+}
+
+// One finding per pod, however many probe events it has: the counts add up and the message
+// is the newest event's first line.
+pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
+    let mut by_pod: BTreeMap<(Option<&str>, &str), Vec<&CoreEvent>> = BTreeMap::new();
+    for e in events {
+        let o = &e.involved_object;
+        if e.reason.as_deref() == Some(PROBE_FAILED) && o.kind.as_deref() == Some("Pod") {
+            let key = (
+                o.namespace.as_deref(),
+                o.name.as_deref().unwrap_or_default(),
+            );
+            by_pod.entry(key).or_default().push(e);
+        }
+    }
+    by_pod
+        .into_iter()
+        .map(|((namespace, name), mut group)| {
+            group.sort_by_key(|e| crate::k8s::event_time(e));
+            let times = group
+                .iter()
+                .fold(0i32, |sum, e| sum.saturating_add(event_count(e)));
+            let message = group.last().and_then(|e| e.message.as_deref());
+            probe_finding(namespace, name, times, message.unwrap_or_default())
+        })
+        .collect()
+}
+
+fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str) -> Finding {
+    let first_line = message.lines().next().unwrap_or_default().trim();
+    let mut why = format!("liveness/readiness probe failing ({times}x)");
+    let line = bounded(first_line);
+    if !line.is_empty() {
+        why += &format!("; {line}");
+    }
+    Finding {
+        severity: Severity::Warn,
+        kind: Kind::Pod,
+        namespace: namespace.map(strip_control),
+        name: strip_control(name),
+        container: None,
+        status: PROBE_FAILED.to_owned(),
+        why,
+        commands: vec![ALL_WARNINGS.to_owned()],
+    }
+}
+// --- END FEATURE: event-rules ---
 
 fn deletion_deadline(pod: &Pod) -> Option<Timestamp> {
     pod.metadata.deletion_timestamp.as_ref().map(|t| t.0)
@@ -710,15 +786,15 @@ mod tests {
         let names = ["worker", "stuck", "oom", "crash", "web"];
         let pods: Vec<Pod> = names.iter().map(|n| fixture(n)).collect();
         let before = at("2026-12-14T19:27:24Z");
-        let p = problems(&pods, &[], before);
+        let p = problems(&pods, &[], &[], before);
         let order: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "worker"]);
         assert_eq!(p.next_wake, Some(at("2026-12-14T19:27:25Z")));
-        let after = problems(&pods, &[], at("2026-12-14T19:27:25Z"));
+        let after = problems(&pods, &[], &[], at("2026-12-14T19:27:25Z"));
         let order: Vec<&str> = after.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "stuck", "worker"]);
         assert_eq!(after.next_wake, None);
-        assert_eq!(problems(&[], &[], before), Problems::default());
+        assert_eq!(problems(&[], &[], &[], before), Problems::default());
     }
 
     fn node(name: &str) -> Node {
@@ -798,12 +874,12 @@ mod tests {
         let nodes = [node("not-ready")];
         let early = at("2026-12-14T19:27:00Z");
         assert_eq!(
-            problems(&pods, &nodes, early).next_wake,
+            problems(&pods, &nodes, &[], early).next_wake,
             Some(at("2026-12-14T19:27:25Z"))
         );
-        let p = problems(&pods, &nodes, at("2026-12-14T20:00:00Z"));
+        let p = problems(&pods, &nodes, &[], at("2026-12-14T20:00:00Z"));
         assert_eq!(p.next_wake, Some(at("2026-12-14T20:28:11Z")));
-        let late = problems(&pods, &nodes, at("2026-12-14T20:30:00Z"));
+        let late = problems(&pods, &nodes, &[], at("2026-12-14T20:30:00Z"));
         let names: Vec<&str> = late.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["k8rs-control-plane", "stuck"]);
         assert_eq!(late.next_wake, None);
@@ -822,5 +898,102 @@ mod tests {
         let text = format!("{} {} {:?}", f.name, f.why, f.commands);
         assert!(!text.contains(|c: char| c.is_control()), "{text:?}");
         assert!(f.why.chars().count() < 500);
+    }
+
+    fn events(name: &str) -> Vec<CoreEvent> {
+        let path = format!(
+            "{}/tests/fixtures/events/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let list: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        serde_json::from_value(list["items"].clone()).unwrap()
+    }
+
+    #[test]
+    fn probe_events_of_one_pod_become_one_warning_with_the_summed_count() {
+        let f = event_findings(&events("unhealthy"));
+        assert_eq!(f.len(), 1, "{f:?}");
+        let f = &f[0];
+        assert_eq!(
+            (f.severity, f.kind, f.status.as_str()),
+            (Severity::Warn, Kind::Pod, "Unhealthy")
+        );
+        assert_eq!(
+            (f.namespace.as_deref(), f.name.as_str()),
+            (Some("lab"), "unhealthy")
+        );
+        assert_eq!(
+            f.why,
+            "liveness/readiness probe failing (13x); Liveness probe failed: dial tcp 10.244.0.121:9: connect: connection refused"
+        );
+        assert_eq!(f.commands, [ALL_WARNINGS]);
+    }
+
+    fn probe_event(extra: serde_json::Value) -> CoreEvent {
+        let mut v = serde_json::json!({
+            "metadata": {"name": "e"}, "type": "Warning", "reason": "Unhealthy",
+            "involvedObject": {"kind": "Pod", "name": "p", "namespace": "n"},
+            "message": "first\nsecond",
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn count_comes_from_the_series_then_the_count_then_one_and_only_the_first_line_shows() {
+        let series = probe_event(serde_json::json!({"count": 2, "series": {"count": 7}}));
+        let plain = probe_event(serde_json::json!({"count": 2}));
+        let bare = probe_event(serde_json::json!({}));
+        assert_eq!(event_count(&series), 7);
+        assert_eq!(event_count(&plain), 2);
+        assert_eq!(event_count(&bare), 1);
+        let f = event_findings(&[bare]).remove(0);
+        assert_eq!(f.why, "liveness/readiness probe failing (1x); first");
+    }
+
+    #[test]
+    fn huge_counts_add_up_without_overflow() {
+        let big = probe_event(serde_json::json!({"count": i32::MAX}));
+        let f = event_findings(&[big.clone(), big]).remove(0);
+        assert!(f.why.contains(&format!("({}x)", i32::MAX)), "{}", f.why);
+    }
+
+    #[test]
+    fn other_reasons_and_other_kinds_are_not_probe_failures() {
+        let back_off = probe_event(serde_json::json!({"reason": "BackOff"}));
+        let on_node = probe_event(serde_json::json!({
+            "involvedObject": {"kind": "Node", "name": "n"}
+        }));
+        assert!(event_findings(&[back_off, on_node]).is_empty());
+    }
+
+    #[test]
+    fn event_text_is_stripped_and_cut() {
+        let e = probe_event(serde_json::json!({
+            "message": format!("a\u{1b}[2Jb{}", "z".repeat(1000)),
+            "involvedObject": {"kind": "Pod", "name": "p\u{1b}[2J", "namespace": "n"},
+        }));
+        let f = event_findings(&[e]).remove(0);
+        let text = format!("{} {}", f.name, f.why);
+        assert!(!text.contains(|c: char| c.is_control()), "{text:?}");
+        assert!(f.why.chars().count() < 500);
+    }
+
+    #[test]
+    fn problems_show_probe_failures_only_for_pods_that_still_exist() {
+        let pod = fixture("web");
+        let uid = pod.metadata.uid.clone().unwrap();
+        let mine = probe_event(serde_json::json!({
+            "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": uid}
+        }));
+        let gone = probe_event(serde_json::json!({
+            "involvedObject": {"kind": "Pod", "name": "old", "namespace": "lab", "uid": "dead"}
+        }));
+        let p = problems(&[pod], &[], &[mine, gone], Timestamp::UNIX_EPOCH);
+        let names: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["web"]);
     }
 }

@@ -12,9 +12,10 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{Node, Pod};
+use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use kube::Api;
+use kube::runtime::watcher;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
 
@@ -23,12 +24,12 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
-    App, RETRY_SECONDS, apply_load_failure, apply_loaded, apply_nodes, apply_pods, handle_key,
-    refresh_problems, wake_in, wants_retry,
+    App, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded, apply_nodes, apply_pods,
+    handle_key, refresh_problems, wake_in, wants_retry,
 };
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_node, strip_control,
-    watch_kind,
+    Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_event, slim_node,
+    strip_control, watch_kind,
 };
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 
@@ -90,6 +91,7 @@ enum Msg {
     Terminal(Event),
     Nodes(Box<KindUpdate<Node>>),
     Pods(Box<KindUpdate<Pod>>),
+    Events(Box<KindUpdate<CoreEvent>>),
     Loaded(Box<Result<Loaded, Failure>>),
     Retry,
 }
@@ -143,12 +145,22 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let client = session.cluster.watch_client.clone();
     let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
-    watch_kind(Api::<Node>::all(client.clone()), slim_node, node_tx);
+    let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
+    let all = watcher::Config::default();
+    watch_kind(
+        Api::<Node>::all(client.clone()),
+        all.clone(),
+        slim_node,
+        node_tx,
+    );
     let pods = pod_api(&client, pod_namespace);
-    watch_kind(pods, slim, pod_tx);
+    watch_kind(pods, all.clone(), slim, pod_tx);
+    let warnings = Api::<CoreEvent>::all(client.clone());
+    watch_kind(warnings, all.fields("type=Warning"), slim_event, event_tx);
     let tx = &session.tx;
     forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
     forward(runtime, pod_rx, tx.clone(), |u| Msg::Pods(Box::new(u)));
+    forward(runtime, event_rx, tx.clone(), |u| Msg::Events(Box::new(u)));
 }
 
 fn forward<K: Send + 'static>(
@@ -317,6 +329,10 @@ fn run(
                 }
                 Msg::Pods(update) => {
                     apply_pods(&mut app, *update);
+                    problems_stale = true;
+                }
+                Msg::Events(update) => {
+                    apply_events(&mut app, *update);
                     problems_stale = true;
                 }
                 Msg::Loaded(result) => on_loaded(&mut app, session, *result),

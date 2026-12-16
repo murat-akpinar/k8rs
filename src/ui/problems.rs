@@ -11,7 +11,7 @@ use super::{
     selectable_table, titled_block,
 };
 use crate::app::{App, running_pods};
-use crate::k8s::{ContainerRow, PodRow};
+use crate::k8s::{ApiFailure, ContainerRow, PodRow};
 use crate::rules::{Finding, Severity};
 use crate::theme::Theme;
 
@@ -23,6 +23,10 @@ const INDENT: &str = "  ";
 const DEEP: &str = "    ";
 const GAP: &str = "   ";
 const LABEL: usize = 12;
+const EVENTS_DENIED: &str = "Events are denied (403), so probe failures are not shown.";
+const INDENT_NOTE: &str = "  ";
+const NOTE_MARGIN: &str = " ";
+const NOTE_ROWS: u16 = 2;
 const ALL_PODS: &str = "kubectl get pods -A";
 
 pub(super) fn command(app: &App) -> Cow<'static, str> {
@@ -162,6 +166,37 @@ fn message(app: &App) -> Vec<(String, bool)> {
     }
 }
 
+// The note takes the block's first row and a blank one; the rest is the body.
+fn draw_events_note(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
+    let Some(failure) = &app.events_error else {
+        return inner;
+    };
+    let t = &app.theme;
+    let reason = match failure.kind {
+        ApiFailure::Denied => EVENTS_DENIED.to_owned(),
+        _ => format!(
+            "Events could not be read ({}), so probe failures may be missing.",
+            failure.text
+        ),
+    };
+    let text = format!("{INDENT_NOTE}{reason}");
+    let line = Line::from(vec![
+        Span::raw(NOTE_MARGIN),
+        Span::styled("Note", t.warn),
+        Span::styled(
+            fit_text(&text, usize::from(inner.width).saturating_sub(5)),
+            t.text,
+        ),
+    ]);
+    frame.render_widget(line, Rect { height: 1, ..inner });
+    let used = inner.height.min(NOTE_ROWS);
+    Rect {
+        y: inner.y + used,
+        height: inner.height - used,
+        ..inner
+    }
+}
+
 pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let findings = &app.problems.findings;
@@ -169,6 +204,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let block = titled_block(title(findings, area.width >= WIDE), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let inner = draw_events_note(frame, inner, app);
     if !shown {
         return draw_message(frame, inner, &message(app), t);
     }
@@ -205,6 +241,7 @@ fn purpose(command: &str) -> &'static str {
     match command {
         c if c.contains("--previous") => "shows the output of the run that was stopped",
         c if c.contains("jsonpath") => "lists what is holding the pod back",
+        c if c.starts_with("kubectl get events") => "lists every warning Kubernetes recorded",
         c if c.starts_with("kubectl logs") => "shows what the container printed",
         _ => "its Events list says what Kubernetes is waiting on",
     }

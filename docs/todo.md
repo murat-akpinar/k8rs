@@ -310,7 +310,7 @@ Rules:
   - Acceptance: tests pass → `cargo test --locked --all-targets theme`
   - Acceptance: `XDG_CONFIG_HOME=$(mktemp -d) k8rs --theme latte`, quit, then `k8rs` again opens in latte; an unknown word in the file opens mocha (tui-snapshot)
 
-- [ ] Warning events and probe failures
+- [x] Warning events and probe failures
   - Uses: `Problems`, `Finding`; the Phase 2 watch pattern; `scripts/cluster.sh limited-kubeconfig`
   - Produces:
     - a second watch on core/v1 Events with `fieldSelector=type=Warning`, keeping at most the newest `EVENTS_MAX` (= 1000)
