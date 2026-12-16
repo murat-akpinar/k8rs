@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::core::v1::{
-    ContainerStatus, Event, Node, NodeCondition, Pod, PodCondition, PodSpec, ResourceRequirements,
+    ContainerStatus, EnvVar, Event, Node, NodeCondition, Pod, PodCondition, PodSpec,
+    ResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
@@ -11,7 +12,7 @@ use crate::k8s::{NodeRow, PodRow, bounded, event_time, strip_control};
 use crate::rules::pod_findings;
 use crate::ui::format_age;
 
-const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 // A node condition that is bad when it is "True"; Ready is the other way round.
@@ -136,17 +137,22 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
 // Env values can be secrets: they are blanked as soon as an object is taken, and only names
 // and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
 pub fn mask_env(spec: &mut PodSpec) {
+    mask_env_with(spec, "");
+}
+
+// The YAML view shows `with` where a value was, so a hidden value is told from an empty one.
+pub fn mask_env_with(spec: &mut PodSpec, with: &str) {
     let init = spec.init_containers.iter_mut().flatten();
-    let ephemeral = spec.ephemeral_containers.iter_mut().flatten();
+    let blank = |env: &mut Option<Vec<EnvVar>>| {
+        for var in env.iter_mut().flatten() {
+            var.value = var.value.as_ref().map(|_| with.to_owned());
+        }
+    };
     for container in spec.containers.iter_mut().chain(init) {
-        for var in container.env.iter_mut().flatten() {
-            var.value = var.value.as_ref().map(|_| String::new());
-        }
+        blank(&mut container.env);
     }
-    for container in ephemeral {
-        for var in container.env.iter_mut().flatten() {
-            var.value = var.value.as_ref().map(|_| String::new());
-        }
+    for container in spec.ephemeral_containers.iter_mut().flatten() {
+        blank(&mut container.env);
     }
 }
 // --- END FEATURE: mask-env ---

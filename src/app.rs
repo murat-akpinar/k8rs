@@ -13,6 +13,7 @@ use crate::theme::Theme;
 
 mod describe;
 mod logs;
+mod yaml;
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
     describe_of, line_count,
@@ -22,6 +23,8 @@ pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
 };
 use logs::{close_log, log_key, open_log};
+pub use yaml::{YamlRequest, YamlView, apply_yaml};
+use yaml::{close_yaml, open_yaml, yaml_key};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
@@ -77,6 +80,10 @@ pub struct App {
     // Set by a key; the event loop starts the watches and clears it.
     pub describe_request: Option<DescribeRequest>,
     pub describe_ids: u64,
+    pub yaml: Option<YamlView>,
+    // Set by a key; the event loop starts the object watch and clears it.
+    pub yaml_request: Option<YamlRequest>,
+    pub yaml_ids: u64,
     // Set by the event loop before every draw; the log window's height comes from it.
     pub height: u16,
 }
@@ -119,6 +126,9 @@ impl App {
             describe: None,
             describe_request: None,
             describe_ids: 0,
+            yaml: None,
+            yaml_request: None,
+            yaml_ids: 0,
             height: 0,
         }
     }
@@ -339,6 +349,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('r') if app.overview.is_none() && !app.help => app.retry_now = true,
         _ if app.help || app.detail => {}
         code if app.describe.is_some() => describe_key(app, code),
+        code if app.yaml.is_some() => yaml_key(app, code),
         code if app.log.is_some() => log_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
         code => match app.tab {
@@ -351,7 +362,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 fn close(app: &mut App) {
-    if app.describe.is_some() && !app.help {
+    if app.yaml.is_some() && !app.help {
+        close_yaml(app);
+    } else if app.describe.is_some() && !app.help {
         close_describe(app);
     } else if app.log.is_some() && !app.help {
         close_log(app);
@@ -409,6 +422,7 @@ fn picker_key(app: &mut App, code: KeyCode) {
 fn node_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('d') => open_describe(app),
+        KeyCode::Char('y') => open_yaml(app),
         code => table_key(app, code, app.nodes.len()),
     }
 }
@@ -417,6 +431,7 @@ fn problem_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('l') => open_log(app),
         KeyCode::Char('d') => open_describe(app),
+        KeyCode::Char('y') => open_yaml(app),
         code => table_key(app, code, app.problems.findings.len()),
     }
 }
@@ -425,6 +440,7 @@ fn pod_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('l') => open_log(app),
         KeyCode::Char('d') => open_describe(app),
+        KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('n') => {
             let names = namespaces(app);

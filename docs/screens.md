@@ -2034,12 +2034,12 @@ The same at 80×24:
 
 The object as `kubectl get … -o yaml` prints it (without `managedFields`, as kubectl does). Keys are in the accent colour, values in text. Scrolls like describe, with a scrollbar.
 
-- **Hidden values.** Every environment variable's `value:` and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) are replaced by `<hidden · v reveals>`. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to ConfigMap `data` (Phase 4's later boxes).
+- **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to ConfigMap `data` (Phase 4's later boxes).
 - **Reveal.** `v` shows the values and `v` again hides them. The top border says `values hidden` or `values shown`, and the hint reads `v reveal values` or `v hide values`. Closing the view hides them again: a reopened view always starts hidden.
 - **When `v` is offered.** Only for an object that has something hidden; a node's YAML has no `v`.
 - Secrets are not listed by k8rs at all, so their data never reaches this view.
 
-YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is hidden:
+YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is left out:
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
@@ -2049,9 +2049,6 @@ YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is hi
 │ apiVersion: v1                                                                                                       ▲
 │ kind: Pod                                                                                                            █
 │ metadata:                                                                                                            █
-│   annotations:                                                                                                       █
-│     kubectl.kubernetes.io/last-applied-configuration: <hidden · v reveals>                                           █
-│       {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"name":"api","namespace":"demo"},"spec":{"contain…█
 │   creationTimestamp: "2026-12-16T21:50:15Z"                                                                          ║
 │   generation: 1                                                                                                      ║
 │   name: api                                                                                                          ║
@@ -2073,7 +2070,10 @@ YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is hi
 │     volumeMounts:                                                                                                    ║
 │     - mountPath: /var/run/secrets/kubernetes.io/serviceaccount                                                       ║
 │       name: kube-api-access-72rpg                                                                                    ║
-│       readOnly: true                                                                                                 ▼
+│       readOnly: true                                                                                                 ║
+│   dnsPolicy: ClusterFirst                                                                                            ║
+│   enableServiceLinks: true                                                                                           ║
+│   nodeName: k8rs-worker                                                                                              ▼
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod api -n demo -o yaml                                                                    kubectl parity
@@ -2090,9 +2090,6 @@ The same at 80×24:
 │ apiVersion: v1                                                               ▲
 │ kind: Pod                                                                    █
 │ metadata:                                                                    █
-│   annotations:                                                               ║
-│     kubectl.kubernetes.io/last-applied-configuration: <hidden · v reveals>   ║
-│       {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"name":"a…║
 │   creationTimestamp: "2026-12-16T21:50:15Z"                                  ║
 │   generation: 1                                                              ║
 │   name: api                                                                  ║
@@ -2102,7 +2099,10 @@ The same at 80×24:
 │ spec:                                                                        ║
 │   containers:                                                                ║
 │   - command:                                                                 ║
-│     - sh                                                                     ▼
+│     - sh                                                                     ║
+│     - -c                                                                     ║
+│     - echo starting; sleep 2; exit 1                                         ║
+│     image: busybox:1.36.1                                                    ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod api -n demo -o yaml                            kubectl parity

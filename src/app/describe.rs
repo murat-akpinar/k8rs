@@ -38,6 +38,15 @@ impl Subject {
         }
     }
 
+    pub fn yaml_command(&self) -> String {
+        match self {
+            Self::Pod { namespace, name } => {
+                format!("kubectl get pod {name} -n {namespace} -o yaml")
+            }
+            Self::Node { name } => format!("kubectl get node {name} -o yaml"),
+        }
+    }
+
     pub fn command(&self) -> String {
         match self {
             Self::Pod { namespace, name } => format!("kubectl describe pod {name} -n {namespace}"),
@@ -124,7 +133,7 @@ fn node_subject(app: &App) -> Option<Subject> {
     Some(Subject::Node { name })
 }
 
-fn subject_and_uid(app: &App) -> Option<(Subject, String)> {
+pub(super) fn subject_and_uid(app: &App) -> Option<(Subject, String)> {
     let subject = match selected_pod(app) {
         Some((namespace, name)) => Subject::Pod { namespace, name },
         None => node_subject(app)?,

@@ -14,6 +14,20 @@ pub const LOG_LINE_MAX: usize = 4096;
 pub const LOG_LINES_MAX: usize = 5000;
 const CUT: char = '…';
 
+// Untrusted text for one screen line: control characters stripped, cut at LOG_LINE_MAX bytes.
+pub fn cut_line(line: &str) -> String {
+    let mut line = strip_control(line);
+    if line.len() > LOG_LINE_MAX {
+        let end = (0..=LOG_LINE_MAX)
+            .rev()
+            .find(|&i| line.is_char_boundary(i))
+            .unwrap_or(0);
+        line.truncate(end);
+        line.push(CUT);
+    }
+    line
+}
+
 // --- START FEATURE: log-buffer ---
 // Log text is untrusted and unbounded: a line is stripped and cut, the count is capped, and
 // what falls off the top is counted so the screen can say so.
@@ -25,16 +39,7 @@ pub struct LogBuffer {
 
 impl LogBuffer {
     pub fn push(&mut self, line: &str) {
-        let mut line = strip_control(line);
-        if line.len() > LOG_LINE_MAX {
-            let end = (0..=LOG_LINE_MAX)
-                .rev()
-                .find(|&i| line.is_char_boundary(i))
-                .unwrap_or(0);
-            line.truncate(end);
-            line.push(CUT);
-        }
-        self.add(line);
+        self.add(cut_line(line));
     }
 
     fn add(&mut self, line: String) {

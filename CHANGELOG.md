@@ -44,6 +44,7 @@
 - Read pod logs: recent lines, previous run and container picker
 - Follow pod logs: live stream, pause, why it ended and resume
 - Describe pods and nodes with their events
+- View pod and node YAML with env values hidden until revealed
 
 ### Fixes
 

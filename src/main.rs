@@ -5,6 +5,7 @@ mod k8s;
 mod rules;
 mod theme;
 mod ui;
+mod yaml;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -28,8 +29,8 @@ use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
     App, DescribeEvent, DescribeRequest, LogEvent, LogRequest, Object, RETRY_SECONDS, Subject,
-    apply_describe, apply_events, apply_load_failure, apply_loaded, apply_log, apply_nodes,
-    apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
+    YamlRequest, apply_describe, apply_events, apply_load_failure, apply_loaded, apply_log,
+    apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems, wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta};
 use crate::k8s::{
@@ -38,6 +39,7 @@ use crate::k8s::{
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
+use crate::yaml::{YamlDoc, yaml_doc};
 
 const USAGE: &str = "\
 k8rs - a read-only Kubernetes terminal UI
@@ -103,6 +105,7 @@ enum Msg {
     LogEnd(u64, Box<Result<(), Failure>>),
     DescribeObject(u64, Box<KindUpdate<Object>>),
     DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
+    Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Retry,
 }
 
@@ -112,6 +115,7 @@ struct Session {
     tx: mpsc::Sender<Msg>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
+    yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
 }
 
 // The two watches of the open describe view; aborting them ends the forwarders too.
@@ -171,8 +175,18 @@ fn stop_log(session: &Session) {
 // The read goes on only for the log view that asked for it.
 fn sync_log(app: &App, session: &Session) {
     let wanted = app.log.as_ref().map(|v| v.id);
-    if session.log_task.borrow().as_ref().map(|t| t.id) != wanted {
-        stop_log(session);
+    sync_task(&session.log_task, wanted, |t| t.id, || stop_log(session));
+}
+
+// A background task lives only while the view that asked for it is the open one.
+fn sync_task<T>(
+    slot: &RefCell<Option<T>>,
+    wanted: Option<u64>,
+    id: fn(&T) -> u64,
+    stop: impl FnOnce(),
+) {
+    if slot.borrow().as_ref().map(id) != wanted {
+        stop();
     }
 }
 
@@ -235,6 +249,62 @@ fn whole_node(node: &Node) -> Object {
     Object::Node(Box::new(node))
 }
 
+// The one object watch of the open YAML view; the mapper decides whether values are kept.
+fn begin_yaml(session: &Session, request: YamlRequest) {
+    stop_yaml(session);
+    let YamlRequest {
+        id,
+        subject,
+        reveal,
+    } = request;
+    let runtime = &session.runtime;
+    let _guard = runtime.enter();
+    let client = session.cluster.watch_client.clone();
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
+    let handle = match (&subject, reveal) {
+        (Subject::Pod { namespace, .. }, false) => watch_kind(
+            Api::<Pod>::namespaced(client, namespace),
+            by_name,
+            yaml_doc::<Pod, false>,
+            tx,
+        ),
+        (Subject::Pod { namespace, .. }, true) => watch_kind(
+            Api::<Pod>::namespaced(client, namespace),
+            by_name,
+            yaml_doc::<Pod, true>,
+            tx,
+        ),
+        (Subject::Node { .. }, false) => watch_kind(
+            Api::<Node>::all(client),
+            by_name,
+            yaml_doc::<Node, false>,
+            tx,
+        ),
+        (Subject::Node { .. }, true) => watch_kind(
+            Api::<Node>::all(client),
+            by_name,
+            yaml_doc::<Node, true>,
+            tx,
+        ),
+    };
+    forward(runtime, rx, session.tx.clone(), move |u| {
+        Msg::Yaml(id, Box::new(u))
+    });
+    *session.yaml_task.borrow_mut() = Some((id, handle));
+}
+
+fn stop_yaml(session: &Session) {
+    if let Some((_, handle)) = session.yaml_task.borrow_mut().take() {
+        handle.abort();
+    }
+}
+
+fn sync_yaml(app: &App, session: &Session) {
+    let wanted = app.yaml.as_ref().map(|v| v.id);
+    sync_task(&session.yaml_task, wanted, |t| t.0, || stop_yaml(session));
+}
+
 fn stop_describe(session: &Session) {
     if let Some(task) = session.describe_task.borrow_mut().take() {
         task.handles.iter().for_each(JoinHandle::abort);
@@ -243,9 +313,12 @@ fn stop_describe(session: &Session) {
 
 fn sync_describe(app: &App, session: &Session) {
     let wanted = app.describe.as_ref().map(|v| v.id);
-    if session.describe_task.borrow().as_ref().map(|t| t.id) != wanted {
-        stop_describe(session);
-    }
+    sync_task(
+        &session.describe_task,
+        wanted,
+        |t| t.id,
+        || stop_describe(session),
+    );
 }
 
 // A plain thread: one sleep per failure, never a poll loop.
@@ -381,6 +454,7 @@ fn start(options: Options) -> Result<(), String> {
         tx,
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
+        yaml_task: RefCell::new(None),
     };
     run_in_terminal(app, session, rx)
 }
@@ -458,6 +532,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::DescribeEvents(id, update) => {
             apply_describe(app, id, DescribeEvent::Events(update));
         }
+        Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
     }
@@ -512,6 +587,10 @@ fn run(
             begin_describe(session, request);
         }
         sync_describe(&app, session);
+        if let Some(request) = app.yaml_request.take() {
+            begin_yaml(session, request);
+        }
+        sync_yaml(&app, session);
     }
     Ok(())
 }

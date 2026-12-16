@@ -5,6 +5,7 @@ mod nodes;
 mod overview;
 mod pods;
 mod problems;
+mod yaml;
 
 use std::borrow::Cow;
 
@@ -27,6 +28,7 @@ use nodes::draw_nodes;
 use overview::draw_overview;
 use pods::draw_pods;
 use problems::draw_problems;
+use yaml::draw_yaml;
 
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
@@ -63,6 +65,11 @@ fn title(tab: Tab) -> &'static str {
 fn command(app: &App) -> Cow<'static, str> {
     match app.tab {
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
+        _ if app.yaml.is_some() => app
+            .yaml
+            .as_ref()
+            .map_or_else(String::new, yaml::command)
+            .into(),
         _ if app.describe.is_some() => app
             .describe
             .as_ref()
@@ -122,6 +129,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         None => body,
     };
     match (&app.overview, app.tab) {
+        (Some(_), _) if app.yaml.is_some() => {
+            if let Some(view) = &app.yaml {
+                draw_yaml(frame, body, app, view);
+            }
+        }
         (Some(_), _) if app.describe.is_some() => {
             if let Some(view) = &app.describe {
                 draw_describe(frame, body, app, view);
@@ -145,10 +157,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_help(frame, body, t);
     }
     draw_command(frame, dollar, &command(app), t);
-    match (&app.describe, &app.log) {
-        (Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
-        (None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
-        (None, None) => draw_keys(frame, keys, hints(app), t),
+    match (&app.yaml, &app.describe, &app.log) {
+        (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
+        (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
+        (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
+        (None, None, None) => draw_keys(frame, keys, hints(app), t),
     }
 }
 
@@ -412,6 +425,7 @@ fn hints(app: &App) -> &'static [&'static str] {
         Tab::Nodes => &[
             "1-4 tabs",
             "d describe",
+            "y YAML",
             "j/k move",
             "⏎ detail",
             "? help",
@@ -421,6 +435,7 @@ fn hints(app: &App) -> &'static [&'static str] {
             "1-4 tabs",
             "l logs",
             "d describe",
+            "y YAML",
             "j/k move",
             "⏎ detail",
             "? help",
@@ -430,6 +445,7 @@ fn hints(app: &App) -> &'static [&'static str] {
             "1-4 tabs",
             "l logs",
             "d describe",
+            "y YAML",
             "j/k move",
             "⏎ detail",
             "/ filter",
@@ -894,7 +910,7 @@ mod tests {
         assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
         assert_eq!(
             wide[35].trim_end(),
-            "  1-4 tabs   d describe   j/k move   ⏎ detail   ? help   q quit"
+            "  1-4 tabs   d describe   y YAML   j/k move   ⏎ detail   ? help   q quit"
         );
         let narrow = screen(80, 24, &app);
         assert_eq!(
@@ -1042,7 +1058,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  1-4 tabs   l logs   d describe   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+            "  1-4 tabs   l logs   d describe   y YAML   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -1176,7 +1192,7 @@ mod tests {
         );
         assert!(wide[34].starts_with(" $ kubectl logs api -n demo --previous "));
         assert!(wide[35].starts_with(
-            "  1-4 tabs   l logs   d describe   j/k move   ⏎ detail   ? help   q quit"
+            "  1-4 tabs   l logs   d describe   y YAML   j/k move   ⏎ detail   ? help   q quit"
         ));
         let narrow = screen(80, 24, &on_problems());
         assert!(narrow[3].starts_with("╭─ Problems · 2 ─"));
@@ -1696,5 +1712,127 @@ mod tests {
             request.subject.event_selector(&request.uid),
             "involvedObject.kind=Node,involvedObject.name=n1"
         );
+    }
+
+    fn feed_yaml(app: &mut App, pod: &k8s_openapi::api::core::v1::Pod, reveal: bool) {
+        use crate::k8s::KindUpdate::Listed;
+        let doc = if reveal {
+            crate::yaml::yaml_doc::<_, true>(pod)
+        } else {
+            crate::yaml::yaml_doc::<_, false>(pod)
+        };
+        let id = app.yaml.as_ref().unwrap().id;
+        crate::app::apply_yaml(app, id, Listed(vec![doc]));
+    }
+
+    fn pod_with_env() -> k8s_openapi::api::core::v1::Pod {
+        let mut pod = fixture_pod("crash");
+        let spec = pod.spec.as_mut().unwrap();
+        spec.containers[0].env = Some(vec![k8s_openapi::api::core::v1::EnvVar {
+            name: "TOKEN".into(),
+            value: Some("dummy-value-k8rs".into()),
+            value_from: None,
+        }]);
+        pod
+    }
+
+    #[test]
+    fn y_opens_the_yaml_with_values_hidden_and_v_swaps_the_watch() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'y');
+        let first = app.yaml_request.take().unwrap();
+        assert!(!first.reveal);
+        feed_yaml(&mut app, &pod_with_env(), false);
+        let rows = screen(120, 36, &app);
+        let all = rows.join("\n");
+        assert!(
+            rows[3].starts_with("╭─ Pod · lab/crash · YAML"),
+            "{}",
+            rows[3]
+        );
+        assert!(rows[3].contains("values hidden"), "{}", rows[3]);
+        assert!(!all.contains("dummy-value-k8rs"));
+        assert!(rows[34].contains("kubectl get pod crash -n lab -o yaml"));
+        assert!(rows[35].contains("v reveal values"), "{}", rows[35]);
+
+        press(&mut app, 'v');
+        let second = app.yaml_request.take().unwrap();
+        assert!(second.reveal && second.id != first.id);
+        feed_yaml(&mut app, &pod_with_env(), true);
+        let rows = screen(120, 36, &app);
+        assert!(rows[3].contains("values shown") && rows[35].contains("v hide values"));
+        assert!(rows.join("\n").contains("dummy-value-k8rs"));
+
+        press(&mut app, 'v');
+        assert!(app.yaml.as_ref().unwrap().doc.is_none());
+        assert!(
+            !screen(120, 36, &app)
+                .join("\n")
+                .contains("dummy-value-k8rs")
+        );
+    }
+
+    #[test]
+    fn a_reveal_ends_with_the_view() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'y');
+        feed_yaml(&mut app, &pod_with_env(), false);
+        press(&mut app, 'v');
+        crate::app::handle_key(
+            &mut app,
+            ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Esc,
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert!(app.yaml.is_none());
+        press(&mut app, 'y');
+        assert!(!app.yaml.as_ref().unwrap().reveal);
+    }
+
+    #[test]
+    fn v_is_not_offered_when_nothing_is_hidden() {
+        let mut app = on_logs(&["web"], 36);
+        press(&mut app, 'y');
+        app.yaml_request.take();
+        feed_yaml(&mut app, &fixture_pod("web"), false);
+        let rows = screen(120, 36, &app);
+        assert!(!rows[35].contains("v reveal") && !rows[3].contains("values hidden"));
+        press(&mut app, 'v');
+        assert!(app.yaml_request.is_none());
+    }
+
+    #[test]
+    fn a_revealed_doc_that_arrives_late_never_reaches_a_hidden_or_closed_view() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'y');
+        feed_yaml(&mut app, &pod_with_env(), false);
+        press(&mut app, 'v');
+        let revealed_id = app.yaml.as_ref().unwrap().id;
+        press(&mut app, 'v');
+        let late = crate::yaml::yaml_doc::<_, true>(&pod_with_env());
+        crate::app::apply_yaml(
+            &mut app,
+            revealed_id,
+            crate::k8s::KindUpdate::Listed(vec![late]),
+        );
+        assert!(app.yaml.as_ref().unwrap().doc.is_none());
+        assert!(
+            !screen(120, 36, &app)
+                .join("\n")
+                .contains("dummy-value-k8rs")
+        );
+
+        let id = app.yaml.as_ref().unwrap().id;
+        crate::app::handle_key(
+            &mut app,
+            ratatui::crossterm::event::KeyEvent::new(
+                ratatui::crossterm::event::KeyCode::Esc,
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        let late = crate::yaml::yaml_doc::<_, true>(&pod_with_env());
+        crate::app::apply_yaml(&mut app, id, crate::k8s::KindUpdate::Listed(vec![late]));
+        assert!(app.yaml.is_none());
     }
 }

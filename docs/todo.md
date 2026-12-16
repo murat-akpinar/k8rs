@@ -502,7 +502,7 @@ Rules:
   - Acceptance: unit tests for `describe_pod` on `crash` and `web`, for `mask_env`, `meta_section` (the annotation is skipped) and `selector_text` (empty, matchLabels, each operator)
   - security-reviewer
 
-- [ ] YAML view (pods, nodes)
+- [x] YAML view (pods, nodes)
   - Uses: the YAML choice from the dependency decision; `mask_env`
   - Produces:
     - trait `Shown: Resource + Serialize + Clone`, with `fn pod_spec_mut(&mut self) -> Option<&mut PodSpec>` (default `None`), implemented for `Pod` and `Node`
