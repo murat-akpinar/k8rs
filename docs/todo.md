@@ -359,7 +359,7 @@ Rules:
   - Acceptance: the measured time before and after, and tests pass
   - Closed as not needed. Measured with a throwaway test, `--release`, 20 runs of `refresh_problems`: 2000 pods of which 20 broken (+ 20 probe events) → 1.08 ms per message (40 findings). Worst case, 2000 pods all crashing with 2000 probe events (4000 findings) → 19.7 ms: `problems` 14.1 ms (5.4 ms of it without events), `row_keys` 1.9 ms, called twice. Only that unrealistic case passes 10 ms; if a cluster ever looks like it, reopen with these numbers as the baseline.
 
-- [ ] Decision: `seed-extra` fetches the pinned Gateway API YAML
+- [x] Decision: `seed-extra` fetches the pinned Gateway API YAML
   - It comes first in Phase 4 because the Resources screen design, the listing decision and Phase 4b all count the three Gateway kinds.
   - The plan assumes yes; ask the user. Then write `docs/decisions/NNN-gateway-api-seed.md` (next free number) and add it to the PROJECT.md Decisions list. It records:
     - what is fetched: the standard-install YAML of one Gateway API release, from the kubernetes-sigs/gateway-api releases on github.com
