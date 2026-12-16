@@ -200,7 +200,7 @@ fn draw_events_note(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
 pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
     let findings = &app.problems.findings;
-    let shown = app.pods_listed && !findings.is_empty();
+    let shown = !findings.is_empty();
     let block = titled_block(title(findings, area.width >= WIDE), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);

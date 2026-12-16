@@ -364,7 +364,7 @@ fn entry_line(f: &Finding, name_w: usize, width: usize, t: &Theme) -> Line<'stat
 fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
     let (t, findings) = (look.t, &app.problems.findings);
     let running = running_pods(app);
-    if !app.pods_listed {
+    if !app.pods_listed && findings.is_empty() {
         return vec![Line::styled("Reading pods…", t.muted)];
     }
     if findings.is_empty() {

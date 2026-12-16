@@ -611,6 +611,29 @@ mod tests {
     }
 
     #[test]
+    fn findings_show_before_the_pod_list_arrives_and_a_flagged_pod_is_not_counted_running() {
+        let mut app = attention_app();
+        app.pods_listed = false;
+        let name = app.problems.findings[0].name.clone();
+        let all = screen(120, 36, &app).join("\n");
+        assert!(all.contains(&name) && !all.contains("Reading pods…"));
+        let mut problems = on_problems();
+        problems.pods_listed = false;
+        let all = screen(120, 36, &problems).join("\n");
+        assert!(all.contains(&name) && !all.contains("Reading pods and nodes…"));
+
+        let mut flagged = sample_findings().remove(0);
+        (flagged.namespace, flagged.name) = (Some("demo".into()), "web".into());
+        let mut counted = attention_app();
+        counted.pods = vec![
+            kind_pod("demo", "web", "Running", Health::Fine),
+            kind_pod("demo", "db", "Running", Health::Fine),
+        ];
+        counted.problems.findings = vec![flagged];
+        assert_eq!(crate::app::running_pods(&counted), 1);
+    }
+
+    #[test]
     fn needs_attention_says_how_many_more_when_the_rows_run_out() {
         let mut app = attention_app();
         app.problems.findings = (0..30)

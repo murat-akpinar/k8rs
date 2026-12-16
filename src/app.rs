@@ -115,9 +115,13 @@ pub fn name_matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(&query.to_lowercase())
 }
 
-// Pods that are Running and ready; the count the Overview and Problems tabs call "running".
+// Pods that are Running and ready and have no finding; the count the Overview and Problems tabs
+// call "running" next to the findings.
 pub fn running_pods(app: &App) -> usize {
-    app.pods.iter().filter(|p| p.health == Health::Fine).count()
+    let fine = |p: &&PodRow| {
+        p.health == Health::Fine && findings_of(app, &p.namespace, &p.name).next().is_none()
+    };
+    app.pods.iter().filter(fine).count()
 }
 
 pub fn findings_of<'a>(

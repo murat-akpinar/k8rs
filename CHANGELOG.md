@@ -40,6 +40,7 @@
 - Never print kubeconfig source lines in a parse error
 - Count AGE from the live clock and keep the selection on its object as rows arrive
 - Stop flagging finished init containers, flag unknown waiting reasons, keep the Problems selection when the status flips
+- Show node findings before the pods load and leave flagged pods out of the running count
 
 ### Refactoring
 
