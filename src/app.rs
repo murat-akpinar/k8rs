@@ -11,6 +11,10 @@ use crate::k8s::{
 use crate::rules::{Finding, Problems, is_probe_event, problems};
 use crate::theme::Theme;
 
+mod logs;
+pub use logs::{LogRequest, LogState, LogView, apply_log, log_rows, pod_object};
+use logs::{close_log, log_key, open_log};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tab {
     Overview,
@@ -57,6 +61,12 @@ pub struct App {
     pub picker: Option<usize>,
     pub selected: usize,
     pub detail: bool,
+    pub log: Option<LogView>,
+    // Set by a key; the event loop starts the read and clears it.
+    pub log_request: Option<LogRequest>,
+    pub log_ids: u64,
+    // Set by the event loop before every draw; the log window's height comes from it.
+    pub height: u16,
 }
 
 impl App {
@@ -91,6 +101,10 @@ impl App {
             picker: None,
             selected: 0,
             detail: false,
+            log: None,
+            log_request: None,
+            log_ids: 0,
+            height: 0,
         }
     }
 }
@@ -309,18 +323,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => close(app),
         KeyCode::Char('r') if app.overview.is_none() && !app.help => app.retry_now = true,
         _ if app.help || app.detail => {}
+        code if app.log.is_some() => log_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
         code => match app.tab {
             Tab::Nodes => table_key(app, code, app.nodes.len()),
             Tab::Pods => pod_key(app, code),
-            Tab::Problems => table_key(app, code, app.problems.findings.len()),
+            Tab::Problems => problem_key(app, code),
             Tab::Overview => tab_key(app, code),
         },
     }
 }
 
 fn close(app: &mut App) {
-    if app.help || app.detail || app.picker.is_some() {
+    if app.log.is_some() && !app.help {
+        close_log(app);
+    } else if app.help || app.detail || app.picker.is_some() {
         (app.help, app.detail, app.picker) = (false, false, None);
     } else if app.tab == Tab::Pods {
         set_filter(app, |f| f.clear());
@@ -371,8 +388,16 @@ fn picker_key(app: &mut App, code: KeyCode) {
     });
 }
 
+fn problem_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Char('l') => open_log(app),
+        code => table_key(app, code, app.problems.findings.len()),
+    }
+}
+
 fn pod_key(app: &mut App, code: KeyCode) {
     match code {
+        KeyCode::Char('l') => open_log(app),
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('n') => {
             let names = namespaces(app);

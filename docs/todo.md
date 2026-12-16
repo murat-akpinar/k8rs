@@ -468,16 +468,16 @@ Rules:
     - **A YAML serializer that also parses**, because Phase 6 edit reads the file back. The candidate is `serde-saphyr`, already in the tree through kube-client's `__non_core` feature (`kube-client-5.3.0/Cargo.toml:65-69`, `:278`). Before proposing it, confirm in its source that it serializes and that a `Pod` round-trips. The no-crate alternative is pretty JSON through `k8s_openapi::serde_json`, which loses `-o yaml` parity.
   - Acceptance (manual): the user approved → `grep -n "read-depth-deps" docs/PROJECT.md`; `cargo deny check` passes after the dependencies are added
 
-- [ ] Logs: recent lines, previous run, container picker
+- [x] Logs: recent lines, previous run, container picker
   - Uses: the selected pod in Pods and Problems; `connect`; the strip helper (MAP)
-  - Produces: `fetch_logs(&Client, ns: &str, pod: &str, container: &str, previous: bool) -> Result<Vec<String>>`, with `tailLines = LOG_TAIL` (= 500) and a timeout
+  - Produces: `fetch_logs(&Client, ns: &str, pod: &str, container: &str, previous: bool) -> Result<Vec<String>>`, with `tailLines = LOG_TAIL` (= 1000, as `docs/screens.md` fixes it) and a timeout (the client's read timeout). Built as `fetch_logs(...) -> Result<LogBuffer>`, so the follow box keeps pushing into the same buffer
   - Produces: a pure `LogBuffer` with `push(&mut self, line: &str)`, `lines(&self) -> &[String]` and `dropped(&self) -> u64`. It is a shared helper and goes in MAP. It:
     - strips control characters
     - cuts a line at `LOG_LINE_MAX` (= 4096 bytes) on a char boundary and ends it with `…`
     - keeps at most `LOG_LINES_MAX` (= 5000) lines
     - counts what it drops
   - "Previous" with restartCount 0, and a pod with no logs yet, are their own states, not errors.
-  - Acceptance: the view shows the same lines as `kubectl --context kind-k8rs logs crash -n lab --previous --tail=500`, and the init container of `lab/init-crash` can be picked (tui-snapshot)
+  - Acceptance: the view shows the same lines as `kubectl --context kind-k8rs logs crash -n lab --previous --tail=1000`, and the init container of `lab/init-crash` can be picked (tui-snapshot)
   - Acceptance: unit tests for the cap, the dropped count, a long line, control characters and a multi-byte boundary
   - security-reviewer (log text on screen)
 

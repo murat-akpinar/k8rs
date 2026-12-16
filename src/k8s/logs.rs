@@ -1,0 +1,308 @@
+use std::io;
+
+use anyhow::{Context, Result};
+use futures::io::{AsyncBufRead, AsyncBufReadExt};
+use k8s_openapi::api::core::v1::{Container, ContainerState, ContainerStatus, Pod};
+use kube::api::LogParams;
+use kube::{Api, Client};
+
+use super::strip_control;
+
+pub const LOG_TAIL: i64 = 1000;
+pub const LOG_LINE_MAX: usize = 4096;
+pub const LOG_LINES_MAX: usize = 5000;
+const CUT: char = '…';
+
+// --- START FEATURE: log-buffer ---
+// Log text is untrusted and unbounded: a line is stripped and cut, the count is capped, and
+// what falls off the top is counted so the screen can say so.
+#[derive(Debug, Default)]
+pub struct LogBuffer {
+    lines: Vec<String>,
+    dropped: u64,
+}
+
+impl LogBuffer {
+    pub fn push(&mut self, line: &str) {
+        let mut line = strip_control(line);
+        if line.len() > LOG_LINE_MAX {
+            let end = (0..=LOG_LINE_MAX)
+                .rev()
+                .find(|&i| line.is_char_boundary(i))
+                .unwrap_or(0);
+            line.truncate(end);
+            line.push(CUT);
+        }
+        // ponytail: remove(0) moves up to 5000 pointers per line once full; a VecDeque if follow ever shows it.
+        if self.lines.len() >= LOG_LINES_MAX {
+            self.lines.remove(0);
+            self.dropped += 1;
+        }
+        self.lines.push(line);
+    }
+
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+}
+// --- END FEATURE: log-buffer ---
+
+// Reads newline-terminated lines without ever holding more than LOG_LINE_MAX bytes of one:
+// the rest of a long line is skipped, and the line ends with `…`.
+pub async fn read_lines(
+    mut reader: impl AsyncBufRead + Unpin,
+    mut on_line: impl FnMut(&str),
+) -> io::Result<()> {
+    let (mut line, mut cut) = (Vec::new(), false);
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            if !line.is_empty() {
+                on_line(&finish(&line, cut));
+            }
+            return Ok(());
+        }
+        let end = buf.iter().position(|&b| b == b'\n');
+        let chunk = &buf[..end.unwrap_or(buf.len())];
+        let room = LOG_LINE_MAX - line.len();
+        line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        cut |= chunk.len() > room;
+        let used = chunk.len() + usize::from(end.is_some());
+        reader.consume_unpin(used);
+        if end.is_some() {
+            on_line(&finish(&line, cut));
+            (line, cut) = (Vec::new(), false);
+        }
+    }
+}
+
+fn finish(bytes: &[u8], cut: bool) -> String {
+    let mut text = String::from_utf8_lossy(bytes)
+        .trim_end_matches('\r')
+        .to_owned();
+    if cut {
+        text.push(CUT);
+    }
+    text
+}
+
+// --- START FEATURE: fetch-logs ---
+// A read of the last LOG_TAIL lines. The client's read timeout limits each idle wait, not the whole read; memory is capped by LogBuffer.
+pub async fn fetch_logs(
+    client: &Client,
+    namespace: &str,
+    pod: &str,
+    container: &str,
+    previous: bool,
+) -> Result<LogBuffer> {
+    let params = LogParams {
+        container: Some(container.to_owned()),
+        previous,
+        tail_lines: Some(LOG_TAIL),
+        ..LogParams::default()
+    };
+    let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
+    let stream = api.log_stream(pod, &params).await?;
+    let mut buffer = LogBuffer::default();
+    read_lines(stream, |line| buffer.push(line))
+        .await
+        .context("the log stream broke")?;
+    Ok(buffer)
+}
+// --- END FEATURE: fetch-logs ---
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RunState {
+    Running,
+    Waiting,
+    Ended(i32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogTarget {
+    pub name: String,
+    pub init: bool,
+    pub state: RunState,
+    pub reason: Option<String>,
+    pub restarts: i32,
+    pub last_exit: Option<i32>,
+}
+
+fn run_state(status: Option<&ContainerStatus>) -> (RunState, Option<String>) {
+    let state = status.and_then(|s| s.state.as_ref());
+    match state {
+        Some(ContainerState {
+            running: Some(_), ..
+        }) => (RunState::Running, None),
+        Some(ContainerState {
+            terminated: Some(t),
+            ..
+        }) => (RunState::Ended(t.exit_code), t.reason.clone()),
+        Some(ContainerState {
+            waiting: Some(w), ..
+        }) => (RunState::Waiting, w.reason.clone()),
+        _ => (RunState::Waiting, None),
+    }
+}
+
+fn target(spec: &Container, statuses: &[ContainerStatus], init: bool) -> LogTarget {
+    let status = statuses.iter().find(|s| s.name == spec.name);
+    let (state, reason) = run_state(status);
+    LogTarget {
+        name: strip_control(&spec.name),
+        init,
+        state,
+        reason: reason.map(|r| strip_control(&r)),
+        restarts: status.map_or(0, |s| s.restart_count),
+        last_exit: status
+            .and_then(|s| s.last_state.as_ref()?.terminated.as_ref())
+            .map(|t| t.exit_code),
+    }
+}
+
+// Init containers first, then the regular ones, as the container picker lists them.
+pub fn log_targets(pod: &Pod) -> Vec<LogTarget> {
+    let spec = pod.spec.clone().unwrap_or_default();
+    let status = pod.status.clone().unwrap_or_default();
+    let init_status = status.init_container_statuses.unwrap_or_default();
+    let main_status = status.container_statuses.unwrap_or_default();
+    let init = spec.init_containers.unwrap_or_default();
+    let init = init.iter().map(|c| target(c, &init_status, true));
+    let main = spec
+        .containers
+        .iter()
+        .map(|c| target(c, &main_status, false));
+    init.chain(main).collect()
+}
+
+// The first regular container, or, while the pod is still initialising, the init container
+// that is running or failing.
+pub fn default_container(targets: &[LogTarget]) -> Option<usize> {
+    let main = targets.iter().position(|t| !t.init);
+    let stuck_init = || {
+        let unready = |t: &LogTarget| t.init && !matches!(t.state, RunState::Ended(0));
+        let in_init = targets
+            .iter()
+            .any(|t| !t.init && t.state == RunState::Waiting);
+        targets.iter().position(unready).filter(|_| in_init)
+    };
+    stuck_init().or(main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::io::Cursor;
+
+    fn lines_of(bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(read_lines(Cursor::new(bytes.to_vec()), |l| {
+                out.push(l.to_owned())
+            }))
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn the_buffer_keeps_the_newest_lines_and_counts_the_rest() {
+        let mut b = LogBuffer::default();
+        for i in 0..LOG_LINES_MAX + 3 {
+            b.push(&i.to_string());
+        }
+        assert_eq!(b.lines().len(), LOG_LINES_MAX);
+        assert_eq!(b.dropped(), 3);
+        assert_eq!(b.lines()[0], "3");
+        assert_eq!(b.lines().last().unwrap(), &(LOG_LINES_MAX + 2).to_string());
+    }
+
+    #[test]
+    fn a_long_line_is_cut_and_ends_with_an_ellipsis() {
+        let mut b = LogBuffer::default();
+        b.push(&"a".repeat(LOG_LINE_MAX));
+        b.push(&"a".repeat(LOG_LINE_MAX + 1));
+        assert_eq!(b.lines()[0].len(), LOG_LINE_MAX);
+        assert_eq!(b.lines()[1], format!("{}…", "a".repeat(LOG_LINE_MAX)));
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_multibyte_character() {
+        let mut b = LogBuffer::default();
+        b.push(&format!("a{}", "é".repeat(LOG_LINE_MAX)));
+        let line = &b.lines()[0];
+        assert!(line.ends_with('…'));
+        assert!(line.len() <= LOG_LINE_MAX + CUT.len_utf8());
+        assert_eq!(
+            line.trim_end_matches('…').chars().count(),
+            1 + (LOG_LINE_MAX - 1) / 2
+        );
+    }
+
+    #[test]
+    fn control_characters_are_stripped() {
+        let mut b = LogBuffer::default();
+        b.push("ok\x1b[31m red\x07\t!");
+        assert_eq!(b.lines()[0], "ok[31m red!");
+    }
+
+    #[test]
+    fn the_reader_splits_lines_and_keeps_an_unterminated_last_one() {
+        assert_eq!(lines_of(b"a\r\nb\n\nc"), ["a", "b", "", "c"]);
+        assert!(lines_of(b"").is_empty());
+    }
+
+    #[test]
+    fn the_reader_skips_the_rest_of_an_endless_line_and_goes_on() {
+        let mut data = vec![b'x'; LOG_LINE_MAX * 3];
+        data.extend_from_slice(b"\nnext\n");
+        let got = lines_of(&data);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], format!("{}…", "x".repeat(LOG_LINE_MAX)));
+        assert_eq!(got[1], "next");
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_stop_the_reader() {
+        assert_eq!(lines_of(b"a\xffb\n"), ["a\u{fffd}b"]);
+    }
+
+    fn pod(json: &str) -> Pod {
+        k8s_openapi::serde_json::from_str(json).unwrap()
+    }
+
+    const INIT_POD: &str = r#"{"spec":{"initContainers":[{"name":"init"}],"containers":[{"name":"app"}]},
+      "status":{"initContainerStatuses":[{"name":"init","restartCount":3,"image":"i","imageID":"",
+        "ready":false,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}],
+        "containerStatuses":[{"name":"app","restartCount":0,"image":"i","imageID":"","ready":false,
+        "state":{"waiting":{"reason":"PodInitializing"}}}]}}"#;
+
+    #[test]
+    fn targets_list_init_containers_first_with_their_state() {
+        let t = log_targets(&pod(INIT_POD));
+        assert_eq!(t.len(), 2);
+        assert!(t[0].init && t[0].name == "init" && t[0].restarts == 3);
+        assert_eq!(t[0].reason.as_deref(), Some("CrashLoopBackOff"));
+        assert!(!t[1].init && t[1].state == RunState::Waiting);
+    }
+
+    #[test]
+    fn the_default_is_the_stuck_init_container_while_initialising() {
+        assert_eq!(default_container(&log_targets(&pod(INIT_POD))), Some(0));
+    }
+
+    #[test]
+    fn the_default_is_the_first_regular_container_once_init_is_done() {
+        let done = INIT_POD.replace(
+            r#""waiting":{"reason":"CrashLoopBackOff"}"#,
+            r#""terminated":{"exitCode":0}"#,
+        );
+        assert_eq!(default_container(&log_targets(&pod(&done))), Some(1));
+        assert_eq!(default_container(&[]), None);
+    }
+}

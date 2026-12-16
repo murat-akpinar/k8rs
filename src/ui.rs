@@ -1,4 +1,5 @@
 mod failure;
+mod logs;
 mod nodes;
 mod overview;
 mod pods;
@@ -19,6 +20,7 @@ use crate::k8s::Overview;
 use crate::theme::Theme;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
 use k8s_openapi::jiff::Timestamp;
+use logs::draw_logs;
 use nodes::draw_nodes;
 use overview::draw_overview;
 use pods::draw_pods;
@@ -33,7 +35,7 @@ const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
 
-const HELP_KEYS: [(&str, &str); 10] = [
+const HELP_KEYS: [(&str, &str); 11] = [
     ("1 2 3 4 · Tab", "switch tab"),
     ("j k · ↑ ↓", "move selection"),
     ("g G", "first / last row"),
@@ -41,6 +43,7 @@ const HELP_KEYS: [(&str, &str); 10] = [
     ("Esc", "close popup / clear filter"),
     ("/", "filter by name (Pods)"),
     ("n", "pick namespace (Pods)"),
+    ("l", "logs of the selected pod (Pods, Problems)"),
     ("r", "retry now (when disconnected)"),
     ("?", "this help"),
     ("q", "quit"),
@@ -58,6 +61,11 @@ fn title(tab: Tab) -> &'static str {
 fn command(app: &App) -> Cow<'static, str> {
     match app.tab {
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
+        _ if app.log.is_some() => app
+            .log
+            .as_ref()
+            .map_or_else(String::new, logs::command)
+            .into(),
         Tab::Overview => "kubectl cluster-info && kubectl get nodes && kubectl get pods -A".into(),
         Tab::Nodes => match app.nodes.get(app.selected) {
             Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
@@ -107,6 +115,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         None => body,
     };
     match (&app.overview, app.tab) {
+        (Some(_), _) if app.log.is_some() => {
+            if let Some(view) = &app.log {
+                draw_logs(frame, body, app, view);
+            }
+        }
         (Some(o), Tab::Overview) => draw_overview(frame, body, app, o),
         (Some(_), Tab::Nodes) => draw_nodes(frame, body, app, app.now),
         (Some(_), Tab::Pods) => draw_pods_tab(frame, body, app, app.now),
@@ -120,7 +133,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_help(frame, body, t);
     }
     draw_command(frame, dollar, &command(app), t);
-    draw_keys(frame, keys, hints(app), t);
+    match &app.log {
+        Some(view) => draw_keys(frame, keys, &logs::hints(view), t),
+        None => draw_keys(frame, keys, hints(app), t),
+    }
 }
 
 fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
@@ -381,11 +397,17 @@ fn hints(app: &App) -> &'static [&'static str] {
         Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
         Tab::Nodes => &["1-4 tabs", "j/k move", "⏎ detail", "? help", "q quit"],
-        Tab::Problems if !app.problems.findings.is_empty() => {
-            &["1-4 tabs", "j/k move", "⏎ detail", "? help", "q quit"]
-        }
+        Tab::Problems if !app.problems.findings.is_empty() => &[
+            "1-4 tabs",
+            "l logs",
+            "j/k move",
+            "⏎ detail",
+            "? help",
+            "q quit",
+        ],
         Tab::Pods => &[
             "1-4 tabs",
+            "l logs",
             "j/k move",
             "⏎ detail",
             "/ filter",
@@ -998,7 +1020,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+            "  1-4 tabs   l logs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -1131,7 +1153,9 @@ mod tests {
                 .starts_with("│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu")
         );
         assert!(wide[34].starts_with(" $ kubectl logs api -n demo --previous "));
-        assert!(wide[35].starts_with("  1-4 tabs   j/k move   ⏎ detail   ? help   q quit"));
+        assert!(
+            wide[35].starts_with("  1-4 tabs   l logs   j/k move   ⏎ detail   ? help   q quit")
+        );
         let narrow = screen(80, 24, &on_problems());
         assert!(narrow[3].starts_with("╭─ Problems · 2 ─"));
         assert!(
@@ -1221,5 +1245,141 @@ mod tests {
                 .join("\n")
                 .contains("The pods could not be read.")
         );
+    }
+
+    fn fixture_pod(name: &str) -> k8s_openapi::api::core::v1::Pod {
+        let path = format!(
+            "{}/tests/fixtures/pods/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        k8s_openapi::serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn on_logs(names: &[&str], height: u16) -> App {
+        let mut app = connected();
+        app.tab = Tab::Pods;
+        app.height = height;
+        for name in names {
+            let pod = fixture_pod(name);
+            app.pods.push(PodRow::from(&pod));
+            app.pod_objs.push(pod);
+        }
+        app.pods.sort_by(|a, b| a.name.cmp(&b.name));
+        app
+    }
+
+    fn press(app: &mut App, c: char) {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        crate::app::handle_key(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    fn answer(app: &mut App, lines: &[&str]) {
+        let mut buffer = crate::k8s::LogBuffer::default();
+        lines.iter().for_each(|l| buffer.push(l));
+        let id = app.log.as_ref().unwrap().id;
+        crate::app::apply_log(app, id, Ok(buffer));
+    }
+
+    #[test]
+    fn l_opens_the_log_of_the_default_container_and_asks_for_it_once() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'l');
+        let request = app.log_request.take().unwrap();
+        assert_eq!(
+            (request.namespace.as_str(), request.pod.as_str()),
+            ("lab", "crash")
+        );
+        assert!(!request.previous);
+        answer(&mut app, &["starting", "boom\x1b[2J"]);
+        let rows = screen(120, 36, &app);
+        assert!(
+            rows[3].starts_with("╭─ Logs · lab/crash · container "),
+            "{}",
+            rows[3]
+        );
+        assert!(rows[3].contains("○ ended") || rows[3].contains("● following"));
+        assert!(rows[4].contains("starting") && rows[5].contains("boom[2J"));
+        assert!(rows[35].contains("p previous run"));
+        assert!(rows[34].contains("--tail=1000"));
+        press(&mut app, 'p');
+        assert!(app.log_request.take().unwrap().previous);
+        assert!(screen(80, 24, &app)[3].contains("previous run"));
+        crate::app::handle_key(
+            &mut app,
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Esc),
+        );
+        assert!(app.log.is_none());
+    }
+
+    #[test]
+    fn a_container_that_never_ran_says_so_and_asks_for_nothing() {
+        let mut app = on_logs(&["bad-image"], 24);
+        press(&mut app, 'l');
+        assert!(app.log_request.is_none());
+        let text = screen(80, 24, &app).join("\n");
+        assert!(
+            text.contains("has not started: ImagePullBackOff."),
+            "{text}"
+        );
+        assert!(text.contains("There is no log until a container runs."));
+    }
+
+    #[test]
+    fn the_picker_lists_the_init_container_first_and_picking_reads_it() {
+        let mut app = on_logs(&["init-crash"], 24);
+        press(&mut app, 'l');
+        let view = app.log.as_ref().unwrap();
+        assert!(view.targets[0].init && view.current == 0);
+        app.log_request = None;
+        answer(&mut app, &[]);
+        press(&mut app, 'c');
+        let text = screen(80, 24, &app).join("\n");
+        assert!(
+            text.contains("init container") && text.contains("current"),
+            "{text}"
+        );
+        press(&mut app, 'j');
+        crate::app::handle_key(
+            &mut app,
+            ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Enter),
+        );
+        let view = app.log.as_ref().unwrap();
+        assert!(view.picker.is_none() && view.current == 1);
+        // The regular container waits for the failing init one: nothing to read yet.
+        assert!(app.log_request.is_none());
+        assert!(screen(80, 24, &app).join("\n").contains("has not started"));
+    }
+
+    #[test]
+    fn a_denied_log_names_the_missing_permission_and_offers_no_retry() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        let id = app.log.as_ref().unwrap().id;
+        let failure = Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        crate::app::apply_log(&mut app, id, Err(failure));
+        let rows = screen(80, 24, &app);
+        let text = rows.join("\n");
+        assert!(text.contains("Missing permission: get on pods/log in namespace lab."));
+        assert!(rows[3].contains("× denied"));
+        assert!(!rows[23].contains("try again"));
+    }
+
+    #[test]
+    fn the_window_follows_the_newest_line_and_scrolls_back() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        let lines: Vec<String> = (0..100).map(|i| format!("line {i}")).collect();
+        answer(
+            &mut app,
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        assert!(screen(80, 24, &app)[19].contains("line 99"));
+        press(&mut app, 'g');
+        assert!(screen(80, 24, &app)[4].contains("line 0"));
+        press(&mut app, 'G');
+        assert!(screen(80, 24, &app)[19].contains("line 99"));
     }
 }

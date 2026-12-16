@@ -1,0 +1,288 @@
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
+
+use super::{draw_message, draw_scrollbar, fit_text, popup_block, selectable_table, titled_block};
+use crate::app::{App, LogState, LogView, log_rows, pod_object};
+use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState};
+use crate::theme::Theme;
+
+const PICKER_ROWS_PADDING: u16 = 2;
+const PICKER_FRAME: u16 = 4;
+const PICKER_SPACING: usize = 3;
+const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
+
+pub(super) fn command(view: &LogView) -> String {
+    let previous = if view.previous { " --previous" } else { "" };
+    format!(
+        "kubectl logs {} -n {} -c {}{previous} --tail={LOG_TAIL}",
+        view.pod,
+        view.namespace,
+        view.target().name
+    )
+}
+
+pub(super) fn hints(view: &LogView) -> Vec<&'static str> {
+    if view.picker.is_some() {
+        return vec!["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
+    }
+    let mut hints = Vec::new();
+    if view.can_retry() {
+        hints.push("r try again");
+    }
+    if view.can_previous() {
+        hints.push(if view.previous {
+            "p current run"
+        } else {
+            "p previous run"
+        });
+    }
+    if view.can_pick() {
+        hints.push("c container");
+    }
+    if view.shown_len() > 0 {
+        hints.extend(["j/k scroll", "g/G top / bottom"]);
+    }
+    hints.extend(["esc close", "? help", "q quit"]);
+    hints
+}
+
+fn exit_code(target: &LogTarget) -> Option<i32> {
+    match target.state {
+        RunState::Ended(code) => Some(code),
+        _ => target.last_exit,
+    }
+}
+
+fn status(view: &LogView, t: &Theme) -> Option<(&'static str, Style)> {
+    match &view.state {
+        LogState::Reading => Some(("◌ reading", t.muted)),
+        LogState::NotStarted => Some(("○ ended", t.muted)),
+        LogState::Failed(f) if f.kind == ApiFailure::Denied => Some(("× denied", t.error)),
+        LogState::Failed(_) => Some(("× failed", t.error)),
+        LogState::Ready(_) if view.previous || view.target().state != RunState::Running => {
+            Some(("○ ended", t.muted))
+        }
+        LogState::Ready(_) => None,
+    }
+}
+
+fn title(app: &App, view: &LogView) -> String {
+    let previous = if view.previous {
+        " · previous run"
+    } else {
+        ""
+    };
+    let gone = pod_object(app, &view.namespace, &view.pod).is_none();
+    let deleted = if gone { " · deleted" } else { "" };
+    format!(
+        "Logs · {}/{} · container {}{previous}{deleted}",
+        view.namespace,
+        view.pod,
+        view.target().name
+    )
+}
+
+fn frame_block<'a>(app: &App, view: &LogView, t: &Theme) -> ratatui::widgets::Block<'a> {
+    let mut block = titled_block(title(app, view), t).title_bottom(
+        Line::from(vec![
+            Span::styled(" esc close ", t.muted),
+            Span::styled("─", t.border),
+        ])
+        .right_aligned(),
+    );
+    if let Some((text, style)) = status(view, t) {
+        let label = Line::from(vec![
+            Span::styled(" ", t.border),
+            Span::styled(text, style),
+            Span::styled(" ─", t.border),
+        ]);
+        block = block.title_top(label.right_aligned());
+    }
+    match &view.state {
+        LogState::Ready(b) if b.dropped() > 0 => {
+            let note = format!("─ {} older lines dropped ", b.dropped());
+            block.title_bottom(Line::styled(note, t.muted).left_aligned())
+        }
+        _ => block,
+    }
+}
+
+fn empty_text(view: &LogView) -> Vec<(String, bool)> {
+    let target = view.target();
+    let name = &target.name;
+    let line = |text: String, main| (text, main);
+    if view.previous {
+        return vec![line(
+            format!("{name} printed nothing in its previous run."),
+            true,
+        )];
+    }
+    let Some(code) = exit_code(target) else {
+        return vec![line(format!("{name} has not printed anything yet."), true)];
+    };
+    let mut lines = vec![line(
+        format!("{name} has printed nothing in its last run (exit code {code})."),
+        true,
+    )];
+    if view.can_previous() {
+        lines.push(line("p shows the run before it.".into(), false));
+    }
+    lines
+}
+
+fn not_started_text(view: &LogView) -> Vec<(String, bool)> {
+    let why = match &view.target().reason {
+        Some(reason) => format!("{} has not started: {reason}.", view.pod),
+        None => format!("{} has not started yet.", view.pod),
+    };
+    vec![
+        (why, true),
+        ("There is no log until a container runs.".into(), false),
+        ("d describe shows why (events).".into(), false),
+    ]
+}
+
+fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, bool)> {
+    let at = format!("{}/{}", view.namespace, view.pod);
+    if failure.kind == ApiFailure::Denied {
+        return vec![
+            (format!("× You may not read the log of {at}"), true),
+            ("Kubernetes answered 403 Forbidden.".into(), false),
+            (
+                format!(
+                    "Missing permission: get on pods/log in namespace {}.",
+                    view.namespace
+                ),
+                false,
+            ),
+            (
+                format!(
+                    "Check it yourself:  kubectl auth can-i get pods/log -n {}",
+                    view.namespace
+                ),
+                false,
+            ),
+        ];
+    }
+    vec![
+        (format!("× Could not read the log: {}", failure.text), true),
+        ("r try again".into(), false),
+    ]
+}
+
+fn window<'a>(view: &'a LogView, rows: usize, width: usize, t: &Theme) -> (Vec<Line<'a>>, usize) {
+    let LogState::Ready(buffer) = &view.state else {
+        return (Vec::new(), 0);
+    };
+    let end_note = view.previous.then(|| {
+        let code = exit_code(view.target()).map_or(String::new(), |c| format!(" with code {c}"));
+        format!("── end of the previous run: the container exited{code} ──")
+    });
+    let total = buffer.lines().len() + usize::from(end_note.is_some());
+    let top = total.saturating_sub(rows).saturating_sub(view.from_end);
+    let lines = buffer
+        .lines()
+        .iter()
+        .map(|l| Line::styled(fit_text(l, width), t.text));
+    let note = end_note.map(|n| Line::styled(fit_text(&n, width), t.muted));
+    (lines.chain(note).skip(top).take(rows).collect(), top)
+}
+
+pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView) {
+    let t = &app.theme;
+    let block = frame_block(app, view, t);
+    let inner = block.inner(body);
+    frame.render_widget(block, body);
+    let rows = log_rows(app).min(usize::from(inner.height));
+    let width = usize::from(inner.width).saturating_sub(2);
+    let message = match &view.state {
+        LogState::Reading => Some(vec![(
+            format!("◌ reading the log of {}…", view.target().name),
+            false,
+        )]),
+        LogState::NotStarted => Some(not_started_text(view)),
+        LogState::Failed(failure) => Some(failure_text(view, failure)),
+        LogState::Ready(b) if b.lines().is_empty() => Some(empty_text(view)),
+        LogState::Ready(_) => None,
+    };
+    match message {
+        Some(lines) => draw_message(frame, inner, &lines, t),
+        None => {
+            let (lines, top) = window(view, rows, width, t);
+            let at = inner.inner(ratatui::layout::Margin::new(1, 0));
+            frame.render_widget(Paragraph::new(lines), at);
+            if view.shown_len() > rows {
+                draw_scrollbar(frame, body, top, view.shown_len().saturating_sub(rows), t);
+            }
+        }
+    }
+    if let Some(at) = view.picker {
+        draw_picker(frame, inner, view, at, t);
+    }
+}
+
+fn state_text(target: &LogTarget) -> (String, bool) {
+    let reason = target.reason.as_deref();
+    match target.state {
+        RunState::Running => ("● running".into(), false),
+        RunState::Ended(0) => ("✓ completed".into(), false),
+        RunState::Ended(code) => (format!("× exit code {code}"), true),
+        RunState::Waiting => match reason {
+            Some(r) if !NOT_STARTING.contains(&r) => (format!("× {r}"), true),
+            _ => ("◷ waiting".into(), false),
+        },
+    }
+}
+
+fn picker_row<'a>(view: &LogView, target: &LogTarget, t: &Theme) -> Row<'a> {
+    let (state, failing) = state_text(target);
+    let style = if failing { t.error } else { t.text };
+    let kind = if target.init { "init container" } else { "" };
+    let current = if std::ptr::eq(target, view.target()) {
+        "current"
+    } else {
+        ""
+    };
+    Row::new([
+        Cell::from(target.name.clone()),
+        Cell::from(Span::styled(kind, t.muted)),
+        Cell::from(Span::styled(state, style)),
+        Cell::from(Span::styled(current, t.muted)),
+    ])
+}
+
+fn draw_picker(frame: &mut Frame, inner: Rect, view: &LogView, at: usize, t: &Theme) {
+    let rows: Vec<Row> = view
+        .targets
+        .iter()
+        .map(|x| picker_row(view, x, t))
+        .collect();
+    let col = |f: fn(&LogTarget) -> usize| view.targets.iter().map(f).max().unwrap_or(0);
+    let widths = [
+        col(|x| x.name.chars().count()),
+        "init container".len(),
+        col(|x| state_text(x).0.chars().count()),
+        "current".len(),
+    ];
+    let content = widths.iter().sum::<usize>() + PICKER_SPACING * (widths.len() - 1) + 2;
+    let width = u16::try_from(content)
+        .unwrap_or(u16::MAX)
+        .saturating_add(PICKER_FRAME);
+    let height = u16::try_from(rows.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(PICKER_ROWS_PADDING + 2);
+    let [area] = Layout::vertical([Constraint::Length(height.min(inner.height))])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(inner);
+    let [area] = Layout::horizontal([Constraint::Length(width.min(inner.width))])
+        .flex(ratatui::layout::Flex::Center)
+        .areas(area);
+    frame.render_widget(Clear, area);
+    let block = popup_block("Container", " ⏎ pick  esc ", t).padding(Padding::vertical(1));
+    let table = selectable_table(rows, None, &widths, PICKER_SPACING, t).block(block);
+    let mut state = ratatui::widgets::TableState::default().with_selected(Some(at));
+    frame.render_stateful_widget(table.style(t.popup), area, &mut state);
+}

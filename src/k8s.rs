@@ -14,12 +14,16 @@ use crate::rules::{Severity, pod_findings};
 
 mod events;
 mod failure;
+mod logs;
 mod nodes;
 mod pods;
 mod setup;
 mod watch;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
+pub use logs::{
+    LOG_TAIL, LogBuffer, LogTarget, RunState, default_container, fetch_logs, log_targets,
+};
 pub use nodes::{NodeRow, PRESSURES, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use setup::SetupError;

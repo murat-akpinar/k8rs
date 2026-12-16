@@ -24,12 +24,12 @@ use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
-    App, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded, apply_nodes, apply_pods,
-    handle_key, refresh_problems, wake_in, wants_retry,
+    App, LogRequest, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded, apply_log,
+    apply_nodes, apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
 };
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_event, slim_node,
-    strip_control, watch_kind,
+    Cluster, Failure, KindUpdate, Loaded, LogBuffer, connect, fetch_logs, load, pod_api, slim,
+    slim_event, slim_node, strip_control, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -94,6 +94,7 @@ enum Msg {
     Pods(Box<KindUpdate<Pod>>),
     Events(Box<KindUpdate<CoreEvent>>),
     Loaded(Box<Result<Loaded, Failure>>),
+    Log(u64, Box<Result<LogBuffer, Failure>>),
     Retry,
 }
 
@@ -112,6 +113,23 @@ fn begin_load(session: &Session) {
             .map_err(|err| Failure::from_error(&err));
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::Loaded(Box::new(result)));
+    });
+}
+
+fn begin_log(session: &Session, request: LogRequest) {
+    let (cluster, tx) = (session.cluster.clone(), session.tx.clone());
+    session.runtime.spawn(async move {
+        let LogRequest {
+            id,
+            namespace,
+            pod,
+            container,
+            previous,
+        } = request;
+        let result = fetch_logs(&cluster.client, &namespace, &pod, &container, previous)
+            .await
+            .map_err(|err| Failure::from_error(&err));
+        let _ = tx.send(Msg::Log(id, Box::new(result)));
     });
 }
 
@@ -309,6 +327,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             return true;
         }
         Msg::Loaded(result) => on_loaded(app, session, *result),
+        Msg::Log(id, result) => apply_log(app, id, *result),
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
     }
@@ -331,6 +350,7 @@ fn run(
     });
     while !app.quit {
         app.now = Timestamp::now();
+        app.height = terminal.size()?.height;
         terminal.draw(|frame| ui::draw(frame, &app))?;
         #[cfg(debug_assertions)]
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {
@@ -353,6 +373,9 @@ fn run(
         }
         if wants_retry(&mut app, false) {
             begin_load(session);
+        }
+        if let Some(request) = app.log_request.take() {
+            begin_log(session, request);
         }
     }
     Ok(())
