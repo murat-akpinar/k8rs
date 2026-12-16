@@ -2,6 +2,8 @@
 
 **Approved:** 2026-12-13 by the user, with the three choices in "Decided at approval" below. **Problems tab (tab 4) approved 2026-12-14:** the user left the decision to Claude, who approved it (cluster-wide list without `/` and `n`, `lab/stuck` and `shop/worker` as warnings, popup over the table's full width).
 
+**Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -22,7 +24,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | Row | Height | Content | Widget |
 |---|---|---|---|
 | header | 1 | `⬢ k8rs │` context, cluster URL, Kubernetes version · connection state on the right | `Line` of `Span`s |
-| tabs | 1 | `1 Overview` `2 Nodes` `3 Pods` `4 Problems`, selected tab highlighted | `Tabs` |
+| tabs | 1 | the tab bar (see Tab bar), selected tab highlighted | `Tabs` |
 | rule | 1 | `─` across | `Block` top border |
 | body | rest | the tab's blocks | `Block::bordered().border_type(Rounded)` + widget |
 | rule | 1 | `─` across | |
@@ -37,6 +39,24 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 - A popup is drawn over the tab after `Clear`, centred, with `esc close` in its bottom border. The `$` line follows the popup (for example `kubectl describe pod …`).
 - A table shows a `Scrollbar` on its right border only when its rows don't fit. The sample cluster's 14 pods fit at both sizes, so no mockup shows one.
 - Long text is cut with `…`, never wrapped into the next column.
+
+### Tab bar
+
+A tab's number never changes. The final bar has six tabs:
+
+```text
+  1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
+```
+
+- The bar is 72 columns, so it fits at 80×24 (the bar before Phase 5 is 59).
+- A tab is on the bar only once its phase has landed. Until Phase 5 there is no `5 Analysis`, and the bar is:
+
+```text
+  1 Overview   2 Nodes  [3 Pods]   4 Problems   6 Resources
+```
+
+- `5` does nothing while the tab is not there: no message, no beep. `Tab` and `Shift+Tab` go to the next and the previous tab on the bar, wrap around, and so skip a tab that is not there.
+- The mockups of the screens drawn before this section show the bar their phase had. The bar above is the final one, and each later screen box draws it.
 
 ### Header connection state
 
@@ -90,21 +110,54 @@ The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the defau
 
 ## Keys
 
+One table for every read key. A key listed under a state works only there, and a key is never bound twice in the same state. While a popup, picker or view is open only its own keys work, plus `?` and `q`.
+
 | Key | Action | Where |
 |---|---|---|
-| `1` `2` `3` `4` · `Tab` | switch tab | everywhere except an open popup |
-| `j` `k` · `↑` `↓` | move selection | tables, lists |
-| `g` `G` | first / last row | tables |
-| `Enter` | open detail popup | Nodes, Pods, Problems |
-| `Esc` | close popup · clear filter | popup, filter |
-| `/` | filter by name | Pods (Nodes later, when clusters have many) |
-| `n` | pick namespace, or all | Pods |
-| `r` | retry now | unreachable state |
+| `1`–`6` | go to that tab (`5` does nothing until Phase 5) | everywhere except with a popup, picker or view open |
+| `Tab` `Shift+Tab` | next / previous tab on the bar | same |
+| `j` `k` · `↑` `↓` | move the selection; scroll in a view | tables, lists, pickers, log / describe / YAML views |
+| `g` `G` | first / last row; top / bottom of a view | same |
+| `Enter` | open the detail popup | Nodes, Pods, Problems |
+| `Enter` | in the kind list, move to its table; in the table, open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
+| `Enter` | choose the highlighted name | pickers: namespace, context, container |
+| `Esc` | close the popup, picker or view · clear an active filter · in a Resources table with no filter, back to the kind list | popup, picker, view, filter, Resources table |
+| `/` | filter by name; in Resources, the focused pane (kind names or object names) | Pods, Resources (Nodes later, when clusters have many) |
+| `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
+| `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
+| `b` | show / hide the kind list | Resources |
+| `l` | logs of the selected pod | Pods, Problems (on a row that has a pod); never in Resources |
+| `d` | describe | Pods, Nodes, Problems (pod and node rows), and the Resources kinds that have it (per-kind table of the Resources screen design) |
+| `y` | YAML | same places as `d`, and the Resources kinds that have it |
+| `v` | reveal hidden values (env values, ConfigMap values) | YAML views |
+| `f` | follow on / off | log view |
+| `p` | the previous run of the container on / off | log view |
+| `c` | pick the container, init containers marked | log view of a pod with more than one container |
+| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind |
 | `?` | help popup, `?` again closes it | everywhere |
-| `q` | quit | everywhere; inside the filter prompt `q` is text, `Esc` leaves first |
+| `q` | quit | everywhere; inside the filter prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-The box listed `1/2/3` (`4` joins them with the Problems tab), `Tab`, `j/k`, arrows, `Enter`, `/`, `n`, `?` and `q`. The canvas adds `g` `G`, `Esc` and `r`.
+- **Letters used by read keys:** `b c d f g j k l n p q r v x y` and `G`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
+- The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
+
+### Write keys (provisional)
+
+For Phase 6, drawn only in write mode, and **provisional until the Phase 6 write decision confirms or changes them**. Each takes a letter outside the read list, so none shares a letter with a read key, and none has a read meaning in any state.
+
+| Key | Operation |
+|---|---|
+| `s` | scale |
+| `t` | rollout restart |
+| `u` | rollout undo |
+| `Delete` | delete pod |
+| `o` | cordon / uncordon |
+| `i` | drain |
+| `e` | exec |
+| `w` | port-forward |
+| `m` | edit |
+| `a` | approve CSR |
 
 ## Overview (tab 1)
 
@@ -811,35 +864,39 @@ Events denied (403):
 
 ## Help popup (`?`)
 
+The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. No write key is listed until write mode exists.
+
+Shown over Pods, which has the most keys of the screens that exist today:
+
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
-  1 Overview   2 Nodes  [3 Pods]   4 Problems
+  1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
 │ NAMESPACE          NAME                                       READY STATUS           RESTARTS     AGE                │
 │▶demo               api                                        0/1   CrashLoopBackOff 5 (2m ago)   5m                 │
 │ demo               web-b695798d4-4jqz9                        1/1   Running          0            5m                 │
-│ demo               web-b695798d4-n4n96                        1/1   Running          0            5m                 │
-│ kube-system        coredns-559f6c778d-czsx4                   1/1   Running          0            5m                 │
-│ kube-system        coredns-559f6╭─ Keys ───────────────────────────────────────────╮ 0            5m                 │
-│ kube-system        etcd-k8rs-con│                                                  │ 0            5m                 │
-│ kube-system        kindnet-wxdz7│  1 2 3 4 · Tab   switch tab                      │ 0            5m                 │
-│ kube-system        kube-apiserve│  j k · ↑ ↓       move selection                  │ 0            5m                 │
-│ kube-system        kube-controll│  g G             first / last row                │ 0            5m                 │
-│ kube-system        kube-proxy-lb│  Enter           open detail                     │ 0            5m                 │
-│ kube-system        kube-schedule│  Esc             close popup / clear filter      │ 0            5m                 │
-│ local-path-storage local-path-pr│  /               filter by name (Pods)           │ 0            5m                 │
-│ shop               migrate-rl95t│  n               pick namespace (Pods)           │ 0            5m                 │
-│ shop               worker       │  r               retry now (when disconnected)   │ 0            5m                 │
-│                                 │  ?               this help                       │                                 │
-│                                 │  q               quit                            │                                 │
-│                                 │                                                  │                                 │
-│                                 │  k8rs only reads. It never changes your cluster. │                                 │
-│                                 │  The $ line shows the same view as kubectl.      │                                 │
-│                                 │                                                  │                                 │
-│                                 ╰──────────────────────────────────────────────────╯                                 │
-│                                                                                                                      │
-│                                                                                                                      │
+│ demo               web-b695798d╭─ Keys ─────────────────────────────────────────────╮0            5m                 │
+│ kube-system        coredns-559f│                                                    │0            5m                 │
+│ kube-system        coredns-559f│  Everywhere                                        │0            5m                 │
+│ kube-system        etcd-k8rs-co│  1-6 · Tab         switch tab                      │0            5m                 │
+│ kube-system        kindnet-wxdz│  j k · ↑ ↓ · g G   move · first / last row         │0            5m                 │
+│ kube-system        kube-apiserv│  x                 switch context                  │0            5m                 │
+│ kube-system        kube-control│  r                 try again after a failure       │0            5m                 │
+│ kube-system        kube-proxy-l│  ? · q             help · quit                     │0            5m                 │
+│ kube-system        kube-schedul│                                                    │0            5m                 │
+│ local-path-storage local-path-p│  On Pods                                           │0            5m                 │
+│ shop               migrate-rl95│  Enter             open detail                     │0            5m                 │
+│ shop               worker      │  Esc               close popup / clear filter      │0            5m                 │
+│                                │  /                 filter by name                  │                                │
+│                                │  n                 pick namespace, or all          │                                │
+│                                │  l                 logs of the selected pod        │                                │
+│                                │  d · y             describe · YAML                 │                                │
+│                                │                                                    │                                │
+│                                │  k8rs only reads. It never changes your cluster.   │                                │
+│                                │  The $ line shows the same view as kubectl.        │                                │
+│                                │                                                    │                                │
+│                                ╰────────────────────────────────────────────────────╯                                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -852,24 +909,24 @@ Events denied (403):
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
-  1 Overview   2 Nodes  [3 Pods]   4 Problems
+  1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
-│ NAMESPACE   ╭─ Keys ───────────────────────────────────────────╮ESTARTS   AGE│
-│▶demo        │  1 2 3 4 · Tab   switch tab                      │ (2m ago) 5m │
-│ demo        │  j k · ↑ ↓       move selection                  │          5m │
-│ demo        │  g G             first / last row                │          5m │
-│ kube-system │  Enter           open detail                     │          5m │
-│ kube-system │  Esc             close popup / clear filter      │          5m │
-│ kube-system │  /               filter by name (Pods)           │          5m │
-│ kube-system │  n               pick namespace (Pods)           │          5m │
-│ kube-system │  r               retry now (when disconnected)   │          5m │
-│ kube-system │  ?               this help                       │          5m │
-│ kube-system │  q               quit                            │          5m │
-│ kube-system │                                                  │          5m │
-│ local-path-…│  k8rs only reads. It never changes your cluster. │          5m │
-│ shop        │  The $ line shows the same view as kubectl.      │          5m │
-│ shop        ╰──────────────────────────────────────────────────╯          5m │
+│ NAMESPACE  ╭─ Keys ─────────────────────────────────────────────╮STARTS   AGE│
+│▶demo       │  Everywhere                                        │(2m ago) 5m │
+│ demo       │  1-6 · Tab         switch tab                      │         5m │
+│ demo       │  j k · ↑ ↓ · g G   move · first / last row         │         5m │
+│ kube-system│  x                 switch context                  │         5m │
+│ kube-system│  r                 try again after a failure       │         5m │
+│ kube-system│  ? · q             help · quit                     │         5m │
+│ kube-system│  On Pods                                           │         5m │
+│ kube-system│  Enter             open detail                     │         5m │
+│ kube-system│  Esc               close popup / clear filter      │         5m │
+│ kube-system│  /                 filter by name                  │         5m │
+│ kube-system│  n                 pick namespace, or all          │         5m │
+│ local-path-│  l                 logs of the selected pod        │         5m │
+│ shop       │  d · y             describe · YAML                 │         5m │
+│ shop       ╰────────────────────────────────────────────────────╯         5m │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────

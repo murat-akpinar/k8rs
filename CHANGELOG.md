@@ -15,6 +15,7 @@
 - Add the it-cannot-start sentence to the Problems screen text
 - Close the selection and event cloning perf box as not needed, with the measured times
 - Record that seed-extra fetches the pinned Gateway API YAML
+- Design the six-tab bar, the key table and the help popup
 
 ### Features
 

@@ -373,7 +373,7 @@ Rules:
     - Phase 4b: the Gateway test-object box, the Gateway view box, and the not-installed snapshot in the closure
   - Acceptance (manual): the user answered → `grep -n "gateway-api-seed" docs/PROJECT.md`; on a refusal, `grep -n -i "gateway" docs/todo.md` lists only this box
 
-- [ ] Screen design: tabs, the key table and help
+- [x] Screen design: tabs, the key table and help
   - Uses: `docs/screens.md` (Frame, Keys, Help popup); the Problems section from Phase 3 (tab 4)
   - `docs/screens.md` first (tui.md). This box fixes the tab bar and the key table; every later screen box uses them.
   - **Tabs, final list:**
