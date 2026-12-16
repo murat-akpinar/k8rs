@@ -1159,6 +1159,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "ratatui",
+ "serde-saphyr",
  "tokio",
  "x509-parser",
 ]

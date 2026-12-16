@@ -461,7 +461,7 @@ Rules:
   - `$` lines: `kubectl logs …`, `kubectl describe …`, `kubectl get … -o yaml`.
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
 
-- [ ] Decision: Phase 4 dependencies (futures, YAML)
+- [x] Decision: Phase 4 dependencies (futures, YAML)
   - Ask the user, then write `docs/decisions/NNN-read-depth-deps.md` (next free number) and add it to the PROJECT.md Decisions list. It covers two crates:
     - **Decided by the user (2026-12-13):** `futures` yes; YAML through `serde-saphyr`, no other crate. Checked in its source: `to_string` is exported under the `serialize` feature (`serde-saphyr-2.2.0/src/lib.rs:91`), and `serialize` + `deserialize` are default features (`Cargo.toml:52`), which kube-client takes (`kube-client-5.3.0/Cargo.toml:278`). Still to check in this box: the locked version once kube is added, and a `Pod` round-trip. Write the record; do not ask again unless that check fails.
     - **`futures` as a direct dependency.** `log_stream` returns `futures::AsyncBufRead` (`kube-client-5.3.0/src/api/subresource.rs:1`, `:599`), and kube does not re-export futures. It is already in the tree through kube-client's `client` feature, so nothing new is downloaded. If Phase 2 already added it, the record says so and nothing is asked.

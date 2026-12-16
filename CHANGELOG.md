@@ -18,6 +18,7 @@
 - Design the six-tab bar, the key table and the help popup
 - Design the Resources tab, the detail views and the context picker
 - Design the log, describe and YAML views
+- Record the futures and serde-saphyr dependencies for the read-depth views
 
 ### Features
 

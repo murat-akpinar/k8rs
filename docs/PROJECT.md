@@ -59,6 +59,7 @@ Kept under `docs/decisions/`. Current list:
 - 004-kube-runtime.md — kube `runtime` feature + `futures` for watching nodes and pods (accepted 2026-12-14)
 - 005-saved-theme.md — `--theme` is remembered in `~/.config/k8rs/theme` (accepted 2026-12-17)
 - 006-gateway-api-seed.md — `seed-extra` fetches the pinned Gateway API YAML for `kind-k8rs` only (accepted 2026-12-17)
+- 007-read-depth-deps.md — `futures` (already direct) and `serde-saphyr` 2.2.0 for the log and YAML views (accepted 2026-12-17)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from
