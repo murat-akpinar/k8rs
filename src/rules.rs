@@ -52,6 +52,7 @@ pub struct Finding {
 
 const CRASH_LOOP: &str = "CrashLoopBackOff";
 const CONFIG_ERROR: &str = "CreateContainerConfigError";
+const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 const RESTART_WARN: i32 = 5;
 const IMAGE_REASONS: [&str; 7] = [
     "ErrImagePull",
@@ -89,7 +90,8 @@ pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
     let init = status.init_container_statuses.iter().flatten();
     let main = status.container_statuses.iter().flatten();
     let named = init.clone().count() + main.clone().count() > 1;
-    init.chain(main)
+    init.filter(|cs| !exited_cleanly(cs))
+        .chain(main)
         .filter_map(|cs| container_finding(pod, cs, named))
         .collect()
 }
@@ -368,6 +370,14 @@ fn stuck_finding(pod: &Pod) -> Finding {
     pod_finding(pod, d, Some(command))
 }
 
+// An init container that was retried and then finished is done, not a problem.
+fn exited_cleanly(cs: &ContainerStatus) -> bool {
+    cs.state
+        .as_ref()
+        .and_then(|s| s.terminated.as_ref())
+        .is_some_and(|t| t.exit_code == 0)
+}
+
 fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref().and_then(|s| s.waiting.as_ref());
     let looping = waiting.and_then(|w| w.reason.as_deref()) == Some(CRASH_LOOP);
@@ -414,8 +424,10 @@ fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         format!("{lead}; kubelet says: {message}")
     } else if reason == CONFIG_ERROR {
         missing_object(&message).unwrap_or_else(|| format!("its configuration is wrong: {message}"))
-    } else {
+    } else if STARTING_REASONS.contains(&reason) {
         return None;
+    } else {
+        format!("it cannot start ({reason}); kubelet says: {message}")
     };
     Some(Diagnosis {
         severity: Severity::Error,
@@ -651,6 +663,35 @@ mod tests {
             f.commands,
             ["kubectl logs init-crash -n lab -c init --previous"]
         );
+    }
+
+    #[test]
+    fn an_init_container_that_was_retried_and_finished_is_not_a_problem() {
+        let mut v = serde_json::to_value(fixture("web")).unwrap();
+        v["status"]["initContainerStatuses"] = serde_json::json!([{
+            "name": "wait-for-db", "image": "busybox", "imageID": "", "ready": true,
+            "restartCount": 2,
+            "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}]);
+        assert!(findings(&serde_json::from_value(v).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn an_unlisted_waiting_reason_is_an_error_but_starting_up_is_not() {
+        let waiting = |reason: &str| {
+            let mut v = serde_json::to_value(fixture("web")).unwrap();
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"waiting": {"reason": reason, "message": "boom"}});
+            findings(&serde_json::from_value(v).unwrap())
+        };
+        let f = waiting("CreateContainerError").remove(0);
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(f.status, "CreateContainerError");
+        assert_eq!(
+            f.why,
+            "it cannot start (CreateContainerError); kubelet says: boom"
+        );
+        assert!(waiting("ContainerCreating").is_empty());
+        assert!(waiting("PodInitializing").is_empty());
     }
 
     #[test]

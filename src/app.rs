@@ -235,21 +235,24 @@ pub fn wants_retry(app: &mut App, timer: bool) -> bool {
 
 // What identifies each row of the current tab, so a row arriving above the cursor does not
 // move the selection (or an open popup) to another object.
-fn row_keys(app: &App) -> Vec<String> {
+fn row_keys(app: &App) -> Vec<(String, String)> {
+    let plain = |k: String| (k, String::new());
     match app.tab {
-        Tab::Nodes => app.nodes.iter().map(|n| n.name.clone()).collect(),
+        Tab::Nodes => app.nodes.iter().map(|n| plain(n.name.clone())).collect(),
         Tab::Pods => visible_pods(app)
             .iter()
-            .map(|p| format!("{}/{}", p.namespace, p.name))
+            .map(|p| plain(format!("{}/{}", p.namespace, p.name)))
             .collect(),
+        // The status is apart from the identity: a crash-looping container flips between
+        // CrashLoopBackOff and Error, and that is still the same row.
         Tab::Problems => app
             .problems
             .findings
             .iter()
             .map(|f| {
-                format!(
-                    "{:?}/{}/{:?}/{}",
-                    f.namespace, f.name, f.container, f.status
+                (
+                    format!("{:?}/{}/{:?}", f.namespace, f.name, f.container),
+                    f.status.clone(),
                 )
             })
             .collect(),
@@ -261,7 +264,13 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
     let before = row_keys(app).into_iter().nth(app.selected);
     change(app);
     if let Some(key) = before {
-        match row_keys(app).iter().position(|k| *k == key) {
+        let keys = row_keys(app);
+        let same = |(id, status): &(String, String)| *id == key.0 && *status == key.1;
+        match keys
+            .iter()
+            .position(same)
+            .or_else(|| keys.iter().position(|(id, _)| *id == key.0))
+        {
             Some(at) => app.selected = at,
             None => app.detail = false,
         }
@@ -746,6 +755,19 @@ mod tests {
         a.detail = true;
         refresh_problems(&mut a, Timestamp::UNIX_EPOCH);
         assert_eq!((a.selected, a.detail), (0, false));
+    }
+
+    #[test]
+    fn a_finding_whose_status_flips_keeps_the_selection_and_the_popup() {
+        let mut a = app();
+        a.tab = Tab::Problems;
+        let mut looping = finding("api");
+        looping.status = "CrashLoopBackOff".into();
+        a.problems.findings = vec![finding("a"), looping];
+        a.selected = 1;
+        a.detail = true;
+        keeping_selection(&mut a, |a| a.problems.findings[1].status = "Error".into());
+        assert_eq!((a.selected, a.detail), (1, true));
     }
 
     fn pod_json(name: &str, deleted: Option<&str>) -> Pod {
