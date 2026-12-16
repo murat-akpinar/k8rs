@@ -291,6 +291,30 @@ fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
     }
 }
 
+/// Applies one message; true when the Problems list must be recomputed.
+fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
+    match msg {
+        Msg::Terminal(Event::Key(key)) => handle_key(app, key),
+        Msg::Terminal(_) => {}
+        Msg::Nodes(update) => {
+            apply_nodes(app, *update);
+            return true;
+        }
+        Msg::Pods(update) => {
+            apply_pods(app, *update);
+            return true;
+        }
+        Msg::Events(update) => {
+            apply_events(app, *update);
+            return true;
+        }
+        Msg::Loaded(result) => on_loaded(app, session, *result),
+        Msg::Retry if wants_retry(app, true) => begin_load(session),
+        Msg::Retry => {}
+    }
+    false
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
     mut app: App,
@@ -322,25 +346,7 @@ fn run(
         };
         let mut problems_stale = first.is_none();
         for msg in first.into_iter().chain(rx.try_iter()) {
-            match msg {
-                Msg::Terminal(Event::Key(key)) => handle_key(&mut app, key),
-                Msg::Terminal(_) => {}
-                Msg::Nodes(update) => {
-                    apply_nodes(&mut app, *update);
-                    problems_stale = true;
-                }
-                Msg::Pods(update) => {
-                    apply_pods(&mut app, *update);
-                    problems_stale = true;
-                }
-                Msg::Events(update) => {
-                    apply_events(&mut app, *update);
-                    problems_stale = true;
-                }
-                Msg::Loaded(result) => on_loaded(&mut app, session, *result),
-                Msg::Retry if wants_retry(&mut app, true) => begin_load(session),
-                Msg::Retry => {}
-            }
+            problems_stale |= apply_msg(&mut app, session, msg);
         }
         if problems_stale {
             refresh_problems(&mut app, Timestamp::now());

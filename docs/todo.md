@@ -344,7 +344,7 @@ Rules:
   - Acceptance: tests pass → `cargo test --locked --all-targets rules::`; the wording in the test equals the one in `docs/screens.md`
   - Acceptance (manual): the user approved the screens.md line
 
-- [ ] Refactor: function size and named constants in Phase 3 code
+- [x] Refactor: function size and named constants in Phase 3 code
   - Found at the Phase 3 code review; `.claude/rules/security.md` (Code quality) limits a function to 50 lines and 3 levels of nesting, and bans magic numbers.
   - `run` in `src/main.rs` is 60 lines and its message `match` sits inside a `for` inside a `while`: move the message-to-state step into its own function.
   - `attention_lines` in `src/ui/overview.rs` is 51 lines: move the empty and loading text out.

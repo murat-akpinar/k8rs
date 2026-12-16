@@ -27,6 +27,10 @@ const EVENTS_DENIED: &str = "Events are denied (403), so probe failures are not 
 const INDENT_NOTE: &str = "  ";
 const NOTE_MARGIN: &str = " ";
 const NOTE_ROWS: u16 = 2;
+const NOTE_LABEL_WIDTH: usize = 5;
+const COLUMN_GAPS: usize = 2;
+const BORDERS: u16 = 2;
+const SIDE_PADDING: u16 = 2;
 const ALL_PODS: &str = "kubectl get pods -A";
 
 pub(super) fn command(app: &App) -> Cow<'static, str> {
@@ -123,7 +127,7 @@ fn row<'a>(f: &Finding, widths: &[usize; 3], t: &Theme) -> Row<'a> {
 fn widths(findings: &[Finding], room: usize) -> [usize; 3] {
     let longest = findings.iter().map(|f| target(f).chars().count());
     let target = (longest.max().unwrap_or(0) + 1).min(TARGET_MAX);
-    let text = room.saturating_sub(SYMBOL_WIDTH + target + 2 * SPACING);
+    let text = room.saturating_sub(SYMBOL_WIDTH + target + COLUMN_GAPS * SPACING);
     [SYMBOL_WIDTH, target, text]
 }
 
@@ -184,7 +188,10 @@ fn draw_events_note(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
         Span::raw(NOTE_MARGIN),
         Span::styled("Note", t.warn),
         Span::styled(
-            fit_text(&text, usize::from(inner.width).saturating_sub(5)),
+            fit_text(
+                &text,
+                usize::from(inner.width).saturating_sub(NOTE_LABEL_WIDTH),
+            ),
             t.text,
         ),
     ]);
@@ -349,12 +356,18 @@ fn detail_lines(
 
 fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
     let t = &app.theme;
-    let wide = inner.width + 2 >= WIDE;
-    let width = usize::from(inner.width.saturating_sub(2));
-    let lines = detail_lines(f, pod_of(app, f), wide, width.saturating_sub(2), t);
+    let wide = inner.width + BORDERS >= WIDE;
+    let width = usize::from(inner.width.saturating_sub(BORDERS));
+    let lines = detail_lines(
+        f,
+        pod_of(app, f),
+        wide,
+        width.saturating_sub(usize::from(SIDE_PADDING)),
+        t,
+    );
     // The first row stays visible above the popup, as in docs/screens.md.
     let room = inner.height.saturating_sub(1);
-    let rows = height(&lines).saturating_add(2).min(room);
+    let rows = height(&lines).saturating_add(BORDERS).min(room);
     let area = Rect {
         y: inner.y + 1,
         height: rows,

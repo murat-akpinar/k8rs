@@ -361,18 +361,26 @@ fn entry_line(f: &Finding, name_w: usize, width: usize, t: &Theme) -> Line<'stat
     ])
 }
 
-fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
-    let (t, findings) = (look.t, &app.problems.findings);
-    let running = running_pods(app);
-    if !app.pods_listed && findings.is_empty() {
-        return vec![Line::styled("Reading pods…", t.muted)];
+fn attention_placeholder(app: &App, running: usize, t: &Theme) -> Option<Line<'static>> {
+    if !app.problems.findings.is_empty() {
+        return None;
     }
-    if findings.is_empty() {
+    Some(if app.pods_listed {
         let text = format!(
             "✓ Nothing needs attention · {} running",
             plural(running, "pod", "pods")
         );
-        return vec![Line::styled(text, t.ok)];
+        Line::styled(text, t.ok)
+    } else {
+        Line::styled("Reading pods…", t.muted)
+    })
+}
+
+fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
+    let (t, findings) = (look.t, &app.problems.findings);
+    let running = running_pods(app);
+    if let Some(line) = attention_placeholder(app, running, t) {
+        return vec![line];
     }
     let cap = if look.wide {
         NAME_CAP_WIDE
