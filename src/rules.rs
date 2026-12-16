@@ -204,6 +204,8 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 // --- START FEATURE: event-rules ---
 // Every string from the API goes through bounded / strip_control before it reaches a Finding.
 const PROBE_FAILED: &str = "Unhealthy";
+// The server-side twin of `is_probe_event`: the watch asks for these events only.
+pub const PROBE_EVENTS: &str = "type=Warning,reason=Unhealthy,involvedObject.kind=Pod";
 const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
 
 pub fn is_probe_event(e: &CoreEvent) -> bool {
@@ -425,7 +427,10 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         |t| run_sentence(t, memory_limit(pod.spec.as_ref(), &cs.name)),
     );
     if looping {
-        why = format!("{why}; {BACK_OFF_NOTE}");
+        why = match run {
+            Some(t) if t.exit_code == 0 => format!("{why} and is started again"),
+            _ => format!("{why}; {BACK_OFF_NOTE}"),
+        };
     }
     Some(Diagnosis {
         severity: Severity::Error,
@@ -678,6 +683,20 @@ mod tests {
         assert_eq!(
             f.why,
             "it crashed (exit code 1); Kubernetes waits longer before each restart"
+        );
+    }
+
+    #[test]
+    fn a_clean_exit_in_crash_loop_back_off_is_started_again_and_not_a_crash() {
+        let mut v = serde_json::to_value(fixture("crash")).unwrap();
+        let cs = &mut v["status"]["containerStatuses"][0];
+        cs["state"] = serde_json::json!({"waiting": {"reason": "CrashLoopBackOff"}});
+        cs["lastState"] = serde_json::json!({"terminated": {"exitCode": 0, "reason": "Completed"}});
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert_eq!(f.status, "CrashLoopBackOff");
+        assert_eq!(
+            f.why,
+            "it ended without an error (exit code 0) and is started again"
         );
     }
 

@@ -329,7 +329,7 @@ Rules:
 
 ## Phase 4: Read depth (read-only)
 
-- [ ] Fix: a clean exit under CrashLoopBackOff says it is started again
+- [x] Fix: a clean exit under CrashLoopBackOff says it is started again
   - Found at the Phase 3 closure: `docs/screens.md:472` shows `lab/clean-exit` as `CrashLoopBackOff · it ended without an error (exit code 0) and is started again`; `src/rules.rs` has no such text (`BACK_OFF_NOTE` is used for crashes only), so the line reads `… (exit code 0)` and stops.
   - Uses: `explain_exit`, `BACK_OFF_NOTE`, the `lab/clean-exit` test in `src/rules.rs`
   - Produces: for exit code 0 while the container waits in `CrashLoopBackOff`, the `why` ends with "and is started again"; the status and the other exit codes stay as they are.

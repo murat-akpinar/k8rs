@@ -31,6 +31,7 @@ use crate::k8s::{
     Cluster, Failure, KindUpdate, Loaded, connect, load, pod_api, slim, slim_event, slim_node,
     strip_control, watch_kind,
 };
+use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 
 const USAGE: &str = "\
@@ -155,8 +156,9 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     );
     let pods = pod_api(&client, pod_namespace);
     watch_kind(pods, all.clone(), slim, pod_tx);
-    let warnings = Api::<CoreEvent>::all(client.clone());
-    watch_kind(warnings, all.fields("type=Warning"), slim_event, event_tx);
+    let probes = Api::<CoreEvent>::all(client.clone());
+    let probe_events = all.fields(PROBE_EVENTS);
+    watch_kind(probes, probe_events, slim_event, event_tx);
     let tx = &session.tx;
     forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
     forward(runtime, pod_rx, tx.clone(), |u| Msg::Pods(Box::new(u)));
