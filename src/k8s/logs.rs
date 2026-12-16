@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 use futures::io::{AsyncBufRead, AsyncBufReadExt};
@@ -33,12 +34,26 @@ impl LogBuffer {
             line.truncate(end);
             line.push(CUT);
         }
-        // ponytail: remove(0) moves up to 5000 pointers per line once full; a VecDeque if follow ever shows it.
+        self.add(line);
+    }
+
+    fn add(&mut self, line: String) {
+        // ponytail: remove(0) moves up to 5000 pointers per line once full; a VecDeque if a flood ever shows it.
         if self.lines.len() >= LOG_LINES_MAX {
             self.lines.remove(0);
             self.dropped += 1;
         }
         self.lines.push(line);
+    }
+
+    // Lines already stripped and cut by `push` are added as they are.
+    pub fn append(&mut self, other: LogBuffer) {
+        self.dropped += other.dropped;
+        other.lines.into_iter().for_each(|line| self.add(line));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
     }
 
     pub fn lines(&self) -> &[String] {
@@ -90,30 +105,57 @@ fn finish(bytes: &[u8], cut: bool) -> String {
     text
 }
 
-// --- START FEATURE: fetch-logs ---
-// A read of the last LOG_TAIL lines. The client's read timeout limits each idle wait, not the whole read; memory is capped by LogBuffer.
-pub async fn fetch_logs(
+#[derive(Clone, Debug)]
+pub struct LogSpec {
+    pub namespace: String,
+    pub pod: String,
+    pub container: String,
+    pub previous: bool,
+    pub follow: bool,
+}
+
+pub enum Signal {
+    Open,
+    Lines,
+}
+
+// --- START FEATURE: stream-logs ---
+// Lines go into a bounded sink, not one message each: a container that floods can cost the
+// sink its oldest lines, never the memory. `notify(Lines)` fires only when the sink was empty,
+// so at most one wake-up is pending however fast the lines come.
+pub async fn stream_logs(
     client: &Client,
-    namespace: &str,
-    pod: &str,
-    container: &str,
-    previous: bool,
-) -> Result<LogBuffer> {
+    spec: &LogSpec,
+    sink: &Mutex<LogBuffer>,
+    notify: impl Fn(Signal),
+) -> Result<()> {
     let params = LogParams {
-        container: Some(container.to_owned()),
-        previous,
+        container: Some(spec.container.clone()),
+        previous: spec.previous,
+        follow: spec.follow,
         tail_lines: Some(LOG_TAIL),
         ..LogParams::default()
     };
-    let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
-    let stream = api.log_stream(pod, &params).await?;
-    let mut buffer = LogBuffer::default();
-    read_lines(stream, |line| buffer.push(line))
-        .await
-        .context("the log stream broke")?;
-    Ok(buffer)
+    let api: Api<Pod> = Api::namespaced(client.clone(), &spec.namespace);
+    let stream = api.log_stream(&spec.pod, &params).await?;
+    if spec.follow {
+        notify(Signal::Open);
+    }
+    read_lines(stream, |line| {
+        let first = {
+            let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = sink.is_empty();
+            sink.push(line);
+            first
+        };
+        if first {
+            notify(Signal::Lines);
+        }
+    })
+    .await
+    .context("the log stream broke")
 }
-// --- END FEATURE: fetch-logs ---
+// --- END FEATURE: stream-logs ---
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RunState {
@@ -220,6 +262,20 @@ mod tests {
         assert_eq!(b.dropped(), 3);
         assert_eq!(b.lines()[0], "3");
         assert_eq!(b.lines().last().unwrap(), &(LOG_LINES_MAX + 2).to_string());
+    }
+
+    #[test]
+    fn appending_keeps_the_newest_lines_and_adds_the_dropped_counts() {
+        let (mut a, mut b) = (LogBuffer::default(), LogBuffer::default());
+        for i in 0..LOG_LINES_MAX {
+            a.push(&i.to_string());
+        }
+        b.push("new");
+        b.dropped = 4;
+        a.append(b);
+        assert_eq!(a.lines().len(), LOG_LINES_MAX);
+        assert_eq!(a.dropped(), 5);
+        assert_eq!(a.lines().last().unwrap(), "new");
     }
 
     #[test]

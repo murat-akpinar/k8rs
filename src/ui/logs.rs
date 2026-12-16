@@ -5,32 +5,40 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
 
 use super::{draw_message, draw_scrollbar, fit_text, popup_block, selectable_table, titled_block};
-use crate::app::{App, LogState, LogView, log_rows, pod_object};
+use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
 use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState};
 use crate::theme::Theme;
 
 const PICKER_ROWS_PADDING: u16 = 2;
 const PICKER_FRAME: u16 = 4;
+const BORDERS: u16 = 2;
 const PICKER_SPACING: usize = 3;
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
 pub(super) fn command(view: &LogView) -> String {
     let previous = if view.previous { " --previous" } else { "" };
+    let follow = if view.live { " -f" } else { "" };
     format!(
-        "kubectl logs {} -n {} -c {}{previous} --tail={LOG_TAIL}",
+        "kubectl logs {} -n {} -c {}{previous} --tail={LOG_TAIL}{follow}",
         view.pod,
         view.namespace,
         view.target().name
     )
 }
 
-pub(super) fn hints(view: &LogView) -> Vec<&'static str> {
+pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.picker.is_some() {
         return vec!["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
     }
     let mut hints = Vec::new();
     if view.can_retry() {
         hints.push("r try again");
+    }
+    if end_reason(app, view).is_some_and(|r| r.can_resume()) {
+        hints.push("r resume");
+    }
+    if view.can_follow() {
+        hints.push(if view.follow { "f pause" } else { "f follow" });
     }
     if view.can_previous() {
         hints.push(if view.previous {
@@ -62,10 +70,11 @@ fn status(view: &LogView, t: &Theme) -> Option<(&'static str, Style)> {
         LogState::NotStarted => Some(("○ ended", t.muted)),
         LogState::Failed(f) if f.kind == ApiFailure::Denied => Some(("× denied", t.error)),
         LogState::Failed(_) => Some(("× failed", t.error)),
-        LogState::Ready(_) if view.previous || view.target().state != RunState::Running => {
+        LogState::Ready(_) if view.previous || !view.live || view.ended => {
             Some(("○ ended", t.muted))
         }
-        LogState::Ready(_) => None,
+        LogState::Ready(_) if view.follow => Some(("● following", t.ok)),
+        LogState::Ready(_) => Some(("○ paused", t.muted)),
     }
 }
 
@@ -173,14 +182,28 @@ fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, b
     ]
 }
 
-fn window<'a>(view: &'a LogView, rows: usize, width: usize, t: &Theme) -> (Vec<Line<'a>>, usize) {
+fn end_note(app: &App, view: &LogView) -> Option<String> {
+    if view.previous && !view.broke {
+        let code = exit_code(view.target()).map_or(String::new(), |c| format!(" with code {c}"));
+        return Some(format!(
+            "── end of the previous run: the container exited{code} ──"
+        ));
+    }
+    let reason = end_reason(app, view)?;
+    let resume = if reason.can_resume() {
+        " · r resume"
+    } else {
+        ""
+    };
+    Some(format!("── stream ended: {}{resume} ──", reason.text()))
+}
+
+fn window<'a>(app: &App, view: &'a LogView, rows: usize, width: usize) -> (Vec<Line<'a>>, usize) {
+    let t = &app.theme;
     let LogState::Ready(buffer) = &view.state else {
         return (Vec::new(), 0);
     };
-    let end_note = view.previous.then(|| {
-        let code = exit_code(view.target()).map_or(String::new(), |c| format!(" with code {c}"));
-        format!("── end of the previous run: the container exited{code} ──")
-    });
+    let end_note = end_note(app, view);
     let total = buffer.lines().len() + usize::from(end_note.is_some());
     let top = total.saturating_sub(rows).saturating_sub(view.from_end);
     let lines = buffer
@@ -205,13 +228,13 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         )]),
         LogState::NotStarted => Some(not_started_text(view)),
         LogState::Failed(failure) => Some(failure_text(view, failure)),
-        LogState::Ready(b) if b.lines().is_empty() => Some(empty_text(view)),
+        LogState::Ready(b) if b.lines().is_empty() && !view.stream_over() => Some(empty_text(view)),
         LogState::Ready(_) => None,
     };
     match message {
         Some(lines) => draw_message(frame, inner, &lines, t),
         None => {
-            let (lines, top) = window(view, rows, width, t);
+            let (lines, top) = window(app, view, rows, width);
             let at = inner.inner(ratatui::layout::Margin::new(1, 0));
             frame.render_widget(Paragraph::new(lines), at);
             if view.shown_len() > rows {
@@ -273,7 +296,7 @@ fn draw_picker(frame: &mut Frame, inner: Rect, view: &LogView, at: usize, t: &Th
         .saturating_add(PICKER_FRAME);
     let height = u16::try_from(rows.len())
         .unwrap_or(u16::MAX)
-        .saturating_add(PICKER_ROWS_PADDING + 2);
+        .saturating_add(PICKER_ROWS_PADDING + BORDERS);
     let [area] = Layout::vertical([Constraint::Length(height.min(inner.height))])
         .flex(ratatui::layout::Flex::Center)
         .areas(inner);

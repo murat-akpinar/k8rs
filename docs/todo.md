@@ -481,9 +481,9 @@ Rules:
   - Acceptance: unit tests for the cap, the dropped count, a long line, control characters and a multi-byte boundary
   - security-reviewer (log text on screen)
 
-- [ ] Logs: follow
+- [x] Logs: follow
   - Uses: `LogBuffer`; `futures` from the dependency decision; the pod watch, to see restarts
-  - Produces: a follow task that reads `log_stream(...)` with `follow: true` and sends each line into the event loop. It redraws on new lines only, never on a timer. When the stream ends, the view says why (the container restarted, the pod was deleted, or the connection closed), and the resume key starts it again.
+  - Produces: a follow task that reads `log_stream(...)` with `follow: true` and puts each line into a bounded sink and wakes the event loop once per batch (a flood costs the sink its oldest lines, not memory). It redraws on new lines only, never on a timer. When the stream ends, the view says why (the container restarted, the pod was deleted, or the connection closed), and the resume key starts it again.
   - Acceptance: following `lab/chatty`, new lines appear within 2 s
   - Acceptance: after 10 min (about 6000 lines at 10 per second), the buffer holds 5000 lines and the dropped counter is > 0
   - Acceptance: idle CPU on a quiet stream ≈ 0%

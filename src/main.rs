@@ -5,10 +5,11 @@ mod rules;
 mod theme;
 mod ui;
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -18,18 +19,19 @@ use kube::Api;
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
+use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
 
 use crate::app::{
-    App, LogRequest, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded, apply_log,
-    apply_nodes, apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
+    App, LogEvent, LogRequest, RETRY_SECONDS, apply_events, apply_load_failure, apply_loaded,
+    apply_log, apply_nodes, apply_pods, handle_key, refresh_problems, wake_in, wants_retry,
 };
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, LogBuffer, connect, fetch_logs, load, pod_api, slim,
-    slim_event, slim_node, strip_control, watch_kind,
+    Cluster, Failure, KindUpdate, Loaded, LogBuffer, Signal, connect, load, pod_api, slim,
+    slim_event, slim_node, stream_logs, strip_control, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -94,7 +96,8 @@ enum Msg {
     Pods(Box<KindUpdate<Pod>>),
     Events(Box<KindUpdate<CoreEvent>>),
     Loaded(Box<Result<Loaded, Failure>>),
-    Log(u64, Box<Result<LogBuffer, Failure>>),
+    LogSignal(u64, Signal),
+    LogEnd(u64, Box<Result<(), Failure>>),
     Retry,
 }
 
@@ -102,6 +105,14 @@ struct Session {
     runtime: Runtime,
     cluster: Arc<Cluster>,
     tx: mpsc::Sender<Msg>,
+    log_task: RefCell<Option<LogTask>>,
+}
+
+// The one running log read: aborting it drops the connection.
+struct LogTask {
+    id: u64,
+    handle: JoinHandle<()>,
+    sink: Arc<Mutex<LogBuffer>>,
 }
 
 // The load runs off the event loop, so a dead API server shows its screen at once.
@@ -117,20 +128,49 @@ fn begin_load(session: &Session) {
 }
 
 fn begin_log(session: &Session, request: LogRequest) {
-    let (cluster, tx) = (session.cluster.clone(), session.tx.clone());
-    session.runtime.spawn(async move {
-        let LogRequest {
-            id,
-            namespace,
-            pod,
-            container,
-            previous,
-        } = request;
-        let result = fetch_logs(&cluster.client, &namespace, &pod, &container, previous)
+    stop_log(session);
+    let LogRequest { id, spec } = request;
+    let client = if spec.follow {
+        session.cluster.watch_client.clone()
+    } else {
+        session.cluster.client.clone()
+    };
+    let sink = Arc::new(Mutex::new(LogBuffer::default()));
+    let (task_sink, tx) = (sink.clone(), session.tx.clone());
+    let handle = session.runtime.spawn(async move {
+        let notify = |signal| {
+            // A closed channel means the UI has already exited.
+            let _ = tx.send(Msg::LogSignal(id, signal));
+        };
+        let result = stream_logs(&client, &spec, &task_sink, notify)
             .await
             .map_err(|err| Failure::from_error(&err));
-        let _ = tx.send(Msg::Log(id, Box::new(result)));
+        let _ = tx.send(Msg::LogEnd(id, Box::new(result)));
     });
+    *session.log_task.borrow_mut() = Some(LogTask { id, handle, sink });
+}
+
+fn stop_log(session: &Session) {
+    if let Some(task) = session.log_task.borrow_mut().take() {
+        task.handle.abort();
+    }
+}
+
+// The read goes on only for the log view that asked for it.
+fn sync_log(app: &App, session: &Session) {
+    let wanted = app.log.as_ref().map(|v| v.id);
+    if session.log_task.borrow().as_ref().map(|t| t.id) != wanted {
+        stop_log(session);
+    }
+}
+
+fn drain_log(session: &Session, id: u64) -> LogBuffer {
+    let task = session.log_task.borrow();
+    task.as_ref()
+        .filter(|t| t.id == id)
+        .map_or_else(LogBuffer::default, |t| {
+            std::mem::take(&mut *t.sink.lock().unwrap_or_else(PoisonError::into_inner))
+        })
 }
 
 // A plain thread: one sleep per failure, never a poll loop.
@@ -264,6 +304,7 @@ fn start(options: Options) -> Result<(), String> {
         runtime,
         cluster: Arc::new(cluster),
         tx,
+        log_task: RefCell::new(None),
     };
     run_in_terminal(app, session, rx)
 }
@@ -327,7 +368,14 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             return true;
         }
         Msg::Loaded(result) => on_loaded(app, session, *result),
-        Msg::Log(id, result) => apply_log(app, id, *result),
+        Msg::LogSignal(id, Signal::Open) => apply_log(app, id, LogEvent::Open),
+        Msg::LogSignal(id, Signal::Lines) => {
+            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
+        }
+        Msg::LogEnd(id, result) => {
+            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
+            apply_log(app, id, LogEvent::End(*result));
+        }
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
     }
@@ -377,6 +425,7 @@ fn run(
         if let Some(request) = app.log_request.take() {
             begin_log(session, request);
         }
+        sync_log(&app, session);
     }
     Ok(())
 }

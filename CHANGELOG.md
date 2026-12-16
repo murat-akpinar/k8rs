@@ -42,6 +42,7 @@
 - Remember the theme given with --theme for the next start
 - Show probe failures from Warning events in the Problems tab
 - Read pod logs: recent lines, previous run and container picker
+- Follow pod logs: live stream, pause, why it ended and resume
 
 ### Fixes
 

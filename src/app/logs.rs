@@ -3,7 +3,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
-    ApiFailure, Failure, LogBuffer, LogTarget, RunState, default_container, log_targets,
+    ApiFailure, Failure, LogBuffer, LogSpec, LogTarget, RunState, default_container, log_targets,
 };
 use crate::rules::Kind;
 
@@ -18,6 +18,36 @@ pub enum LogState {
     Failed(Failure),
 }
 
+pub enum LogEvent {
+    Open,
+    Lines(LogBuffer),
+    End(Result<(), Failure>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EndReason {
+    PodDeleted,
+    Restarted,
+    Exited(i32),
+    Dropped,
+}
+
+impl EndReason {
+    // A deleted pod has nothing left to read; every other end may be followed by a new run.
+    pub fn can_resume(self) -> bool {
+        self != Self::PodDeleted
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Self::PodDeleted => "the pod was deleted".into(),
+            Self::Restarted => "the container restarted".into(),
+            Self::Exited(code) => format!("the container exited with code {code}"),
+            Self::Dropped => "the connection to the API server dropped".into(),
+        }
+    }
+}
+
 pub struct LogView {
     pub namespace: String,
     pub pod: String,
@@ -29,14 +59,17 @@ pub struct LogView {
     pub from_end: usize,
     pub picker: Option<usize>,
     pub id: u64,
+    // A running container's current run is followed; any other read ends by itself.
+    pub live: bool,
+    pub follow: bool,
+    pub ended: bool,
+    // The stream failed in the middle, which is a dropped connection whatever the pod says.
+    pub broke: bool,
 }
 
 pub struct LogRequest {
     pub id: u64,
-    pub namespace: String,
-    pub pod: String,
-    pub container: String,
-    pub previous: bool,
+    pub spec: LogSpec,
 }
 
 impl LogView {
@@ -64,16 +97,38 @@ impl LogView {
         t.state == RunState::Waiting && t.restarts == 0 && !self.previous
     }
 
-    // Lines on screen: the buffer, plus the closing line of a previous run.
+    // A followed stream that ended, or any read that broke part-way: the screen says so.
+    pub fn stream_over(&self) -> bool {
+        self.ended && (self.live || self.broke)
+    }
+
+    pub fn has_note(&self) -> bool {
+        self.previous || self.stream_over()
+    }
+
+    // Lines on screen: the buffer, plus the closing line of a previous run or an ended stream.
     pub fn shown_len(&self) -> usize {
         match &self.state {
-            LogState::Ready(buffer) => buffer.lines().len() + usize::from(self.previous),
+            LogState::Ready(buffer) => buffer.lines().len() + usize::from(self.has_note()),
             _ => 0,
+        }
+    }
+
+    pub fn can_follow(&self) -> bool {
+        self.live && !self.ended && matches!(self.state, LogState::Ready(_))
+    }
+
+    fn take_buffer(&mut self) -> LogBuffer {
+        match std::mem::replace(&mut self.state, LogState::Reading) {
+            LogState::Ready(buffer) => buffer,
+            _ => LogBuffer::default(),
         }
     }
 
     fn begin(&mut self) -> Option<LogRequest> {
         self.from_end = 0;
+        self.live = self.target().state == RunState::Running && !self.previous;
+        (self.follow, self.ended, self.broke) = (true, false, false);
         if self.never_ran() {
             self.state = LogState::NotStarted;
             return None;
@@ -81,12 +136,38 @@ impl LogView {
         self.state = LogState::Reading;
         Some(LogRequest {
             id: self.id,
-            namespace: self.namespace.clone(),
-            pod: self.pod.clone(),
-            container: self.target().name.clone(),
-            previous: self.previous,
+            spec: LogSpec {
+                namespace: self.namespace.clone(),
+                pod: self.pod.clone(),
+                container: self.target().name.clone(),
+                previous: self.previous,
+                follow: self.live,
+            },
         })
     }
+}
+
+// Why a followed stream is over, read from the pod as it is now.
+pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
+    if !view.stream_over() {
+        return None;
+    }
+    let Some(pod) = pod_object(app, &view.namespace, &view.pod) else {
+        return Some(EndReason::PodDeleted);
+    };
+    if view.broke {
+        return Some(EndReason::Dropped);
+    }
+    let name = &view.target().name;
+    let now = log_targets(pod).into_iter().find(|t| &t.name == name);
+    Some(match now {
+        Some(t) if t.restarts > view.target().restarts => EndReason::Restarted,
+        Some(LogTarget {
+            state: RunState::Ended(code),
+            ..
+        }) => EndReason::Exited(code),
+        _ => EndReason::Dropped,
+    })
 }
 
 pub fn log_rows(app: &App) -> usize {
@@ -135,17 +216,44 @@ pub fn open_log(app: &mut App) {
         from_end: 0,
         picker: None,
         id: app.log_ids,
+        live: false,
+        follow: true,
+        ended: false,
+        broke: false,
     };
     app.log_request = view.begin();
     app.log = Some(view);
 }
 
-pub fn apply_log(app: &mut App, id: u64, result: Result<LogBuffer, Failure>) {
-    if let Some(view) = app.log.as_mut().filter(|v| v.id == id) {
-        view.state = match result {
-            Ok(buffer) => LogState::Ready(buffer),
-            Err(failure) => LogState::Failed(failure),
-        };
+pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
+    let rows = log_rows(app);
+    let Some(view) = app.log.as_mut().filter(|v| v.id == id) else {
+        return;
+    };
+    match event {
+        LogEvent::Open => {
+            let buffer = view.take_buffer();
+            view.state = LogState::Ready(buffer);
+        }
+        LogEvent::Lines(lines) => {
+            let added = lines.lines().len();
+            let mut buffer = view.take_buffer();
+            buffer.append(lines);
+            view.state = LogState::Ready(buffer);
+            // A paused window stays on the same lines while new ones arrive below it.
+            if !view.follow {
+                let room = view.shown_len().saturating_sub(rows);
+                view.from_end = (view.from_end + added).min(room);
+            }
+        }
+        LogEvent::End(Ok(())) => {
+            let buffer = view.take_buffer();
+            (view.state, view.ended) = (LogState::Ready(buffer), true);
+        }
+        LogEvent::End(Err(_)) if matches!(view.state, LogState::Ready(_)) => {
+            (view.ended, view.broke) = (true, true);
+        }
+        LogEvent::End(Err(failure)) => view.state = LogState::Failed(failure),
     }
 }
 
@@ -156,10 +264,19 @@ pub fn close_log(app: &mut App) {
     }
 }
 
+// Every new read starts from the pod as it is now, so restarts and states are not those of the first look.
 fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
     app.log_ids += 1;
     let id = app.log_ids;
+    let fresh = app
+        .log
+        .as_ref()
+        .and_then(|v| pod_object(app, &v.namespace, &v.pod))
+        .map(log_targets);
     if let Some(view) = app.log.as_mut() {
+        if let Some(targets) = fresh.filter(|t| t.len() == view.targets.len()) {
+            view.targets = targets;
+        }
         change(view);
         view.id = id;
         app.log_request = view.begin();
@@ -168,20 +285,37 @@ fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
 
 pub fn log_key(app: &mut App, code: KeyCode) {
     let rows = log_rows(app);
+    let can_resume = app
+        .log
+        .as_ref()
+        .is_some_and(|v| end_reason(app, v).is_some_and(EndReason::can_resume));
     let Some(view) = app.log.as_mut() else { return };
     if let Some(at) = view.picker {
         return picker_key(app, code, at);
     }
     let room = view.shown_len().saturating_sub(rows);
     match code {
-        KeyCode::Char('k') | KeyCode::Up => view.from_end = (view.from_end + 1).min(room),
+        KeyCode::Char('k') | KeyCode::Up => scroll_up(view, (view.from_end + 1).min(room)),
         KeyCode::Char('j') | KeyCode::Down => view.from_end = view.from_end.saturating_sub(1),
-        KeyCode::Char('g') => view.from_end = room,
-        KeyCode::Char('G') => view.from_end = 0,
+        KeyCode::Char('g') => scroll_up(view, room),
+        KeyCode::Char('G') => (view.from_end, view.follow) = (0, true),
+        KeyCode::Char('f') if view.can_follow() => {
+            view.follow = !view.follow;
+            if view.follow {
+                view.from_end = 0;
+            }
+        }
         KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),
         KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.current),
-        KeyCode::Char('r') if view.can_retry() => restart(app, |_| {}),
+        KeyCode::Char('r') if view.can_retry() || can_resume => restart(app, |_| {}),
         _ => {}
+    }
+}
+
+// Scrolling up pauses following, but only when there was somewhere to go.
+fn scroll_up(view: &mut LogView, to: usize) {
+    if to > view.from_end {
+        (view.from_end, view.follow) = (to, false);
     }
 }
 

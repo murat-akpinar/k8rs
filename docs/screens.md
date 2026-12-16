@@ -1487,6 +1487,7 @@ Opens on the pod's default container: the first regular container, or, while the
 | Reason | Last line | `r` |
 |---|---|---|
 | the container exited | `── stream ended: the container exited with code 1 · r resume ──` | yes (the container may have restarted) |
+| the container restarted | `── stream ended: the container restarted · r resume ──` | yes |
 | the connection dropped | `── stream ended: the connection to the API server dropped · r resume ──` | yes |
 | the pod was deleted | `── stream ended: the pod was deleted ──` | no |
 | the previous run is over | `── end of the previous run: the container exited with code 1 ──` | no |

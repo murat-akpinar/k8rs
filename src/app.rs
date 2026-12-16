@@ -12,7 +12,9 @@ use crate::rules::{Finding, Problems, is_probe_event, problems};
 use crate::theme::Theme;
 
 mod logs;
-pub use logs::{LogRequest, LogState, LogView, apply_log, log_rows, pod_object};
+pub use logs::{
+    LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
+};
 use logs::{close_log, log_key, open_log};
 
 #[derive(Debug, Clone, Copy, PartialEq)]

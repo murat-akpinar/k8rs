@@ -134,7 +134,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     draw_command(frame, dollar, &command(app), t);
     match &app.log {
-        Some(view) => draw_keys(frame, keys, &logs::hints(view), t),
+        Some(view) => draw_keys(frame, keys, &logs::hints(app, view), t),
         None => draw_keys(frame, keys, hints(app), t),
     }
 }
@@ -1277,7 +1277,8 @@ mod tests {
         let mut buffer = crate::k8s::LogBuffer::default();
         lines.iter().for_each(|l| buffer.push(l));
         let id = app.log.as_ref().unwrap().id;
-        crate::app::apply_log(app, id, Ok(buffer));
+        crate::app::apply_log(app, id, crate::app::LogEvent::Lines(buffer));
+        crate::app::apply_log(app, id, crate::app::LogEvent::End(Ok(())));
     }
 
     #[test]
@@ -1286,10 +1287,10 @@ mod tests {
         press(&mut app, 'l');
         let request = app.log_request.take().unwrap();
         assert_eq!(
-            (request.namespace.as_str(), request.pod.as_str()),
+            (request.spec.namespace.as_str(), request.spec.pod.as_str()),
             ("lab", "crash")
         );
-        assert!(!request.previous);
+        assert!(!request.spec.previous);
         answer(&mut app, &["starting", "boom\x1b[2J"]);
         let rows = screen(120, 36, &app);
         assert!(
@@ -1302,13 +1303,150 @@ mod tests {
         assert!(rows[35].contains("p previous run"));
         assert!(rows[34].contains("--tail=1000"));
         press(&mut app, 'p');
-        assert!(app.log_request.take().unwrap().previous);
+        assert!(app.log_request.take().unwrap().spec.previous);
         assert!(screen(80, 24, &app)[3].contains("previous run"));
         crate::app::handle_key(
             &mut app,
             ratatui::crossterm::event::KeyEvent::from(ratatui::crossterm::event::KeyCode::Esc),
         );
         assert!(app.log.is_none());
+    }
+
+    fn lines_of(prefix: &str, n: usize) -> crate::k8s::LogBuffer {
+        let mut b = crate::k8s::LogBuffer::default();
+        (0..n).for_each(|i| b.push(&format!("{prefix} {i}")));
+        b
+    }
+
+    fn feed(app: &mut App, event: crate::app::LogEvent) {
+        let id = app.log.as_ref().unwrap().id;
+        crate::app::apply_log(app, id, event);
+    }
+
+    fn following(height: u16) -> App {
+        let mut app = on_logs(&["web"], height);
+        press(&mut app, 'l');
+        let request = app.log_request.take().unwrap();
+        assert!(request.spec.follow);
+        feed(&mut app, crate::app::LogEvent::Open);
+        app
+    }
+
+    #[test]
+    fn a_running_container_is_followed_and_the_command_says_so() {
+        let mut app = following(24);
+        let rows = screen(120, 36, &app);
+        assert!(rows[3].contains("● following"), "{}", rows[3]);
+        assert!(rows[34].contains("--tail=1000 -f"), "{}", rows[34]);
+        assert!(rows[35].contains("f pause"));
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 40)));
+        let rows = screen(80, 24, &app);
+        assert!(rows[19].contains("tick 39"), "{}", rows[19]);
+    }
+
+    #[test]
+    fn scrolling_up_pauses_and_new_lines_do_not_move_the_window() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 40)));
+        press(&mut app, 'k');
+        assert!(screen(80, 24, &app)[3].contains("○ paused"));
+        // The last column is the scrollbar, which moves with the buffer.
+        let body = |app: &App| {
+            let rows = screen(80, 24, app);
+            rows[4..20]
+                .iter()
+                .map(|r| r.chars().take(78).collect())
+                .collect::<Vec<String>>()
+        };
+        let before = body(&app);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 5)));
+        assert_eq!(body(&app), before);
+        assert!(screen(80, 24, &app)[23].contains("f follow"));
+        press(&mut app, 'G');
+        let rows = screen(80, 24, &app);
+        assert!(rows[3].contains("● following") && rows[19].contains("new 4"));
+        press(&mut app, 'f');
+        assert!(screen(80, 24, &app)[3].contains("○ paused"));
+        press(&mut app, 'f');
+        assert!(screen(80, 24, &app)[3].contains("● following"));
+    }
+
+    #[test]
+    fn a_log_that_fits_does_not_pause_when_k_is_pressed() {
+        let mut app = following(36);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));
+        press(&mut app, 'k');
+        assert!(screen(80, 36, &app)[3].contains("● following"));
+    }
+
+    fn container_restarted(app: &mut App) {
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[0].restart_count = 1;
+    }
+
+    #[test]
+    fn an_ended_stream_says_why_and_resume_reads_again() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        let rows = screen(120, 36, &app);
+        assert!(rows[3].contains("○ ended"));
+        let note = "── stream ended: the connection to the API server dropped · r resume ──";
+        assert!(rows.join("\n").contains(note));
+        assert!(!rows[35].contains("f pause") && rows[35].contains("r resume"));
+        container_restarted(&mut app);
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains("stream ended: the container restarted · r resume"));
+        press(&mut app, 'r');
+        let request = app.log_request.take().unwrap();
+        assert!(request.spec.follow && request.id == app.log.as_ref().unwrap().id);
+        let text = screen(120, 36, &app).join("\n");
+        assert!(
+            !text.contains("stream ended"),
+            "a resume starts reading again"
+        );
+    }
+
+    #[test]
+    fn a_broken_stream_is_a_dropped_connection_and_a_deleted_pod_cannot_resume() {
+        let mut app = following(24);
+        let failure = Failure {
+            kind: ApiFailure::Other("reset".into()),
+            text: "reset".into(),
+        };
+        feed(&mut app, crate::app::LogEvent::End(Err(failure)));
+        container_restarted(&mut app);
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains("the connection to the API server dropped"));
+        app.pod_objs.clear();
+        let rows = screen(120, 36, &app);
+        assert!(
+            rows.join("\n")
+                .contains("── stream ended: the pod was deleted ──")
+        );
+        assert!(!rows[35].contains("r resume"));
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+    }
+
+    #[test]
+    fn a_read_that_breaks_part_way_never_looks_complete() {
+        for previous in [false, true] {
+            let mut app = on_logs(&["crash"], 24);
+            press(&mut app, 'l');
+            if previous {
+                press(&mut app, 'p');
+            }
+            feed(&mut app, crate::app::LogEvent::Lines(lines_of("old", 3)));
+            let failure = Failure {
+                kind: ApiFailure::Other("reset".into()),
+                text: "reset".into(),
+            };
+            feed(&mut app, crate::app::LogEvent::End(Err(failure)));
+            let text = screen(120, 36, &app).join("\n");
+            assert!(text.contains("stream ended: the connection"), "{text}");
+            assert!(text.contains("r resume"));
+        }
     }
 
     #[test]
@@ -1359,7 +1497,7 @@ mod tests {
             kind: ApiFailure::Denied,
             text: "forbidden".into(),
         };
-        crate::app::apply_log(&mut app, id, Err(failure));
+        crate::app::apply_log(&mut app, id, crate::app::LogEvent::End(Err(failure)));
         let rows = screen(80, 24, &app);
         let text = rows.join("\n");
         assert!(text.contains("Missing permission: get on pods/log in namespace lab."));

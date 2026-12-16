@@ -22,7 +22,8 @@ mod watch;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
 pub use logs::{
-    LOG_TAIL, LogBuffer, LogTarget, RunState, default_container, fetch_logs, log_targets,
+    LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, default_container, log_targets,
+    stream_logs,
 };
 pub use nodes::{NodeRow, PRESSURES, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
