@@ -329,6 +329,15 @@ Rules:
 
 ## Phase 4: Read depth (read-only)
 
+- [ ] Fix: a clean exit under CrashLoopBackOff says it is started again
+  - Found at the Phase 3 closure: `docs/screens.md:472` shows `lab/clean-exit` as `CrashLoopBackOff · it ended without an error (exit code 0) and is started again`; `src/rules.rs` has no such text (`BACK_OFF_NOTE` is used for crashes only), so the line reads `… (exit code 0)` and stops.
+  - Uses: `explain_exit`, `BACK_OFF_NOTE`, the `lab/clean-exit` test in `src/rules.rs`
+  - Produces: for exit code 0 while the container waits in `CrashLoopBackOff`, the `why` ends with "and is started again"; the status and the other exit codes stay as they are.
+  - Check first, on kind with `seed-extra`, a few minutes after seeding: what `lab/clean-exit` and `lab/crash` show once their status is `CrashLoopBackOff`; the first minutes show `Completed` / `Error`, which is correct. If the screen already matches `docs/screens.md`, fix the text of the mockup instead and say so.
+  - Acceptance: tests pass → `cargo test --locked --all-targets rules::`, with a hand-built `CrashLoopBackOff` + exit 0 case
+  - Acceptance: against kind, the `lab/clean-exit` row matches `docs/screens.md` (tui-snapshot)
+  - security-reviewer not needed (no new API text)
+
 - [ ] Decision: `seed-extra` fetches the pinned Gateway API YAML
   - It comes first in Phase 4 because the Resources screen design, the listing decision and Phase 4b all count the three Gateway kinds.
   - The plan assumes yes; ask the user. Then write `docs/decisions/NNN-gateway-api-seed.md` (next free number) and add it to the PROJECT.md Decisions list. It records:

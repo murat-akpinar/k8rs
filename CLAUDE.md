@@ -105,6 +105,11 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
 ## End of phase
 The last box of every phase is the security and test closure; it cannot be skipped, and the next phase does not start before it passes.
 
+The closure also re-checks the phase's work, not only the gates:
+- `code-review` over the phase diff (`git diff <last closure commit>..HEAD -- src`); real findings are fixed or turned into boxes before the closure commit.
+- Every screen the phase drew is compared with `docs/screens.md` on the running app (`tui-snapshot`); each difference is either a bug (fix it) or a stale mockup (update `docs/screens.md` in the same commit). None is left unexplained.
+- The summary lists what was checked this way and what was not.
+
 No release at a phase closure: no tag, no `chore: release` commit, no `cargo publish`, and no question about one. The only release is **v2.0.0**, when I ask for it once the application is finished. Then:
 ```
 git cliff --tag v2.0.0 -o CHANGELOG.md
