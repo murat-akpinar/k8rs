@@ -452,7 +452,7 @@ Rules:
     - in each, the 80×24 key line is whole
     The approval date goes at the top of the section.
 
-- [ ] Screen design: logs, describe, YAML
+- [x] Screen design: logs, describe, YAML
   - `docs/screens.md` first:
     - Log view: a follow indicator, a "previous run" label, a container picker `List` popup with init containers marked, a dropped-lines counter, a stream-ended line that names why, and a resume key.
     - Describe view: sections plus an Events table with the columns Type, Reason, Age, From, Message.

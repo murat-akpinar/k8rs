@@ -6,6 +6,8 @@
 
 **Resources tab, detail views and context picker (Phase 4) approved 2026-12-17**: the user left the choice to Claude, who approved them as drawn (section "Resources (tab 6)").
 
+**Logs, describe and YAML views (Phase 4) approved 2026-12-17 by the user**, as drawn (section "Logs, describe and YAML").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -1448,6 +1450,761 @@ Context picker (`x`) over Resources, 80×24:
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl config get-contexts                                    kubectl parity
   j/k move  ⏎ pick  esc close  ? help  q quit
+```
+
+## Logs, describe and YAML (Pods, Problems, Nodes)
+
+**Approved 2026-12-17 by the user**, as drawn.
+
+The pod log, describe and YAML views, and describe and YAML for nodes. They use the frame of the Resources detail views (section "Detail views"): the view replaces the body under the tab bar, and the tab bar, the `$` line and the key line stay. `Esc` closes the view and returns to the table of the tab it was opened from (Pods, Problems or Nodes) with the same row selected; an active filter stays. Sample data is from `kind-k8rs` on 2026-12-16 at 22:08 (events and ages as read then); the `chatty` log lines and the `lab/` pods come from `seed-extra`.
+
+- **Where the keys work.** On a table row, not inside a popup (while a popup is open only its own keys work, see Keys). `l` needs a pod row (Pods, Problems rows that have a pod); `d` and `y` need a pod row or a node row. `Enter` still opens the popup.
+- **Key lines of the tabs that open these views** (the earlier Pods, Nodes and Problems mockups show the lines of their own phase; the box that adds the keys redraws them):
+
+| Tab | 120 columns | 80 columns |
+|---|---|---|
+| Pods | `l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit` |
+| Problems | `l logs   d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
+| Nodes | `d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
+
+At 80 columns the Pods line leaves out `j/k move`, because a hint that does not fit whole is dropped from the right.
+
+- **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and a line is kept up to 4 KiB; the rest is cut with `…`.
+- **Deleted objects.** If the pod or node is deleted while its view is open, the view keeps its last content and the title ends with `· deleted`. A log view also ends its stream (see "Stream ended").
+
+### Logs (`l`)
+
+Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. Timestamps, search and `--since` are not offered.
+
+- **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way.
+- **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.
+- **Title.** `Logs · <ns>/<pod> · container <name>`, and `· previous run` is added in the title while the previous run is shown.
+- **Following.** `f` turns follow off and on. `k`, `↑`, `g` and `Ctrl`-free scrolling upward turn follow off (`○ paused`); `G` or `f` jump to the end and turn it on. A container that is not running cannot be followed, so `f` is not offered then.
+- **Previous run.** `p` switches between the current run and the previous one (`--previous`). It is offered only when the container has restarted. A finished run is not followed, so the previous view shows `○ ended`, and `f` is not offered in it.
+- **Container picker.** `c` opens a `List` popup, offered only when the pod has more than one container (init containers count). Init containers come first and are marked `init container`; each row has its state word and symbol (`×` failing, `◷` waiting, `✓` fine, `●` running); the current one is marked `current`. `Enter` picks; the view reads that container's current run (following, if it is running).
+- **Stream ended.** The last line of the body says why, and offers `r resume` only where resuming can work:
+
+| Reason | Last line | `r` |
+|---|---|---|
+| the container exited | `── stream ended: the container exited with code 1 · r resume ──` | yes (the container may have restarted) |
+| the connection dropped | `── stream ended: the connection to the API server dropped · r resume ──` | yes |
+| the pod was deleted | `── stream ended: the pod was deleted ──` | no |
+| the previous run is over | `── end of the previous run: the container exited with code 1 ──` | no |
+
+Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is always there: the buffer holds up to 5000 lines. `p` and `c` are not offered: `chatty` has never restarted and has one container.
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ───────────────────────────────────────────────────────────────── ● following ─╮
+│ line 10140                                                                                                           ▲
+│ line 10141                                                                                                           ║
+│ line 10142                                                                                                           ║
+│ line 10143                                                                                                           ║
+│ line 10144                                                                                                           ║
+│ line 10145                                                                                                           ║
+│ line 10146                                                                                                           ║
+│ line 10147                                                                                                           ║
+│ line 10148                                                                                                           ║
+│ line 10149                                                                                                           ║
+│ line 10150                                                                                                           ║
+│ line 10151                                                                                                           ║
+│ line 10152                                                                                                           ║
+│ line 10153                                                                                                           ║
+│ line 10154                                                                                                           ║
+│ line 10155                                                                                                           ║
+│ line 10156                                                                                                           ║
+│ line 10157                                                                                                           ║
+│ line 10158                                                                                                           ║
+│ line 10159                                                                                                           ║
+│ line 10160                                                                                                           ║
+│ line 10161                                                                                                           ║
+│ line 10162                                                                                                           ║
+│ line 10163                                                                                                           ║
+│ line 10164                                                                                                           ║
+│ line 10165                                                                                                           ║
+│ line 10166                                                                                                           █
+│ line 10167                                                                                                           ▼
+╰─ 1204 older lines dropped ─────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f                                                    kubectl parity
+  f pause   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ───────────────────────── ● following ─╮
+│ line 10152                                                                   ▲
+│ line 10153                                                                   ║
+│ line 10154                                                                   ║
+│ line 10155                                                                   ║
+│ line 10156                                                                   ║
+│ line 10157                                                                   ║
+│ line 10158                                                                   ║
+│ line 10159                                                                   ║
+│ line 10160                                                                   ║
+│ line 10161                                                                   ║
+│ line 10162                                                                   ║
+│ line 10163                                                                   ║
+│ line 10164                                                                   ║
+│ line 10165                                                                   ║
+│ line 10166                                                                   █
+│ line 10167                                                                   ▼
+╰─ 1204 older lines dropped ─────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
+  f pause  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offered; `p` goes back to the current run:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · demo/api · container api · previous run ─────────────────────────────────────────────────────────── ○ ended ─╮
+│ starting                                                                                                             │
+│ ── end of the previous run: the container exited with code 1 ──                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo -c api --previous --tail=1000                                                 kubectl parity
+  p current run   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · demo/api · container api · previous run ─────────────────── ○ ended ─╮
+│ starting                                                                     │
+│ ── end of the previous run: the container exited with code 1 ──              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs api -n demo -c api --previous --tail=1000         kubectl parity
+  p current run  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 120×36. The log underneath is empty because the init container wrote nothing before it exited:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/init-crash · container init ─────────────────────────────────────────────────────────────────── ○ ended ─╮
+│                                                                                                                      │
+│  init has printed nothing in its last run (exit code 1).                                                             │
+│  p shows the run before it.                                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                            ╭─ Container ────────────────────────────────────────────────╮                            │
+│                            │                                                            │                            │
+│                            │▶ init   init container   × CrashLoopBackOff   current      │                            │
+│                            │  c                       ◷ waiting                         │                            │
+│                            │                                                            │                            │
+│                            ╰────────────────────────────────────────────── ⏎ pick  esc ─╯                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs init-crash -n lab -c init --tail=1000                                                     kubectl parity
+  j/k move   ⏎ pick   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/init-crash · container init ─────────────────────────── ○ ended ─╮
+│                                                                              │
+│  init has printed nothing in its last run (exit code 1).                     │
+│  p shows the run before it.                                                  │
+│                                                                              │
+│                                                                              │
+│        ╭─ Container ────────────────────────────────────────────────╮        │
+│        │                                                            │        │
+│        │▶ init   init container   × CrashLoopBackOff   current      │        │
+│        │  c                       ◷ waiting                         │        │
+│        │                                                            │        │
+│        ╰────────────────────────────────────────────── ⏎ pick  esc ─╯        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs init-crash -n lab -c init --tail=1000             kubectl parity
+  j/k move  ⏎ pick  esc close  ? help  q quit
+```
+
+#### Log states
+
+Each is shown at 80×24. In every one `Esc` closes the view. Any other failure than 403 shows `× Could not read the log: <safe text>` in the same place, with `r try again`.
+
+Loading: the first read is under way.
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ─────────────────────────── ◌ reading ─╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                         ◌ reading the log of chatty…                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
+  esc close  ? help  q quit
+```
+
+Empty, container running: no line yet.
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ───────────────────────── ● following ─╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                     chatty has not printed anything yet.                     │
+│                    New lines appear here as they arrive.                     │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
+  f pause  esc close  ? help  q quit
+```
+
+Container not started (here `lab/bad-image`, image cannot be pulled): there is nothing to read.
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/bad-image · container c ─────────────────────────────── ○ ended ─╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                 bad-image has not started: ImagePullBackOff.                 │
+│                   There is no log until a container runs.                    │
+│                        d describe shows why (events).                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs bad-image -n lab -c c --tail=1000                 kubectl parity
+  esc close  ? help  q quit
+```
+
+Denied (403): the verb and the resource are named, and the app keeps running.
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ──────────────────────────── × denied ─╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                   × You may not read the log of lab/chatty                   │
+│                      Kubernetes answered 403 Forbidden.                      │
+│            Missing permission: get on pods/log in namespace lab.             │
+│          Check it yourself:  kubectl auth can-i get pods/log -n lab          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
+  esc close  ? help  q quit
+```
+
+Stream ended by a dropped connection, with the dropped-lines counter and `r resume`:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container chatty ───────────────────────────── ○ ended ─╮
+│ line 10150                                                                   ▲
+│ line 10151                                                                   ║
+│ line 10152                                                                   ║
+│ line 10153                                                                   ║
+│ line 10154                                                                   ║
+│ line 10155                                                                   ║
+│ line 10156                                                                   ║
+│ line 10157                                                                   ║
+│ line 10158                                                                   ║
+│ line 10159                                                                   ║
+│ line 10160                                                                   ║
+│ line 10161                                                                   ║
+│ line 10162                                                                   ║
+│ line 10163                                                                   ║
+│ line 10164                                                                   █
+│ ── stream ended: the connection to the API server dropped · r resume ──      ▼
+╰─ 1204 older lines dropped ─────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
+  r resume  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+### Describe (`d`)
+
+Plain language, in k8rs's own wording, like the Resources describe: facts first, conditions with `✓` (fine) and `×` (not), then events. It is not `kubectl describe`'s output; the `$` line names that command. A pod's "What it means" is the `why` sentence of its finding, the same text as the popup, and the section is left out for a pod no rule flags.
+
+- **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions, Events.
+- **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
+- **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. MESSAGE is cut with `…`.
+- **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list events in namespace demo)` when denied. The rest of the view stays.
+- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
+
+Pod describe (`d` on `demo/api`), 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · demo/api · describe ──────────────────────────────────────────────────────────────────────────────────────────╮
+│  Name          api                                                                                                   │
+│  Namespace     demo                                                                                                  │
+│  Node          k8rs-control-plane   pod IP 10.244.0.5                                                                │
+│  Created       2026-12-16 21:50 (18m ago)                                                                            │
+│  Status        CrashLoopBackOff   QoS BestEffort                                                                     │
+│  What it means                                                                                                       │
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             │
+│                                                                                                                      │
+│  Containers                                                                                                          │
+│    api   busybox:1.36.1   requests none   limits none                                                                │
+│      state     × waiting · CrashLoopBackOff                                                                          │
+│      last run  Terminated · Error · exit code 1 · ran 2s                                                             │
+│      restarts  8   ready no                                                                                          │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ✓ PodScheduled     ✓ Initialized                                                                                  │
+│    × ContainersReady  containers with unready status: [api]                                                          │
+│    × Ready            containers with unready status: [api]                                                          │
+│                                                                                                                      │
+│  Events (7)                                                                                                          │
+│  TYPE    REASON     AGE        FROM              MESSAGE                                                             │
+│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/api to k8rs-control-plane                │
+│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36.1"                                      │
+│  Normal  Pulled     18m        kubelet           Successfully pulled image "busybox:1.36.1" in 6.81s (6.81s includin…│
+│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.36.1" already present on machine and can…│
+│  Normal  Created    99s (x9)   kubelet           Container created                                                   │
+│  Normal  Started    99s (x9)   kubelet           Container started                                                   │
+│  Warning BackOff    20s (x19)  kubelet           Back-off restarting failed container api in pod api_demo(55356fc3-9…│
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod api -n demo                                                                       kubectl parity
+  j/k scroll   g/G top / bottom   y YAML   esc close   ? help   q quit
+```
+
+The same at 80×24, at the top:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
+│  Name          api                                                           ▲
+│  Namespace     demo                                                          █
+│  Node          k8rs-control-plane   pod IP 10.244.0.5                        █
+│  Created       2026-12-16 21:50 (18m ago)                                    █
+│  Status        CrashLoopBackOff   QoS BestEffort                             █
+│  What it means                                                               █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart     █
+│                                                                              █
+│  Containers                                                                  █
+│    api   busybox:1.36.1   requests none   limits none                        ║
+│      state     × waiting · CrashLoopBackOff                                  ║
+│      last run  Terminated · Error · exit code 1 · ran 2s                     ║
+│      restarts  8   ready no                                                  ║
+│                                                                              ║
+│  Conditions                                                                  ║
+│    ✓ PodScheduled     ✓ Initialized                                          ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod api -n demo                               kubectl parity
+  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+```
+
+At 80×24 after `G`: the Events table with MESSAGE cut:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
+│      restarts  8   ready no                                                  ▲
+│                                                                              ║
+│  Conditions                                                                  ║
+│    ✓ PodScheduled     ✓ Initialized                                          ║
+│    × ContainersReady  containers with unready status: [api]                  ║
+│    × Ready            containers with unready status: [api]                  ║
+│                                                                              ║
+│  Events (7)                                                                  █
+│  TYPE    REASON     AGE        FROM              MESSAGE                     █
+│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/…█
+│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36…█
+│  Normal  Pulled     18m        kubelet           Successfully pulled image "…█
+│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.…█
+│  Normal  Created    99s (x9)   kubelet           Container created           █
+│  Normal  Started    99s (x9)   kubelet           Container started           █
+│  Warning BackOff    20s (x19)  kubelet           Back-off restarting failed …▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod api -n demo                               kubectl parity
+  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+```
+
+Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is no scrollbar:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview  [2 Nodes]  3 Pods   4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────────────────────────────────────────────╮
+│  Name          k8rs-control-plane                                                                                    │
+│  Roles         control-plane                                                                                         │
+│  Created       2026-12-16 21:49 (18m ago)                                                                            │
+│  Status        Ready   kubelet v1.37.0                                                                               │
+│  Addresses     InternalIP 172.18.0.3   hostname k8rs-control-plane                                                   │
+│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · containerd://2.3.4                            │
+│  Taints        none                                                                                                  │
+│                                                                                                                      │
+│  Capacity      12 CPU · 23.2 GiB memory · 110 pods   (allocatable is the same)                                       │
+│  Pods          29 on this node                                                                                       │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ✓ Ready           KubeletReady                                                                                    │
+│    ✓ MemoryPressure  no · KubeletHasSufficientMemory                                                                 │
+│    ✓ DiskPressure    no · KubeletHasNoDiskPressure                                                                   │
+│    ✓ PIDPressure     no · KubeletHasSufficientPID                                                                    │
+│                                                                                                                      │
+│  Events (4)                                                                                                          │
+│  TYPE    REASON                   AGE   FROM     MESSAGE                                                             │
+│  Normal  NodeHasSufficientMemory  18m   kubelet  Node k8rs-control-plane status is now: NodeHasSufficientMemory      │
+│  Normal  NodeHasNoDiskPressure    18m   kubelet  Node k8rs-control-plane status is now: NodeHasNoDiskPressure        │
+│  Normal  NodeHasSufficientPID     18m   kubelet  Node k8rs-control-plane status is now: NodeHasSufficientPID         │
+│  Normal  NodeAllocatableEnforced  18m   kubelet  Updated Node Allocatable limit across pods                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe node k8rs-control-plane                                                               kubectl parity
+  j/k scroll   g/G top / bottom   y YAML   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview  [2 Nodes]  3 Pods   4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────╮
+│  Name          k8rs-control-plane                                            ▲
+│  Roles         control-plane                                                 █
+│  Created       2026-12-16 21:49 (18m ago)                                    █
+│  Status        Ready   kubelet v1.37.0                                       █
+│  Addresses     InternalIP 172.18.0.3   hostname k8rs-control-plane           █
+│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · conta…█
+│  Taints        none                                                          █
+│                                                                              █
+│  Capacity      12 CPU · 23.2 GiB memory · 110 pods   (allocatable is the sam…█
+│  Pods          29 on this node                                               █
+│                                                                              █
+│  Conditions                                                                  ║
+│    ✓ Ready           KubeletReady                                            ║
+│    ✓ MemoryPressure  no · KubeletHasSufficientMemory                         ║
+│    ✓ DiskPressure    no · KubeletHasNoDiskPressure                           ║
+│    ✓ PIDPressure     no · KubeletHasSufficientPID                            ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe node k8rs-control-plane                       kubectl parity
+  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+```
+
+### YAML (`y`)
+
+The object as `kubectl get … -o yaml` prints it (without `managedFields`, as kubectl does). Keys are in the accent colour, values in text. Scrolls like describe, with a scrollbar.
+
+- **Hidden values.** Every environment variable's `value:` and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) are replaced by `<hidden · v reveals>`. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to ConfigMap `data` (Phase 4's later boxes).
+- **Reveal.** `v` shows the values and `v` again hides them. The top border says `values hidden` or `values shown`, and the hint reads `v reveal values` or `v hide values`. Closing the view hides them again: a reopened view always starts hidden.
+- **When `v` is offered.** Only for an object that has something hidden; a node's YAML has no `v`.
+- Secrets are not listed by k8rs at all, so their data never reaches this view.
+
+YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is hidden:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · demo/api · YAML ────────────────────────────────────────────────────────────────────────────── values hidden ─╮
+│ apiVersion: v1                                                                                                       ▲
+│ kind: Pod                                                                                                            █
+│ metadata:                                                                                                            █
+│   annotations:                                                                                                       █
+│     kubectl.kubernetes.io/last-applied-configuration: <hidden · v reveals>                                           █
+│       {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"name":"api","namespace":"demo"},"spec":{"contain…█
+│   creationTimestamp: "2026-12-16T21:50:15Z"                                                                          ║
+│   generation: 1                                                                                                      ║
+│   name: api                                                                                                          ║
+│   namespace: demo                                                                                                    ║
+│   resourceVersion: "3434"                                                                                            ║
+│   uid: 55356fc3-9b8c-415a-a106-c8bb8d446fe6                                                                          ║
+│ spec:                                                                                                                ║
+│   containers:                                                                                                        ║
+│   - command:                                                                                                         ║
+│     - sh                                                                                                             ║
+│     - -c                                                                                                             ║
+│     - echo starting; sleep 2; exit 1                                                                                 ║
+│     image: busybox:1.36.1                                                                                            ║
+│     imagePullPolicy: IfNotPresent                                                                                    ║
+│     name: api                                                                                                        ║
+│     resources: {}                                                                                                    ║
+│     terminationMessagePath: /dev/termination-log                                                                     ║
+│     terminationMessagePolicy: File                                                                                   ║
+│     volumeMounts:                                                                                                    ║
+│     - mountPath: /var/run/secrets/kubernetes.io/serviceaccount                                                       ║
+│       name: kube-api-access-72rpg                                                                                    ║
+│       readOnly: true                                                                                                 ▼
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pod api -n demo -o yaml                                                                    kubectl parity
+  v reveal values   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · demo/api · YAML ────────────────────────────────────── values hidden ─╮
+│ apiVersion: v1                                                               ▲
+│ kind: Pod                                                                    █
+│ metadata:                                                                    █
+│   annotations:                                                               ║
+│     kubectl.kubernetes.io/last-applied-configuration: <hidden · v reveals>   ║
+│       {"apiVersion":"v1","kind":"Pod","metadata":{"annotations":{},"name":"a…║
+│   creationTimestamp: "2026-12-16T21:50:15Z"                                  ║
+│   generation: 1                                                              ║
+│   name: api                                                                  ║
+│   namespace: demo                                                            ║
+│   resourceVersion: "3434"                                                    ║
+│   uid: 55356fc3-9b8c-415a-a106-c8bb8d446fe6                                  ║
+│ spec:                                                                        ║
+│   containers:                                                                ║
+│   - command:                                                                 ║
+│     - sh                                                                     ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pod api -n demo -o yaml                            kubectl parity
+  v reveal values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+YAML scrolled to the env section of `kube-system/kindnet-447qh`, 120×36. The two plain values are hidden; the `valueFrom` ones are shown:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · kube-system/kindnet-447qh · YAML ───────────────────────────────────────────────────────────── values hidden ─╮
+│   containers:                                                                                                        ▲
+│   - env:                                                                                                             ║
+│     - name: HOST_IP                                                                                                  ║
+│       valueFrom:                                                                                                     ║
+│         fieldRef:                                                                                                    ║
+│           apiVersion: v1                                                                                             █
+│           fieldPath: status.hostIP                                                                                   █
+│     - name: POD_IP                                                                                                   █
+│       valueFrom:                                                                                                     ║
+│         fieldRef:                                                                                                    ║
+│           apiVersion: v1                                                                                             ║
+│           fieldPath: status.podIP                                                                                    ║
+│     - name: POD_SUBNET                                                                                               ║
+│       value: <hidden · v reveals>                                                                                    ║
+│     - name: CONTROL_PLANE_ENDPOINT                                                                                   ║
+│       value: <hidden · v reveals>                                                                                    ║
+│     image: docker.io/kindest/kindnetd:v20260820-69b56db7                                                             ║
+│     imagePullPolicy: IfNotPresent                                                                                    ║
+│     name: kindnet-cni                                                                                                ║
+│     resources:                                                                                                       ║
+│       requests:                                                                                                      ║
+│         cpu: 100m                                                                                                    ║
+│         memory: 50Mi                                                                                                 ║
+│     securityContext:                                                                                                 ║
+│       capabilities:                                                                                                  ║
+│         add:                                                                                                         ║
+│         - NET_RAW                                                                                                    ║
+│         - NET_ADMIN                                                                                                  ▼
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pod kindnet-447qh -n kube-system -o yaml                                                   kubectl parity
+  v reveal values   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · kube-system/kindnet-447qh · YAML ───────────────────── values hidden ─╮
+│   containers:                                                                ▲
+│   - env:                                                                     ║
+│     - name: HOST_IP                                                          ║
+│       valueFrom:                                                             █
+│         fieldRef:                                                            ║
+│           apiVersion: v1                                                     ║
+│           fieldPath: status.hostIP                                           ║
+│     - name: POD_IP                                                           ║
+│       valueFrom:                                                             ║
+│         fieldRef:                                                            ║
+│           apiVersion: v1                                                     ║
+│           fieldPath: status.podIP                                            ║
+│     - name: POD_SUBNET                                                       ║
+│       value: <hidden · v reveals>                                            ║
+│     - name: CONTROL_PLANE_ENDPOINT                                           ║
+│       value: <hidden · v reveals>                                            ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pod kindnet-447qh -n kube-system -o yaml           kubectl parity
+  v reveal values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+After `v`, at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · kube-system/kindnet-447qh · YAML ────────────────────── values shown ─╮
+│   containers:                                                                ▲
+│   - env:                                                                     ║
+│     - name: HOST_IP                                                          ║
+│       valueFrom:                                                             █
+│         fieldRef:                                                            ║
+│           apiVersion: v1                                                     ║
+│           fieldPath: status.hostIP                                           ║
+│     - name: POD_IP                                                           ║
+│       valueFrom:                                                             ║
+│         fieldRef:                                                            ║
+│           apiVersion: v1                                                     ║
+│           fieldPath: status.podIP                                            ║
+│     - name: POD_SUBNET                                                       ║
+│       value: 10.244.0.0/16                                                   ║
+│     - name: CONTROL_PLANE_ENDPOINT                                           ║
+│       value: k8rs-control-plane:6443                                         ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pod kindnet-447qh -n kube-system -o yaml           kubectl parity
+  v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 
 ## States

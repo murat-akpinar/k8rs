@@ -17,6 +17,7 @@
 - Record that seed-extra fetches the pinned Gateway API YAML
 - Design the six-tab bar, the key table and the help popup
 - Design the Resources tab, the detail views and the context picker
+- Design the log, describe and YAML views
 
 ### Features
 
