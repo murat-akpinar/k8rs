@@ -4,6 +4,8 @@
 
 **Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
 
+**Resources tab, detail views and context picker (Phase 4) approved 2026-12-17**: the user left the choice to Claude, who approved them as drawn (section "Resources (tab 6)").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -932,6 +934,520 @@ Shown over Pods, which has the most keys of the screens that exist today:
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
   ? close help   q quit
+```
+
+## Resources (tab 6)
+
+**Approved 2026-12-17:** the user left the choice to Claude, who approved it, and chose to keep `AGE` and hide the other columns from the right. One tab holds the extra kinds (layout A, user, 2026-12-13): a kind list on the left, the selected kind's table on the right. Sample data is `kind-k8rs` seeded by `scripts/cluster.sh seed` on 2026-12-17.
+
+### Kinds
+
+A kind is in the list only once its box has landed; there are no "coming soon" rows. `kubectl` short names were read from `kubectl api-resources` on `kind-k8rs`; the three Gateway API kinds are not on that cluster until `seed-extra`, so their short names are left out until their box checks them.
+
+| Group | Kind | Short | Scope | Keys |
+|---|---|---|---|---|
+| Workloads | Deployments | `deploy` | namespaced | `d` `y` |
+| Workloads | StatefulSets | `sts` | namespaced | `d` `y` |
+| Workloads | DaemonSets | `ds` | namespaced | `d` `y` |
+| Workloads | Jobs | – | namespaced | `d` `y` |
+| Workloads | CronJobs | `cj` | namespaced | `d` `y` |
+| Workloads | HorizontalPodAutoscalers | `hpa` | namespaced | `d` `y` |
+| Network | Services | `svc` | namespaced | `d` `y` |
+| Network | Ingresses | `ing` | namespaced | `d` `y` |
+| Network | IngressClasses | – | cluster-wide | `y` |
+| Network | NetworkPolicies | `netpol` | namespaced | `d` `y` |
+| Network | GatewayClasses | (box checks) | cluster-wide | `d` `y` |
+| Network | Gateways | (box checks) | namespaced | `d` `y` |
+| Network | HTTPRoutes | (box checks) | namespaced | `d` `y` |
+| Storage | PersistentVolumeClaims | `pvc` | namespaced | `d` `y` |
+| Storage | PersistentVolumes | `pv` | cluster-wide | `y` |
+| Storage | StorageClasses | `sc` | cluster-wide | `y` |
+| Config | ConfigMaps | `cm` | namespaced | `d` `y` `v` |
+| Access | ServiceAccounts | `sa` | namespaced | list only |
+| Access | Roles | – | namespaced | list only |
+| Access | RoleBindings | – | namespaced | list only |
+| Access | ClusterRoles | – | cluster-wide | list only |
+| Access | ClusterRoleBindings | – | cluster-wide | list only |
+| Events | Events | `ev` | namespaced | `Enter` opens the full message |
+
+### Rules
+
+- **The kind list.** `▾` marks the expanded group and `▸` a folded one. Only the group of the selected kind is expanded, so the longest group (Network: 6 headers + 7 kinds = 13 rows) fits in the 16 inner rows of 80×24 with none cut. While `/` filters the list, every group with a match is expanded. A `Scrollbar` appears when it still does not fit. A name too long for the list is cut with `…`, and the table title has the whole name. The list shows no counts: only the selected kind is watched, and moving to another kind drops the old watch.
+- **Focus.** It is on the list or on the table. The focused pane's selected row starts with `▶`; the other pane's selected row starts with `▷`, and the key line lists the focused pane's keys. `Enter` on a kind moves to its table. In the table, `Esc` first clears an active filter, then goes back to the list.
+- **Filter.** `/` filters the focused pane: kind names in the list, object names in the table. Both use `name_matches`.
+- **Hiding the list (`b`).** The table takes the whole width and its title names the kind and its group (`Storage › StorageClasses · …`). Hiding moves focus to the table; showing moves it to the list. With the list hidden, `Esc` in the table does nothing more than clear the filter.
+- **Title.** `Group › Kind · short · scope · count`, where scope is `all namespaces`, `namespace shop`, or `cluster-wide`. A cluster-scoped kind ignores `n` and has no `ns` in the header. For a namespaced kind with one namespace chosen, the header says `ns shop`, as on Pods.
+- **Columns.** Those of `kubectl get <kind> -A`, in kubectl's order. Columns that do not fit are hidden from the right, but `AGE` is always kept; a `→` line under the rows names every hidden column and what shows it (`b`, a wider terminal, or `Enter`). Each kind box adds only its own columns, states and `$` line.
+- **Key line.** Most useful first, the keys of the focused pane, only the detail keys the kind has, `? help  q quit` last; a hint that does not fit is dropped from the right.
+
+Resources, Network expanded, focus on the table, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ───────── / filter ─╮╭─ Network › Services · svc · all namespaces · 3 ─────────────── / filter · n namespace ─╮
+│ ▸ Workloads                ││ NAMESPACE   NAME       TYPE      CLUSTER-IP    EXTERNAL-IP PORT(S)                AGE  │
+│ ▾ Network                  ││▶default     kubernetes ClusterIP 10.96.0.1     <none>      443/TCP                14m  │
+│▷   Services                ││ kube-system kube-dns   ClusterIP 10.96.0.10    <none>      53/UDP,53/TCP,9153/TCP 14m  │
+│    Ingresses               ││ lab         orphan     ClusterIP 10.96.253.188 <none>      80/TCP                 14m  │
+│    IngressClasses          ││                                                                                        │
+│    NetworkPolicies         ││                                                                                        │
+│    GatewayClasses          ││                                                                                        │
+│    Gateways                ││                                                                                        │
+│    HTTPRoutes              ││                                                                                        │
+│ ▸ Storage                  ││                                                                                        │
+│ ▸ Config                   ││                                                                                        │
+│ ▸ Access                   ││                                                                                        │
+│ ▸ Events                   ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+╰────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                                                                kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
+80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Network › Services · svc · all namespaces · 3 ────╮
+│ ▸ Workloads            ││ NAMESPACE   NAME       TYPE      CLUSTER-IP    AGE │
+│ ▾ Network              ││▶default     kubernetes ClusterIP 10.96.0.1     14m │
+│▷   Services            ││ kube-system kube-dns   ClusterIP 10.96.0.10    14m │
+│    Ingresses           ││ lab         orphan     ClusterIP 10.96.253.188 14m │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││ → EXTERNAL-IP, PORT(S): b hides the kind list      │
+│    GatewayClasses      ││                                                    │
+│    Gateways            ││                                                    │
+│    HTTPRoutes          ││                                                    │
+│ ▸ Storage              ││                                                    │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                        kubectl parity
+  1-6 tabs  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit
+```
+
+Focus on the kind list, 80×24. The list's selected row is `▶` and the table's is `▷`:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Network › Services · svc · all namespaces · 3 ────╮
+│ ▸ Workloads            ││ NAMESPACE   NAME       TYPE      CLUSTER-IP    AGE │
+│ ▾ Network              ││▷default     kubernetes ClusterIP 10.96.0.1     14m │
+│▶   Services            ││ kube-system kube-dns   ClusterIP 10.96.0.10    14m │
+│    Ingresses           ││ lab         orphan     ClusterIP 10.96.253.188 14m │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││ → EXTERNAL-IP, PORT(S): b hides the kind list      │
+│    GatewayClasses      ││                                                    │
+│    Gateways            ││                                                    │
+│    HTTPRoutes          ││                                                    │
+│ ▸ Storage              ││                                                    │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                        kubectl parity
+  1-6 tabs  j/k move  ⏎ open table  / filter kinds  b hide kinds  ? help  q quit
+```
+
+Kind list hidden (`b`), a cluster-scoped kind (no `n`, no namespace in the header), 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Storage › StorageClasses · cluster-wide · 1 ────────────────────────────────╮
+│ NAME               PROVISIONER           RECLAIMPOLICY AGE                   │
+│▶standard (default) rancher.io/local-path Delete        14m                   │
+│                                                                              │
+│ → VOLUMEBINDINGMODE, ALLOWVOLUMEEXPANSION: Enter, or ≥ 103 columns           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get storageclasses                                     kubectl parity
+  1-6 tabs  j/k move  y YAML  b show kinds  x context  ? help  q quit
+```
+
+
+### In-table states
+
+Loading and empty keep the table's title. The error states replace the title with a plain sentence, like the Pods 403 block. Only the table changes: the list, the tab bar and the other kinds keep working.
+
+| State | Header | Retry | Key line |
+|---|---|---|---|
+| loading | `◌ loading` | – | the kind's keys |
+| empty | `● connected` | – | the kind's keys |
+| denied (403) | `● connected` (one kind is denied, not the tool) | none on its own; `r`, or `n` to try one namespace | `n` `r` |
+| login expired (401) | `× login expired` | every 30 s, and `r` | `r` `x` |
+| not installed | `● connected` | none on its own; `r` checks again | `r` |
+| failed | `× error` | every 30 s, and `r` | `r` |
+
+Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
+
+In-table state **loading**, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Network › Services · svc · all namespaces ────────╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│▷   Services            ││                                                    │
+│    Ingresses           ││                                                    │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││                                                    │
+│    GatewayClasses      ││                ◌ Loading services…                 │
+│    Gateways            ││                                                    │
+│    HTTPRoutes          ││           this is not an empty list yet            │
+│ ▸ Storage              ││                                                    │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                        kubectl parity
+  1-6 tabs  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit
+```
+
+**Empty**, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Network › Ingresses · ing · all namespaces · 0 ───╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│    Services            ││                                                    │
+│▷   Ingresses           ││                                                    │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││                                                    │
+│    GatewayClasses      ││           No ingresses in any namespace.           │
+│    Gateways            ││                                                    │
+│    HTTPRoutes          ││     The list is loaded; this cluster has none.     │
+│ ▸ Storage              ││                                                    │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get ingress -A                                         kubectl parity
+  1-6 tabs  j/k move  / filter  n namespace  esc kinds  ? help  q quit
+```
+
+**Denied (403)**: the block names the verb and the resource; the rest of the app keeps working, so the header stays connected. 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ You may not list ingresses in all namespaces ─────╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│    Services            ││  Kubernetes answered 403 Forbidden:                │
+│▷   Ingresses           ││  ingresses is forbidden: User "dev" cannot list…   │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││  Missing permission: list + watch on ingresses     │
+│    GatewayClasses      ││  (networking.k8s.io), all namespaces.              │
+│    Gateways            ││                                                    │
+│    HTTPRoutes          ││  Check it yourself:                                │
+│ ▸ Storage              ││    kubectl auth can-i list ingresses -A            │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││  n  try one namespace   r  try again               │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl auth can-i list ingresses -A                           kubectl parity
+  n namespace  r try again  esc kinds  b hide kinds  x context  ? help  q quit
+```
+
+**Login expired (401)**, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                   × login expired
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Your login has expired ───────────────────────────╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│▷   Services            ││    https://127.0.0.1:34263 did not accept the      │
+│    Ingresses           ││    credentials of context kind-k8rs.               │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies     ││    Log in again the way you normally do for        │
+│    GatewayClasses      ││    this cluster (your cloud CLI or kubelogin),     │
+│    Gateways            ││    then press r.                                   │
+│    HTTPRoutes          ││                                                    │
+│ ▸ Storage              ││    Check it yourself:  kubectl get nodes           │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││    Retrying every 30 s                             │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes                                              kubectl parity
+  r try again  x context  ? help  q quit
+```
+
+**Not installed**, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Gateway API is not installed ─────────────────────╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│    Services            ││     This cluster does not serve the API group      │
+│    Ingresses           ││     gateway.networking.k8s.io, so there are no     │
+│    IngressClasses      ││     GatewayClasses, Gateways or HTTPRoutes to      │
+│    NetworkPolicies     ││     list. Nothing is wrong.                        │
+│▷   GatewayClasses      ││                                                    │
+│    Gateways            ││     Check it yourself:                             │
+│    HTTPRoutes          ││       kubectl get crd | grep gateway               │
+│ ▸ Storage              ││                                                    │
+│ ▸ Config               ││     Installed it just now?  r checks again.        │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get gatewayclasses                                     kubectl parity
+  r check again  esc kinds  b hide kinds  x context  ? help  q quit
+```
+
+**Failed** (any other error), 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                           × error
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Services could not be read ───────────────────────╮
+│ ▸ Workloads            ││                                                    │
+│ ▾ Network              ││                                                    │
+│▷   Services            ││                                                    │
+│    Ingresses           ││  Something went wrong talking to the cluster:      │
+│    IngressClasses      ││  error trying to connect: Connection reset by pe…  │
+│    NetworkPolicies     ││                                                    │
+│    GatewayClasses      ││  The other kinds keep their own lists; only this   │
+│    Gateways            ││  one is stale.                                     │
+│    HTTPRoutes          ││                                                    │
+│ ▸ Storage              ││  Retrying every 30 s                               │
+│ ▸ Config               ││                                                    │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                        kubectl parity
+  r try again  esc kinds  b hide kinds  x context  ? help  q quit
+```
+
+
+### Detail views (`d`, `y`)
+
+`d` (describe) and `y` (YAML) replace the body under the tab bar; the tab bar, the `$` line and the key line stay. `Enter` in a Resources table does the same as `d` where the kind has `d`, else `y` where it has `y`, else nothing. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was. `l` is never offered in Resources: a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`. The list watch keeps running underneath. If the object is deleted, the view keeps its last content and the title ends with `· deleted`. A hint is drawn only for keys the kind has. `Enter` on Nodes and Pods still opens the popup.
+
+The describe text is k8rs's own, in plain language: facts first, conditions with `✓` / `×`, then events. It is not `kubectl describe`'s output, but the `$` line names that command.
+
+Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 120×36. It replaces the body under the tab bar; `Esc` returns to the table with the same row selected:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Deployment · demo/web · describe ───────────────────────────────────────────────────────────────────────────────────╮
+│  Name          web                                                                                                   │
+│  Namespace     demo                                                                                                  │
+│  Created       2026-12-16 21:50 (14m ago)                                                                            │
+│  Labels        none                                                                                                  │
+│  Selector      app=web                                                                                               │
+│  Replicas      2 wanted · 2 updated · 2 ready · 2 available                                                          │
+│  Strategy      RollingUpdate · at most 25% unavailable, 25% extra                                                    │
+│                                                                                                                      │
+│  Pod template                                                                                                        │
+│    Container   web   busybox:1.36.1                                                                                  │
+│      requests none   limits none                                                                                     │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ✓ Available    MinimumReplicasAvailable                                                                           │
+│    ✓ Progressing  NewReplicaSetAvailable                                                                             │
+│                                                                                                                      │
+│  ReplicaSet    web-b695798d4 · 2 of 2 pods                                                                           │
+│  Events        none                                                                                                  │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe deployment web -n demo                                                                kubectl parity
+  j/k scroll   g/G top / bottom   esc close   ? help   q quit
+```
+
+80×24 (17 lines do not fit in 16 rows, so the scrollbar appears):
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Deployment · demo/web · describe ───────────────────────────────────────────╮
+│  Name          web                                                           ▲
+│  Namespace     demo                                                          █
+│  Created       2026-12-16 21:50 (14m ago)                                    █
+│  Labels        none                                                          █
+│  Selector      app=web                                                       █
+│  Replicas      2 wanted · 2 updated · 2 ready · 2 available                  █
+│  Strategy      RollingUpdate · at most 25% unavailable, 25% extra            █
+│                                                                              █
+│  Pod template                                                                █
+│    Container   web   busybox:1.36.1                                          █
+│      requests none   limits none                                             █
+│                                                                              █
+│  Conditions                                                                  █
+│    ✓ Available    MinimumReplicasAvailable                                   █
+│    ✓ Progressing  NewReplicaSetAvailable                                     █
+│                                                                              ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe deployment web -n demo                        kubectl parity
+  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+
+### Context picker (`x`)
+
+A centred `List` popup that shows names only, with the current one marked `current`. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged.
+
+Context picker (`x`) over Resources, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ───────── / filter ─╮╭─ Network › Services · svc · all namespaces · 3 ─────────────── / filter · n namespace ─╮
+│ ▸ Workloads                ││ NAMESPACE   NAME       TYPE      CLUSTER-IP    EXTERNAL-IP PORT(S)                AGE  │
+│ ▾ Network                  ││▶default     kubernetes ClusterIP 10.96.0.1     <none>      443/TCP                14m  │
+│▷   Services                ││ kube-system kube-dns   ClusterIP 10.96.0.10    <none>      53/UDP,53/TCP,9153/TCP 14m  │
+│    Ingresses               ││ lab         orphan     ClusterIP 10.96.253.188 <none>      80/TCP                 14m  │
+│    IngressClasses          ││                                                                                        │
+│    NetworkPolicies         ││                                                                                        │
+│    GatewayClasses          ││                                                                                        │
+│    Gateways                ││                                                                                        │
+│    HTTPRoutes              ││                                                                                        │
+│ ▸ Storage                  ││         ╭─ Context ────────────────────────────╮                                       │
+│ ▸ Config                   ││         │                                      │                                       │
+│ ▸ Access                   ││         │▶ kind-k8rs   current                 │                                       │
+│ ▸ Events                   ││         │  kind-test                           │                                       │
+│                            ││         │                                      │                                       │
+│                            ││         ╰──────────────────────── ⏎ pick  esc ─╯                                       │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+╰────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config get-contexts                                                                            kubectl parity
+  j/k move   ⏎ pick   esc close   ? help   q quit
+```
+
+Context picker (`x`) over Resources, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ────────────────╮╭─ Network › Services · svc · all namespaces · 3 ────╮
+│ ▸ Workloads            ││ NAMESPACE   NAME       TYPE      CLUSTER-IP    AGE │
+│ ▾ Network              ││▶default     kubernetes ClusterIP 10.96.0.1     14m │
+│▷   Services            ││ kube-system kube-dns   ClusterIP 10.96.0.10    14m │
+│    Ingresses           ││ lab         orphan     ClusterIP 10.96.253.188 14m │
+│    IngressClasses      ││                                                    │
+│    NetworkPolicies╭─ Context ────────────────────────────╮the kind list      │
+│    GatewayClasses │                                      │                   │
+│    Gateways       │▶ kind-k8rs   current                 │                   │
+│    HTTPRoutes     │  kind-test                           │                   │
+│ ▸ Storage         │                                      │                   │
+│ ▸ Config          ╰──────────────────────── ⏎ pick  esc ─╯                   │
+│ ▸ Access               ││                                                    │
+│ ▸ Events               ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+│                        ││                                                    │
+╰────────────────────────╯╰────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config get-contexts                                    kubectl parity
+  j/k move  ⏎ pick  esc close  ? help  q quit
 ```
 
 ## States

@@ -400,7 +400,7 @@ Rules:
   - Acceptance (manual): the user approved the six-tab bar and the help popup at 120×36 and 80×24, with the 80×24 key line whole (approval date at the top of the section)
   - Acceptance (manual): the key table has a row for every read key named in todo.md Phases 4 and 4b, and no read key is bound twice in the same state. The Phase 6 rows are marked provisional and are exempt from this check. The summary lists the rows checked.
 
-- [ ] Screen design: Resources tab, detail views, context picker
+- [x] Screen design: Resources tab, detail views, context picker
   - Uses: the tabs and key table from the previous box
   - `docs/screens.md` first (tui.md). From here on, each kind box adds only its own columns, states and `$` lines.
   - **Resources tab (layout A, user, 2026-12-13):** a kind list on the left, the selected kind's table on the right.
