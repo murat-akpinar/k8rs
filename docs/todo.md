@@ -574,7 +574,7 @@ Rules:
   - Acceptance: unit tests: the cells of `web` and `db` equal their captured kubectl lines (AGE left out), and a hand-built Deployment with 0/2 available gives `0/2`
   - Acceptance (manual): the user approved the screens.md lines
 
-- [ ] Resources state and keys (no screen yet)
+- [x] Resources state and keys (no screen yet)
   - Uses: `KINDS`, `KindEntry`, `KindGroup`, `KindId`, `TableRow` (src/k8s/kinds.rs); `filter_rows`, `name_matches`, `moved`, `table_key`, `keeping_selection`, `row_keys`, `clamp_selection`, the namespace picker (`picker_key`, `namespaces`) (src/app.rs); the Resources Rules in `docs/screens.md`
   - Produces, in a new `src/app/resources.rs` (a module of `app.rs`):
     - `pub enum Pane { Kinds, Table }`
@@ -657,7 +657,7 @@ Rules:
     - `shown_columns(widths: &[usize], avail: usize) -> Vec<usize>`: hides from the right but keeps `AGE`; plus the `→` line (names `b` or the width; no `Enter` until describe lands)
     - loading (`◌ Loading deployments…`) and empty (`No deployments in any namespace.`) through `draw_message`, using `entry.kubectl`
     - every other state is one `draw_message` line with `error.text`, under `// TODO: the in-table state blocks in "Resources in-table states" (Box C)`
-  - The `#[allow(dead_code)]` + TODO on `Tab::Resources` (from Box A) and on `mod kinds` are removed.
+  - The `#[allow(dead_code)]` + TODO on `Tab::Resources`, on `KindLine` and `kind_lines` (all three from Box A) and on `mod kinds` are removed.
   - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` green with both removed; `grep -rn "allow(dead_code)" src` lists only `loaded_from` and `selector_text`
   - Acceptance: unit tests: `6` and `Tab` reach Resources; `shown_columns` keeps `AGE`; `kind_title` (all namespaces, one namespace, list hidden); TestBackend at 80×24 of the Deployments table with the list shown, and with the `→` line
   - Acceptance: smoke check only. On kind with `seed`, tab 6 shows Deployments, and moving to StatefulSets swaps the table (one tui-snapshot at 120×36). The kubectl comparison and the shown/hidden snapshots are in the "key line" box.

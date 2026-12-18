@@ -116,7 +116,7 @@ pub(super) fn stale_notice(app: &App) -> Option<String> {
         Tab::Nodes => app.nodes_error.as_ref(),
         Tab::Pods => app.pods_error.as_ref(),
         Tab::Problems => app.pods_error.as_ref().or(app.nodes_error.as_ref()),
-        Tab::Overview => None,
+        Tab::Overview | Tab::Resources => None,
     }?;
     (failure.kind == ApiFailure::Denied).then(|| {
         format!(

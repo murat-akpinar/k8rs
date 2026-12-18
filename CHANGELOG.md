@@ -50,6 +50,7 @@
 - Per-kind load state for list and watch results
 - Row layer and kind registry for the Resources tab
 - Deployment and statefulset rows for the Resources tab
+- Resources tab state and keys
 
 ### Fixes
 

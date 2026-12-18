@@ -13,6 +13,7 @@ use crate::theme::Theme;
 
 mod describe;
 mod logs;
+mod resources;
 mod yaml;
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
@@ -23,6 +24,8 @@ pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
 };
 use logs::{close_log, log_key, open_log};
+pub use resources::{Pane, Resources, entry, visible_rows};
+use resources::{resources_esc, resources_key, settle_kind, step_kind};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};
 use yaml::{close_yaml, open_yaml, yaml_key};
 
@@ -32,6 +35,9 @@ pub enum Tab {
     Nodes,
     Pods,
     Problems,
+    // TODO: on the tab bar in "Resources tab drawn: kind list and table" (the third Resources box)
+    #[allow(dead_code)]
+    Resources,
 }
 
 pub const TABS: [Tab; 4] = [Tab::Overview, Tab::Nodes, Tab::Pods, Tab::Problems];
@@ -72,6 +78,7 @@ pub struct App {
     pub picker: Option<usize>,
     pub selected: usize,
     pub detail: bool,
+    pub resources: Resources,
     pub log: Option<LogView>,
     // Set by a key; the event loop starts the read and clears it.
     pub log_request: Option<LogRequest>,
@@ -120,6 +127,7 @@ impl App {
             picker: None,
             selected: 0,
             detail: false,
+            resources: Resources::default(),
             log: None,
             log_request: None,
             log_ids: 0,
@@ -154,8 +162,6 @@ pub fn name_matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(&query.to_lowercase())
 }
 
-// TODO: drop the allow when the Resources tab uses it.
-#[allow(dead_code)]
 pub fn filter_rows<'a>(rows: &'a [TableRow], query: &str) -> Vec<&'a TableRow> {
     rows.iter()
         .filter(|r| name_matches(&r.name, query))
@@ -308,6 +314,16 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
                 )
             })
             .collect(),
+        Tab::Resources => visible_rows(&app.resources)
+            .iter()
+            .map(|r| {
+                plain(format!(
+                    "{}/{}",
+                    r.namespace.as_deref().unwrap_or_default(),
+                    r.name
+                ))
+            })
+            .collect(),
         Tab::Overview => vec![],
     }
 }
@@ -335,6 +351,7 @@ fn clamp_selection(app: &mut App) {
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
+        Tab::Resources => visible_rows(&app.resources).len(),
         Tab::Overview => return,
     };
     app.selected = app.selected.min(len.saturating_sub(1));
@@ -364,6 +381,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             Tab::Nodes => node_key(app, code),
             Tab::Pods => pod_key(app, code),
             Tab::Problems => problem_key(app, code),
+            Tab::Resources => resources_key(app, code),
             Tab::Overview => tab_key(app, code),
         },
     }
@@ -379,29 +397,59 @@ fn close(app: &mut App) {
     } else if app.help || app.detail || app.picker.is_some() {
         (app.help, app.detail, app.picker) = (false, false, None);
     } else if app.tab == Tab::Pods {
-        set_filter(app, |f| f.clear());
+        set_filter(app, String::clear);
+    } else if app.tab == Tab::Resources {
+        resources_esc(app);
     }
 }
 
+// The text the `/` prompt edits: the focused pane's on Resources, the Pods filter elsewhere.
+fn filter_mut(app: &mut App) -> &mut String {
+    match (app.tab, app.resources.focus) {
+        (Tab::Resources, Pane::Kinds) => &mut app.resources.kind_filter,
+        (Tab::Resources, Pane::Table) => &mut app.resources.row_filter,
+        _ => &mut app.filter,
+    }
+}
+
+fn on_kind_list(app: &App) -> bool {
+    app.tab == Tab::Resources && app.resources.focus == Pane::Kinds
+}
+
 fn set_filter(app: &mut App, change: impl FnOnce(&mut String)) {
-    change(&mut app.filter);
-    app.selected = 0;
+    change(filter_mut(app));
+    if on_kind_list(app) {
+        settle_kind(app);
+    } else {
+        app.selected = 0;
+    }
+}
+
+fn step_filtered(app: &mut App, by: isize) {
+    if on_kind_list(app) {
+        step_kind(app, by);
+        return;
+    }
+    let len = match app.tab {
+        Tab::Resources => visible_rows(&app.resources).len(),
+        _ => visible_pods(app).len(),
+    };
+    app.selected = moved(app.selected, len, by);
 }
 
 fn filter_key(app: &mut App, code: KeyCode) {
-    let len = visible_pods(app).len();
     match code {
         KeyCode::Esc => {
             app.typing = false;
-            set_filter(app, |f| f.clear());
+            set_filter(app, String::clear);
         }
         KeyCode::Enter => app.typing = false,
         KeyCode::Backspace => set_filter(app, |f| {
             f.pop();
         }),
-        KeyCode::Up => app.selected = moved(app.selected, len, -1),
-        KeyCode::Down => app.selected = moved(app.selected, len, 1),
-        KeyCode::Char(c) if !c.is_control() && app.filter.chars().count() < MAX_FILTER => {
+        KeyCode::Up => step_filtered(app, -1),
+        KeyCode::Down => step_filtered(app, 1),
+        KeyCode::Char(c) if !c.is_control() && filter_mut(app).chars().count() < MAX_FILTER => {
             set_filter(app, |f| f.push(c));
         }
         _ => {}
@@ -450,16 +498,18 @@ fn pod_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('d') => open_describe(app),
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('/') => app.typing = true,
-        KeyCode::Char('n') => {
-            let names = namespaces(app);
-            let current = app
-                .scope
-                .as_ref()
-                .and_then(|s| names.iter().position(|n| n == s));
-            app.picker = Some(current.map_or(0, |i| i + 1));
-        }
+        KeyCode::Char('n') => open_picker(app),
         code => table_key(app, code, visible_pods(app).len()),
     }
+}
+
+fn open_picker(app: &mut App) {
+    let names = namespaces(app);
+    let current = app
+        .scope
+        .as_ref()
+        .and_then(|s| names.iter().position(|n| n == s));
+    app.picker = Some(current.map_or(0, |i| i + 1));
 }
 
 fn table_key(app: &mut App, code: KeyCode, len: usize) {
@@ -489,7 +539,7 @@ fn tab_key(app: &mut App, code: KeyCode) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::ApiFailure;
+    use crate::k8s::{ApiFailure, KindId};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -953,5 +1003,141 @@ mod tests {
         let later = "2026-12-14T11:00:00Z".parse().unwrap();
         a.problems.next_wake = Some(now);
         assert_eq!(wake_in(&a, later), Some(Duration::ZERO));
+    }
+
+    fn table_row(ns: &str, name: &str) -> TableRow {
+        TableRow {
+            namespace: Some(ns.into()),
+            name: name.into(),
+            created: None,
+            cells: vec![],
+        }
+    }
+
+    fn resources() -> App {
+        let mut a = app();
+        a.tab = Tab::Resources;
+        a.resources.rows = vec![
+            table_row("lab", "api"),
+            table_row("lab", "web"),
+            table_row("shop", "web-2"),
+        ];
+        a
+    }
+
+    fn type_text(a: &mut App, text: &str) {
+        for c in text.chars() {
+            press(a, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn enter_on_a_kind_moves_to_its_table_and_a_kind_change_drops_the_rows() {
+        let mut a = resources();
+        assert_eq!(
+            (a.resources.focus, a.resources.kind),
+            (Pane::Kinds, KindId::Deployment)
+        );
+        a.selected = 2;
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        assert_eq!((a.resources.rows.len(), a.selected), (0, 0));
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        press(&mut a, KeyCode::Char('g'));
+        assert_eq!(a.resources.kind, KindId::Deployment);
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.resources.kind, KindId::Deployment);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.resources.focus, Pane::Table);
+        assert!(!a.detail);
+    }
+
+    #[test]
+    fn the_table_moves_over_the_visible_rows_only() {
+        let mut a = resources();
+        a.resources.focus = Pane::Table;
+        a.resources.row_filter = "web".into();
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.selected, 1);
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.selected, 1);
+        assert_eq!(visible_rows(&a.resources).len(), 2);
+    }
+
+    #[test]
+    fn b_hides_the_list_and_moves_focus_to_the_table_and_shows_it_back_to_the_list() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!((a.resources.hidden, a.resources.focus), (true, Pane::Table));
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!(
+            (a.resources.hidden, a.resources.focus),
+            (false, Pane::Kinds)
+        );
+        a.resources.focus = Pane::Table;
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!((a.resources.hidden, a.resources.focus), (true, Pane::Table));
+    }
+
+    #[test]
+    fn slash_filters_the_focused_pane_and_a_kind_filter_moves_to_its_first_match() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Char('/'));
+        assert!(a.typing);
+        type_text(&mut a, "Stateful");
+        assert_eq!(a.resources.kind_filter, "Stateful");
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        assert_eq!(a.filter, "");
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.typing);
+        press(&mut a, KeyCode::Enter);
+        a.resources.rows = vec![table_row("lab", "api"), table_row("lab", "web")];
+        press(&mut a, KeyCode::Char('/'));
+        type_text(&mut a, "we");
+        assert_eq!(a.resources.row_filter, "we");
+        assert_eq!(a.resources.kind_filter, "Stateful");
+        assert_eq!(visible_rows(&a.resources).len(), 1);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.typing, a.resources.row_filter.as_str()), (false, ""));
+    }
+
+    #[test]
+    fn esc_in_the_table_clears_a_filter_first_then_goes_back_to_the_list() {
+        let mut a = resources();
+        a.resources.focus = Pane::Table;
+        a.resources.row_filter = "web".into();
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(
+            (a.resources.row_filter.as_str(), a.resources.focus),
+            ("", Pane::Table)
+        );
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(a.resources.focus, Pane::Kinds);
+    }
+
+    #[test]
+    fn with_the_list_hidden_esc_only_clears_the_filter() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Char('b'));
+        a.resources.row_filter = "web".into();
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(
+            (a.resources.row_filter.as_str(), a.resources.focus),
+            ("", Pane::Table)
+        );
+    }
+
+    #[test]
+    fn n_opens_the_namespace_picker_in_the_table_of_a_namespaced_kind() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Char('n'));
+        assert_eq!(a.picker, None);
+        a.resources.focus = Pane::Table;
+        press(&mut a, KeyCode::Char('n'));
+        assert_eq!(a.picker, Some(0));
     }
 }

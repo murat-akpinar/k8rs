@@ -17,7 +17,7 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab};
+use crate::app::{App, TABS, Tab, entry};
 use crate::k8s::Overview;
 use crate::theme::Theme;
 use describe::draw_describe;
@@ -59,6 +59,7 @@ fn title(tab: Tab) -> &'static str {
         Tab::Nodes => "Nodes",
         Tab::Pods => "Pods",
         Tab::Problems => "Problems",
+        Tab::Resources => "Resources",
     }
 }
 
@@ -87,6 +88,7 @@ fn command(app: &App) -> Cow<'static, str> {
         },
         Tab::Pods => pods::command(app).into(),
         Tab::Problems => problems::command(app),
+        Tab::Resources => format!("kubectl get {} -A", entry(app.resources.kind).kubectl).into(),
     }
 }
 

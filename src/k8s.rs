@@ -27,7 +27,7 @@ mod watch;
 mod workloads;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
-pub use kinds::TableRow;
+pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,
