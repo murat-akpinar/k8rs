@@ -5,8 +5,8 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
-    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, apply_update,
-    trim_events,
+    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, TableRow,
+    apply_update, trim_events,
 };
 use crate::rules::{Finding, Problems, is_probe_event, problems};
 use crate::theme::Theme;
@@ -152,6 +152,14 @@ fn numbered(c: char) -> Option<Tab> {
 
 pub fn name_matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(&query.to_lowercase())
+}
+
+// TODO: drop the allow when the Resources tab uses it.
+#[allow(dead_code)]
+pub fn filter_rows<'a>(rows: &'a [TableRow], query: &str) -> Vec<&'a TableRow> {
+    rows.iter()
+        .filter(|r| name_matches(&r.name, query))
+        .collect()
 }
 
 // Pods that are Running and ready and have no finding; the count the Overview and Problems tabs
@@ -684,6 +692,21 @@ mod tests {
         assert!(name_matches("web-7d4", "Web"));
         assert!(!name_matches("web-7d4", "lab"));
         assert!(name_matches("web-7d4", ""));
+    }
+
+    #[test]
+    fn filter_rows_match_the_name_only() {
+        let row = |ns: &str, name: &str| TableRow {
+            namespace: Some(ns.into()),
+            name: name.into(),
+            created: None,
+            cells: vec![],
+        };
+        let rows = [row("web", "app"), row("lab", "Web-1")];
+        let found = filter_rows(&rows, "web");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Web-1");
+        assert_eq!(filter_rows(&rows, "").len(), 2);
     }
 
     fn pod(ns: &str, name: &str) -> PodRow {

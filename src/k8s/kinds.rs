@@ -1,0 +1,153 @@
+use std::fmt::Debug;
+
+use k8s_openapi::jiff::Timestamp;
+use k8s_openapi::serde::de::DeserializeOwned;
+
+// --- START FEATURE: kind-rows ---
+// The one input of the Resources table: every kind becomes `TableRow`s through `KindRow`.
+// When the last header is `AGE`, the cell is drawn from `created` at draw time, so it never goes stale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRow {
+    pub namespace: Option<String>,
+    pub name: String,
+    pub created: Option<Timestamp>,
+    pub cells: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindGroup {
+    Workloads,
+    Network,
+    Storage,
+    Config,
+    Access,
+    Events,
+}
+
+// Each kind box adds its variant here and its entry to `KINDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindId {}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KindEntry {
+    pub id: KindId,
+    pub group: KindGroup,
+    pub title: &'static str,
+    pub kubectl: &'static str,
+    pub namespaced: bool,
+}
+
+pub const KINDS: &[KindEntry] = &[];
+
+pub trait KindRow: Sized {
+    type Obj: kube::Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static;
+    // Every header, `AGE` last where the kind has one.
+    const COLUMNS: &'static [&'static str];
+    fn from_obj(obj: &Self::Obj) -> Self;
+    fn name(&self) -> &str;
+    fn namespace(&self) -> Option<&str>;
+    fn created(&self) -> Option<Timestamp>;
+    // Every column except a final `AGE`.
+    fn cells(&self) -> Vec<String>;
+}
+
+pub fn table_row<R: KindRow>(row: &R) -> TableRow {
+    TableRow {
+        namespace: row.namespace().map(str::to_owned),
+        name: row.name().to_owned(),
+        created: row.created(),
+        cells: row.cells(),
+    }
+}
+
+pub fn sorted_rows(mut rows: Vec<TableRow>) -> Vec<TableRow> {
+    rows.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+    rows
+}
+// --- END FEATURE: kind-rows ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::api::core::v1::ConfigMap;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+
+    struct ConfigMapRow {
+        namespace: String,
+        name: String,
+        data: usize,
+        created: Option<Timestamp>,
+    }
+
+    impl KindRow for ConfigMapRow {
+        type Obj = ConfigMap;
+        const COLUMNS: &'static [&'static str] = &["NAMESPACE", "NAME", "DATA", "AGE"];
+        fn from_obj(obj: &ConfigMap) -> Self {
+            Self {
+                namespace: obj.metadata.namespace.clone().unwrap_or_default(),
+                name: obj.metadata.name.clone().unwrap_or_default(),
+                data: obj.data.as_ref().map_or(0, |d| d.len()),
+                created: obj.metadata.creation_timestamp.as_ref().map(|t| t.0),
+            }
+        }
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn namespace(&self) -> Option<&str> {
+            Some(&self.namespace)
+        }
+        fn created(&self) -> Option<Timestamp> {
+            self.created
+        }
+        fn cells(&self) -> Vec<String> {
+            vec![self.data.to_string()]
+        }
+    }
+
+    fn config_map(ns: &str, name: &str, keys: &[&str]) -> ConfigMap {
+        ConfigMap {
+            metadata: ObjectMeta {
+                namespace: Some(ns.into()),
+                name: Some(name.into()),
+                creation_timestamp: Some(Time(Timestamp::from_second(60).unwrap())),
+                ..ObjectMeta::default()
+            },
+            data: Some(keys.iter().map(|k| ((*k).into(), String::new())).collect()),
+            ..ConfigMap::default()
+        }
+    }
+
+    #[test]
+    fn table_row_carries_identity_age_source_and_every_cell_but_age() {
+        let row = table_row(&ConfigMapRow::from_obj(&config_map(
+            "lab",
+            "app",
+            &["a", "b"],
+        )));
+        assert_eq!(row.namespace.as_deref(), Some("lab"));
+        assert_eq!(row.name, "app");
+        assert_eq!(row.created, Timestamp::from_second(60).ok());
+        assert_eq!(row.cells, ["2"]);
+        // NAMESPACE and NAME come from the row, AGE from `created`.
+        assert_eq!(ConfigMapRow::COLUMNS.len(), row.cells.len() + 3);
+    }
+
+    #[test]
+    fn sorted_rows_order_by_namespace_then_name() {
+        let row =
+            |ns: &str, name: &str| table_row(&ConfigMapRow::from_obj(&config_map(ns, name, &[])));
+        let sorted = sorted_rows(vec![row("lab", "b"), row("default", "z"), row("lab", "a")]);
+        let order: Vec<_> = sorted
+            .iter()
+            .map(|r| (r.namespace.as_deref(), r.name.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Some("default"), "z"),
+                (Some("lab"), "a"),
+                (Some("lab"), "b")
+            ]
+        );
+    }
+}

@@ -535,7 +535,7 @@ Rules:
   - Used only for list and watch results. A 404 from `get` on one object means "deleted" and never goes through `loaded_from`.
   - Acceptance: `cargo test --locked --all-targets loaded_from` passes with cases for 401, 403, 404, timeout and ok
 
-- [ ] Kind rows: the row layer and the kind registry
+- [x] Kind rows: the row layer and the kind registry
   - Uses: the listing decision; `format_age` (Phase 2 Pods); `strip_control`; `name_matches` (Phase 2 Pods)
   - Produces:
     - `filter_rows(rows: &[TableRow], query: &str) -> Vec<&TableRow>`, built on `name_matches`; the Resources shell uses it for the table pane

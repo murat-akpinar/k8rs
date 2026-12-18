@@ -14,6 +14,9 @@ use crate::rules::{Severity, pod_findings};
 
 mod events;
 mod failure;
+// TODO: drop the allow when the Resources tab uses the row layer.
+#[allow(dead_code)]
+mod kinds;
 mod logs;
 mod nodes;
 mod pods;
@@ -21,6 +24,7 @@ mod setup;
 mod watch;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
+pub use kinds::TableRow;
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,
