@@ -522,7 +522,7 @@ Rules:
   - Produces: `docs/decisions/NNN-listing-kinds.md` (accepted), added to the PROJECT.md Decisions list
   - Acceptance (manual): the user chose → `grep -n "listing-kinds" docs/PROJECT.md`
 
-- [ ] Per-kind load state: `Loaded<T>` and `loaded_from` (moved here from Phase 5 Report data)
+- [x] Per-kind load state: `Loaded<T>` and `loaded_from` (moved here from Phase 5 Report data)
   - Uses: `classify` and `ApiFailure` from Phase 2 Error states
   - Produces:
     - `Loaded<T> { Ready(T), Denied { verb: String, resource: String }, NotInstalled, LoginExpired, Failed(String) }`

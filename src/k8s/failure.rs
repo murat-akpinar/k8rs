@@ -49,6 +49,38 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
 }
 // --- END FEATURE: classify-failure ---
 
+// --- START FEATURE: loaded-state ---
+// One list or watch result per kind, so a denied or missing kind shows its own state
+// instead of failing the screen. Never used for a `get` of one object: its 404 means "deleted".
+#[derive(Clone, Debug, PartialEq)]
+pub enum Loaded<T> {
+    Ready(T),
+    Denied { verb: String, resource: String },
+    NotInstalled,
+    LoginExpired,
+    Failed(String),
+}
+
+// TODO: drop the allow when the kind registry uses it.
+#[allow(dead_code)]
+pub fn loaded_from<T>(result: Result<T, kube::Error>, verb: &str, resource: &str) -> Loaded<T> {
+    let err = match result {
+        Ok(value) => return Loaded::Ready(value),
+        Err(err) => err,
+    };
+    match classify(&err) {
+        ApiFailure::Denied => Loaded::Denied {
+            verb: verb.into(),
+            resource: resource.into(),
+        },
+        ApiFailure::NotFound => Loaded::NotInstalled,
+        ApiFailure::LoginExpired => Loaded::LoginExpired,
+        ApiFailure::Other(text) => Loaded::Failed(text),
+        ApiFailure::Unreachable => Loaded::Failed(bounded(&err.to_string())),
+    }
+}
+// --- END FEATURE: loaded-state ---
+
 impl Failure {
     pub fn from_error(err: &anyhow::Error) -> Self {
         let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
@@ -91,6 +123,29 @@ mod tests {
             classify(&api(500, "boom\x1b[2J")),
             ApiFailure::Other("boom[2J".into())
         );
+    }
+
+    #[test]
+    fn loaded_from_maps_each_failure_to_its_state() {
+        let load = |r| loaded_from::<u8>(r, "list", "deployments");
+        assert_eq!(load(Ok(1)), Loaded::Ready(1));
+        assert_eq!(load(Err(api(401, "x"))), Loaded::LoginExpired);
+        assert_eq!(
+            load(Err(api(403, "x"))),
+            Loaded::Denied {
+                verb: "list".into(),
+                resource: "deployments".into()
+            }
+        );
+        assert_eq!(load(Err(api(404, "x"))), Loaded::NotInstalled);
+        assert_eq!(
+            load(Err(api(500, "boom\x1b[2J"))),
+            Loaded::Failed("boom[2J".into())
+        );
+        let Loaded::Failed(text) = load(Err(transport(ErrorKind::TimedOut))) else {
+            panic!("a timeout is Failed");
+        };
+        assert!(!text.is_empty() && !text.chars().any(char::is_control));
     }
 
     #[test]
