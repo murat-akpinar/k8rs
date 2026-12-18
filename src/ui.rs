@@ -1448,6 +1448,19 @@ mod tests {
     }
 
     #[test]
+    fn g_on_an_ended_log_never_shows_following_or_offers_to_pause() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("line", 100)));
+        press(&mut app, 'k');
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        press(&mut app, 'G');
+        let rows = screen(120, 24, &app);
+        let text = rows.join("\n");
+        assert!(text.contains("○ ended"), "{text}");
+        assert!(!text.contains("following") && !text.contains("f pause"));
+    }
+
+    #[test]
     fn a_broken_stream_is_a_dropped_connection_and_a_deleted_pod_cannot_resume() {
         let mut app = following(24);
         let failure = Failure {
