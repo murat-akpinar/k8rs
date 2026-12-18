@@ -444,12 +444,15 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
 
 fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref()?.waiting.as_ref()?;
-    let reason = waiting.reason.as_deref()?;
+    let reason = bounded(waiting.reason.as_deref()?);
+    let reason = reason.as_str();
     let message = bounded(waiting.message.as_deref().unwrap_or_default());
     let why = if IMAGE_REASONS.contains(&reason) {
-        let image = spec_container(pod.spec.as_ref(), &cs.name)
-            .and_then(|c| c.image.as_deref())
-            .unwrap_or(&cs.image);
+        let image = bounded(
+            spec_container(pod.spec.as_ref(), &cs.name)
+                .and_then(|c| c.image.as_deref())
+                .unwrap_or(&cs.image),
+        );
         let lead = if reason == "InvalidImageName" {
             format!("the image name {image} is not valid")
         } else {
@@ -721,6 +724,24 @@ mod tests {
             "restartCount": 2,
             "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}]);
         assert!(findings(&serde_json::from_value(v).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_reason_and_an_image_from_the_api_are_clean_and_bounded() {
+        let long = format!("\x1b[2J{}", "X".repeat(5000));
+        let waiting = |reason: &str, image: &str| {
+            let mut v = serde_json::to_value(fixture("web")).unwrap();
+            v["spec"]["containers"][0]["image"] = serde_json::json!(image);
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"waiting": {"reason": reason, "message": "boom"}});
+            findings(&serde_json::from_value(v).unwrap()).remove(0)
+        };
+        let max = bounded(&long).chars().count();
+        for f in [waiting(&long, "web:1"), waiting("ErrImagePull", &long)] {
+            assert!(!f.status.chars().chain(f.why.chars()).any(char::is_control));
+            assert!(f.status.chars().count() <= max);
+            assert!(f.why.chars().count() <= 2 * max + 100);
+        }
     }
 
     #[test]

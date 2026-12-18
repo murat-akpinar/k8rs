@@ -63,6 +63,7 @@
 - Say a clean exit in CrashLoopBackOff is started again, and ask the server for probe events only
 - Drop the row filter when the kind changes
 - Let the log view handle its own r key
+- Bound the waiting reason and image in findings
 
 ### Maintenance
 
