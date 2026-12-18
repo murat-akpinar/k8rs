@@ -55,6 +55,10 @@
 - Drop probe events of recovered pods, keep only probe events in the store, and add boxes for the review leftovers
 - Say a clean exit in CrashLoopBackOff is started again, and ask the server for probe events only
 
+### Maintenance
+
+- Mark phase closures with a commit the scans can find
+
 ### Refactoring
 
 - Take Needs attention, pod popup text and pod groups from the rules

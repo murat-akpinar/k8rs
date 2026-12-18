@@ -30,6 +30,7 @@ sort_commits = "oldest"
 # Types match the ones check-commit.sh allows.
 commit_parsers = [
   { message = "^chore: release", skip = true },
+  { message = "^chore: close phase", skip = true },
   { message = "^feat", group = "Features" },
   { message = "^fix", group = "Fixes" },
   { message = "^perf", group = "Performance" },

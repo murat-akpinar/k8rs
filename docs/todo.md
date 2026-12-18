@@ -54,9 +54,9 @@ Rules:
   - Acceptance: format and lint clean → `cargo fmt --all -- --check && cargo clippy --locked --all-targets -- -D warnings`
   - Acceptance: dependency scan clean → `cargo deny check` (ask before installing `cargo-deny`; it needs a `deny.toml`)
   - Acceptance: no secret leaks → empty output from:
-    `r=$(git describe --tags --abbrev=0 2>/dev/null) && r="$r..HEAD"; git log -p $r -- . | grep -nEi "^\+.*(password|secret|token|api[_-]?key)[a-z_]*[[:space:]]*[:=][[:space:]]*[\"']?[^\$\"'[:space:]<{][^[:space:]]{5,}" | grep -vE 'environ|getenv'`
+    `r=$(git log -E --grep='^(chore|docs): close phase' -1 --format=%H); [ -n "$r" ] && r="$r..HEAD"; git log -p $r -- . | grep -nEi "^\+.*(password|secret|token|api[_-]?key)[a-z_]*[[:space:]]*[:=][[:space:]]*[\"']?[^\$\"'[:space:]<{][^[:space:]]{5,}" | grep -vE 'environ|getenv'`
   - Acceptance: `security-reviewer` returns PASS on the files changed in this phase. Files:
-    `r=$(git describe --tags --abbrev=0 2>/dev/null) && r="$r..HEAD"; git log --name-only --format= $r | sort -u`
+    `r=$(git log -E --grep='^(chore|docs): close phase' -1 --format=%H); [ -n "$r" ] && r="$r..HEAD"; git log --name-only --format= $r | sort -u`
   - Acceptance: `docs/MAP.md` up to date
   - Acceptance: every `TODO` in code is done or turned into a box → `grep -rn "TODO" src`
 
