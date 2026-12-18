@@ -45,7 +45,7 @@ A file or module is created only when the project needs it, not up front.
   // --- END FEATURE: delete-pod ---
   ```
 - `// TODO: <note>` is allowed where something must be revisited. The phase closure lists them with grep; each is either done or turned into a box.
-- Detailed rules: `.claude/rules/security.md` (credentials, writes, untrusted input), `.claude/rules/reliability.md` (timeouts, watch, terminal), `.claude/rules/tui.md` (ratatui screens, theme, keys), `.claude/rules/kubernetes.md` (read-only access, watch, kubectl parity).
+- Detailed rules: `.claude/rules/security.md` (credentials, writes, untrusted input), `.claude/rules/reliability.md` (timeouts, watch, terminal), `.claude/rules/tui.md` (ratatui screens, theme, keys), `.claude/rules/kubernetes.md` (read-only access, watch, kubectl parity), `.claude/rules/state.md` (flags that are set must be unset, key dispatch, API text).
 - `.rs` files are formatted automatically after every edit (`.claude/hooks/format-rust.sh`).
 
 ## Skills
@@ -77,7 +77,7 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
 
 ## Workflow (for every box)
 1. Take one box and do only that. If you notice an out-of-scope need, don't do it; list it as "suggested" in the summary.
-2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me.
+2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. Run `code-review` over the box's diff, reproduce each finding with a test before changing code, fix the real ones, then `touch .claude/.reviewed` (the `check-review.sh` hook blocks a `feat`/`fix`/`refactor`/`perf` commit with newer sources). If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me.
 3. Mark the box `[x]`, update `docs/MAP.md`. Check:
    `grep -rn "START FEATURE:" --exclude-dir=.git --exclude-dir=.claude --exclude-dir=tmp --exclude-dir=target --exclude-dir=docs --exclude=CLAUDE.md --exclude=CHANGELOG.md .`
    every name in the output must appear in MAP.

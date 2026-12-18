@@ -22,6 +22,7 @@
 - List the other kinds as typed rows
 - Split the Resources tab shell into five boxes
 - Note the flapping readiness probe limit in recovered
+- Add the state rule, review step and kind-change test to the workflow
 
 ### Features
 

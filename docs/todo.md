@@ -624,6 +624,7 @@ Rules:
     - `pub struct KindRequest { pub id: u64, pub kind: KindId, pub namespace: Option<String> }`
     - `Resources.{id: u64, listed: bool, error: Option<Failure>}` and `App.kind_request: Option<KindRequest>`
     - `request_kind(app)`: bumps `id`, clears the rows, sets the request. Called on the first entry to Resources, from `select_kind`, and from picker `Enter`.
+    - `select_kind` rebuilds `Resources` from `Default` and keeps only `kind`, `focus`, `hidden`, `kind_filter` and `id` (`.claude/rules/state.md`). `id` must survive: a reset to 0 makes an answer for the old kind look current. Unit test: after a kind change every other field equals `Resources::default()`, and `id` only grew.
     - `apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>)`: drops a stale `id`; otherwise `keeping_selection` + `apply_update(.., row_order)`, `listed |= Listed`, `error = apply_update(..)`
   - Produces in `src/main.rs`:
     - `Msg::Kind(u64, Box<KindUpdate<TableRow>>)`
