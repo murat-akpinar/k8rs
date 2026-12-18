@@ -1056,6 +1056,20 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_change_drops_the_row_filter_of_the_previous_kind() {
+        let mut a = resources();
+        a.resources.focus = Pane::Table;
+        a.resources.row_filter = "web".into();
+        press(&mut a, KeyCode::Char('b'));
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!(a.resources.focus, Pane::Kinds);
+        assert_eq!(a.resources.row_filter, "web");
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        assert_eq!(a.resources.row_filter, "");
+    }
+
+    #[test]
     fn the_table_moves_over_the_visible_rows_only() {
         let mut a = resources();
         a.resources.focus = Pane::Table;

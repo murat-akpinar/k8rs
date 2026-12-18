@@ -60,6 +60,7 @@
 - Show node findings before the pods load and leave flagged pods out of the running count
 - Drop probe events of recovered pods, keep only probe events in the store, and add boxes for the review leftovers
 - Say a clean exit in CrashLoopBackOff is started again, and ask the server for probe events only
+- Drop the row filter when the kind changes
 
 ### Maintenance
 

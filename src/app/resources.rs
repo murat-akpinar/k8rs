@@ -53,6 +53,7 @@ pub fn visible_rows(r: &Resources) -> Vec<&TableRow> {
 pub fn select_kind(app: &mut App, id: KindId) {
     app.resources.kind = id;
     app.resources.rows.clear();
+    app.resources.row_filter.clear();
     app.selected = 0;
 }
 
