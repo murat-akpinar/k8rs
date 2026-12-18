@@ -178,7 +178,7 @@ fn apply_object(view: &mut DescribeView, update: KindUpdate<Object>) {
             view.object = found.pop().or(view.object.take());
             view.object_error = None;
         }
-        KindUpdate::Applied(object) => view.object = Some(object),
+        KindUpdate::Applied(object) => (view.object, view.deleted) = (Some(object), false),
         KindUpdate::Deleted(_) => view.deleted = true,
         KindUpdate::Failed(failure) => view.object_error = Some(failure),
     }

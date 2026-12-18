@@ -1683,6 +1683,33 @@ mod tests {
     }
 
     #[test]
+    fn an_object_recreated_under_the_same_name_is_no_longer_called_deleted_in_describe() {
+        use crate::app::DescribeEvent::Object;
+        use crate::k8s::KindUpdate::{Applied, Deleted};
+        let mut app = describing(36);
+        let pod = || crate::app::Object::Pod(Box::new(fixture_pod("crash")));
+        feed_describe(&mut app, Object(Box::new(Deleted(pod()))));
+        assert!(app.describe.as_ref().unwrap().deleted);
+        feed_describe(&mut app, Object(Box::new(Applied(pod()))));
+        assert!(!app.describe.as_ref().unwrap().deleted);
+        assert!(!screen(120, 36, &app)[3].contains("deleted"));
+    }
+
+    #[test]
+    fn an_object_recreated_under_the_same_name_is_no_longer_called_deleted_in_yaml() {
+        use crate::k8s::KindUpdate::{Applied, Deleted};
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'y');
+        feed_yaml(&mut app, &fixture_pod("crash"), false);
+        let doc = || crate::yaml::yaml_doc::<_, false>(&fixture_pod("crash"));
+        let id = app.yaml.as_ref().unwrap().id;
+        crate::app::apply_yaml(&mut app, id, Deleted(doc()));
+        assert!(app.yaml.as_ref().unwrap().deleted);
+        crate::app::apply_yaml(&mut app, id, Applied(doc()));
+        assert!(!app.yaml.as_ref().unwrap().deleted);
+    }
+
+    #[test]
     fn esc_closes_the_view_and_a_stale_update_is_ignored() {
         use crate::app::DescribeEvent::Events;
         use crate::k8s::KindUpdate::Listed;

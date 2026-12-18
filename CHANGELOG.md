@@ -64,6 +64,7 @@
 - Drop the row filter when the kind changes
 - Let the log view handle its own r key
 - Bound the waiting reason and image in findings
+- Clear the deleted flag when the object comes back
 
 ### Maintenance
 

@@ -63,7 +63,7 @@ pub fn apply_yaml(app: &mut App, id: u64, update: KindUpdate<YamlDoc>) {
             view.doc = found.pop().or(view.doc.take());
             view.error = None;
         }
-        KindUpdate::Applied(doc) => view.doc = Some(doc),
+        KindUpdate::Applied(doc) => (view.doc, view.deleted) = (Some(doc), false),
         KindUpdate::Deleted(_) => view.deleted = true,
         KindUpdate::Failed(failure) => view.error = Some(failure),
     }
