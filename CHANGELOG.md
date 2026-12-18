@@ -21,6 +21,7 @@
 - Record the futures and serde-saphyr dependencies for the read-depth views
 - List the other kinds as typed rows
 - Split the Resources tab shell into five boxes
+- Note the flapping readiness probe limit in recovered
 
 ### Features
 

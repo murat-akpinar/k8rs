@@ -230,6 +230,8 @@ fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod]) -> Vec<CoreEvent> {
 
 // Ready now and no container stopped since the event: a liveness failure that kills the
 // container leaves a stop after it, so a pod that keeps failing never counts as recovered.
+// A readiness probe stops nothing, so a pod that flaps Ready/NotReady is hidden while Ready.
+// TODO: count the repeats per pod over the last hour if a flapping readiness probe needs showing.
 fn recovered(pod: &Pod, since: Option<Timestamp>) -> bool {
     let Some(since) = since else {
         return false;
