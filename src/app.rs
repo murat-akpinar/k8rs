@@ -371,7 +371,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => close(app),
-        KeyCode::Char('r') if app.overview.is_none() && !app.help => app.retry_now = true,
+        KeyCode::Char('r') if app.overview.is_none() && app.log.is_none() && !app.help => {
+            app.retry_now = true;
+        }
         _ if app.help || app.detail => {}
         code if app.describe.is_some() => describe_key(app, code),
         code if app.yaml.is_some() => yaml_key(app, code),
@@ -672,6 +674,40 @@ mod tests {
             kind: ApiFailure::Unreachable,
             text: "refused".into(),
         }
+    }
+
+    fn failed_log() -> logs::LogView {
+        logs::LogView {
+            namespace: "lab".into(),
+            pod: "web".into(),
+            targets: vec![crate::k8s::LogTarget {
+                name: "app".into(),
+                init: false,
+                state: crate::k8s::RunState::Running,
+                reason: None,
+                restarts: 0,
+                last_exit: None,
+            }],
+            current: 0,
+            previous: false,
+            state: logs::LogState::Failed(refused()),
+            from_end: 0,
+            picker: None,
+            id: 1,
+            live: true,
+            follow: true,
+            ended: false,
+            broke: false,
+        }
+    }
+
+    #[test]
+    fn r_in_the_log_view_retries_the_read_and_does_not_reload_the_cluster() {
+        let mut a = app();
+        a.log = Some(failed_log());
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.log_request.is_some());
+        assert!(!a.retry_now);
     }
 
     #[test]

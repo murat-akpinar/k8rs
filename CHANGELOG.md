@@ -61,6 +61,7 @@
 - Drop probe events of recovered pods, keep only probe events in the store, and add boxes for the review leftovers
 - Say a clean exit in CrashLoopBackOff is started again, and ask the server for probe events only
 - Drop the row filter when the kind changes
+- Let the log view handle its own r key
 
 ### Maintenance
 
