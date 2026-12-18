@@ -562,7 +562,7 @@ Rules:
     - Typed: `table_row` and `sorted_rows` over a `#[cfg(test)]` `KindRow` on hand-built ConfigMaps (namespace, name, DATA)
     - Table: `table_from_json` on the captured fixture, plus a malformed input → `Err`
 
-- [ ] Deployments and StatefulSets rows
+- [x] Deployments and StatefulSets rows
   - Uses: `KindRow` or `table_from_json`, `KindId`, `KINDS`, `TableRow`
   - `docs/screens.md` first: the columns, states and `$` lines (`kubectl get deploy -A`, `kubectl get sts -A`) for both kinds, in the Resources section
   - Produces:

@@ -1301,6 +1301,103 @@ In-table state **loading**, 80×24:
 ```
 
 
+### Workloads: Deployments and StatefulSets
+
+**Approved 2026-12-19** (user). Sample data is `kind-k8rs` seeded by `scripts/cluster.sh seed`, read on 2026-12-19.
+
+| Kind | Columns, as `kubectl get <kind> -A` | `$` line |
+|---|---|---|
+| Deployments | `NAMESPACE` `NAME` `READY` `UP-TO-DATE` `AVAILABLE` `AGE` | `kubectl get deployments -A` |
+| StatefulSets | `NAMESPACE` `NAME` `READY` `AGE` | `kubectl get statefulsets -A` |
+
+- `READY` is `ready/desired` (`0/2` when none of two replicas is ready), the text kubectl prints; the number is the signal, so no extra symbol or state is added. A row whose ready count is below the desired count has its `READY` cell in the warn colour.
+- `AGE` comes from `creationTimestamp` and is counted at draw time, like Pods. The rows are sorted by namespace, then name.
+- States are the shared In-table states; these kinds add none. Both have `d` and `y`. Narrow terminals hide columns from the right under the Rules above, so only the 120×36 frames are drawn here.
+
+Deployments, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ───────── / filter ─╮╭─ Workloads › Deployments · deploy · all namespaces · 4 ─── / filter · n namespace ────╮
+│ ▾ Workloads                ││ NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE              │
+│▷  Deployments              ││▶demo               web                    2/2   2          2         2d1h             │
+│   StatefulSets             ││ kube-system        coredns                2/2   2          2         2d1h             │
+│                            ││ lab                web                    2/2   2          2         2d1h             │
+│                            ││ local-path-storage local-path-provisioner 1/1   1          1         2d1h             │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+╰────────────────────────────╯╰───────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get deployments -A                                                                            kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
+StatefulSets, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ───────── / filter ─╮╭─ Workloads › StatefulSets · sts · all namespaces · 1 ─── / filter · n namespace ──────╮
+│ ▾ Workloads                ││ NAMESPACE NAME READY AGE                                                              │
+│   Deployments              ││▶lab       db   1/1   2d1h                                                             │
+│▷  StatefulSets             ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+╰────────────────────────────╯╰───────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get statefulsets -A                                                                           kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
 ### Detail views (`d`, `y`)
 
 `d` (describe) and `y` (YAML) replace the body under the tab bar; the tab bar, the `$` line and the key line stay. `Enter` in a Resources table does the same as `d` where the kind has `d`, else `y` where it has `y`, else nothing. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was. `l` is never offered in Resources: a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`. The list watch keeps running underneath. If the object is deleted, the view keeps its last content and the title ends with `· deleted`. A hint is drawn only for keys the kind has. `Enter` on Nodes and Pods still opens the popup.

@@ -297,7 +297,7 @@ limited_kubeconfig() {
   chmod 600 "$out"
 }
 
-# Pod JSON for the Problems tab tests. The hand-*.json files are built from these by hand and are not rewritten.
+# Pod JSON for the Problems tab tests, and the workload fixtures of the kind-row tests. The hand-*.json files are built from these by hand and are not rewritten.
 capture() {
   local dir=tests/fixtures/pods n pod
   mkdir -p "$dir"
@@ -309,6 +309,16 @@ capture() {
   kubectl --context "$ctx" -n shop get pod worker -o json >"$dir/worker.json"
   pod=$(kubectl --context "$ctx" -n shop get pod -l job-name=migrate -o jsonpath='{.items[0].metadata.name}')
   kubectl --context "$ctx" -n shop get pod "$pod" -o json >"$dir/migrate.json"
+  capture_object deployments deploy web lab
+  capture_object statefulsets sts db lab
+}
+
+# The object as JSON plus the line `kubectl get` prints for it; tests compare the two.
+capture_object() {
+  local dir=tests/fixtures/$1
+  mkdir -p "$dir"
+  kubectl --context "$ctx" -n "$4" get "$2" "$3" -o json >"$dir/$3.json"
+  kubectl --context "$ctx" -n "$4" get "$2" "$3" --no-headers >"$dir/$3.txt"
 }
 
 exit_pod() {

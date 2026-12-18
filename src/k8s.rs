@@ -22,6 +22,9 @@ mod nodes;
 mod pods;
 mod setup;
 mod watch;
+// TODO: drop the allow when the Resources tab uses the workload rows.
+#[allow(dead_code)]
+mod workloads;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
 pub use kinds::TableRow;

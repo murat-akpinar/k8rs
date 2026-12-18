@@ -26,7 +26,10 @@ pub enum KindGroup {
 
 // Each kind box adds its variant here and its entry to `KINDS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KindId {}
+pub enum KindId {
+    Deployment,
+    StatefulSet,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct KindEntry {
@@ -37,7 +40,22 @@ pub struct KindEntry {
     pub namespaced: bool,
 }
 
-pub const KINDS: &[KindEntry] = &[];
+pub const KINDS: &[KindEntry] = &[
+    KindEntry {
+        id: KindId::Deployment,
+        group: KindGroup::Workloads,
+        title: "Deployments",
+        kubectl: "deployments",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::StatefulSet,
+        group: KindGroup::Workloads,
+        title: "StatefulSets",
+        kubectl: "statefulsets",
+        namespaced: true,
+    },
+];
 
 pub trait KindRow: Sized {
     type Obj: kube::Resource + Clone + DeserializeOwned + Debug + Send + Sync + 'static;
