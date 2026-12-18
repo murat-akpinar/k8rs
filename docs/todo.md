@@ -513,7 +513,7 @@ Rules:
   - Acceptance: unit test: a fixture with a literal env value, also present in its last-applied-configuration annotation, gives YAML that contains neither the value, nor the annotation, nor `managedFields`
   - security-reviewer
 
-- [ ] Decision: how other kinds are listed
+- [x] Decision: how other kinds are listed
   - Ask the user to choose one of two options:
     - **Typed:** `DeploymentRow::from(&Deployment)` and so on, with hand-written columns, tested like `PodRow`.
     - **Server-side Table:** `Accept: application/json;as=Table;g=meta.k8s.io;v=v1,application/json`. kubectl's columns come for free and CRDs could follow, but every cell is a string, so there is no sort by value. Before presenting this option, confirm in the kube 5.3.0 source how a request with a custom Accept header is sent.

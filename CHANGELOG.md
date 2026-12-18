@@ -19,6 +19,7 @@
 - Design the Resources tab, the detail views and the context picker
 - Design the log, describe and YAML views
 - Record the futures and serde-saphyr dependencies for the read-depth views
+- List the other kinds as typed rows
 
 ### Features
 
