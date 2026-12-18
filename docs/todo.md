@@ -574,19 +574,147 @@ Rules:
   - Acceptance: unit tests: the cells of `web` and `db` equal their captured kubectl lines (AGE left out), and a hand-built Deployment with 0/2 available gives `0/2`
   - Acceptance (manual): the user approved the screens.md lines
 
-- [ ] Resources tab shell: kind list, focus, filter, hide, watch slot
-  - Uses: the Resources skeleton; `KINDS`, `TableRow`, `sorted_rows`, `filter_rows`; `name_matches` (Phase 2 Pods) for the kind list; `KindRow` or `list_table`; `watch_kind` (Phase 2); `Loaded`, `loaded_from`; `format_age`
-  - Produces:
-    - tab `6`, with the kind list, folding and `Scrollbar`, pane focus, `/` on the focused pane and the hide key, exactly as in the skeleton
-    - one watch slot for the selected kind, dropped when the selection moves; `reset_for_context` (later in Phase 4) clears it
-      - Typed: a `match` on `KindId` starts `watch_kind::<R::Obj>` and turns updates into `TableRow`s
-      - Table: how the list stays live is the listing decision's answer
-    - the in-table states from `Loaded`; `r` checks a failed or not-installed kind again
-  - Every cell goes through `strip_control`.
-  - Acceptance: against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
-  - Acceptance: unit tests for `handle_key`: focus moves, the hide key, `/` on each pane, folding (only the selected group expanded; a filter expands its matches), a kind change drops the slot, `Esc` in the table with a filter active clears the filter and keeps focus on the table, and `Esc` in the table with no filter moves focus to the kind list
-  - Acceptance: with `limited-kubeconfig`, Deployments shows the denied state naming `list deployments`, and the other tabs work (tui-snapshot). Then `rm` the kubeconfig.
+- [ ] Resources state and keys (no screen yet)
+  - Uses: `KINDS`, `KindEntry`, `KindGroup`, `KindId`, `TableRow` (src/k8s/kinds.rs); `filter_rows`, `name_matches`, `moved`, `table_key`, `keeping_selection`, `row_keys`, `clamp_selection`, the namespace picker (`picker_key`, `namespaces`) (src/app.rs); the Resources Rules in `docs/screens.md`
+  - Produces, in a new `src/app/resources.rs` (a module of `app.rs`):
+    - `pub enum Pane { Kinds, Table }`
+    - `pub struct Resources { pub kind: KindId, pub focus: Pane, pub hidden: bool, pub kind_filter: String, pub row_filter: String, pub rows: Vec<TableRow> }`; `Resources::new()` selects `KINDS[0]`
+    - `pub enum KindLine { Group { group: KindGroup, expanded: bool }, Kind(KindId) }`
+    - pure `kind_lines(kinds: &[KindEntry], selected: KindId, filter: &str) -> Vec<KindLine>`:
+      - groups in `KINDS` order; a group with no entry is left out
+      - no filter: only the selected kind's group is expanded
+      - a filter: every group with a match is expanded and shows only its matches (`name_matches` on `title`)
+      - it takes the slice so tests can pass two groups (`KINDS` has only Workloads)
+    - `entry(id: KindId) -> &'static KindEntry`
+    - `visible_rows(r: &Resources) -> Vec<&TableRow>` = `filter_rows(&r.rows, &r.row_filter)`. Its non-test callers are `resources_key` (the row count for `table_key`), `row_keys` and `clamp_selection`.
+    - `resources_key(app: &mut App, code: KeyCode)`:
+      - kind list: `j/k/g/G` over kinds only, `Enter` → table, `/`, `b`
+      - table: `table_key` over `visible_rows`, `/`, `n` (only if `entry(kind).namespaced`; the shared picker), `b`
+    - `select_kind(app: &mut App, id: KindId)`: clears `rows`, `app.selected = 0`
+  - Produces in `src/app.rs`:
+    - `Tab::Resources`, under `#[allow(dead_code)]` and `// TODO: on the tab bar in "Resources tab drawn" (Box B2)`. It is not in `TABS`, so `6` still does nothing.
+    - `App.resources`, and the `handle_key` arm `Tab::Resources => resources_key(app, code)`
+    - `Esc` in `close`:
+      - table with a filter: clears it and keeps focus
+      - table without one, list shown: goes to the list
+      - list hidden: only clears the filter
+    - `filter_key` edits `filter_mut(app) -> &mut String` (Pods `app.filter`; Resources `kind_filter` / `row_filter` by focus), and moves over `filtered_len(app) -> usize`. A kind filter that no longer matches the current kind moves to the first match.
+    - Resources arms in `row_keys` and `clamp_selection`
+  - Produces in `src/ui.rs`: the match arms only (`title` → "Resources", `command`). Nothing draws the tab.
+  - The `#[allow(dead_code)]` and TODO on `filter_rows` (src/app.rs:157-158) are removed here.
+  - `mod kinds` / `mod workloads` keep their allows (src/k8s.rs:17-18, 25-26).
+  - Acceptance (original line): unit tests for `handle_key` in `src/app.rs` tests:
+    - focus moves (`Enter` on a kind → table)
+    - the hide key (hide → table focus, show → list focus)
+    - `/` on each pane
+    - folding (only the selected group expanded; a filter expands its matches), through `kind_lines` with a two-group slice
+    - a kind change drops the slot (`rows` empty, `selected` 0)
+    - `Esc` in the table with a filter active clears the filter and keeps focus on the table
+    - `Esc` in the table with no filter moves focus to the kind list
+  - Acceptance: also `n` opens the picker on a namespaced kind; `Esc` with the list hidden only clears the filter
+  - Acceptance: `grep -n "allow(dead_code)" src/app.rs` lists only `Tab::Resources`; `cargo clippy --locked --all-targets -- -D warnings` exits 0
+
+- [ ] Resources watch slot (no screen yet)
+  - Uses: `Resources`, `select_kind`, `visible_rows`; `KindRow`, `table_row`, `DeploymentRow`, `StatefulSetRow`; `watch_kind`, `KindUpdate`, `apply_update`; `sync_task`, `forward`, `WATCH_BUFFER`, `pod_api` (src/main.rs, src/k8s.rs)
+  - Produces in `src/k8s/kinds.rs`:
+    - `row_of<R: KindRow>(obj: &R::Obj) -> TableRow { table_row(&R::from_obj(obj)) }`
+    - `row_order(a: &TableRow, b: &TableRow) -> Ordering` (namespace, then name). `sorted_rows` is deleted (no runtime caller under Typed; `apply_update` sorts). Its test moves to `row_order` with the same assertions; MAP's row layer entry is updated.
+  - Produces in `src/k8s.rs`: `scoped_api<K>(client: &Client, namespace: Option<&str>) -> Api<K>`, which replaces `pod_api` (the box confirms the `Api::namespaced` / `Api::all` bounds in kube-client 5.3.0)
+  - Produces in `src/app/resources.rs`:
+    - `pub struct KindRequest { pub id: u64, pub kind: KindId, pub namespace: Option<String> }`
+    - `Resources.{id: u64, listed: bool, error: Option<Failure>}` and `App.kind_request: Option<KindRequest>`
+    - `request_kind(app)`: bumps `id`, clears the rows, sets the request. Called on the first entry to Resources, from `select_kind`, and from picker `Enter`.
+    - `apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>)`: drops a stale `id`; otherwise `keeping_selection` + `apply_update(.., row_order)`, `listed |= Listed`, `error = apply_update(..)`
+  - Produces in `src/main.rs`:
+    - `Msg::Kind(u64, Box<KindUpdate<TableRow>>)`
+    - `Session.kind_task: RefCell<Option<(u64, JoinHandle<()>)>>`
+    - `begin_kind(session, KindRequest)`: a `match` on `KindId` → `watch_kind(scoped_api::<Deployment>(..), watcher::Config::default(), row_of::<DeploymentRow>, tx)`, the same for StatefulSet, then `forward`
+    - `stop_kind`; `sync_kind(app, session)` through `sync_task` with `Some(app.resources.id)`
+  - Produces in `src/k8s.rs`: the `#[allow(dead_code)]` on `mod workloads` is removed. `mod kinds` keeps its allow, with the TODO retargeted to `"Resources tab drawn" (Box B2)`: `KindEntry.kubectl` is read only by the drawing.
+  - Not reachable at runtime yet (tab 6 is not on the bar). No new allow: every new item is called from `handle_key` or the run loop.
+  - Acceptance: unit tests:
+    - `apply_kind`: Listed sorts; Applied above the cursor keeps the selection; a stale id is dropped; Failed keeps the rows and sets `error`; Listed clears it
+    - a kind change and a namespace pick each produce a new `KindRequest` id
+    - a Deployment named with `\x1b` arrives in `TableRow.name` stripped. Every cell goes through `strip_control` (original line).
+  - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` green with `mod workloads`'s allow removed; `grep -n "allow(dead_code)" src/k8s.rs` lists only `mod kinds`
+
+- [ ] Resources tab drawn: kind list and table
+  - Uses: `Resources`, `kind_lines`, `visible_rows`, `kind_request`; `titled_block`, `selectable_table`, `draw_scrollbar`, `draw_message`, `fit_text`, `format_age` (src/ui.rs)
+  - Produces in `src/k8s/kinds.rs`:
+    - `columns(id: KindId) -> &'static [&'static str]` (a match on `R::COLUMNS`)
+    - `KindEntry.short: Option<&'static str>` (`deploy`, `sts`)
+  - Produces in `src/app.rs` and `src/ui.rs`:
+    - `Tab::Resources` in `TABS`
+    - `number(tab: Tab) -> u32`, used by `numbered` and `draw_tabs`: bar `1 2 3 4 6`; `5` does nothing; `Tab` cycles Problems → Resources → Overview
+    - `1-4 tabs` → `1-6 tabs` in every hint. screens.md:1023 and 1052 already say `1-6 tabs`; the ui tests that pin the old text change with the spec.
+  - Produces a new `src/ui/resources.rs`:
+    - `draw_resources(frame, body, app)`:
+      - kind list: `▾`/`▸`, `fit_text`, `draw_scrollbar` when it does not fit
+      - focused pane `▶`, the other pane `▷` (a constant, set with `highlight_symbol`)
+      - headers from `columns`; `AGE` from `created` with `format_age` at draw time
+      - `READY` in the warn colour when ready < desired
+    - `kind_title(entry, scope: Option<&str>, count: Option<usize>) -> String`; with the list hidden, the title names the group
+    - `shown_columns(widths: &[usize], avail: usize) -> Vec<usize>`: hides from the right but keeps `AGE`; plus the `→` line (names `b` or the width; no `Enter` until describe lands)
+    - loading (`◌ Loading deployments…`) and empty (`No deployments in any namespace.`) through `draw_message`, using `entry.kubectl`
+    - every other state is one `draw_message` line with `error.text`, under `// TODO: the in-table state blocks in "Resources in-table states" (Box C)`
+  - The `#[allow(dead_code)]` + TODO on `Tab::Resources` (from Box A) and on `mod kinds` are removed.
+  - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` green with both removed; `grep -rn "allow(dead_code)" src` lists only `loaded_from` and `selector_text`
+  - Acceptance: unit tests: `6` and `Tab` reach Resources; `shown_columns` keeps `AGE`; `kind_title` (all namespaces, one namespace, list hidden); TestBackend at 80×24 of the Deployments table with the list shown, and with the `→` line
+  - Acceptance: smoke check only. On kind with `seed`, tab 6 shows Deployments, and moving to StatefulSets swaps the table (one tui-snapshot at 120×36). The kubectl comparison and the shown/hidden snapshots are in the "key line" box.
   - security-reviewer (API text on screen)
+
+- [ ] Resources in-table states, header state and `r`
+  - `docs/screens.md` first: the "Not installed" block (screens.md:1245-1272) becomes generic (`<Kind> is not served by this cluster`, API group, `kubectl api-resources --api-group=<group>`, `r checks again`), approved by the user 2026-12-19. The Gateway wording moves to the Gateway view box.
+  - Uses: `Loaded`, `loaded_from`, `Failure` (src/k8s/failure.rs); `Resources.{listed, error}`, `request_kind`; `state` (src/ui/failure.rs:18); `RETRY_SECONDS` (src/app.rs:40); `retry_later` (src/main.rs:325)
+  - Produces in `src/k8s/failure.rs` and `src/k8s.rs`:
+    - pure `loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loaded<T>`: Denied → `Denied`, NotFound → `NotInstalled`, LoginExpired → `LoginExpired`, Unreachable or Other → `Failed(failure.text)`
+    - `loaded_from` routed through it (`Err(e) → loaded_failure(&Failure::from_error(&e.into()), ..)`), its test unchanged
+    - `pub use failure::Loaded as KindLoaded` (`k8s::Loaded` is the first-load struct, src/k8s.rs:327)
+  - In this commit, `loaded_from`'s allow TODO (src/k8s/failure.rs:64) becomes `drop the allow when Phase 5 "Report data" uses it`. The same is noted on the done `loaded_from` box (todo.md:525) and in MAP's Shared helpers row: "unused until Phase 5 Report data; the watch path uses `loaded_failure`".
+  - Produces:
+    - `kind_state(r: &Resources) -> Option<KindLoaded<&[TableRow]>>` (`None` = loading; verb `list`, resource `entry.kubectl`)
+    - `KindEntry.api_group: &'static str` (`apps`)
+  - Produces: the in-table states from `Loaded` (original line):
+    - denied, login expired, not installed and failed, as in screens.md:1187-1301 (not installed as amended above); the title is replaced by the sentence
+    - the denied block quotes `error.text` through `fit_text`
+    - this removes Box B2's TODO in `src/ui/resources.rs`
+  - Produces: `r` checks a failed or not-installed kind again (original line). `r` → `request_kind` on Denied, NotInstalled, LoginExpired and Failed only.
+  - Produces: the retry is pinned at `RETRY_SECONDS` (user chose this 2026-12-19):
+    - a LoginExpired or Failed update makes `apply_kind` return `true`
+    - `main` then calls `stop_kind`, so no watcher backoff runs underneath, and sends `Msg::KindRetry(id)` after `RETRY_SECONDS` through `retry_later(tx, msg)` (generalised from `retry_later(tx)`), one timer at a time
+    - a current, still-failing id re-requests
+    - the block's line is `format!("Retrying every {RETRY_SECONDS} s")`, as `src/ui/failure.rs:103`
+  - Produces: header `state` on the Resources tab: loading → `◌ loading`, login expired → `× login expired`, failed → `× error`, otherwise the existing label
+  - Acceptance: unit tests:
+    - `loaded_failure` for each `ApiFailure`
+    - `kind_state` for loading, empty, ready and each failure
+    - `r` re-requests on each failure state and not on Ready or loading
+    - `apply_kind` asks for one retry timer, not two
+    - the retry line equals `format!("Retrying every {RETRY_SECONDS} s")`
+    - the header label per state
+    - TestBackend of each of the six states at 80×24
+  - Acceptance: not installed cannot be produced live (no registered kind returns 404), so it is covered by the unit and TestBackend tests only
+  - Acceptance: `grep -n "TODO" src/ui/resources.rs` is empty: the one TODO it ever held is the Box B2 interim line
+  - Acceptance (original line): with `limited-kubeconfig`, Deployments shows the denied state naming `list deployments`, and the other tabs work (tui-snapshot). Then `rm` the kubeconfig.
+  - Acceptance: tui-snapshot 80×24 of loading and denied on the running app
+  - security-reviewer (API error text on screen)
+
+- [ ] Resources key line, help and `$` line; checks against kind
+  - Uses: `hints`, `draw_keys`, `HELP_KEYS`, `help_lines`, `command` (src/ui.rs); `kind_state`; the Resources key lines in `docs/screens.md`
+  - Wording check, no docs edit needed:
+    - `1-6 tabs` (screens.md:1023), `1-6 · Tab` (screens.md:886), the Resources key lines, and the `$` lines `kubectl get <kind> -A`, `kubectl auth can-i list <kind> -A`, `kubectl get nodes` are already in screens.md
+    - the `b` help text is the Keys table's (screens.md:132)
+    - the one-namespace `$` form follows Pods' existing `pods::command`; if it differs from a Resources mockup, stop and ask before coding
+  - Produces in `src/ui.rs`:
+    - pure `fit_hints(hints: &[&str], width: usize, sep: &str) -> String`: always ends with `? help  q quit`, drops whole hints from the right before them, never cuts one
+    - used by `draw_keys` for every tab (shared path; the other tabs are snapshotted below)
+  - Produces in `src/ui/resources.rs`:
+    - `hints(app) -> Vec<&'static str>` per pane and state (no `d`, `y`, `⏎ open`, `x` until their boxes)
+    - `command(app) -> String`: `-A` or `-n <ns>`; denied → `kubectl auth can-i list <kind> -A`; 401 → `kubectl get nodes`
+  - Produces: `HELP_KEYS`: `1-6 · Tab`; `/` and `n` for Pods and Resources; `b` shows / hides the kind list (Resources). It still fits at 80×24.
+  - Acceptance: unit tests: `fit_hints`; `hints` for list focus, table focus, list hidden and each state; `command` for all namespaces, one namespace, denied and 401
+  - Acceptance (original line): against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
+  - Acceptance: tui-snapshot 80×24 of the Overview, Nodes, Pods and Problems key lines, each unchanged except `1-6 tabs`
 
 - [ ] DaemonSets and Services
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; the Resources tab shell

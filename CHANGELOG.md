@@ -20,6 +20,7 @@
 - Design the log, describe and YAML views
 - Record the futures and serde-saphyr dependencies for the read-depth views
 - List the other kinds as typed rows
+- Split the Resources tab shell into five boxes
 
 ### Features
 
