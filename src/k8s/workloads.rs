@@ -1,9 +1,9 @@
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
+use super::bounded;
 use super::kinds::KindRow;
-use super::strip_control;
 
 #[derive(Debug, PartialEq)]
 struct Identity {
@@ -13,7 +13,7 @@ struct Identity {
 }
 
 fn identity(meta: &ObjectMeta) -> Identity {
-    let text = |s: &Option<String>| strip_control(s.as_deref().unwrap_or_default());
+    let text = |s: &Option<String>| bounded(s.as_deref().unwrap_or_default());
     Identity {
         namespace: text(&meta.namespace),
         name: text(&meta.name),
@@ -109,6 +109,80 @@ impl KindRow for StatefulSetRow {
 }
 // --- END FEATURE: statefulset-row ---
 
+// --- START FEATURE: daemonset-row ---
+#[derive(Debug, PartialEq)]
+pub struct DaemonSetRow {
+    id: Identity,
+    pub counts: [i32; 5],
+    pub node_selector: String,
+}
+
+// kubectl prints `key=value` pairs sorted by key, or `<none>`.
+fn node_selector_text(selector: Option<&std::collections::BTreeMap<String, String>>) -> String {
+    let pairs: Vec<String> = selector
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    match pairs.join(",") {
+        text if text.is_empty() => "<none>".into(),
+        text => bounded(&text),
+    }
+}
+
+impl KindRow for DaemonSetRow {
+    type Obj = DaemonSet;
+    const COLUMNS: &'static [&'static str] = &[
+        "NAMESPACE",
+        "NAME",
+        "DESIRED",
+        "CURRENT",
+        "READY",
+        "UP-TO-DATE",
+        "AVAILABLE",
+        "NODE SELECTOR",
+        "AGE",
+    ];
+
+    fn from_obj(obj: &DaemonSet) -> Self {
+        let status = obj.status.as_ref();
+        let count = |f: fn(&k8s_openapi::api::apps::v1::DaemonSetStatus) -> Option<i32>| {
+            status.and_then(f).unwrap_or(0)
+        };
+        let selector = obj
+            .spec
+            .template
+            .spec
+            .as_ref()
+            .and_then(|p| p.node_selector.as_ref());
+        Self {
+            id: identity(&obj.metadata),
+            counts: [
+                status.map_or(0, |s| s.desired_number_scheduled),
+                status.map_or(0, |s| s.current_number_scheduled),
+                status.map_or(0, |s| s.number_ready),
+                count(|s| s.updated_number_scheduled),
+                count(|s| s.number_available),
+            ],
+            node_selector: node_selector_text(selector),
+        }
+    }
+    fn name(&self) -> &str {
+        &self.id.name
+    }
+    fn namespace(&self) -> Option<&str> {
+        Some(&self.id.namespace)
+    }
+    fn created(&self) -> Option<Timestamp> {
+        self.id.created
+    }
+    fn cells(&self) -> Vec<String> {
+        let counts = self.counts.iter().map(i32::to_string);
+        counts.chain([self.node_selector.clone()]).collect()
+    }
+}
+// --- END FEATURE: daemonset-row ---
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +232,40 @@ mod tests {
     }
 
     #[test]
+    fn daemonset_cells_equal_the_captured_kubectl_line() {
+        let (json, line) = fixture("daemonsets", "kindnet");
+        let row = table_row(&DaemonSetRow::from_obj(
+            &k8s_openapi::serde_json::from_str(&json).unwrap(),
+        ));
+        assert_eq!(
+            (row.namespace.as_deref(), row.name.as_str()),
+            (Some("kube-system"), "kindnet")
+        );
+        assert_eq!(row.cells, kubectl_cells(&line));
+    }
+
+    #[test]
+    fn a_daemonset_without_status_or_selector_reads_zeros_and_none() {
+        let obj = DaemonSet::default();
+        assert_eq!(
+            DaemonSetRow::from_obj(&obj).cells(),
+            ["0", "0", "0", "0", "0", "<none>"]
+        );
+    }
+
+    #[test]
+    fn a_node_selector_is_sorted_pairs_and_stripped() {
+        let mut obj = DaemonSet::default();
+        let pod = obj.spec.template.spec.get_or_insert_with(Default::default);
+        let pairs = [("zone", "a\x1b[2J"), ("disk", "ssd")];
+        pod.node_selector = Some(pairs.map(|(k, v)| (k.into(), v.into())).into());
+        assert_eq!(
+            DaemonSetRow::from_obj(&obj).node_selector,
+            "disk=ssd,zone=a[2J"
+        );
+    }
+
+    #[test]
     fn a_deployment_with_none_available_reads_zero_of_two() {
         let obj = Deployment {
             spec: DeploymentSpec {
@@ -175,6 +283,21 @@ mod tests {
         let mut obj = Deployment::default();
         obj.metadata.name = Some("we\x1b[2Jb".into());
         assert_eq!(DeploymentRow::from_obj(&obj).name(), "we[2Jb");
+    }
+
+    #[test]
+    fn a_huge_node_selector_is_cut() {
+        let mut obj = DaemonSet::default();
+        let pod = obj.spec.template.spec.get_or_insert_with(Default::default);
+        pod.node_selector = Some([("k".into(), "v".repeat(10_000))].into());
+        assert!(DaemonSetRow::from_obj(&obj).node_selector.chars().count() <= 400);
+    }
+
+    #[test]
+    fn a_huge_name_is_cut() {
+        let mut obj = Deployment::default();
+        obj.metadata.name = Some("n".repeat(10_000));
+        assert!(DeploymentRow::from_obj(&obj).name().chars().count() <= 400);
     }
 
     #[test]

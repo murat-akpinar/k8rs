@@ -19,6 +19,7 @@ mod kinds;
 mod logs;
 mod nodes;
 mod pods;
+mod services;
 mod setup;
 mod watch;
 mod workloads;
@@ -32,9 +33,10 @@ pub use logs::{
 };
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
+pub use services::ServiceRow;
 pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
-pub use workloads::{DeploymentRow, StatefulSetRow};
+pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.

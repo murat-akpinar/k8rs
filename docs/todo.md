@@ -921,7 +921,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (original line): against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
   - Acceptance: tui-snapshot 80×24 of the Overview, Nodes, Pods and Problems key lines, each unchanged (the three table lines carry no tabs hint, per screens.md:1563-1565)
 
-- [ ] DaemonSets and Services
+- [x] DaemonSets and Services
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; the Resources tab shell
   - `docs/screens.md` first: the columns, states and `$` lines (`kubectl get ds -A`, `kubectl get svc -A`) in the Resources section
   - Produces: `KindId::{DaemonSet, Service}` and their `KINDS` entries (DaemonSets under Workloads, Services under Network); `DaemonSetRow { namespace, name, desired, current, ready, up_to_date, available, node_selector, created }` and `ServiceRow { namespace, name, kind, cluster_ip, external_ip, ports, created }` as `KindRow`s, or their `api_resource` arms

@@ -1,0 +1,1 @@
+kindnet   1     1     1     1     1     kubernetes.io/os=linux   2d17h

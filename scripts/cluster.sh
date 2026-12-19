@@ -311,6 +311,9 @@ capture() {
   kubectl --context "$ctx" -n shop get pod "$pod" -o json >"$dir/migrate.json"
   capture_object deployments deploy web lab
   capture_object statefulsets sts db lab
+  capture_object daemonsets ds kindnet kube-system
+  capture_object services svc kube-dns kube-system
+  capture_object services svc orphan lab
 }
 
 # The object as JSON plus the line `kubectl get` prints for it; tests compare the two.

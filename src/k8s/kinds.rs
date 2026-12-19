@@ -4,7 +4,8 @@ use std::fmt::Debug;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 
-use super::workloads::{DeploymentRow, StatefulSetRow};
+use super::services::ServiceRow;
+use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 // --- START FEATURE: kind-rows ---
 // The one input of the Resources table: every kind becomes `TableRow`s through `KindRow`.
@@ -17,7 +18,7 @@ pub struct TableRow {
     pub cells: Vec<String>,
 }
 
-// TODO: drop the allow when the kind boxes use Network, Storage, Config, Access and Events.
+// TODO: drop the allow when the kind boxes use Storage, Config, Access and Events.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
@@ -34,6 +35,8 @@ pub enum KindGroup {
 pub enum KindId {
     Deployment,
     StatefulSet,
+    DaemonSet,
+    Service,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +69,24 @@ pub const KINDS: &[KindEntry] = &[
         api_group: "apps",
         namespaced: true,
     },
+    KindEntry {
+        id: KindId::DaemonSet,
+        group: KindGroup::Workloads,
+        title: "DaemonSets",
+        short: Some("ds"),
+        kubectl: "daemonsets",
+        api_group: "apps",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::Service,
+        group: KindGroup::Network,
+        title: "Services",
+        short: Some("svc"),
+        kubectl: "services",
+        api_group: "",
+        namespaced: true,
+    },
 ];
 
 pub trait KindRow: Sized {
@@ -84,6 +105,8 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
     match id {
         KindId::Deployment => DeploymentRow::COLUMNS,
         KindId::StatefulSet => StatefulSetRow::COLUMNS,
+        KindId::DaemonSet => DaemonSetRow::COLUMNS,
+        KindId::Service => ServiceRow::COLUMNS,
     }
 }
 

@@ -84,6 +84,23 @@ fn short_of_ready(text: &str) -> bool {
     })
 }
 
+// `READY` is `ready/desired` for most kinds; DaemonSets print a plain number beside `DESIRED`.
+fn ready_is_short(columns: &[&str], cells: &[String], at: usize) -> bool {
+    if columns.get(at) != Some(&"READY") {
+        return false;
+    }
+    let Some(ready) = cells.get(at) else {
+        return false;
+    };
+    match columns.iter().position(|&c| c == "DESIRED") {
+        Some(d) => matches!(
+            (ready.parse::<u32>(), cells.get(d).map(|c| c.parse::<u32>())),
+            (Ok(ready), Some(Ok(desired))) if ready < desired
+        ),
+        None => short_of_ready(ready),
+    }
+}
+
 fn message(r: &Resources, entry: &KindEntry, scope: Option<&str>) -> Option<String> {
     match kind_state(r) {
         None => return Some(format!("◌ Loading {}…", entry.kubectl)),
@@ -395,7 +412,7 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     let body = rows.iter().map(|row| {
         let cells = full_cells(heads, row, app.now);
         Row::new(shown.iter().zip(&widths).map(|(&i, &w)| {
-            let warn = heads[i] == "READY" && short_of_ready(&cells[i]);
+            let warn = ready_is_short(heads, &cells, i);
             Cell::from(fit_text(&cells[i], w)).style(if warn { t.warn } else { t.text })
         }))
     });
@@ -799,5 +816,20 @@ mod tests {
         a.resources.focus = Pane::Kinds;
         a.resources.kind_filter = "dep".into();
         assert!(keys(&a).contains("/ filter kinds | esc clear filter | b hide kinds"));
+    }
+
+    #[test]
+    fn a_daemonset_is_short_when_ready_is_below_desired() {
+        let heads = columns(KindId::DaemonSet);
+        let cells = |ready: &str| {
+            ["lab", "agent", "3", "3", ready, "3", "3", "<none>", "1m"].map(String::from)
+        };
+        let at = heads.iter().position(|&c| c == "READY").unwrap();
+        assert!(ready_is_short(heads, &cells("2"), at));
+        assert!(!ready_is_short(heads, &cells("3"), at));
+        assert!(
+            !ready_is_short(heads, &cells("2"), 0),
+            "only the READY column"
+        );
     }
 }

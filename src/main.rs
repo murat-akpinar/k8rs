@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
-use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
 use kube::Api;
 use kube::runtime::watcher;
@@ -37,9 +37,9 @@ use crate::app::{
 };
 use crate::describe::{mask_env, trim_meta};
 use crate::k8s::{
-    Cluster, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer, Signal, StatefulSetRow,
-    TableRow, connect, load, row_of, scoped_api, slim, slim_event, slim_node, stream_logs,
-    strip_control, watch_kind,
+    Cluster, DaemonSetRow, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer,
+    ServiceRow, Signal, StatefulSetRow, TableRow, connect, load, row_of, scoped_api, slim,
+    slim_event, slim_node, stream_logs, strip_control, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -338,6 +338,18 @@ fn begin_kind(session: &Session, request: KindRequest) {
             scoped_api::<StatefulSet>(&client, ns),
             all,
             row_of::<StatefulSetRow>,
+            tx,
+        ),
+        KindId::DaemonSet => watch_kind(
+            scoped_api::<DaemonSet>(&client, ns),
+            all,
+            row_of::<DaemonSetRow>,
+            tx,
+        ),
+        KindId::Service => watch_kind(
+            scoped_api::<Service>(&client, ns),
+            all,
+            row_of::<ServiceRow>,
             tx,
         ),
     };

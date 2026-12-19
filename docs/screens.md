@@ -1399,6 +1399,61 @@ StatefulSets, 120×36:
   1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
 ```
 
+### Workloads: DaemonSets, and Network: Services
+
+**Approved 2026-12-19** (user; the Services frames are the ones approved above). Sample data is `kind-k8rs` seeded by `scripts/cluster.sh seed`, read on 2026-12-19.
+
+| Kind | Columns, as `kubectl get <kind> -A` | `$` line |
+|---|---|---|
+| DaemonSets | `NAMESPACE` `NAME` `DESIRED` `CURRENT` `READY` `UP-TO-DATE` `AVAILABLE` `NODE SELECTOR` `AGE` | `kubectl get daemonsets -A` |
+| Services | `NAMESPACE` `NAME` `TYPE` `CLUSTER-IP` `EXTERNAL-IP` `PORT(S)` `AGE` | `kubectl get services -A` |
+
+- A DaemonSet's `READY` is the plain number kubectl prints, not a fraction; a row whose `READY` is below `DESIRED` has its `READY` cell in the warn colour. `NODE SELECTOR` is the `key=value` pairs of `spec.template.spec.nodeSelector` joined with `,`, or `<none>`.
+- A Service's `EXTERNAL-IP` is the load-balancer ingress IPs or hostnames, then `externalIPs`, joined with `,`; `<pending>` for a `LoadBalancer` without one, `<none>` otherwise (an `ExternalName` Service shows its name). `PORT(S)` is `port/protocol` joined with `,` (`80:30080/TCP` for a node port). The `CLUSTER-IP` of a headless Service is `None`.
+- Both have `d` and `y`; the states are the shared In-table states. Only the DaemonSets 120×36 frame is drawn here. With the kind list shown, `NODE SELECTOR` is hidden at 120 columns and the `→` line names it; at 80×24 `UP-TO-DATE` and `AVAILABLE` go too.
+
+DaemonSets, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Kinds ───────── / filter ─╮╭─ Workloads › DaemonSets · ds · all namespaces · 2 ──────── / filter · n namespace ────╮
+│ ▾ Workloads                ││ NAMESPACE   NAME       DESIRED CURRENT READY UP-TO-DATE AVAILABLE AGE                 │
+│   Deployments              ││▶kube-system kindnet    1       1       1     1          1         14m                 │
+│   StatefulSets             ││ kube-system kube-proxy 1       1       1     1          1         14m                 │
+│▷  DaemonSets               ││                                                                                       │
+│ ▸ Network                  ││ → NODE SELECTOR: b hides the kind list                                                │
+│ ▸ Storage                  ││                                                                                       │
+│ ▸ Config                   ││                                                                                       │
+│ ▸ Access                   ││                                                                                       │
+│ ▸ Events                   ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+│                            ││                                                                                       │
+╰────────────────────────────╯╰───────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get daemonsets -A                                                                             kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
 ### Detail views (`d`, `y`)
 
 `d` (describe) and `y` (YAML) replace the body under the tab bar; the tab bar, the `$` line and the key line stay. `Enter` in a Resources table does the same as `d` where the kind has `d`, else `y` where it has `y`, else nothing. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was. `l` is never offered in Resources: a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`. The list watch keeps running underneath. If the object is deleted, the view keeps its last content and the title ends with `· deleted`. A hint is drawn only for keys the kind has. `Enter` on Nodes and Pods still opens the popup.

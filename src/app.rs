@@ -1234,14 +1234,14 @@ mod tests {
         press(&mut a, KeyCode::Char('j'));
         assert_eq!(a.resources.kind, KindId::StatefulSet);
         assert_eq!((a.resources.rows.len(), a.selected), (0, 0));
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.resources.kind, KindId::Service);
         press(&mut a, KeyCode::Char('j'));
-        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        assert_eq!(a.resources.kind, KindId::Service, "the last kind stays");
         press(&mut a, KeyCode::Char('g'));
         assert_eq!(a.resources.kind, KindId::Deployment);
-        press(&mut a, KeyCode::Char('G'));
-        assert_eq!(a.resources.kind, KindId::StatefulSet);
         press(&mut a, KeyCode::Char('k'));
-        assert_eq!(a.resources.kind, KindId::Deployment);
+        assert_eq!(a.resources.kind, KindId::Deployment, "the first kind stays");
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.resources.focus, Pane::Table);
         assert!(!a.detail);
@@ -1403,7 +1403,7 @@ mod tests {
         a.resources.error = Some(denied());
         a.resources.row_filter = "web".into();
         a.resources.hidden = true;
-        a.resources.kind_filter = "set".into();
+        a.resources.kind_filter = "state".into();
         a.resources.focus = Pane::Kinds;
         press(&mut a, KeyCode::Char('j'));
         let r = &a.resources;
@@ -1413,7 +1413,7 @@ mod tests {
             (0, false, true)
         );
         assert_eq!(r.row_filter, "");
-        assert_eq!((r.hidden, r.kind_filter.as_str()), (true, "set"));
+        assert_eq!((r.hidden, r.kind_filter.as_str()), (true, "state"));
         let request = a.kind_request.take().unwrap();
         assert_eq!((request.id, request.kind), (5, KindId::StatefulSet));
     }

@@ -1,0 +1,40 @@
+{
+    "apiVersion": "v1",
+    "kind": "Service",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{},\"name\":\"orphan\",\"namespace\":\"lab\"},\"spec\":{\"ports\":[{\"port\":80}],\"selector\":{\"app\":\"nothing\"}}}\n"
+        },
+        "creationTimestamp": "2026-12-16T21:50:21Z",
+        "name": "orphan",
+        "namespace": "lab",
+        "resourceVersion": "717",
+        "uid": "6d6bd281-7471-4fdc-b0dc-4aad15ba2957"
+    },
+    "spec": {
+        "clusterIP": "10.96.253.188",
+        "clusterIPs": [
+            "10.96.253.188"
+        ],
+        "internalTrafficPolicy": "Cluster",
+        "ipFamilies": [
+            "IPv4"
+        ],
+        "ipFamilyPolicy": "SingleStack",
+        "ports": [
+            {
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": 80
+            }
+        ],
+        "selector": {
+            "app": "nothing"
+        },
+        "sessionAffinity": "None",
+        "type": "ClusterIP"
+    },
+    "status": {
+        "loadBalancer": {}
+    }
+}
