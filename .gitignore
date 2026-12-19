@@ -11,3 +11,6 @@ tmp/
 # personal, not shared
 CLAUDE.local.md
 .claude/
+
+core
+core.*
