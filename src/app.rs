@@ -24,7 +24,9 @@ pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
 };
 use logs::{close_log, log_key, open_log};
-pub use resources::{KindRequest, Pane, Resources, apply_kind, entry, visible_rows};
+pub use resources::{
+    KindLine, KindRequest, Pane, Resources, apply_kind, entry, kind_lines, visible_rows,
+};
 use resources::{request_kind, resources_esc, resources_key, settle_kind, step_kind};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};
 use yaml::{close_yaml, open_yaml, yaml_key};
@@ -35,12 +37,27 @@ pub enum Tab {
     Nodes,
     Pods,
     Problems,
-    // TODO: on the tab bar in "Resources tab drawn: kind list and table" (the third Resources box)
-    #[allow(dead_code)]
     Resources,
 }
 
-pub const TABS: [Tab; 4] = [Tab::Overview, Tab::Nodes, Tab::Pods, Tab::Problems];
+pub const TABS: [Tab; 5] = [
+    Tab::Overview,
+    Tab::Nodes,
+    Tab::Pods,
+    Tab::Problems,
+    Tab::Resources,
+];
+
+// The key and the bar's label; 5 is kept for Analysis.
+pub fn number(tab: Tab) -> u32 {
+    match tab {
+        Tab::Overview => 1,
+        Tab::Nodes => 2,
+        Tab::Pods => 3,
+        Tab::Problems => 4,
+        Tab::Resources => 6,
+    }
+}
 // The longest name Kubernetes allows; nothing longer can match.
 const MAX_FILTER: usize = 253;
 pub const RETRY_SECONDS: u64 = 30;
@@ -164,8 +181,8 @@ fn moved(selected: usize, len: usize, step: isize) -> usize {
 }
 
 fn numbered(c: char) -> Option<Tab> {
-    let n = c.to_digit(10)?.checked_sub(1)?;
-    TABS.get(usize::try_from(n).ok()?).copied()
+    let n = c.to_digit(10)?;
+    TABS.into_iter().find(|&tab| number(tab) == n)
 }
 
 pub fn name_matches(name: &str, query: &str) -> bool {
@@ -612,6 +629,8 @@ mod tests {
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Problems);
         press(&mut a, KeyCode::Tab);
+        assert_eq!(a.tab, Tab::Resources);
+        press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Nodes);
@@ -622,6 +641,9 @@ mod tests {
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Char('4'));
         assert_eq!(a.tab, Tab::Problems);
+        press(&mut a, KeyCode::Char('6'));
+        assert_eq!(a.tab, Tab::Resources);
+        assert!(a.kind_request.is_some());
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Overview);
     }

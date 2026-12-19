@@ -5,6 +5,7 @@ mod nodes;
 mod overview;
 mod pods;
 mod problems;
+mod resources;
 mod yaml;
 
 use std::borrow::Cow;
@@ -17,7 +18,7 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab, entry};
+use crate::app::{App, TABS, Tab, entry, number};
 use crate::k8s::Overview;
 use crate::theme::Theme;
 use describe::draw_describe;
@@ -28,6 +29,7 @@ use nodes::draw_nodes;
 use overview::draw_overview;
 use pods::draw_pods;
 use problems::draw_problems;
+use resources::draw_resources;
 use yaml::draw_yaml;
 
 const MIN_WIDTH: u16 = 80;
@@ -40,7 +42,7 @@ const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
 
 const HELP_KEYS: [(&str, &str); 11] = [
-    ("1 2 3 4 · Tab", "switch tab"),
+    ("1-6 · Tab", "switch tab"),
     ("j k · ↑ ↓", "move selection"),
     ("g G", "first / last row"),
     ("Enter", "open detail"),
@@ -150,6 +152,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (Some(_), Tab::Nodes) => draw_nodes(frame, body, app, app.now),
         (Some(_), Tab::Pods) => draw_pods_tab(frame, body, app, app.now),
         (Some(_), Tab::Problems) => draw_problems(frame, body, app),
+        (Some(_), Tab::Resources) => draw_resources(frame, body, app),
         _ => match &app.failure {
             Some(failure) => draw_failure(frame, body, app, failure),
             None => draw_placeholder(frame, body, app, t),
@@ -245,8 +248,7 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
     let selected = TABS.iter().position(|&tab| tab == app.tab);
     let titles = TABS
         .iter()
-        .enumerate()
-        .map(|(i, &tab)| format!(" {} {} ", i + 1, title(tab)));
+        .map(|&tab| format!(" {} {} ", number(tab), title(tab)));
     let tabs = Tabs::new(titles)
         .select(selected)
         .padding("", "")
@@ -452,7 +454,7 @@ fn hints(app: &App) -> &'static [&'static str] {
             "? help",
             "q quit",
         ],
-        _ => &["1-4 tabs", "? help", "q quit"],
+        _ => &["1-6 tabs", "? help", "q quit"],
     }
 }
 

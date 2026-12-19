@@ -59,6 +59,7 @@
 - Deployment and statefulset rows for the Resources tab
 - Resources tab state and keys
 - Resources watch slot for the selected kind
+- Resources tab drawn with the kind list and table
 
 ### Fixes
 

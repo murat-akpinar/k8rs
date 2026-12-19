@@ -4,6 +4,8 @@ use std::fmt::Debug;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 
+use super::workloads::{DeploymentRow, StatefulSetRow};
+
 // --- START FEATURE: kind-rows ---
 // The one input of the Resources table: every kind becomes `TableRow`s through `KindRow`.
 // When the last header is `AGE`, the cell is drawn from `created` at draw time, so it never goes stale.
@@ -15,6 +17,8 @@ pub struct TableRow {
     pub cells: Vec<String>,
 }
 
+// TODO: drop the allow when the kind boxes use Network, Storage, Config, Access and Events.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
     Workloads,
@@ -37,6 +41,7 @@ pub struct KindEntry {
     pub id: KindId,
     pub group: KindGroup,
     pub title: &'static str,
+    pub short: Option<&'static str>,
     pub kubectl: &'static str,
     pub namespaced: bool,
 }
@@ -46,6 +51,7 @@ pub const KINDS: &[KindEntry] = &[
         id: KindId::Deployment,
         group: KindGroup::Workloads,
         title: "Deployments",
+        short: Some("deploy"),
         kubectl: "deployments",
         namespaced: true,
     },
@@ -53,6 +59,7 @@ pub const KINDS: &[KindEntry] = &[
         id: KindId::StatefulSet,
         group: KindGroup::Workloads,
         title: "StatefulSets",
+        short: Some("sts"),
         kubectl: "statefulsets",
         namespaced: true,
     },
@@ -68,6 +75,13 @@ pub trait KindRow: Sized {
     fn created(&self) -> Option<Timestamp>;
     // Every column except a final `AGE`.
     fn cells(&self) -> Vec<String>;
+}
+
+pub fn columns(id: KindId) -> &'static [&'static str] {
+    match id {
+        KindId::Deployment => DeploymentRow::COLUMNS,
+        KindId::StatefulSet => StatefulSetRow::COLUMNS,
+    }
 }
 
 pub fn table_row<R: KindRow>(row: &R) -> TableRow {

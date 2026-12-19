@@ -15,8 +15,6 @@ use crate::rules::{Severity, pod_findings};
 
 mod events;
 mod failure;
-// TODO: drop the allow when the Resources tab is drawn, in "Resources tab drawn" (Box B2): `KindEntry.kubectl` is read only by the drawing.
-#[allow(dead_code)]
 mod kinds;
 mod logs;
 mod nodes;
@@ -26,7 +24,7 @@ mod watch;
 mod workloads;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
-pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, row_of, row_order};
+pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, columns, row_of, row_order};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,

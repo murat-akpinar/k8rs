@@ -14,8 +14,6 @@ pub enum Pane {
     Table,
 }
 
-// TODO: drop the allow when the kind list is drawn, in "Resources tab drawn: kind list and table".
-#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum KindLine {
     Group { group: KindGroup, expanded: bool },
@@ -194,8 +192,6 @@ pub fn matching<'a>(
     kinds.iter().filter(move |e| name_matches(e.title, filter))
 }
 
-// TODO: drop the allow when the kind list is drawn, in "Resources tab drawn: kind list and table".
-#[allow(dead_code)]
 pub fn kind_lines(kinds: &[KindEntry], selected: KindId, filter: &str) -> Vec<KindLine> {
     let open = kinds.iter().find(|e| e.id == selected).map(|e| e.group);
     let shown: Vec<&KindEntry> = matching(kinds, filter).collect();
@@ -227,6 +223,7 @@ mod tests {
             id,
             group,
             title,
+            short: None,
             kubectl: "",
             namespaced: true,
         }

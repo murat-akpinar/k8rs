@@ -842,7 +842,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - a Deployment named with `\x1b` arrives in `TableRow.name` stripped. Every cell goes through `strip_control` (original line).
   - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` green with `mod workloads`'s allow removed; `grep -n "allow(dead_code)" src/k8s.rs` lists only `mod kinds`
 
-- [ ] Resources tab drawn: kind list and table
+- [x] Resources tab drawn: kind list and table
   - Uses: `Resources`, `kind_lines`, `visible_rows`, `kind_request`; `titled_block`, `selectable_table`, `draw_scrollbar`, `draw_message`, `fit_text`, `format_age` (src/ui.rs)
   - Produces in `src/k8s/kinds.rs`:
     - `columns(id: KindId) -> &'static [&'static str]` (a match on `R::COLUMNS`)
