@@ -27,6 +27,7 @@
 - Decide tokio signal for SIGTERM and SIGHUP
 - Key lines of Pods, Problems and Nodes carry no tabs hint
 - Add the flapping readiness probe box to phase 3b
+- Trim duplicated rules in CLAUDE.md
 
 ### Features
 
