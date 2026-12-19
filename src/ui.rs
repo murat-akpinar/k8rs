@@ -1413,6 +1413,26 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_never_opened_shows_its_failure_not_a_dropped_connection() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'l');
+        let id = app.log.as_ref().unwrap().id;
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "pods/log is forbidden".into(),
+        };
+        crate::app::apply_log(
+            &mut app,
+            id,
+            crate::app::LogEvent::Lines(crate::k8s::LogBuffer::default()),
+        );
+        crate::app::apply_log(&mut app, id, crate::app::LogEvent::End(Err(denied)));
+        let view = app.log.as_ref().unwrap();
+        assert!(matches!(view.state, crate::app::LogState::Failed(_)));
+        assert!(!view.broke);
+    }
+
+    #[test]
     fn l_opens_the_log_of_the_default_container_and_asks_for_it_once() {
         let mut app = on_logs(&["crash"], 36);
         press(&mut app, 'l');
@@ -1500,6 +1520,26 @@ mod tests {
         assert!(screen(80, 24, &app)[3].contains("○ paused"));
         press(&mut app, 'f');
         assert!(screen(80, 24, &app)[3].contains("● following"));
+    }
+
+    #[test]
+    fn a_paused_window_does_not_move_when_the_full_buffer_drops_old_lines() {
+        let mut app = following(24);
+        feed(
+            &mut app,
+            crate::app::LogEvent::Lines(lines_of("tick", 5000)),
+        );
+        press(&mut app, 'k');
+        let body = |app: &App| {
+            let rows = screen(80, 24, app);
+            rows[4..20]
+                .iter()
+                .map(|r| r.chars().take(78).collect())
+                .collect::<Vec<String>>()
+        };
+        let before = body(&app);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 7)));
+        assert_eq!(body(&app), before);
     }
 
     #[test]

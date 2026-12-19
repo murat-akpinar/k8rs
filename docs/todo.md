@@ -521,7 +521,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Show a pod whose readiness probe flaps (from the phase 3b closure review)
   - A pod that is Ready at the moment of the list drops its recent `Unhealthy` events, so a readiness probe that flaps Ready/NotReady is hidden while Ready (`recovered` in `src/rules.rs`; the TODO there points here).
   - Decided with the user: the count of `Unhealthy` events in the last hour. A Ready pod with at least `FLAP_MIN` (3) of them is shown with `(Nx)`; fewer, or older ones, stay hidden.
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a tui-snapshot of:
     - the Overview at 120×24, 120×36 and 80×24
     - the Pods, Problems and Nodes key lines at 80×24

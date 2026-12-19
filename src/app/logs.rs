@@ -235,6 +235,7 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
             let buffer = view.take_buffer();
             view.state = LogState::Ready(buffer);
         }
+        LogEvent::Lines(lines) if lines.is_empty() && matches!(view.state, LogState::Reading) => {}
         LogEvent::Lines(lines) => {
             let added = lines.lines().len();
             let mut buffer = view.take_buffer();

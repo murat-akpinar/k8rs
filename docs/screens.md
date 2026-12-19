@@ -208,7 +208,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A                                      kubectl parity
-  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  1-4 tabs   ? help   q quit
 ```
 
 ```text
@@ -235,10 +235,10 @@ The 120-column layout is used only when the Needs attention block keeps at least
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A
-  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  1-4 tabs  ? help  q quit
 ```
 
-At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose the "expires" label, and each "Needs attention" entry is one line, cut with `…`.
+At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose the "expires" label, and each "Needs attention" entry is one line, cut with `…`. The Overview key line lists only `1-4 tabs`: it has no selection, filter or detail keys. When more pods need attention than the block has rows, its last row reads `+N more · 4 Problems lists everything.` and the "other pods are running" note is left out (the 80-column layout, also used at 120×24, keeps it in the title).
 
 ## Nodes (tab 2) and node detail popup
 
