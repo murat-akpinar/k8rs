@@ -378,7 +378,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => close(app),
-        KeyCode::Char('r') if app.overview.is_none() && app.log.is_none() && !app.help => {
+        KeyCode::Char('r')
+            if app.overview.is_none()
+                && app.log.is_none()
+                && app.describe.is_none()
+                && app.yaml.is_none()
+                && app.picker.is_none()
+                && !app.help =>
+        {
             app.retry_now = true;
         }
         _ if app.help || app.detail => {}
@@ -741,6 +748,30 @@ mod tests {
     }
 
     #[test]
+    fn describe_does_not_open_for_a_pod_without_a_uid() {
+        let mut a = pods();
+        a.pods = vec![pod("lab", "web-7d4")];
+        let mut p = pod_json("web-7d4", None);
+        p.metadata.uid = None;
+        a.pod_objs = vec![p];
+        press(&mut a, KeyCode::Char('d'));
+        assert!(a.describe.is_none() && a.describe_request.is_none());
+    }
+
+    #[test]
+    fn r_does_not_leave_a_retry_behind_in_describe_yaml_or_the_picker() {
+        for open in ['d', 'y', 'n'] {
+            let mut a = pods();
+            a.pods = vec![pod("lab", "web-7d4")];
+            a.pod_objs = vec![pod_json("web-7d4", None)];
+            press(&mut a, KeyCode::Char(open));
+            assert!(a.describe.is_some() || a.yaml.is_some() || a.picker.is_some());
+            press(&mut a, KeyCode::Char('r'));
+            assert!(!a.retry_now, "r after {open}");
+        }
+    }
+
+    #[test]
     fn r_asks_for_a_retry_only_while_a_failure_is_on_screen_and_none_runs() {
         let mut a = app();
         press(&mut a, KeyCode::Char('r'));
@@ -1068,7 +1099,7 @@ mod tests {
 
     fn pod_json(name: &str, deleted: Option<&str>) -> Pod {
         let mut v = serde_json::json!({
-            "metadata": {"name": name, "namespace": "lab"},
+            "metadata": {"name": name, "namespace": "lab", "uid": format!("uid-{name}")},
             "spec": {"containers": [{"name": "c", "image": "busybox"}]},
             "status": {"phase": "Running", "containerStatuses": [{
                 "name": "c", "image": "busybox", "imageID": "", "ready": false, "restartCount": 1,

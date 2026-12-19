@@ -152,6 +152,10 @@ pub fn open_describe(app: &mut App) {
     let Some((subject, uid)) = subject_and_uid(app) else {
         return;
     };
+    // An empty uid would select the events of every object.
+    if uid.is_empty() && matches!(subject, Subject::Pod { .. }) {
+        return;
+    }
     app.describe_ids += 1;
     let id = app.describe_ids;
     app.describe_request = Some(DescribeRequest {

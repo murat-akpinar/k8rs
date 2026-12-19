@@ -79,10 +79,12 @@
 - The namespace picker picks the row it shows
 - The log header of a container that has not started says not started
 - The Pods command line greps case-insensitively like the filter
+- R leaves no retry behind in describe, yaml and the picker; describe needs a pod uid
 
 ### Maintenance
 
 - Mark phase closures with a commit the scans can find
+- Stop tracking core dumps and ignore core files
 
 ### Refactoring
 
