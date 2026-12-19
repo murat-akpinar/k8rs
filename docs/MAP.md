@@ -88,4 +88,5 @@ Look here before writing something new. If something already does the job, don't
 | the `/` prompt's text for the focused pane (`filter_mut`); the kinds the kind filter keeps, in registry order (`matching`) | src/app.rs, src/app/resources.rs |
 | any kind as a Resources table row: implement `KindRow`, then `row_of::<R>` (the watch's converter); sort with `row_order`; the `/` filter on rows is `filter_rows` | src/k8s/kinds.rs, src/app.rs |
 | an `Api` for all namespaces or one (`scoped_api`); the Resources watch of the current kind, replaced on a kind or namespace change (`request_kind`, `begin_kind`, `sync_kind`) | src/k8s.rs, src/app/resources.rs, src/main.rs |
+| read the kubeconfig context names off the loop thread; `x` sets `contexts_loading`, `Msg::Contexts` opens the picker only while it is set (`read_contexts`, `open_contexts`) | src/main.rs, src/app/contexts.rs |
 | leave a context: every watch stopped, the state rebuilt, answers of the old one dropped by epoch (`switch_context`, `leave_context`, `reset_for_context`); a new store or watch is added to `reset_for_context` and `leave_context` and to their tests | src/main.rs, src/app/contexts.rs |

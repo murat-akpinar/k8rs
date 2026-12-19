@@ -94,6 +94,7 @@
 - Leaving the terminal stays silent so a closed terminal no longer aborts
 - Drop a retry timer that belongs to a context that was left
 - Keep a quit already asked for when the context is switched
+- Read the context names off the event loop thread
 
 ### Maintenance
 

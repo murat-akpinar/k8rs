@@ -107,6 +107,8 @@ pub struct App {
     pub contexts: Option<ContextPicker>,
     // Set by `x` and by a pick; the event loop reads the kubeconfig names or switches, and clears them.
     pub contexts_request: bool,
+    // From `x` until the names arrive or Esc: only q, Ctrl+C and Esc work, so no key lands on the screen below.
+    pub contexts_loading: bool,
     pub switch_request: Option<String>,
     pub selected: usize,
     pub detail: bool,
@@ -161,6 +163,7 @@ impl App {
             picker: None,
             contexts: None,
             contexts_request: false,
+            contexts_loading: false,
             switch_request: None,
             selected: 0,
             detail: false,
@@ -399,6 +402,7 @@ fn clamp_selection(app: &mut App) {
 // --- START FEATURE: key-map ---
 // The keys of docs/screens.md. Inside the filter prompt every key but Ctrl+C is the prompt's;
 // while a popup is open only the popup's own keys, ? and q work.
+// While the context names load only Esc (cancel), q and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     if key.kind != KeyEventKind::Press {
         return;
@@ -407,8 +411,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         code if app.typing => filter_key(app, code),
         KeyCode::Char('q') => app.quit = true,
-        KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Esc => close(app),
+        _ if app.contexts_loading => {}
+        KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Char('r')
             if app.overview.is_none()
                 && app.log.is_none()
@@ -430,6 +435,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 && !app.detail =>
         {
             app.contexts_request = true;
+            app.contexts_loading = true;
         }
         _ if app.help || app.detail => {}
         code if app.describe.is_some() => describe_key(app, code),
@@ -448,7 +454,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 fn close(app: &mut App) {
-    if app.yaml.is_some() && !app.help {
+    if app.contexts_loading {
+        app.contexts_loading = false;
+    } else if app.yaml.is_some() && !app.help {
         close_yaml(app);
     } else if app.describe.is_some() && !app.help {
         close_describe(app);
@@ -714,6 +722,47 @@ mod tests {
     }
 
     #[test]
+    fn while_the_names_load_only_q_ctrl_c_and_esc_work_and_x_asks_once() {
+        let mut a = app();
+        a.tab = Tab::Pods;
+        press(&mut a, KeyCode::Char('x'));
+        assert!(std::mem::take(&mut a.contexts_request) && a.contexts_loading);
+        for code in [
+            KeyCode::Char('x'),
+            KeyCode::Char('j'),
+            KeyCode::Char('?'),
+            KeyCode::Char('r'),
+            KeyCode::Char('/'),
+            KeyCode::Enter,
+            KeyCode::Char('2'),
+        ] {
+            press(&mut a, code);
+        }
+        assert!(!a.contexts_request && !a.help && !a.retry_now && !a.typing);
+        assert_eq!((a.selected, a.tab, a.detail), (0, Tab::Pods, false));
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.contexts_loading && !a.quit);
+        press(&mut a, KeyCode::Char('x'));
+        press(&mut a, KeyCode::Char('q'));
+        assert!(a.quit);
+        let mut a = app();
+        press(&mut a, KeyCode::Char('x'));
+        handle_key(
+            &mut a,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn opening_the_picker_ends_the_loading_state() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('x'));
+        open_contexts(&mut a, Ok(vec!["a".into()]));
+        assert!(!a.contexts_loading && a.contexts.is_some());
+    }
+
+    #[test]
     fn a_kubeconfig_that_cannot_be_read_opens_the_picker_with_the_reason() {
         let mut a = app();
         open_contexts(&mut a, Err("no kubeconfig found".into()));
@@ -758,6 +807,7 @@ mod tests {
         });
         a.height = 30;
         a.quit = true;
+        a.contexts_loading = true;
         reset_for_context(&mut a, "dead".into());
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
@@ -771,7 +821,7 @@ mod tests {
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
         assert_eq!((a.tab, a.height), (Tab::Resources, 30));
-        assert!(!a.timer_pending);
+        assert!(!a.timer_pending && !a.contexts_loading);
         assert!(a.quit);
     }
 

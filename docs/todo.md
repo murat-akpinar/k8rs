@@ -965,7 +965,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Retry timer carries the session epoch (from the context-switch box)
   - Acceptance: a `Msg::Retry` from a context that was left is dropped, and a switch clears `timer_pending` so the new context can schedule its own timer; the test goes red without either
 
-- [ ] Open the context picker without reading the kubeconfig on the UI thread (from the Phase 4 review)
+- [x] Open the context picker without reading the kubeconfig on the UI thread (from the Phase 4 review)
   - Acceptance: `x` reads the names off-thread and opens the picker when the result arrives; `q` and Ctrl+C still work while the read is stuck (test with a blocked reader)
 
 - [ ] Context picker keeps contexts whose name is not safe to draw (from the Phase 4 review)

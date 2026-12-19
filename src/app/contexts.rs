@@ -16,6 +16,7 @@ pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>) {
         Err(text) => (Vec::new(), Some(text)),
     };
     let at = names.iter().position(|n| *n == app.context).unwrap_or(0);
+    app.contexts_loading = false;
     app.contexts = Some(ContextPicker { names, at, error });
 }
 

@@ -120,6 +120,7 @@ enum Msg {
     KindRetry(u64),
     Retry(u64),
     Stop,
+    Contexts(Result<Vec<String>, String>),
 }
 
 struct Session {
@@ -773,12 +774,25 @@ fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
     }
 }
 
-fn apply_key(app: &mut App, key: KeyEvent) {
+fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     handle_key(app, key);
-    // Read now, not after the batch: the keys typed next belong to the open picker.
     if std::mem::take(&mut app.contexts_request) {
-        open_contexts(app, list_contexts().map_err(|err| picker_error(&err)));
+        read_contexts(session.tx.clone(), contexts_text);
     }
+}
+
+fn contexts_text() -> Result<Vec<String>, String> {
+    list_contexts().map_err(|err| picker_error(&err))
+}
+
+// The kubeconfig may sit on a stalled mount: the read must never hold the loop, or `q` is dead.
+fn read_contexts(
+    tx: mpsc::Sender<Msg>,
+    read: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+) {
+    thread::spawn(move || {
+        let _ = tx.send(Msg::Contexts(read()));
+    });
 }
 
 fn on_kind_update(app: &mut App, session: &Session, id: u64, update: KindUpdate<TableRow>) {
@@ -791,7 +805,7 @@ fn on_kind_update(app: &mut App, session: &Session, id: u64, update: KindUpdate<
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
-        Msg::Terminal(Event::Key(key)) => apply_key(app, key),
+        Msg::Terminal(Event::Key(key)) => apply_key(app, session, key),
         Msg::Terminal(_) => {}
         Msg::Nodes(epoch, _)
         | Msg::Pods(epoch, _)
@@ -834,6 +848,8 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(app, session),
         Msg::Retry(_) => {}
         Msg::Stop => app.quit = true,
+        Msg::Contexts(read) if app.contexts_loading => open_contexts(app, read),
+        Msg::Contexts(_) => {}
     }
     false
 }
@@ -912,6 +928,7 @@ fn start_requests(app: &mut App, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -951,6 +968,55 @@ mod tests {
             yaml_task: RefCell::new(None),
             kind_task: RefCell::new(None),
         }
+    }
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> Msg {
+        Msg::Terminal(Event::Key(KeyEvent::new(code, modifiers)))
+    }
+
+    #[test]
+    fn a_stuck_kubeconfig_read_leaves_q_and_ctrl_c_working() {
+        let mut pending = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        handle_key(
+            &mut pending,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        assert!(pending.contexts_loading);
+        let (tx, rx) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        read_contexts(tx, move || {
+            gate.recv().ok();
+            Ok(vec!["a".into()])
+        });
+        assert!(rx.try_recv().is_err());
+        for msg in [
+            key(KeyCode::Char('q'), KeyModifiers::NONE),
+            key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+            app.contexts_loading = true;
+            apply_msg(&mut app, &session(), msg);
+            assert!(app.quit);
+        }
+        release.send(()).unwrap();
+        assert!(matches!(
+            rx.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(Msg::Contexts(Ok(names))) if names == ["a"]
+        ));
+    }
+
+    #[test]
+    fn the_read_result_opens_the_picker_only_when_one_was_asked_for_and_only_once() {
+        let mut app = App::new(theme(Flavour::Mocha, true), "b".into(), String::new());
+        let names = || Msg::Contexts(Ok(vec!["a".into(), "b".into()]));
+        apply_msg(&mut app, &session(), names());
+        assert!(app.contexts.is_none());
+        app.contexts_loading = true;
+        apply_msg(&mut app, &session(), names());
+        assert_eq!(app.contexts.as_ref().map(|p| p.at), Some(1));
+        app.contexts.as_mut().unwrap().at = 0;
+        apply_msg(&mut app, &session(), names());
+        assert_eq!(app.contexts.as_ref().map(|p| p.at), Some(0));
     }
 
     #[test]
