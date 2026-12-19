@@ -726,6 +726,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user chose → `grep -n "listing-kinds" docs/PROJECT.md`
 
 - [x] Per-kind load state: `Loaded<T>` and `loaded_from` (moved here from Phase 5 Report data)
+  - Later: the allow TODO on `loaded_from` reads `drop the allow when Phase 5 "Report data" uses it`; the watch path uses `loaded_failure` (box "Resources in-table states").
   - Uses: `classify` and `ApiFailure` from Phase 2 Error states
   - Produces:
     - `Loaded<T> { Ready(T), Denied { verb: String, resource: String }, NotInstalled, LoginExpired, Failed(String) }`
@@ -867,7 +868,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: smoke check only. On kind with `seed`, tab 6 shows Deployments, and moving to StatefulSets swaps the table (one tui-snapshot at 120×36). The kubectl comparison and the shown/hidden snapshots are in the "key line" box.
   - security-reviewer (API text on screen)
 
-- [ ] Resources in-table states, header state and `r`
+- [x] Resources in-table states, header state and `r`
   - `docs/screens.md` first: the "Not installed" block (screens.md:1245-1272) becomes generic (`<Kind> is not served by this cluster`, API group, `kubectl api-resources --api-group=<group>`, `r checks again`), approved by the user 2026-12-19. The Gateway wording moves to the Gateway view box.
   - Uses: `Loaded`, `loaded_from`, `Failure` (src/k8s/failure.rs); `Resources.{listed, error}`, `request_kind`; `state` (src/ui/failure.rs:18); `RETRY_SECONDS` (src/app.rs:40); `retry_later` (src/main.rs:325)
   - Produces in `src/k8s/failure.rs` and `src/k8s.rs`:

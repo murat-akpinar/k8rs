@@ -61,22 +61,24 @@ pub enum Loaded<T> {
     Failed(String),
 }
 
-// TODO: drop the allow when the kind registry uses it.
-#[allow(dead_code)]
-pub fn loaded_from<T>(result: Result<T, kube::Error>, verb: &str, resource: &str) -> Loaded<T> {
-    let err = match result {
-        Ok(value) => return Loaded::Ready(value),
-        Err(err) => err,
-    };
-    match classify(&err) {
+pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loaded<T> {
+    match failure.kind {
         ApiFailure::Denied => Loaded::Denied {
             verb: verb.into(),
             resource: resource.into(),
         },
         ApiFailure::NotFound => Loaded::NotInstalled,
         ApiFailure::LoginExpired => Loaded::LoginExpired,
-        ApiFailure::Other(text) => Loaded::Failed(text),
-        ApiFailure::Unreachable => Loaded::Failed(bounded(&err.to_string())),
+        ApiFailure::Unreachable | ApiFailure::Other(_) => Loaded::Failed(failure.text.clone()),
+    }
+}
+
+// TODO: drop the allow when Phase 5 "Report data" uses it.
+#[allow(dead_code)]
+pub fn loaded_from<T>(result: Result<T, kube::Error>, verb: &str, resource: &str) -> Loaded<T> {
+    match result {
+        Ok(value) => Loaded::Ready(value),
+        Err(e) => loaded_failure(&Failure::from_error(&e.into()), verb, resource),
     }
 }
 // --- END FEATURE: loaded-state ---
@@ -122,6 +124,34 @@ mod tests {
         assert_eq!(
             classify(&api(500, "boom\x1b[2J")),
             ApiFailure::Other("boom[2J".into())
+        );
+    }
+
+    #[test]
+    fn loaded_failure_maps_each_api_failure() {
+        let of = |kind, text: &str| {
+            let failure = Failure {
+                kind,
+                text: text.into(),
+            };
+            loaded_failure::<u8>(&failure, "list", "deployments")
+        };
+        assert_eq!(of(ApiFailure::LoginExpired, "x"), Loaded::LoginExpired);
+        assert_eq!(of(ApiFailure::NotFound, "x"), Loaded::NotInstalled);
+        assert_eq!(
+            of(ApiFailure::Denied, "x"),
+            Loaded::Denied {
+                verb: "list".into(),
+                resource: "deployments".into()
+            }
+        );
+        assert_eq!(
+            of(ApiFailure::Unreachable, "refused"),
+            Loaded::Failed("refused".into())
+        );
+        assert_eq!(
+            of(ApiFailure::Other("boom".into()), "boom"),
+            Loaded::Failed("boom".into())
         );
     }
 

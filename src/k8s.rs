@@ -23,7 +23,8 @@ mod setup;
 mod watch;
 mod workloads;
 pub use events::{event_time, slim_event, trim_events};
-pub use failure::{ApiFailure, Failure};
+pub use failure::Loaded as KindLoaded;
+pub use failure::{ApiFailure, Failure, loaded_failure};
 pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, columns, row_of, row_order};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,

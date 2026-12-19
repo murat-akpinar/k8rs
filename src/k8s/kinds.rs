@@ -43,6 +43,7 @@ pub struct KindEntry {
     pub title: &'static str,
     pub short: Option<&'static str>,
     pub kubectl: &'static str,
+    pub api_group: &'static str,
     pub namespaced: bool,
 }
 
@@ -53,6 +54,7 @@ pub const KINDS: &[KindEntry] = &[
         title: "Deployments",
         short: Some("deploy"),
         kubectl: "deployments",
+        api_group: "apps",
         namespaced: true,
     },
     KindEntry {
@@ -61,6 +63,7 @@ pub const KINDS: &[KindEntry] = &[
         title: "StatefulSets",
         short: Some("sts"),
         kubectl: "statefulsets",
+        api_group: "apps",
         namespaced: true,
     },
 ];

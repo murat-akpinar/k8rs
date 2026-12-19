@@ -60,6 +60,7 @@
 - Resources tab state and keys
 - Resources watch slot for the selected kind
 - Resources tab drawn with the kind list and table
+- Resources in-table states, header state and r to check again
 
 ### Fixes
 

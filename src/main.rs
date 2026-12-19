@@ -33,7 +33,7 @@ use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     Subject, YamlRequest, apply_describe, apply_events, apply_kind, apply_load_failure,
     apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems,
-    wake_in, wants_retry,
+    retry_kind, wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta};
 use crate::k8s::{
@@ -111,6 +111,7 @@ enum Msg {
     DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Kind(u64, Box<KindUpdate<TableRow>>),
+    KindRetry(u64),
     Retry,
     Stop,
 }
@@ -374,10 +375,10 @@ fn sync_describe(app: &App, session: &Session) {
 }
 
 // A plain thread: one sleep per failure, never a poll loop.
-fn retry_later(tx: mpsc::Sender<Msg>) {
+fn retry_later(tx: mpsc::Sender<Msg>, msg: Msg) {
     thread::spawn(move || {
         thread::sleep(RETRY_EVERY);
-        let _ = tx.send(Msg::Retry);
+        let _ = tx.send(msg);
     });
 }
 
@@ -390,7 +391,7 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
         }
         Err(failure) => {
             if apply_load_failure(app, failure) {
-                retry_later(session.tx.clone());
+                retry_later(session.tx.clone(), Msg::Retry);
             }
         }
     }
@@ -614,7 +615,13 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             apply_describe(app, id, DescribeEvent::Events(update));
         }
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
-        Msg::Kind(id, update) => apply_kind(app, id, *update),
+        Msg::Kind(id, update) => {
+            if apply_kind(app, id, *update) {
+                stop_kind(session);
+                retry_later(session.tx.clone(), Msg::KindRetry(id));
+            }
+        }
+        Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
         Msg::Stop => app.quit = true,

@@ -5,8 +5,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
-use crate::app::{App, RETRY_SECONDS, Tab};
-use crate::k8s::{ApiFailure, Failure, Fallback};
+use crate::app::{App, RETRY_SECONDS, Tab, kind_state};
+use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
 use crate::theme::Theme;
 
 const BOX_WIDTH: u16 = 64;
@@ -32,7 +32,20 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
     if watchers.iter().any(|f| f.is_some()) {
         return ("◌ reconnecting", t.warn);
     }
+    if let Some(label) = resources_state(app, t).filter(|_| app.tab == Tab::Resources) {
+        return label;
+    }
     ("● connected", t.ok)
+}
+
+// Only the states that say something other than "connected": the kind's own answer is awaited or broke.
+fn resources_state(app: &App, t: &Theme) -> Option<(&'static str, Style)> {
+    match kind_state(&app.resources) {
+        None => Some(("◌ loading", t.muted)),
+        Some(KindLoaded::LoginExpired) => Some(("× login expired", t.error)),
+        Some(KindLoaded::Failed(_)) => Some(("× error", t.error)),
+        Some(_) => None,
+    }
 }
 
 fn failed_state(failure: Option<&Failure>, t: &Theme) -> (&'static str, Style) {
@@ -98,9 +111,13 @@ fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
     }
 }
 
+pub(super) fn retrying() -> String {
+    format!("Retrying every {RETRY_SECONDS} s")
+}
+
 fn retry_line(failure: &Failure) -> String {
     let again = if failure.kind.retries_on_its_own() {
-        format!("Retrying every {RETRY_SECONDS} s")
+        retrying()
     } else {
         "Press r to try again".into()
     };

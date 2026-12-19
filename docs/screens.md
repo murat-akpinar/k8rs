@@ -1244,27 +1244,26 @@ In-table state **loading**, 80×24:
   r try again  x context  ? help  q quit
 ```
 
-**Not installed**, 80×24:
+**Not installed**, 80×24 (generic: the title names the kind, the body its API group):
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Kinds ────────────────╮╭─ Gateway API is not installed ─────────────────────╮
+╭─ Kinds ────────────────╮╭─ GatewayClasses is not served by this cluster ─────╮
 │ ▸ Workloads            ││                                                    │
 │ ▾ Network              ││                                                    │
 │    Services            ││     This cluster does not serve the API group      │
 │    Ingresses           ││     gateway.networking.k8s.io, so there are no     │
-│    IngressClasses      ││     GatewayClasses, Gateways or HTTPRoutes to      │
-│    NetworkPolicies     ││     list. Nothing is wrong.                        │
-│▷   GatewayClasses      ││                                                    │
-│    Gateways            ││     Check it yourself:                             │
-│    HTTPRoutes          ││       kubectl get crd | grep gateway               │
+│    IngressClasses      ││     gatewayclasses to list. Nothing is wrong.      │
+│    NetworkPolicies     ││                                                    │
+│▷   GatewayClasses      ││     Check it yourself:                             │
+│    Gateways            ││       kubectl api-resources \                      │
+│    HTTPRoutes          ││         --api-group=gateway.networking.k8s.io      │
 │ ▸ Storage              ││                                                    │
 │ ▸ Config               ││     Installed it just now?  r checks again.        │
 │ ▸ Access               ││                                                    │
 │ ▸ Events               ││                                                    │
-│                        ││                                                    │
 │                        ││                                                    │
 │                        ││                                                    │
 ╰────────────────────────╯╰────────────────────────────────────────────────────╯

@@ -562,6 +562,49 @@ mod tests {
     }
 
     #[test]
+    fn the_header_state_follows_the_resources_kind() {
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        let label = |app: &App| screen(80, 24, app)[0].trim_end().to_owned();
+        assert!(label(&app).ends_with("◌ loading"));
+        app.resources.listed = true;
+        assert!(label(&app).ends_with("● connected"));
+        let mut with = |kind| {
+            app.resources.error = Some(Failure {
+                kind,
+                text: "x".into(),
+            });
+            label(&app)
+        };
+        assert!(with(ApiFailure::LoginExpired).ends_with("× login expired"));
+        assert!(with(ApiFailure::Unreachable).ends_with("× error"));
+        assert!(with(ApiFailure::Denied).ends_with("● connected"));
+        assert!(with(ApiFailure::NotFound).ends_with("● connected"));
+        app.tab = Tab::Nodes;
+        app.resources.error = None;
+        app.resources.listed = false;
+        assert!(
+            label(&app).ends_with("● connected"),
+            "only the Resources tab"
+        );
+    }
+
+    #[test]
+    fn a_failing_node_watch_still_shows_on_the_resources_tab() {
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.nodes_error = Some(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "x".into(),
+        });
+        assert!(
+            screen(80, 24, &app)[0]
+                .trim_end()
+                .ends_with("◌ reconnecting")
+        );
+    }
+
+    #[test]
     fn header_shows_the_cluster_at_both_widths() {
         let wide = screen(120, 36, &connected());
         assert!(wide[0].starts_with(

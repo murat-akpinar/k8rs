@@ -25,7 +25,8 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use resources::{
-    KindLine, KindRequest, Pane, Resources, apply_kind, entry, kind_lines, visible_rows,
+    KindLine, KindRequest, Pane, Resources, apply_kind, entry, kind_lines, kind_state, retry_kind,
+    visible_rows,
 };
 use resources::{request_kind, resources_esc, resources_key, settle_kind, step_kind};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};
@@ -608,7 +609,7 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, KindId};
+    use crate::k8s::{ApiFailure, KindId, KindLoaded};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -1453,6 +1454,151 @@ mod tests {
         assert!(a.resources.error.is_some());
         apply_kind(&mut a, 1, KindUpdate::Listed(vec![]));
         assert!(a.resources.error.is_none());
+    }
+
+    fn connected(mut a: App) -> App {
+        a.overview = Some(Overview {
+            context: String::new(),
+            server: String::new(),
+            k8s_version: String::new(),
+            counts: Default::default(),
+            namespaces: Ok(vec![]),
+            created: None,
+            certs: vec![],
+        });
+        a
+    }
+
+    fn failure(kind: ApiFailure) -> Failure {
+        Failure {
+            kind,
+            text: "boom".into(),
+        }
+    }
+
+    const FAILURES: [fn() -> ApiFailure; 4] = [
+        || ApiFailure::Denied,
+        || ApiFailure::NotFound,
+        || ApiFailure::LoginExpired,
+        || ApiFailure::Unreachable,
+    ];
+
+    #[test]
+    fn kind_state_tells_loading_empty_ready_and_each_failure() {
+        let mut a = app();
+        assert!(kind_state(&a.resources).is_none());
+        a.resources.listed = true;
+        assert!(matches!(kind_state(&a.resources), Some(KindLoaded::Ready(r)) if r.is_empty()));
+        a.resources.rows.push(table_row("lab", "x"));
+        assert!(matches!(kind_state(&a.resources), Some(KindLoaded::Ready(r)) if r.len() == 1));
+        fn state(a: &mut App, kind: ApiFailure) -> Option<KindLoaded<&[TableRow]>> {
+            a.resources.error = Some(failure(kind));
+            kind_state(&a.resources)
+        }
+        assert!(matches!(
+            state(&mut a, ApiFailure::LoginExpired),
+            Some(KindLoaded::LoginExpired)
+        ));
+        assert!(matches!(
+            state(&mut a, ApiFailure::NotFound),
+            Some(KindLoaded::NotInstalled)
+        ));
+        assert!(matches!(
+            state(&mut a, ApiFailure::Denied),
+            Some(KindLoaded::Denied { verb, resource }) if (verb.as_str(), resource.as_str()) == ("list", "deployments")
+        ));
+        assert!(matches!(
+            state(&mut a, ApiFailure::Unreachable),
+            Some(KindLoaded::Failed(text)) if text == "boom"
+        ));
+    }
+
+    #[test]
+    fn r_asks_again_on_every_failure_in_both_panes_and_on_nothing_else() {
+        for focus in [Pane::Kinds, Pane::Table] {
+            for kind in FAILURES {
+                let mut a = connected(resources());
+                (a.resources.id, a.resources.focus) = (4, focus);
+                a.resources.error = Some(failure(kind()));
+                press(&mut a, KeyCode::Char('r'));
+                let request = a.kind_request.take();
+                assert_eq!(request.map(|r| r.id), Some(5), "{:?}", kind());
+                assert!(a.resources.error.is_none() && !a.resources.retry_pending);
+            }
+            let mut a = connected(resources());
+            (a.resources.focus, a.resources.listed) = (focus, true);
+            press(&mut a, KeyCode::Char('r'));
+            assert!(a.kind_request.is_none(), "ready");
+            a.resources.listed = false;
+            press(&mut a, KeyCode::Char('r'));
+            assert!(a.kind_request.is_none(), "loading");
+        }
+    }
+
+    #[test]
+    fn a_healing_failure_asks_for_one_timer_and_a_new_request_frees_it() {
+        let mut a = resources();
+        a.resources.id = 1;
+        let fail = |a: &mut App, kind| apply_kind(a, 1, KindUpdate::Failed(failure(kind)));
+        assert!(!fail(&mut a, ApiFailure::Denied));
+        assert!(!fail(&mut a, ApiFailure::NotFound));
+        assert!(fail(&mut a, ApiFailure::LoginExpired));
+        assert!(
+            !fail(&mut a, ApiFailure::Unreachable),
+            "one timer at a time"
+        );
+        assert!(!apply_kind(
+            &mut a,
+            9,
+            KindUpdate::Failed(failure(ApiFailure::Unreachable))
+        ));
+        request_kind(&mut a);
+        assert!(!a.resources.retry_pending);
+        assert!(apply_kind(
+            &mut a,
+            2,
+            KindUpdate::Failed(failure(ApiFailure::Other("x".into())))
+        ));
+    }
+
+    #[test]
+    fn a_list_queued_behind_the_failure_does_not_cancel_the_retry() {
+        let mut a = resources();
+        a.resources.id = 1;
+        assert!(apply_kind(
+            &mut a,
+            1,
+            KindUpdate::Failed(failure(ApiFailure::Unreachable))
+        ));
+        apply_kind(&mut a, 1, KindUpdate::Listed(vec![]));
+        retry_kind(&mut a, 1);
+        assert_eq!(a.kind_request.take().map(|r| r.id), Some(2));
+        assert!(!a.resources.retry_pending);
+    }
+
+    #[test]
+    fn the_timer_does_nothing_once_the_user_left_the_resources_tab() {
+        let mut a = resources();
+        a.resources.id = 3;
+        a.resources.error = Some(failure(ApiFailure::Unreachable));
+        a.resources.retry_pending = true;
+        a.tab = Tab::Pods;
+        retry_kind(&mut a, 3);
+        assert!(a.kind_request.is_none() && a.resources.error.is_some());
+    }
+
+    #[test]
+    fn the_timer_re_requests_only_the_current_request_that_still_fails() {
+        let mut a = resources();
+        a.resources.id = 3;
+        retry_kind(&mut a, 3);
+        assert!(a.kind_request.is_none(), "no timer was running");
+        a.resources.error = Some(failure(ApiFailure::Unreachable));
+        a.resources.retry_pending = true;
+        retry_kind(&mut a, 2);
+        assert!(a.kind_request.is_none(), "a stale timer");
+        retry_kind(&mut a, 3);
+        assert_eq!(a.kind_request.take().map(|r| r.id), Some(4));
     }
 
     #[test]

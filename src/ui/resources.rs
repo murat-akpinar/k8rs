@@ -1,14 +1,15 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, HighlightSpacing, List, ListState, Row, TableState};
+use ratatui::widgets::{Cell, HighlightSpacing, List, ListState, Paragraph, Row, TableState, Wrap};
 
+use super::failure::retrying;
 use super::{
     MARKER, MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age,
     selectable_table, titled_block,
 };
-use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, visible_rows};
-use crate::k8s::{KINDS, KindEntry, TableRow, columns};
+use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, kind_state, visible_rows};
+use crate::k8s::{KINDS, KindEntry, KindLoaded, TableRow, columns};
 use k8s_openapi::jiff::Timestamp;
 
 const OTHER_MARKER: &str = "▷";
@@ -18,6 +19,8 @@ const SPACING: usize = 1;
 const NAME_MIN: usize = 10;
 const BORDERS: usize = 2;
 const UNKNOWN: &str = "<unknown>";
+const TOP_GAP: u16 = 2;
+const SIDE_GAP: u16 = 2;
 const KIND_INDENT: &str = "   ";
 
 fn kind_title(entry: &KindEntry, scope: Option<&str>, count: Option<usize>) -> String {
@@ -82,15 +85,10 @@ fn short_of_ready(text: &str) -> bool {
 }
 
 fn message(r: &Resources, entry: &KindEntry, scope: Option<&str>) -> Option<String> {
-    // TODO: the in-table state blocks in "Resources in-table states" (Box C)
-    if let Some(failure) = &r.error {
-        return Some(failure.text.clone());
-    }
-    if !r.listed {
-        return Some(format!("◌ Loading {}…", entry.kubectl));
-    }
-    if !visible_rows(r).is_empty() {
-        return None;
+    match kind_state(r) {
+        None => return Some(format!("◌ Loading {}…", entry.kubectl)),
+        Some(KindLoaded::Ready(_)) if visible_rows(r).is_empty() => {}
+        _ => return None,
     }
     Some(match (r.row_filter.as_str(), entry.namespaced, scope) {
         ("", true, Some(ns)) => format!("No {} in namespace {ns}.", entry.kubectl),
@@ -98,6 +96,130 @@ fn message(r: &Resources, entry: &KindEntry, scope: Option<&str>) -> Option<Stri
         ("", false, _) => format!("No {} in this cluster.", entry.kubectl),
         (filter, ..) => format!("No name contains \"{filter}\"."),
     })
+}
+
+fn scope_phrase(entry: &KindEntry, scope: Option<&str>) -> String {
+    match (entry.namespaced, scope) {
+        (false, _) => "the whole cluster".into(),
+        (true, Some(ns)) => format!("namespace {ns}"),
+        (true, None) => "all namespaces".into(),
+    }
+}
+
+type Block = (String, Vec<String>);
+
+fn blank() -> String {
+    String::new()
+}
+
+fn group_label(group: &str) -> &str {
+    if group.is_empty() { "core" } else { group }
+}
+
+fn denied_block(kind: &KindEntry, scope: Option<&str>, quoted: String) -> Block {
+    let (resource, where_) = (kind.kubectl, scope_phrase(kind, scope));
+    let group = group_label(kind.api_group);
+    let can_i = match (kind.namespaced, scope) {
+        (true, None) => format!("kubectl auth can-i list {resource} -A"),
+        (true, Some(ns)) => format!("kubectl auth can-i list {resource} -n {ns}"),
+        (false, _) => format!("kubectl auth can-i list {resource}"),
+    };
+    let keys = if kind.namespaced {
+        "n  try one namespace   r  try again"
+    } else {
+        "r  try again"
+    };
+    let lines = vec![
+        "Kubernetes answered 403 Forbidden:".into(),
+        quoted,
+        blank(),
+        format!("Missing permission: list + watch on {resource} ({group}), {where_}."),
+        blank(),
+        "Check it yourself:".into(),
+        format!("  {can_i}"),
+        blank(),
+        keys.into(),
+    ];
+    (format!("You may not list {resource} in {where_}"), lines)
+}
+
+fn login_block(app: &App) -> Block {
+    let credentials = format!(
+        "{} did not accept the credentials of context {}.",
+        app.server, app.context
+    );
+    let lines = vec![
+        credentials,
+        blank(),
+        "Log in again the way you normally do for this cluster (your cloud CLI or kubelogin), then press r.".into(),
+        blank(),
+        "Check it yourself:  kubectl get nodes".into(),
+        blank(),
+        retrying(),
+    ];
+    ("Your login has expired".into(), lines)
+}
+
+fn not_installed_block(kind: &KindEntry) -> Block {
+    let (group, resource) = (group_label(kind.api_group), kind.kubectl);
+    let lines = vec![
+        format!(
+            "This cluster does not serve the API group {group}, so there are no {resource} to list. Nothing is wrong."
+        ),
+        blank(),
+        "Check it yourself:".into(),
+        format!("  kubectl api-resources --api-group={group}"),
+        blank(),
+        "Installed it just now?  r checks again.".into(),
+    ];
+    (
+        format!("{} is not served by this cluster", kind.title),
+        lines,
+    )
+}
+
+fn failed_block(kind: &KindEntry, quoted: String) -> Block {
+    let lines = vec![
+        "Something went wrong talking to the cluster:".into(),
+        quoted,
+        blank(),
+        "The other kinds keep their own lists; only this one is stale.".into(),
+        blank(),
+        retrying(),
+    ];
+    (format!("{} could not be read", kind.title), lines)
+}
+
+// The title and body of a kind that gave no rows; `None` while loading or listed.
+// The API's own text is cut to the width; the rest is ours and wraps.
+fn state_block(app: &App, room: usize) -> Option<Block> {
+    let r = &app.resources;
+    let kind = entry(r.kind);
+    let quoted = r
+        .error
+        .as_ref()
+        .map_or_else(blank, |f| fit_text(&f.text, room));
+    Some(match kind_state(r)? {
+        KindLoaded::Ready(_) => return None,
+        KindLoaded::Denied { .. } => denied_block(kind, app.scope.as_deref(), quoted),
+        KindLoaded::LoginExpired => login_block(app),
+        KindLoaded::NotInstalled => not_installed_block(kind),
+        KindLoaded::Failed(_) => failed_block(kind, quoted),
+    })
+}
+
+fn draw_state_block(frame: &mut Frame, inner: Rect, lines: &[String], app: &App) {
+    let text: Vec<Line> = lines
+        .iter()
+        .map(|l| Line::styled(l.as_str(), app.theme.text))
+        .collect();
+    let area = Rect {
+        x: inner.x + SIDE_GAP,
+        y: inner.y + TOP_GAP,
+        width: inner.width.saturating_sub(2 * SIDE_GAP),
+        height: inner.height.saturating_sub(TOP_GAP),
+    };
+    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
 }
 
 fn hidden_note(hidden: &[&str], list_shown: bool, full: usize) -> String {
@@ -150,7 +272,13 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     let kind = entry(r.kind);
     let rows = visible_rows(r);
     let count = (r.listed && r.error.is_none()).then_some(rows.len());
-    let mut block = titled_block(kind_title(kind, app.scope.as_deref(), count), t);
+    let room = usize::from(area.width).saturating_sub(BORDERS + 2 * usize::from(SIDE_GAP));
+    let blocked = state_block(app, room);
+    let title = blocked.as_ref().map_or_else(
+        || kind_title(kind, app.scope.as_deref(), count),
+        |(title, _)| title.clone(),
+    );
+    let mut block = titled_block(title, t);
     if area.width >= WIDE {
         let text = if kind.namespaced {
             " / filter · n namespace "
@@ -162,6 +290,9 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if let Some((_, lines)) = &blocked {
+        return draw_state_block(frame, inner, lines, app);
+    }
     if let Some(text) = message(r, kind, app.scope.as_deref()) {
         return draw_message(frame, inner, &[(text, true)], t);
     }
@@ -251,7 +382,8 @@ pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{KindGroup, KindId};
+    use crate::app::RETRY_SECONDS;
+    use crate::k8s::{ApiFailure, Failure, KindGroup, KindId};
     use crate::theme::{Flavour, theme};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -396,5 +528,91 @@ mod tests {
             &screen(80, 24, &a),
             "No deployments in namespace shop."
         ));
+    }
+
+    fn failed(kind: ApiFailure, text: &str) -> App {
+        let mut a = app();
+        a.server = "https://127.0.0.1:34263".into();
+        a.context = "kind-k8rs".into();
+        a.resources.error = Some(Failure {
+            kind,
+            text: text.into(),
+        });
+        a
+    }
+
+    #[test]
+    fn denied_names_the_verb_the_resource_and_quotes_the_server() {
+        let a = failed(ApiFailure::Denied, "deployments is forbidden: User \"dev\"");
+        let lines = screen(80, 24, &a);
+        assert!(contains(
+            &lines,
+            "You may not list deployments in all namespaces"
+        ));
+        assert!(contains(&lines, "deployments is forbidden: User \"dev\""));
+        assert!(contains(&lines, "kubectl auth can-i list deployments -A"));
+        assert!(contains(&lines, "n  try one namespace   r  try again"));
+        assert!(!contains(&lines, "Retrying"), "a 403 does not heal itself");
+    }
+
+    #[test]
+    fn denied_quote_is_cut_to_the_width() {
+        let a = failed(ApiFailure::Denied, &"x".repeat(300));
+        assert!(contains(&screen(80, 24, &a), "…"));
+    }
+
+    #[test]
+    fn login_expired_names_the_server_and_the_retry_pace() {
+        let lines = screen(80, 24, &failed(ApiFailure::LoginExpired, ""));
+        assert!(contains(&lines, "Your login has expired"));
+        assert!(contains(
+            &lines,
+            "https://127.0.0.1:34263 did not accept the"
+        ));
+        assert!(contains(
+            &lines,
+            &format!("Retrying every {RETRY_SECONDS} s")
+        ));
+    }
+
+    #[test]
+    fn not_installed_names_the_group_and_how_to_check() {
+        let lines = screen(80, 24, &failed(ApiFailure::NotFound, ""));
+        assert!(contains(
+            &lines,
+            "Deployments is not served by this cluster"
+        ));
+        assert!(contains(&lines, "API group apps"));
+        assert!(contains(&lines, "kubectl api-resources --api-group=apps"));
+        assert!(contains(&lines, "r checks again."));
+    }
+
+    #[test]
+    fn failed_quotes_the_error_and_retries() {
+        let lines = screen(80, 24, &failed(ApiFailure::Unreachable, "connection reset"));
+        assert!(contains(&lines, "Deployments could not be read"));
+        assert!(contains(&lines, "connection reset"));
+        assert!(contains(
+            &lines,
+            &format!("Retrying every {RETRY_SECONDS} s")
+        ));
+    }
+
+    #[test]
+    fn a_failure_shows_no_rows_and_a_new_request_brings_the_table_back() {
+        let mut a = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
+        a.resources.error = Some(Failure {
+            kind: ApiFailure::Other("boom".into()),
+            text: "boom".into(),
+        });
+        assert!(!contains(&screen(80, 24, &a), "web"));
+        a.resources.error = None;
+        assert!(contains(&screen(80, 24, &a), "web"));
+    }
+
+    #[test]
+    fn a_core_kind_is_named_core_not_an_empty_group() {
+        assert_eq!(group_label(""), "core");
+        assert_eq!(group_label("apps"), "apps");
     }
 }

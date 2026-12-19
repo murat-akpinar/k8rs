@@ -1,11 +1,12 @@
 use ratatui::crossterm::event::KeyCode;
 
 use super::{
-    App, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_picker,
+    App, Tab, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_picker,
     set_filter, tab_key, table_key,
 };
 use crate::k8s::{
-    Failure, KINDS, KindEntry, KindGroup, KindId, KindUpdate, TableRow, apply_update, row_order,
+    Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
+    loaded_failure, row_order,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub struct Resources {
     pub id: u64,
     pub listed: bool,
     pub error: Option<Failure>,
+    // A retry timer is running for `id`; a second failure must not start another.
+    pub retry_pending: bool,
 }
 
 pub struct KindRequest {
@@ -51,6 +54,7 @@ impl Default for Resources {
             id: 0,
             listed: false,
             error: None,
+            retry_pending: false,
         }
     }
 }
@@ -88,6 +92,7 @@ pub fn request_kind(app: &mut App) {
     r.rows.clear();
     r.listed = false;
     r.error = None;
+    r.retry_pending = false;
     app.kind_request = Some(KindRequest {
         id: r.id,
         kind: r.kind,
@@ -99,9 +104,19 @@ pub fn request_kind(app: &mut App) {
     clamp_selection(app);
 }
 
-pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) {
+// What the Resources table shows for the kind: `None` while the first answer is awaited.
+pub fn kind_state(r: &Resources) -> Option<KindLoaded<&[TableRow]>> {
+    match &r.error {
+        Some(failure) => Some(loaded_failure(failure, "list", entry(r.kind).kubectl)),
+        None => r.listed.then_some(KindLoaded::Ready(r.rows.as_slice())),
+    }
+}
+
+// True when the failure heals by asking again and no timer runs yet: the caller stops the
+// watcher (its own backoff would run under ours) and sends `KindRetry` after `RETRY_SECONDS`.
+pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool {
     if app.resources.id != id {
-        return;
+        return false;
     }
     let listed = matches!(update, KindUpdate::Listed(_));
     keeping_selection(app, |app| {
@@ -110,7 +125,24 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) {
             app.resources.error = failure;
         }
     });
-    app.resources.listed |= listed;
+    let r = &mut app.resources;
+    r.listed |= listed;
+    let heals = r
+        .error
+        .as_ref()
+        .is_some_and(|f| f.kind.retries_on_its_own());
+    let schedule = heals && !r.retry_pending;
+    r.retry_pending |= schedule;
+    schedule
+}
+
+// The timer of `id` ran out: the watcher was stopped for it, so a current request starts a new one
+// even if a queued `Listed` cleared the error meanwhile.
+pub fn retry_kind(app: &mut App, id: u64) {
+    let r = &mut app.resources;
+    if app.tab == Tab::Resources && r.id == id && r.retry_pending {
+        request_kind(app);
+    }
 }
 
 // `to` takes the current position among the kinds the filter keeps, and how many there are.
@@ -156,6 +188,7 @@ pub fn resources_key(app: &mut App, code: KeyCode) {
     match (app.resources.focus, code) {
         (_, KeyCode::Char('/')) => app.typing = true,
         (_, KeyCode::Char('b')) => toggle_list(app),
+        (_, KeyCode::Char('r')) if app.resources.error.is_some() => request_kind(app),
         (Pane::Kinds, KeyCode::Char('j') | KeyCode::Down) => step_kind(app, 1),
         (Pane::Kinds, KeyCode::Char('k') | KeyCode::Up) => step_kind(app, -1),
         (Pane::Kinds, KeyCode::Char('g')) => move_kind(app, |_, _| 0),
@@ -225,6 +258,7 @@ mod tests {
             title,
             short: None,
             kubectl: "",
+            api_group: "",
             namespaced: true,
         }
     }
