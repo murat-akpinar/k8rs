@@ -61,6 +61,7 @@ Kept under `docs/decisions/`. Current list:
 - 006-gateway-api-seed.md — `seed-extra` fetches the pinned Gateway API YAML for `kind-k8rs` only (accepted 2026-12-17)
 - 007-read-depth-deps.md — `futures` (already direct) and `serde-saphyr` 2.2.0 for the log and YAML views (accepted 2026-12-17)
 - 008-listing-kinds.md — typed rows for the other kinds, the existing `watch_kind`; `DynamicObject` for Gateway API (accepted 2026-12-19)
+- 009-signals.md — tokio `signal` feature (no new package); SIGTERM and SIGHUP end the app through the normal restore path (accepted 2026-12-19)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

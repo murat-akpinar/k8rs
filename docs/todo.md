@@ -381,7 +381,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: the credential check prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}|token:" tests/fixtures/kubeconfig`
   - security-reviewer (kubeconfig handling)
 
-- [ ] Decision: how SIGTERM and SIGHUP restore the terminal
+- [x] Decision: how SIGTERM and SIGHUP restore the terminal
   - Reproduced: SIGTERM leaves the terminal in raw mode. `q` restores it.
     - `run_in_terminal` (`src/main.rs:465-482`) restores the terminal on the normal and error returns, and the panic hook covers a panic. Nothing catches a signal.
   - Nothing already in the code does this. std has no signal API, and crossterm and ratatui expose none. Ask the user to choose, then write `docs/decisions/009-signals.md` and add it to the PROJECT.md Decisions list.

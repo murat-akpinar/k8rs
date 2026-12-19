@@ -24,6 +24,7 @@
 - Note the flapping readiness probe limit in recovered
 - Add the state rule, review step and kind-change test to the workflow
 - Add Phase 3b review fixes to the todo
+- Decide tokio signal for SIGTERM and SIGHUP
 
 ### Features
 
