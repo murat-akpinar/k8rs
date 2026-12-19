@@ -23,6 +23,7 @@
 - Split the Resources tab shell into five boxes
 - Note the flapping readiness probe limit in recovered
 - Add the state rule, review step and kind-change test to the workflow
+- Add Phase 3b review fixes to the todo
 
 ### Features
 

@@ -327,6 +327,206 @@ Rules:
 - [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of the Problems tab, its detail popup and the Overview, each at 120×36 and at 80×24.
 
+## Phase 3b: Review fixes (read-only)
+
+Found by the review on 2026-12-19. Each box is a `fix`, except the decision and screen-text boxes. Write the failing test first, then fix. `.claude/rules/state.md`, `security.md`, `reliability.md` and `tui.md` apply. The Decision box takes the next free number, 009. Anything that changes `docs/screens.md`, the signal option or the hint order is the user's answer; a box asks and does not choose.
+
+- [ ] Fix: API status and reason text in a `Finding` goes through `bounded`
+  - Found by reading the code (not run). This breaks state.md "Text from the API":
+    - `exit_diagnosis` puts `terminated.reason` into `status` without a length cap (`src/rules.rs:424`)
+    - `memory_limit` returns `q.0.clone()` unbounded (`src/rules.rs:526`), and it ends up in `why`
+    - `pod_finding` only strips control characters from `status` and `why` (`src/rules.rs:353-354`)
+  - Fix each one at its source: `bounded` on the reason at `:424` and on the limit at `:526`. The finished `why` is not cut.
+  - Uses: `bounded`, `strip_control`, `MAX_ERROR_CHARS` (= 400) (`src/k8s.rs:44`, `:119`, `:151`); the pattern of `a_waiting_reason_and_an_image_from_the_api_are_clean_and_bounded` (`src/rules.rs:730`)
+  - Produces: no new names
+  - Acceptance: these tests fail before the fix and pass after it → `cargo test --locked --all-targets rules::`. Each one feeds `"\x1b[2J" + "X"×5000` into one field:
+    - `lastState.terminated.reason` under CrashLoopBackOff
+    - `state.terminated.reason`
+    - `resources.limits.memory` on an OOMKilled container
+  - Each test asserts that `status` and `why` have no control character, `status` is ≤ `MAX_ERROR_CHARS` characters, and `why` is ≤ `2 * max + 100`.
+  - security-reviewer (API text on screen)
+
+- [ ] Fix: API names in a `Finding` go through `bounded`
+  - Uses: the previous box; `bounded`
+  - These fields are only stripped today:
+    - container (`src/rules.rs:323`)
+    - pod name (`:326`, `:343`, `:389`)
+    - namespace (`:344`, `:392`)
+    - node name (`:167`)
+    - probe pod name (`:299`)
+  - The commands built from them inherit the bound.
+  - Produces: no new names
+  - Acceptance: tests fail before the fix and pass after it → `cargo test --locked --all-targets rules::`. They feed `"\x1b[2J" + "X"×5000` into the container name, the pod name, the namespace, the node name, and the probe event's `involvedObject.name` and `namespace`. Each asserts that `name`, `namespace`, `container` and every `commands` entry have no control character and that `name`, `namespace` and `container` are ≤ `MAX_ERROR_CHARS`.
+  - Acceptance: only the two final `why` wraps keep a bare `strip_control` (their parts are bounded) → `grep -n "strip_control(" src/rules.rs | grep -v "why: strip_control"` prints nothing
+  - security-reviewer (API text on screen)
+
+- [ ] Fix: a `$KUBECONFIG` list with a missing file opens like kubectl does
+  - Reproduced: k8rs exits 1 and kubectl works with the same `KUBECONFIG` value.
+    - Cause: `Kubeconfig::read()` (`src/k8s.rs:173`) calls `from_env`, which reads every path and fails on the first missing one (`kube-client-5.3.0/src/config/file_config.rs:532-534`).
+    - kubectl skips missing entries.
+    - The check before it (`src/k8s.rs:169`) only asks whether *any* path exists.
+  - Uses: `setup::kubeconfig_paths` (`src/k8s/setup.rs:28`); `Kubeconfig::read_from` and `Kubeconfig::merge` (both `pub`, `file_config.rs:441`, `:554`; first one wins, as in kubectl)
+  - Produces: `read_kubeconfig(paths: &[PathBuf]) -> Result<Kubeconfig>` in `src/k8s/setup.rs`.
+    - It folds `read_from` + `merge` over the paths that exist, in order.
+    - `connect` calls it with the `paths` it already has, in place of `Kubeconfig::read()`.
+    - When no path exists, `SetupError::NoKubeconfig` still comes first (`:169`), so the "no kubeconfig" screen does not change.
+    - It is a shared helper ("read the kubeconfig the way kubectl does"). In the same commit, add a row for it to `docs/MAP.md` → Shared helpers, so the Phase 4 context-switching box uses it.
+  - Fixture: `tests/fixtures/kubeconfig/minimal.yaml`, written by hand. One cluster with a fake `https://127.0.0.1:1` server, one context, one user with no credential fields. In the same commit, add `kubeconfig/minimal.yaml` to the `tests/fixtures/` line in `docs/MAP.md` → Directories.
+  - Acceptance: unit tests for `read_kubeconfig`:
+    - `[missing, minimal]` gives the fixture's context
+    - `[minimal, missing]` gives the same
+    - the second of two files does not override `current-context`
+    - a file that does not parse is still an error
+  - Acceptance: `KUBECONFIG=/nonexistent:$HOME/.kube/config cargo run --locked` opens on `kind-k8rs`. `kubectl --context kind-k8rs get nodes` works with the same value. Paste a tui-snapshot. `KUBECONFIG=/nonexistent` alone still shows "no kubeconfig found".
+  - Acceptance: the credential check prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}|token:" tests/fixtures/kubeconfig`
+  - security-reviewer (kubeconfig handling)
+
+- [ ] Decision: how SIGTERM and SIGHUP restore the terminal
+  - Reproduced: SIGTERM leaves the terminal in raw mode. `q` restores it.
+    - `run_in_terminal` (`src/main.rs:465-482`) restores the terminal on the normal and error returns, and the panic hook covers a panic. Nothing catches a signal.
+  - Nothing already in the code does this. std has no signal API, and crossterm and ratatui expose none. Ask the user to choose, then write `docs/decisions/009-signals.md` and add it to the PROJECT.md Decisions list.
+  - Options to present, checked in `Cargo.lock`:
+    - **tokio `signal` feature.** The feature needs `libc`, `mio` and `signal-hook-registry` (`tokio-1.54.2/Cargo.toml:122-130`). The lock already lists all three under tokio (`Cargo.lock:2624-2636`).
+      - Before presenting it, confirm that `cargo build --locked` passes and `git diff Cargo.lock` is empty after adding `"signal"` to tokio's features (`Cargo.toml:15`).
+      - Then run `cargo deny check`.
+    - **`signal-hook` 0.3.18 as a direct dependency.** It is already in the tree through crossterm (`Cargo.lock:2300`), but it would be a new direct dependency.
+  - Ask the user which signals to cover: SIGTERM and SIGHUP, and whether to include SIGINT (in raw mode it only arrives from `kill -INT`).
+  - Acceptance (manual): the user answered → `grep -n "009-signals" docs/PROJECT.md`
+
+- [ ] Fix: SIGTERM and SIGHUP quit through the normal exit path
+  - Cannot start until decision 009 is written: `test -f docs/decisions/009-signals.md` passes and the decision is accepted.
+  - Uses:
+    - decision 009
+    - `enum Msg` (`src/main.rs:98`)
+    - `Session.runtime` (`:113`) and `Session.tx` (`:115`)
+    - `apply_msg` (`:504`)
+    - the `while !app.quit` loop (`:556`)
+    - the `terminal-lifecycle` marker (`:462`)
+  - Produces:
+    - `Msg::Stop`. Do not use the name `Signal`: `Msg::LogSignal(u64, Signal)` already has it (`src/main.rs:104`).
+    - `apply_msg` sets `app.quit = true` on `Stop`.
+    - A task spawned on `Session.runtime` before `run` waits for the signals from 009 and sends `Msg::Stop`. The loop then ends and `ratatui::restore()` runs (`src/main.rs:471`).
+    - Up to 3 lines under the `terminal-lifecycle` START marker say why.
+  - Acceptance: unit test: `apply_msg(.., Msg::Stop)` sets `quit`
+  - Acceptance (manual, in tmux): record `s=$(stty -g)`, start k8rs, then run `kill -TERM $(pgrep k8rs)` from another pane. Afterwards `[ "$(stty -g)" = "$s" ]` is true and the cursor is visible. Do the same with `kill -HUP`. Paste the pane.
+  - Acceptance: idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
+
+- [ ] Fix: Overview at 120×24 draws "Needs attention"
+  - Reproduced: at 120×24 the "Needs attention" block is missing while 14 problems exist.
+    - Cause: `wide` depends on width only (`src/ui/overview.rs:63`).
+    - The frame uses 6 fixed rows, so the body has 18.
+    - The wide top takes `TOP_ROWS_WIDE` 11, the gap 1, and the certificates `certs.max(1) + 2 (padding) + 2 (borders)` = 6 with two certificates (`:67-80`). That leaves 0 rows for attention.
+  - `docs/screens.md` first (tui.md): add one rule line to the Overview section. Ask the user to approve it, and the number with it:
+    - the 120-column layout is used only when the Needs attention block keeps at least `ATTENTION_MIN_ROWS` (proposed: 3) inner rows
+    - otherwise the 80-column layout is used
+  - Produces: in `src/ui/overview.rs`:
+    - `const ATTENTION_MIN_ROWS: u16`, set to the approved number
+    - pure `fn wide_look(area: Rect, certs: usize) -> bool` =
+      `area.width >= WIDE && area.height.saturating_sub(TOP_ROWS_WIDE + 1 + (certs.max(1) + 4) + 4) >= ATTENTION_MIN_ROWS`
+      - `certs.max(1) + 4` is the certificate block: rows plus wide padding plus borders
+      - the final `+ 4` is the attention block's borders and wide padding
+    - `draw_overview` uses `wide_look`
+  - Acceptance: unit tests for `wide_look` with 2 certificates and `ATTENTION_MIN_ROWS` = 3:
+    - body 120×25 → true; body 120×24 → false (terminal 31 and 30 rows)
+    - body 120×18 → false (terminal 24)
+    - body 119×30 → false
+  - Acceptance: TestBackend tests:
+    - 120×24 with findings: the screen contains `Needs attention` and the first finding's target
+    - the existing 120×36 and 80×24 Overview tests are unchanged
+  - Acceptance: against kind with `seed` + `seed-extra`, paste a tui-snapshot at 120×24 and 120×36
+  - Acceptance (manual): the user approved the screens.md line and the number
+
+- [ ] Screen text: hint order and the tabs hint on the Pods, Problems and Nodes key lines
+  - Three sources disagree. Quoted:
+    - `docs/screens.md:1559`: "the earlier Pods, Nodes and Problems mockups show the lines of their own phase; the box that adds the keys redraws them"
+    - `docs/screens.md:1563` (Pods, 80 columns): `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit`
+    - `docs/screens.md:1564` (Problems): `l logs  d describe  y YAML  ⏎ detail  j/k move  ? help  q quit`
+    - `docs/screens.md:1565` (Nodes): `d describe  y YAML  ⏎ detail  j/k move  ? help  q quit`
+    - `docs/screens.md:1567`: "At 80 columns the Pods line leaves out `j/k move`"
+    - the earlier Phase 2 mockups (Pods 120 and 80 columns) still start with a tabs hint:
+      - `docs/screens.md:209`: `1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit`
+      - `docs/screens.md:236`: `1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit`
+      - also `:351` and `:378`; screens.md has 28 `1-4 tabs` / `1-6 tabs` lines in all
+    - code, Pods (`src/ui.rs:446-457`): `1-4 tabs, l logs, d describe, y YAML, j/k move, ⏎ detail, / filter, n namespace, ? help, q quit`
+    - todo.md:850 (Phase 4 "Resources tab drawn"): "`1-4 tabs` → `1-6 tabs` in every hint"
+    - todo.md:918 (Phase 4 key-line box): key lines "each unchanged except `1-6 tabs`"
+  - Ask the user to choose. Do not choose.
+    - **(a) Follow screens.md:1563-1565:** no tabs hint on these three lines, in the spec's order. At 80 columns the Pods line is 75 characters and fits, without `j/k move`. todo.md:850 and :918 are amended to say these three lines carry no tabs hint.
+    - **(b) Keep the code:** the tabs hint first, in the code's order. screens.md:1563-1565 and :1567 are rewritten to match. At 80 columns the Pods line then ends after `⏎ detail` (`/ filter` and `n namespace` are dropped).
+  - Produces: screens.md and todo.md:850/:918 agree with the answer, in the same commit (`docs` commit)
+  - Acceptance (manual): the user answered. Under (a), `grep -n "1-4 tabs\|1-6 tabs" docs/todo.md` has no line requiring a tabs hint on Pods, Problems or Nodes. Under (b), `sed -n 1563,1567p docs/screens.md` shows the code's order.
+
+- [ ] Fix: the key line drops whole hints and always ends with `? help  q quit`
+  - Reproduced: at 80×24 the Pods key line is cut, so `? help` and `q quit` are not visible. `draw_keys` joins every hint and lets the line run off the edge (`src/ui.rs:462-466`).
+  - Rule: `docs/screens.md:146`: "always ends with `? help  q quit` … A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle."
+  - Uses: the answer of the previous box (hint order); `hints` (`src/ui.rs:417`)
+  - Produces in `src/ui.rs`:
+    - pure `fit_hints(hints: &[&str], width: usize, sep: &str) -> String`. `draw_keys` uses it for every tab.
+    - `hints` reordered as the previous box decided
+    - `fit_hints` moves here from the Phase 4 box "Resources key line, help and `$` line" (todo.md:909-911). In this commit, that box's `Produces` line becomes `Uses: fit_hints (Phase 3b)`.
+    - a `docs/MAP.md` → Shared helpers row for `fit_hints`, in the same commit
+  - Acceptance: unit tests for `fit_hints`:
+    - it keeps `? help  q quit` at widths 30, 77 and 117
+    - it never cuts a hint
+    - it returns all the hints when they fit
+    - the Pods hints at 80 columns give the line that the previous box's answer names
+  - Acceptance: TestBackend at 80×24 shows the whole Pods key line ending in `q quit`
+  - Acceptance: paste a tui-snapshot at 80×24 of the Pods, Problems and Nodes key lines
+
+- [ ] Fix: the help popup cuts no line
+  - Reproduced: the popup cuts the `l` line. The inner width is `HELP_WIDTH` 52 − 2 = 50 (`src/ui.rs:36`), but `"  " + HELP_KEY_COLUMN (16) + "logs of the selected pod (Pods, Problems)"` is 59 (`src/ui.rs:50`, `:376`).
+  - Produces: the `l` text becomes `logs of the selected pod`, as screens.md:897 and :931 have it.
+    - The grouped popup of screens.md:883-903 stays in the Phase 4 key-line box.
+  - Acceptance: unit test: every `help_lines` line is ≤ `HELP_WIDTH - 2` wide. It fails before the fix, and it also guards the Phase 4 `HELP_KEYS` additions.
+  - Acceptance: TestBackend at 80×24: the `l` line ends in `pod`
+  - Acceptance: paste a tui-snapshot of the help popup at 80×24 and 120×36
+
+- [ ] Fix: the namespace picker picks the row it shows
+  - From reading the code (not run):
+    - `App.picker: Option<usize>` (`src/app.rs:78`) holds an index only, where 0 is "all".
+    - `picker_key` reads `namespaces(app)` again on every key (`src/app.rs:462`).
+    - `Enter` takes `at.checked_sub(1).and_then(|i| names.get(i).cloned())` (`:471`). When the list has shrunk past `at`, that is `None`, so "all" is picked silently.
+  - Design:
+    - `App.picker` becomes `Option<Picker>`, with `Picker { at: usize, name: Option<String> }` (`None` = all)
+    - pure `picker_row(names: &[String], p: &Picker) -> usize`: the position of `p.name` in the current list (+1), or, if that name is gone, `p.at` clamped to the last row
+    - every key resolves the row through `picker_row` first, moves from there, and stores the new `at` and `name`
+    - `Enter` picks the resolved row's name
+    - the picker drawing (`src/ui/pods.rs`) highlights `picker_row`
+    - `open_picker` (`:508-514`) and `close` (`:399-400`) set and clear it as they do today
+  - The existing picker tests (`src/app.rs:864-881`, `:935`, `:1185-1191`) compare `a.picker` with `Some(n)`. They change to compare `.map(|p| p.at)`, with the same values.
+  - Acceptance: tests through `handle_key` with the Pods picker open, following state.md:
+    - highlight `shop`, remove a namespace listed before it, press `Enter`: the scope is `shop`
+    - highlight the last namespace, remove it, press `Enter`: the scope is the clamped row's namespace, not "all"
+    - `Esc` after a change leaves the scope as it was
+  - Acceptance: unit tests for `picker_row` (name found, name gone and clamped, "all")
+  - Acceptance: `cargo test --locked --all-targets app::` passes
+
+- [ ] Screen text: the log header for a container that has not started
+  - From reading the code (not run): for `NotStarted` the header says `○ ended` (`src/ui/logs.rs:70`) while the body says "has not started" (`:145-155`).
+  - The approved mockup has exactly this: `docs/screens.md:1870` `╭─ Logs · lab/bad-image · container c ─── … ─── ○ ended ─╮` and `:1876` `bad-image has not started: ImagePullBackOff.` So the code matches the spec.
+  - Ask the user whether the header becomes `○ not started`. Do not choose.
+  - Outcomes:
+    - **Changed:** screens.md:1870 says `○ not started` (screens.md first, tui.md). `status` returns `"○ not started"` for `NotStarted`. A unit test asserts that label and fails before the change. Paste a tui-snapshot of `lab/bad-image` at 80×24. Commit type `fix`.
+    - **Kept:** the box is closed with no code change, and its summary cites screens.md:1870. `git diff --stat HEAD -- src` is empty. Commit type `docs` (the box marked `[x]`).
+  - Acceptance (manual): the user answered
+
+- [ ] Fix (low): the Pods `$` line filter is case-insensitive like `/`
+  - Confirmed in the code: `src/ui/pods.rs:113` is `filter => format!("{base} | grep {filter}"),` with no `-i`. `name_matches` ignores case (MAP Shared helpers), so `kubectl … | grep Web` misses `web-7d4` while k8rs shows it.
+  - `docs/screens.md` first if it shows a filtered `$` line (`grep -n "| grep" docs/screens.md`): ask the user to approve `| grep -i`.
+  - Produces: `pods::command` prints `| grep -i <filter>`
+  - Acceptance: unit test: filter `Web` gives `kubectl get pods -A | grep -i Web`, and it fails before the fix
+  - Acceptance (manual): the user approved the screens.md line, if one exists
+  - security-reviewer not needed (the filter is typed by the user and the `$` line is never run)
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a tui-snapshot of:
+    - the Overview at 120×24, 120×36 and 80×24
+    - the Pods, Problems and Nodes key lines at 80×24
+    - the help popup at 80×24 and 120×36
+    - the Pods namespace picker
+    - the `lab/bad-image` log view
+  - Plus the SIGTERM `stty -g` check and the `KUBECONFIG=/nonexistent:$HOME/.kube/config` start, each run again and pasted.
+
 ## Phase 4: Read depth (read-only)
 
 - [x] Fix: a clean exit under CrashLoopBackOff says it is started again
