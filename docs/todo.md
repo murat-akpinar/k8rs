@@ -962,6 +962,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for `context_names` on a hand-written kubeconfig fixture whose users carry no credentials, and for the state reset on switch
   - security-reviewer (kubeconfig handling)
 
+- [x] Retry timer carries the session epoch (from the context-switch box)
+  - Acceptance: a `Msg::Retry` from a context that was left is dropped, and a switch clears `timer_pending` so the new context can schedule its own timer; the test goes red without either
+
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind, paste a `tui-snapshot` of:
     - the log view (follow and previous)

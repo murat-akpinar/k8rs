@@ -118,7 +118,7 @@ enum Msg {
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
-    Retry,
+    Retry(u64),
     Stop,
 }
 
@@ -474,7 +474,7 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
         }
         Err(failure) => {
             if apply_load_failure(app, failure) {
-                retry_later(session.tx.clone(), Msg::Retry);
+                retry_later(session.tx.clone(), Msg::Retry(session.epoch.get()));
             }
         }
     }
@@ -607,7 +607,7 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
         }
         Err(err) => {
             if apply_load_failure(app, connect_failure(err)) {
-                retry_later(session.tx.clone(), Msg::Retry);
+                retry_later(session.tx.clone(), Msg::Retry(session.epoch.get()));
             }
         }
     }
@@ -791,6 +791,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         | Msg::Events(epoch, _)
         | Msg::Loaded(epoch, _)
         | Msg::Connected(epoch, _)
+        | Msg::Retry(epoch)
             if epoch != session.epoch.get() => {}
         Msg::Nodes(_, update) => {
             apply_nodes(app, *update);
@@ -828,8 +829,8 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             }
         }
         Msg::KindRetry(id) => retry_kind(app, id),
-        Msg::Retry if wants_retry(app, true) => begin_attempt(app, session),
-        Msg::Retry => {}
+        Msg::Retry(_) if wants_retry(app, true) => begin_attempt(app, session),
+        Msg::Retry(_) => {}
         Msg::Stop => app.quit = true,
     }
     false
@@ -1058,6 +1059,26 @@ mod tests {
         );
         apply_msg(&mut app, &session, failed);
         assert!(app.failure.is_some());
+    }
+
+    #[test]
+    fn a_retry_timer_of_the_old_context_is_dropped() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "old".into(), String::new());
+        app.timer_pending = true;
+        let old = session.epoch.get();
+        leave_context(&mut app, &session, "dead");
+        assert!(!app.timer_pending);
+        let failed = Msg::Connected(
+            old + 1,
+            Box::new(Err(SetupError::NoKubeconfig {
+                looked_in: String::new(),
+            })),
+        );
+        apply_msg(&mut app, &session, failed);
+        assert!(app.failure.is_some() && app.timer_pending && !app.loading);
+        apply_msg(&mut app, &session, Msg::Retry(old));
+        assert!(app.timer_pending && !app.loading);
     }
 
     fn loaded_in(namespace: &str) -> Loaded {

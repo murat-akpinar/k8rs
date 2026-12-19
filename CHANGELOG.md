@@ -92,6 +92,7 @@
 - Bound API text in rows, describe and logs; saturate restart counts
 - A Ready pod whose probe failed 3 times in the last hour is shown as flapping
 - Leaving the terminal stays silent so a closed terminal no longer aborts
+- Drop a retry timer that belongs to a context that was left
 
 ### Maintenance
 

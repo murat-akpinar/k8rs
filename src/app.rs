@@ -770,7 +770,7 @@ mod tests {
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
         assert_eq!((a.tab, a.height), (Tab::Resources, 30));
-        assert!(a.timer_pending);
+        assert!(!a.timer_pending);
     }
 
     #[test]
