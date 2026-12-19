@@ -1604,6 +1604,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("There is no log until a container runs."));
+        assert!(text.contains("○ not started ─╮"), "{text}");
+        assert!(!text.contains("○ ended"));
     }
 
     #[test]

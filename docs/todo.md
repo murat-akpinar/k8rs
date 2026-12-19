@@ -501,7 +501,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for `picker_row` (name found, name gone and clamped, "all")
   - Acceptance: `cargo test --locked --all-targets app::` passes
 
-- [ ] Screen text: the log header for a container that has not started
+- [x] Screen text: the log header for a container that has not started
   - From reading the code (not run): for `NotStarted` the header says `○ ended` (`src/ui/logs.rs:70`) while the body says "has not started" (`:145-155`).
   - The approved mockup has exactly this: `docs/screens.md:1870` `╭─ Logs · lab/bad-image · container c ─── … ─── ○ ended ─╮` and `:1876` `bad-image has not started: ImagePullBackOff.` So the code matches the spec.
   - Ask the user whether the header becomes `○ not started`. Do not choose.

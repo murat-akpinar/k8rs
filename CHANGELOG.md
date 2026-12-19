@@ -77,6 +77,7 @@
 - Fit the key line hints and always keep help and quit
 - Shorten the help popup logs line so no line is cut
 - The namespace picker picks the row it shows
+- The log header of a container that has not started says not started
 
 ### Maintenance
 

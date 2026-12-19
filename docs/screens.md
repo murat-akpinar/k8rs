@@ -1575,7 +1575,7 @@ At 80 columns the Pods line leaves out `j/k move`, because a hint that does not 
 
 Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. Timestamps, search and `--since` are not offered.
 
-- **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way.
+- **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way. `○ not started` (muted): the container has not run yet, so there is no log.
 - **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.
 - **Title.** `Logs · <ns>/<pod> · container <name>`, and `· previous run` is added in the title while the previous run is shown.
 - **Following.** `f` turns follow off and on. `k`, `↑`, `g` and `Ctrl`-free scrolling upward turn follow off (`○ paused`); `G` or `f` jump to the end and turn it on. A container that is not running cannot be followed, so `f` is not offered then.
@@ -1869,7 +1869,7 @@ Container not started (here `lab/bad-image`, image cannot be pulled): there is n
  ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Logs · lab/bad-image · container c ─────────────────────────────── ○ ended ─╮
+╭─ Logs · lab/bad-image · container c ───────────────────────── ○ not started ─╮
 │                                                                              │
 │                                                                              │
 │                                                                              │

@@ -67,7 +67,7 @@ fn exit_code(target: &LogTarget) -> Option<i32> {
 fn status(view: &LogView, t: &Theme) -> Option<(&'static str, Style)> {
     match &view.state {
         LogState::Reading => Some(("◌ reading", t.muted)),
-        LogState::NotStarted => Some(("○ ended", t.muted)),
+        LogState::NotStarted => Some(("○ not started", t.muted)),
         LogState::Failed(f) if f.kind == ApiFailure::Denied => Some(("× denied", t.error)),
         LogState::Failed(_) => Some(("× failed", t.error)),
         LogState::Ready(_) if view.previous || !view.live || view.ended => {
