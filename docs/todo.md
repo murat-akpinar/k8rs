@@ -936,7 +936,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for each `describe_*` on a hand-built object, and for a template env value being masked
   - security-reviewer
 
-- [ ] Context and namespace switching
+- [x] Context and namespace switching
   - Uses: `connect(context: Option<&str>)`; the Phase 2 error states
   - Produces: `context_names(config: &kube::config::Kubeconfig) -> Vec<String>`. It reads names only, never a user or credential field for display. No `Debug` derive on k8rs types that hold kubeconfig data.
   - Produces: `reset_for_context(app: &mut App)`. It drops every watch (pods, nodes, the Problems watches, the Resources watch slot, an open describe or log watch) and clears every store and row list. Every later box that adds a store or watch adds it here and to the reset test.

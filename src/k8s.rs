@@ -1,4 +1,5 @@
 use std::fmt::Debug;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -6,7 +7,7 @@ use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
-use kube::config::KubeConfigOptions;
+use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::NamespaceResourceScope;
 use kube::{Api, Client, Config, Resource};
 
@@ -164,10 +165,24 @@ fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String
         .ok_or_else(|| anyhow!("the kubeconfig has no current-context; pass --context <name>"))
 }
 
-// --- START FEATURE: kube-connect ---
-// Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
-// TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
-pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+// --- START FEATURE: context-names ---
+// Names only: nothing of a user, cluster or credential entry is ever read for display.
+// A name that is not already safe to draw (control characters, or over the cap) is left out:
+// the name picked is the one `connect` matches, so it cannot be a cleaned copy.
+pub fn context_names(config: &Kubeconfig) -> Vec<String> {
+    config
+        .contexts
+        .iter()
+        .filter(|c| bounded(&c.name) == c.name)
+        .map(|c| c.name.clone())
+        .collect()
+}
+
+pub fn list_contexts() -> Result<Vec<String>, SetupError> {
+    read_config().map(|(config, ..)| context_names(&config))
+}
+
+fn read_config() -> Result<(Kubeconfig, Vec<PathBuf>, Option<PathBuf>), SetupError> {
     let env = std::env::var_os("KUBECONFIG");
     let home = std::env::home_dir();
     let paths = setup::kubeconfig_paths(env.as_deref(), home.as_deref());
@@ -176,17 +191,22 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         return Err(SetupError::NoKubeconfig { looked_in });
     }
     let kubeconfig = setup::read_kubeconfig(&paths, home.as_deref())?;
+    Ok((kubeconfig, paths, home))
+}
+// --- END FEATURE: context-names ---
+
+// --- START FEATURE: kube-connect ---
+// Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
+// TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
+pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+    let (kubeconfig, paths, home) = read_config()?;
     let context = resolve_context(context, kubeconfig.current_context.clone())?;
     if !kubeconfig.contexts.iter().any(|c| c.name == context) {
         let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
         return Err(SetupError::UnknownContext {
             name: context,
             kubeconfig: shown.collect::<Vec<_>>().join(":"),
-            available: kubeconfig
-                .contexts
-                .iter()
-                .map(|c| strip_control(&c.name))
-                .collect(),
+            available: context_names(&kubeconfig),
         });
     }
     let options = KubeConfigOptions {
@@ -416,6 +436,18 @@ pub fn summarise(nodes: &[Node], pods: &[Pod], now: Timestamp) -> Counts {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_names_are_names_only_in_file_order_and_unsafe_ones_are_left_out() {
+        let yaml = "apiVersion: v1\nkind: Config\ncurrent-context: b\n\
+            clusters:\n- name: c\n  cluster: {server: 'https://127.0.0.1:1'}\n\
+            users:\n- name: u\n  user: {}\n\
+            contexts:\n- name: b\n  context: {cluster: c, user: u}\n\
+            - name: \"a\\e[2Jx\"\n  context: {cluster: c, user: u}\n";
+        let config = Kubeconfig::from_yaml(yaml).unwrap();
+        assert_eq!(context_names(&config), ["b"]);
+        assert!(context_names(&Kubeconfig::default()).is_empty());
+    }
+
     use super::*;
     use k8s_openapi::api::core::v1::{
         ContainerState, ContainerStateWaiting, ContainerStatus, NodeCondition, NodeStatus,

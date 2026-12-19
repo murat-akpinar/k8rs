@@ -1,3 +1,4 @@
+mod contexts;
 mod describe;
 mod failure;
 mod logs;
@@ -21,6 +22,7 @@ use ratatui::widgets::{
 use crate::app::{App, TABS, Tab, number};
 use crate::k8s::Overview;
 use crate::theme::Theme;
+use contexts::draw_contexts;
 use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
 use k8s_openapi::jiff::Timestamp;
@@ -41,7 +43,7 @@ const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
 
-const HELP_KEYS: [(&str, &str); 12] = [
+const HELP_KEYS: [(&str, &str); 13] = [
     ("1-6 · Tab", "switch tab"),
     ("j k · ↑ ↓", "move selection"),
     ("g G", "first / last row"),
@@ -49,6 +51,7 @@ const HELP_KEYS: [(&str, &str); 12] = [
     ("Esc", "close popup / clear filter"),
     ("/", "filter (Pods, Resources)"),
     ("n", "namespace (Pods, Resources)"),
+    ("x", "switch context"),
     ("b", "show / hide kinds (Resources)"),
     ("l", "logs of the selected pod"),
     ("r", "retry now (when disconnected)"),
@@ -68,6 +71,7 @@ fn title(tab: Tab) -> &'static str {
 
 fn command(app: &App) -> Cow<'static, str> {
     match app.tab {
+        _ if app.contexts.is_some() => contexts::COMMAND.into(),
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
         _ if app.yaml.is_some() => app
             .yaml
@@ -158,6 +162,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Some(failure) => draw_failure(frame, body, app, failure),
             None => draw_placeholder(frame, body, app, t),
         },
+    }
+    if let Some(p) = &app.contexts {
+        draw_contexts(frame, body, app, p);
     }
     if app.help {
         draw_help(frame, body, t);
@@ -420,7 +427,7 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
 fn hints(app: &App) -> Vec<&'static str> {
     let own = app.tab == Tab::Resources
         && app.overview.is_some()
-        && !(app.help || app.typing || app.picker.is_some());
+        && !(app.help || app.typing || app.picker.is_some() || app.contexts.is_some());
     if own {
         resources::hints(app)
     } else {
@@ -431,6 +438,7 @@ fn hints(app: &App) -> Vec<&'static str> {
 fn tab_hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
+        _ if app.contexts.is_some() => &contexts::HINTS,
         _ if app.overview.is_none() && app.failure.is_some() => {
             &["r retry now", "? help", "q quit"]
         }
@@ -1331,6 +1339,29 @@ mod tests {
         assert!(all.contains("No pods in namespace default."));
         assert!(all.contains("n  pick another namespace (demo and shop have pods)"));
         assert!(rows[22].starts_with(" $ kubectl get pods -n default "));
+    }
+
+    #[test]
+    fn the_context_picker_marks_the_current_name_and_names_its_command_and_keys() {
+        let mut app = on_pods();
+        crate::app::open_contexts(&mut app, Ok(vec!["kind-k8rs".into(), "kind-test".into()]));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let all = rows.join("\n");
+            assert!(all.contains("╭─ Context ─"));
+            assert!(all.contains("│▶ kind-k8rs   current"));
+            assert!(all.contains("│  kind-test "));
+            assert!(all.contains(" ⏎ pick  esc ─╯"));
+            let last = rows.len();
+            assert!(rows[last - 2].starts_with(" $ kubectl config get-contexts "));
+            assert!(rows[last - 1].starts_with("  j/k move"));
+        }
+        crate::app::open_contexts(&mut app, Err("no kubeconfig found".into()));
+        assert!(
+            screen(80, 24, &app)
+                .join("\n")
+                .contains("no kubeconfig found")
+        );
     }
 
     fn sample_findings() -> Vec<crate::rules::Finding> {

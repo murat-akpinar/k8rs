@@ -64,6 +64,7 @@
 - Resources key line, help and dollar line per pane and state
 - DaemonSets and Services in the Resources tab
 - Describe and YAML for workloads and Services from the Resources tab
+- Context switching with a context picker and a state reset
 
 ### Fixes
 

@@ -1,0 +1,71 @@
+use ratatui::crossterm::event::KeyCode;
+
+use super::{App, Resources, Tab, moved, request_kind};
+
+// Names only, as read from the kubeconfig when `x` was pressed; `error` is why that read failed.
+pub struct ContextPicker {
+    pub names: Vec<String>,
+    pub at: usize,
+    pub error: Option<String>,
+}
+
+// The picker opens on the current context, so `x` then `Enter` changes nothing.
+pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>) {
+    let (names, error) = match read {
+        Ok(names) => (names, None),
+        Err(text) => (Vec::new(), Some(text)),
+    };
+    let at = names.iter().position(|n| *n == app.context).unwrap_or(0);
+    app.contexts = Some(ContextPicker { names, at, error });
+}
+
+pub fn contexts_key(app: &mut App, code: KeyCode) {
+    let Some(p) = app.contexts.as_mut() else {
+        return;
+    };
+    let len = p.names.len();
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => p.at = moved(p.at, len, 1),
+        KeyCode::Char('k') | KeyCode::Up => p.at = moved(p.at, len, -1),
+        KeyCode::Char('g') => p.at = 0,
+        KeyCode::Char('G') => p.at = len.saturating_sub(1),
+        KeyCode::Enter => {
+            let chosen = p.names.get(p.at).cloned();
+            app.contexts = None;
+            app.switch_request = chosen.filter(|name| *name != app.context);
+        }
+        _ => {}
+    }
+}
+
+// --- START FEATURE: context-reset ---
+// Nothing of the old context may show under the new name: the state is rebuilt from `Default`.
+// Kept: the theme, the clock and window height, the open tab, and every counter that tells a
+// stale answer from a current one (log, describe, YAML and kind-watch ids only ever grow), and
+// `timer_pending`: a retry timer already sleeping must not be joined by a second one.
+// Every later box that adds a store or a watch adds it to the reset test.
+pub fn reset_for_context(app: &mut App, context: String) {
+    let resources = Resources {
+        id: app.resources.id + 1,
+        ..Resources::default()
+    };
+    *app = App {
+        tab: app.tab,
+        now: app.now,
+        height: app.height,
+        timer_pending: app.timer_pending,
+        log_ids: app.log_ids,
+        describe_ids: app.describe_ids,
+        yaml_ids: app.yaml_ids,
+        resources,
+        ..App::new(app.theme, context, String::new())
+    };
+}
+// --- END FEATURE: context-reset ---
+
+// The Resources tab watches a kind of its own; it starts again once the new connection exists.
+pub fn resume_view(app: &mut App) {
+    if app.tab == Tab::Resources {
+        request_kind(app);
+    }
+}

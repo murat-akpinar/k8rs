@@ -11,10 +11,13 @@ use crate::k8s::{
 use crate::rules::{Finding, Problems, is_probe_event, problems};
 use crate::theme::Theme;
 
+mod contexts;
 mod describe;
 mod logs;
 mod resources;
 mod yaml;
+use contexts::contexts_key;
+pub use contexts::{ContextPicker, open_contexts, reset_for_context, resume_view};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
     describe_of, line_count,
@@ -101,6 +104,10 @@ pub struct App {
     pub filter: String,
     pub typing: bool,
     pub picker: Option<Picker>,
+    pub contexts: Option<ContextPicker>,
+    // Set by `x` and by a pick; the event loop reads the kubeconfig names or switches, and clears them.
+    pub contexts_request: bool,
+    pub switch_request: Option<String>,
     pub selected: usize,
     pub detail: bool,
     pub resources: Resources,
@@ -152,6 +159,9 @@ impl App {
             filter: String::new(),
             typing: false,
             picker: None,
+            contexts: None,
+            contexts_request: false,
+            switch_request: None,
             selected: 0,
             detail: false,
             resources: Resources::default(),
@@ -405,14 +415,27 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 && app.describe.is_none()
                 && app.yaml.is_none()
                 && app.picker.is_none()
+                && app.contexts.is_none()
                 && !app.help =>
         {
             app.retry_now = true;
+        }
+        KeyCode::Char('x')
+            if app.log.is_none()
+                && app.describe.is_none()
+                && app.yaml.is_none()
+                && app.picker.is_none()
+                && app.contexts.is_none()
+                && !app.help
+                && !app.detail =>
+        {
+            app.contexts_request = true;
         }
         _ if app.help || app.detail => {}
         code if app.describe.is_some() => describe_key(app, code),
         code if app.yaml.is_some() => yaml_key(app, code),
         code if app.log.is_some() => log_key(app, code),
+        code if app.contexts.is_some() => contexts_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
         code => match app.tab {
             Tab::Nodes => node_key(app, code),
@@ -431,8 +454,8 @@ fn close(app: &mut App) {
         close_describe(app);
     } else if app.log.is_some() && !app.help {
         close_log(app);
-    } else if app.help || app.detail || app.picker.is_some() {
-        (app.help, app.detail, app.picker) = (false, false, None);
+    } else if app.help || app.detail || app.picker.is_some() || app.contexts.is_some() {
+        (app.help, app.detail, app.picker, app.contexts) = (false, false, None, None);
     } else if app.tab == Tab::Pods {
         set_filter(app, String::clear);
     } else if app.tab == Tab::Resources {
@@ -620,6 +643,134 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) {
         handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn with_contexts(names: &[&str], current: &str) -> App {
+        let mut a = app();
+        a.context = current.into();
+        press(&mut a, KeyCode::Char('x'));
+        assert!(std::mem::take(&mut a.contexts_request));
+        open_contexts(&mut a, Ok(names.iter().map(|n| (*n).to_owned()).collect()));
+        a
+    }
+
+    #[test]
+    fn x_opens_the_context_picker_on_the_current_one_and_enter_picks_another() {
+        let mut a = with_contexts(&["dead", "kind-k8rs"], "kind-k8rs");
+        assert_eq!(a.contexts.as_ref().map(|p| p.at), Some(1));
+        press(&mut a, KeyCode::Char('k'));
+        press(&mut a, KeyCode::Char('2'));
+        assert_eq!(a.tab, Tab::Overview);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.contexts.is_none());
+        assert_eq!(a.switch_request.as_deref(), Some("dead"));
+    }
+
+    #[test]
+    fn the_picker_moves_with_j_k_arrows_g_and_capital_g() {
+        let mut a = with_contexts(&["a", "b", "c"], "a");
+        let at = |a: &App| a.contexts.as_ref().map(|p| p.at);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Down);
+        assert_eq!(at(&a), Some(2));
+        press(&mut a, KeyCode::Up);
+        assert_eq!(at(&a), Some(1));
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!(at(&a), Some(2));
+        press(&mut a, KeyCode::Char('g'));
+        assert_eq!(at(&a), Some(0));
+    }
+
+    #[test]
+    fn picking_the_current_context_or_pressing_esc_switches_nothing() {
+        let mut a = with_contexts(&["dead", "kind-k8rs"], "kind-k8rs");
+        press(&mut a, KeyCode::Enter);
+        assert!((a.contexts.is_none(), a.switch_request.is_none()) == (true, true));
+        let mut a = with_contexts(&["dead", "kind-k8rs"], "kind-k8rs");
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Esc);
+        assert!(a.contexts.is_none() && a.switch_request.is_none());
+    }
+
+    #[test]
+    fn x_is_not_a_picker_key_inside_a_popup_a_view_help_or_the_filter() {
+        let mut a = app();
+        a.tab = Tab::Pods;
+        a.picker = Some(Picker { at: 0, name: None });
+        press(&mut a, KeyCode::Char('x'));
+        a.picker = None;
+        a.help = true;
+        press(&mut a, KeyCode::Char('x'));
+        a.help = false;
+        a.typing = true;
+        press(&mut a, KeyCode::Char('x'));
+        assert!(!a.contexts_request);
+        assert_eq!(a.filter, "x");
+        let mut a = with_contexts(&["a"], "a");
+        press(&mut a, KeyCode::Char('x'));
+        assert!(!a.contexts_request);
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!a.retry_now);
+    }
+
+    #[test]
+    fn a_kubeconfig_that_cannot_be_read_opens_the_picker_with_the_reason() {
+        let mut a = app();
+        open_contexts(&mut a, Err("no kubeconfig found".into()));
+        let p = a.contexts.as_ref().unwrap();
+        assert!(p.names.is_empty() && p.error.is_some());
+        press(&mut a, KeyCode::Enter);
+        assert!(a.contexts.is_none() && a.switch_request.is_none());
+    }
+
+    #[test]
+    fn a_context_switch_clears_every_store_and_keeps_the_counters() {
+        let mut a = app();
+        a.tab = Tab::Resources;
+        a.server = "https://old".into();
+        a.nodes = vec![NodeRow::default()];
+        a.pods = vec![PodRow::default()];
+        a.pod_objs = vec![Pod::default()];
+        a.node_objs = vec![Node::default()];
+        a.event_objs = vec![Event::default()];
+        a.pods_listed = true;
+        a.scope = Some("lab".into());
+        a.filter = "web".into();
+        a.picker = Some(Picker { at: 0, name: None });
+        a.selected = 3;
+        a.detail = true;
+        a.nodes_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
+        a.resources.rows = vec![TableRow {
+            namespace: None,
+            name: "web".into(),
+            created: None,
+            cells: Vec::new(),
+        }];
+        a.resources.listed = true;
+        a.resources.row_filter = "w".into();
+        a.resources.id = 7;
+        (a.log_ids, a.describe_ids, a.yaml_ids) = (4, 5, 6);
+        a.timer_pending = true;
+        a.kind_request = Some(KindRequest {
+            id: 7,
+            kind: KindId::Service,
+            namespace: None,
+        });
+        a.height = 30;
+        reset_for_context(&mut a, "dead".into());
+        assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
+        assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
+        assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
+        assert!(a.overview.is_none());
+        assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
+        assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
+        assert!(a.resources.rows.is_empty() && !a.resources.listed);
+        assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
+        assert!(a.kind_request.is_none());
+        assert!(a.loading && a.failure.is_none());
+        assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
+        assert_eq!((a.tab, a.height), (Tab::Resources, 30));
+        assert!(a.timer_pending);
     }
 
     #[test]

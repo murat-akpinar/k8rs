@@ -7,7 +7,7 @@ mod theme;
 mod ui;
 mod yaml;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::path::Path;
@@ -35,14 +35,15 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     Subject, YamlRequest, apply_describe, apply_events, apply_kind, apply_load_failure,
-    apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems,
-    retry_kind, wake_in, wants_retry,
+    apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, open_contexts,
+    refresh_problems, reset_for_context, resume_view, retry_kind, wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
+use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, DaemonSetRow, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer,
-    ServiceRow, Signal, StatefulSetRow, TableRow, connect, load, row_of, scoped_api, slim,
-    slim_event, slim_node, stream_logs, strip_control, watch_kind,
+    ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts, load, row_of,
+    scoped_api, slim, slim_event, slim_node, stream_logs, strip_control, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -104,10 +105,12 @@ const WATCH_BUFFER: usize = 64;
 
 enum Msg {
     Terminal(Event),
-    Nodes(Box<KindUpdate<Node>>),
-    Pods(Box<KindUpdate<Pod>>),
-    Events(Box<KindUpdate<CoreEvent>>),
-    Loaded(Box<Result<Loaded, Failure>>),
+    // The first field is the session's epoch: an answer from a context that was left is dropped.
+    Nodes(u64, Box<KindUpdate<Node>>),
+    Pods(u64, Box<KindUpdate<Pod>>),
+    Events(u64, Box<KindUpdate<CoreEvent>>),
+    Loaded(u64, Box<Result<Loaded, Failure>>),
+    Connected(u64, Box<Result<Cluster, SetupError>>),
     LogSignal(u64, Signal),
     LogEnd(u64, Box<Result<(), Failure>>),
     DescribeObject(u64, Box<KindUpdate<Object>>),
@@ -121,8 +124,13 @@ enum Msg {
 
 struct Session {
     runtime: Runtime,
-    cluster: Arc<Cluster>,
+    cluster: RefCell<Arc<Cluster>>,
+    // Grows with every context switch; see `Msg`.
+    epoch: Cell<u64>,
+    // False between a switch and its connection, so a retry connects again instead of loading.
+    connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
+    watch_tasks: RefCell<Vec<JoinHandle<()>>>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
@@ -142,15 +150,22 @@ struct LogTask {
     sink: Arc<Mutex<LogBuffer>>,
 }
 
+impl Session {
+    fn cluster(&self) -> Arc<Cluster> {
+        self.cluster.borrow().clone()
+    }
+}
+
 // The load runs off the event loop, so a dead API server shows its screen at once.
 fn begin_load(session: &Session) {
-    let (cluster, tx) = (session.cluster.clone(), session.tx.clone());
+    let (cluster, tx) = (session.cluster(), session.tx.clone());
+    let epoch = session.epoch.get();
     session.runtime.spawn(async move {
         let result = load(&cluster)
             .await
             .map_err(|err| Failure::from_error(&err));
         // A closed channel means the UI has already exited.
-        let _ = tx.send(Msg::Loaded(Box::new(result)));
+        let _ = tx.send(Msg::Loaded(epoch, Box::new(result)));
     });
 }
 
@@ -158,9 +173,9 @@ fn begin_log(session: &Session, request: LogRequest) {
     stop_log(session);
     let LogRequest { id, spec } = request;
     let client = if spec.follow {
-        session.cluster.watch_client.clone()
+        session.cluster().watch_client.clone()
     } else {
-        session.cluster.client.clone()
+        session.cluster().client.clone()
     };
     let sink = Arc::new(Mutex::new(LogBuffer::default()));
     let (task_sink, tx) = (sink.clone(), session.tx.clone());
@@ -216,7 +231,7 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
     let DescribeRequest { id, subject, uid } = request;
     let runtime = &session.runtime;
     let _guard = runtime.enter();
-    let client = session.cluster.watch_client.clone();
+    let client = session.cluster().watch_client.clone();
     let (object_tx, object_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
     let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
@@ -301,7 +316,7 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
     } = request;
     let runtime = &session.runtime;
     let _guard = runtime.enter();
-    let client = session.cluster.watch_client.clone();
+    let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
     let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
     let handle = match &subject {
@@ -378,7 +393,7 @@ fn begin_kind(session: &Session, request: KindRequest) {
     } = request;
     let runtime = &session.runtime;
     let _guard = runtime.enter();
-    let client = session.cluster.watch_client.clone();
+    let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
     let all = watcher::Config::default();
     let ns = namespace.as_deref();
@@ -455,6 +470,7 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
             let namespace = loaded.fallback.as_ref().map(|f| f.namespace.clone());
             apply_loaded(app, loaded);
             start_watchers(session, namespace.as_deref());
+            resume_view(app);
         }
         Err(failure) => {
             if apply_load_failure(app, failure) {
@@ -467,29 +483,136 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
 // The watcher's LIST arrives first as `Listed`, then every change; each update is forwarded
 // into the one channel the event loop blocks on. Pods follow the load's fallback namespace.
 fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
+    stop_watchers(session);
     let runtime = &session.runtime;
     let _guard = runtime.enter();
-    let client = session.cluster.watch_client.clone();
+    let epoch = session.epoch.get();
+    let client = session.cluster().watch_client.clone();
     let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
     let all = watcher::Config::default();
-    watch_kind(
-        Api::<Node>::all(client.clone()),
-        all.clone(),
-        slim_node,
-        node_tx,
-    );
     let pods = scoped_api::<Pod>(&client, pod_namespace);
-    watch_kind(pods, all.clone(), slim, pod_tx);
     let probes = Api::<CoreEvent>::all(client.clone());
-    let probe_events = all.fields(PROBE_EVENTS);
-    watch_kind(probes, probe_events, slim_event, event_tx);
+    let handles = vec![
+        watch_kind(
+            Api::<Node>::all(client.clone()),
+            all.clone(),
+            slim_node,
+            node_tx,
+        ),
+        watch_kind(pods, all.clone(), slim, pod_tx),
+        watch_kind(probes, all.fields(PROBE_EVENTS), slim_event, event_tx),
+    ];
+    *session.watch_tasks.borrow_mut() = handles;
     let tx = &session.tx;
-    forward(runtime, node_rx, tx.clone(), |u| Msg::Nodes(Box::new(u)));
-    forward(runtime, pod_rx, tx.clone(), |u| Msg::Pods(Box::new(u)));
-    forward(runtime, event_rx, tx.clone(), |u| Msg::Events(Box::new(u)));
+    forward(runtime, node_rx, tx.clone(), move |u| {
+        Msg::Nodes(epoch, Box::new(u))
+    });
+    forward(runtime, pod_rx, tx.clone(), move |u| {
+        Msg::Pods(epoch, Box::new(u))
+    });
+    forward(runtime, event_rx, tx.clone(), move |u| {
+        Msg::Events(epoch, Box::new(u))
+    });
 }
+
+fn stop_watchers(session: &Session) {
+    session
+        .watch_tasks
+        .borrow_mut()
+        .drain(..)
+        .for_each(|handle| handle.abort());
+}
+
+// --- START FEATURE: switch-context ---
+// Order matters: the epoch moves first so nothing of the old context is applied after the reset,
+// then every watch stops, then the state is cleared, and only then does the new connection start.
+fn switch_context(app: &mut App, session: &Session, name: String) {
+    leave_context(app, session, &name);
+    begin_connect(session, name);
+}
+
+fn leave_context(app: &mut App, session: &Session, name: &str) {
+    session.epoch.set(session.epoch.get() + 1);
+    session.connected.set(false);
+    stop_log(session);
+    stop_describe(session);
+    stop_yaml(session);
+    stop_kind(session);
+    stop_watchers(session);
+    reset_for_context(app, name.to_owned());
+}
+
+fn begin_connect(session: &Session, context: String) {
+    let (tx, epoch) = (session.tx.clone(), session.epoch.get());
+    session.runtime.spawn(async move {
+        let result = connect(Some(&context)).await;
+        let _ = tx.send(Msg::Connected(epoch, Box::new(result)));
+    });
+}
+
+// A retry loads when connected; after a failed connection it connects again.
+#[derive(Debug, PartialEq)]
+enum Attempt {
+    Load,
+    Connect,
+}
+
+fn attempt(connected: bool) -> Attempt {
+    if connected {
+        Attempt::Load
+    } else {
+        Attempt::Connect
+    }
+}
+
+fn begin_attempt(app: &App, session: &Session) {
+    match attempt(session.connected.get()) {
+        Attempt::Load => begin_load(session),
+        Attempt::Connect => begin_connect(session, app.context.clone()),
+    }
+}
+
+// Until the new connection exists `session.cluster` is still the old context's: no view may
+// start a read through it. `resume_view` asks for the kind again once connected.
+fn drop_requests_until_connected(app: &mut App, session: &Session) {
+    if !session.connected.get() {
+        app.kind_request = None;
+        app.log_request = None;
+        app.describe_request = None;
+        app.yaml_request = None;
+    }
+}
+
+// The popup is one line wide; the first line of a setup message is the reason.
+fn picker_error(err: &SetupError) -> String {
+    bounded(err.message().lines().next().unwrap_or_default())
+}
+
+fn connect_failure(err: SetupError) -> Failure {
+    match err {
+        SetupError::Other(err) => Failure::from_error(&err),
+        other => Failure::from_error(&anyhow::anyhow!(other.message())),
+    }
+}
+
+fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupError>) {
+    match result {
+        Ok(cluster) => {
+            app.server = cluster.server.clone();
+            *session.cluster.borrow_mut() = Arc::new(cluster);
+            session.connected.set(true);
+            begin_load(session);
+        }
+        Err(err) => {
+            if apply_load_failure(app, connect_failure(err)) {
+                retry_later(session.tx.clone(), Msg::Retry);
+            }
+        }
+    }
+}
+// --- END FEATURE: switch-context ---
 
 fn forward<K: Send + 'static>(
     runtime: &Runtime,
@@ -570,8 +693,11 @@ fn start(options: Options) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let session = Session {
         runtime,
-        cluster: Arc::new(cluster),
+        cluster: RefCell::new(Arc::new(cluster)),
+        epoch: Cell::new(0),
+        connected: Cell::new(true),
         tx,
+        watch_tasks: RefCell::new(Vec::new()),
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
@@ -652,21 +778,34 @@ fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
-        Msg::Terminal(Event::Key(key)) => handle_key(app, key),
+        Msg::Terminal(Event::Key(key)) => {
+            handle_key(app, key);
+            // Read now, not after the batch: the keys typed next belong to the open picker.
+            if std::mem::take(&mut app.contexts_request) {
+                open_contexts(app, list_contexts().map_err(|err| picker_error(&err)));
+            }
+        }
         Msg::Terminal(_) => {}
-        Msg::Nodes(update) => {
+        Msg::Nodes(epoch, _)
+        | Msg::Pods(epoch, _)
+        | Msg::Events(epoch, _)
+        | Msg::Loaded(epoch, _)
+        | Msg::Connected(epoch, _)
+            if epoch != session.epoch.get() => {}
+        Msg::Nodes(_, update) => {
             apply_nodes(app, *update);
             return true;
         }
-        Msg::Pods(update) => {
+        Msg::Pods(_, update) => {
             apply_pods(app, *update);
             return true;
         }
-        Msg::Events(update) => {
+        Msg::Events(_, update) => {
             apply_events(app, *update);
             return true;
         }
-        Msg::Loaded(result) => on_loaded(app, session, *result),
+        Msg::Loaded(_, result) => on_loaded(app, session, *result),
+        Msg::Connected(_, result) => on_connected(app, session, *result),
         Msg::LogSignal(id, Signal::Open) => apply_log(app, id, LogEvent::Open),
         Msg::LogSignal(id, Signal::Lines) => {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
@@ -689,7 +828,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             }
         }
         Msg::KindRetry(id) => retry_kind(app, id),
-        Msg::Retry if wants_retry(app, true) => begin_load(session),
+        Msg::Retry if wants_retry(app, true) => begin_attempt(app, session),
         Msg::Retry => {}
         Msg::Stop => app.quit = true,
     }
@@ -733,9 +872,13 @@ fn run(
         if problems_stale {
             refresh_problems(&mut app, Timestamp::now());
         }
-        if wants_retry(&mut app, false) {
-            begin_load(session);
+        if let Some(name) = app.switch_request.take() {
+            switch_context(&mut app, session, name);
         }
+        if wants_retry(&mut app, false) {
+            begin_attempt(&app, session);
+        }
+        drop_requests_until_connected(&mut app, session);
         if let Some(request) = app.log_request.take() {
             begin_log(session, request);
         }
@@ -788,8 +931,11 @@ mod tests {
         };
         Session {
             runtime,
-            cluster: Arc::new(cluster),
+            cluster: RefCell::new(Arc::new(cluster)),
+            epoch: Cell::new(0),
+            connected: Cell::new(true),
             tx: mpsc::channel().0,
+            watch_tasks: RefCell::new(Vec::new()),
             log_task: RefCell::new(None),
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
@@ -874,5 +1020,135 @@ mod tests {
         app.tab = app::Tab::Pods;
         sync_kind(&app, &session);
         assert!(session.kind_task.borrow().is_none());
+    }
+
+    #[test]
+    fn leaving_a_context_stops_every_watch_and_drops_answers_of_the_old_one() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "old".into(), String::new());
+        let pending = || session.runtime.spawn(std::future::pending::<()>());
+        *session.watch_tasks.borrow_mut() = vec![pending(), pending(), pending()];
+        *session.kind_task.borrow_mut() = Some((1, pending()));
+        *session.yaml_task.borrow_mut() = Some((1, pending()));
+        let old = session.epoch.get();
+        leave_context(&mut app, &session, "dead");
+        assert!(session.watch_tasks.borrow().is_empty());
+        assert!(session.kind_task.borrow().is_none() && session.yaml_task.borrow().is_none());
+        assert!(!session.connected.get() && session.epoch.get() == old + 1);
+        assert_eq!(app.context, "dead");
+        apply_msg(
+            &mut app,
+            &session,
+            Msg::Nodes(old, Box::new(KindUpdate::Listed(Vec::new()))),
+        );
+        assert!(app.nodes.is_empty() && app.node_objs.is_empty());
+        let failed = Msg::Connected(
+            old,
+            Box::new(Err(SetupError::NoKubeconfig {
+                looked_in: String::new(),
+            })),
+        );
+        apply_msg(&mut app, &session, failed);
+        assert!(app.failure.is_none());
+        let failed = Msg::Connected(
+            old + 1,
+            Box::new(Err(SetupError::NoKubeconfig {
+                looked_in: String::new(),
+            })),
+        );
+        apply_msg(&mut app, &session, failed);
+        assert!(app.failure.is_some());
+    }
+
+    fn loaded_in(namespace: &str) -> Loaded {
+        Loaded {
+            overview: k8s::Overview {
+                context: String::new(),
+                server: String::new(),
+                k8s_version: String::new(),
+                counts: Default::default(),
+                namespaces: Ok(Vec::new()),
+                created: None,
+                certs: Vec::new(),
+            },
+            nodes: Vec::new(),
+            pods: Vec::new(),
+            fallback: Some(k8s::Fallback {
+                namespace: namespace.into(),
+                reason: "denied".into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_kind_watch_after_a_switch_starts_in_the_fallback_namespace() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        app.tab = app::Tab::Resources;
+        apply_msg(
+            &mut app,
+            &session,
+            Msg::Loaded(0, Box::new(Ok(loaded_in("shop")))),
+        );
+        let request = app
+            .kind_request
+            .take()
+            .expect("the kind watch is requested");
+        assert_eq!(request.namespace.as_deref(), Some("shop"));
+    }
+
+    #[test]
+    fn the_picker_error_is_one_line() {
+        let none = SetupError::NoKubeconfig {
+            looked_in: "~/.kube/config (missing)".into(),
+        };
+        assert!(none.message().contains('\n'));
+        assert_eq!(picker_error(&none), "no kubeconfig found");
+    }
+
+    #[test]
+    fn a_retry_connects_again_until_the_first_connection_exists() {
+        assert_eq!(attempt(true), Attempt::Load);
+        assert_eq!(attempt(false), Attempt::Connect);
+    }
+
+    #[test]
+    fn no_view_starts_a_read_between_a_switch_and_its_connection() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "old".into(), String::new());
+        leave_context(&mut app, &session, "dead");
+        app.kind_request = Some(KindRequest {
+            id: 1,
+            kind: KindId::Service,
+            namespace: None,
+        });
+        assert!(app.kind_request.is_some());
+        drop_requests_until_connected(&mut app, &session);
+        assert!(app.kind_request.is_none());
+        session.connected.set(true);
+        app.kind_request = Some(KindRequest {
+            id: 1,
+            kind: KindId::Service,
+            namespace: None,
+        });
+        drop_requests_until_connected(&mut app, &session);
+        assert!(app.kind_request.is_some());
+    }
+
+    #[test]
+    fn a_failed_connection_reads_as_a_failure_without_the_kubeconfig_text() {
+        let none = SetupError::NoKubeconfig {
+            looked_in: "~/.kube/config (missing)".into(),
+        };
+        let failure = connect_failure(none);
+        assert!(failure.text.starts_with("no kubeconfig found"));
+        let unknown = SetupError::UnknownContext {
+            name: "x\x1b[2J".into(),
+            kubeconfig: "~/.kube/config".into(),
+            available: vec!["a".into()],
+        };
+        assert!(!connect_failure(unknown).text.contains('\x1b'));
+        let other = SetupError::Other(anyhow::anyhow!("boom\x1b[2J"));
+        assert!(!connect_failure(other).text.contains('\x1b'));
     }
 }
