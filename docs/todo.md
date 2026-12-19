@@ -346,7 +346,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Each test asserts that `status` and `why` have no control character, `status` is ≤ `MAX_ERROR_CHARS` characters, and `why` is ≤ `2 * max + 100`.
   - security-reviewer (API text on screen)
 
-- [ ] Fix: API names in a `Finding` go through `bounded`
+- [x] Fix: API names in a `Finding` go through `bounded`
   - Uses: the previous box; `bounded`
   - These fields are only stripped today:
     - container (`src/rules.rs:323`)

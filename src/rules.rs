@@ -69,7 +69,7 @@ const PRESSURE_RULES: usize = 3;
 const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
 
 // --- START FEATURE: pod-rules ---
-// Every string from the API goes through strip_control before it reaches a Finding.
+// Every string from the API goes through bounded before it reaches a Finding.
 pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
     let Some(status) = &pod.status else {
         return Vec::new();
@@ -125,7 +125,7 @@ pub fn problems(pods: &[Pod], nodes: &[Node], events: &[CoreEvent], now: Timesta
 }
 
 // --- START FEATURE: node-rules ---
-// Every string from the API goes through strip_control before it reaches a Finding.
+// Every string from the API goes through bounded before it reaches a Finding.
 pub fn node_findings(node: &Node, now: Timestamp) -> Vec<Finding> {
     let conditions = node_conditions(node);
     let not_ready = not_ready_since(conditions)
@@ -164,7 +164,7 @@ fn not_ready_since(conditions: &[NodeCondition]) -> Option<Timestamp> {
 }
 
 fn node_finding(node: &Node, severity: Severity, status: &str, why: String) -> Finding {
-    let name = strip_control(node.metadata.name.as_deref().unwrap_or_default());
+    let name = bounded(node.metadata.name.as_deref().unwrap_or_default());
     Finding {
         severity,
         kind: Kind::Node,
@@ -202,7 +202,7 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 // --- END FEATURE: node-rules ---
 
 // --- START FEATURE: event-rules ---
-// Every string from the API goes through bounded / strip_control before it reaches a Finding.
+// Every string from the API goes through bounded before it reaches a Finding.
 const PROBE_FAILED: &str = "Unhealthy";
 // The server-side twin of `is_probe_event`: the watch asks for these events only.
 pub const PROBE_EVENTS: &str = "type=Warning,reason=Unhealthy,involvedObject.kind=Pod";
@@ -295,8 +295,8 @@ fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str)
     Finding {
         severity: Severity::Warn,
         kind: Kind::Pod,
-        namespace: namespace.map(strip_control),
-        name: strip_control(name),
+        namespace: namespace.map(bounded),
+        name: bounded(name),
         container: None,
         status: PROBE_FAILED.to_owned(),
         why,
@@ -320,15 +320,11 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
     let d = exit_diagnosis(pod, cs)
         .or_else(|| waiting_diagnosis(pod, cs))
         .or_else(|| restart_diagnosis(cs))?;
-    let container = named.then(|| strip_control(&cs.name));
+    let container = named.then(|| bounded(&cs.name));
     let logs = (!d.describe).then(|| {
         logs_command(
-            &strip_control(pod.metadata.name.as_deref().unwrap_or_default()),
-            pod.metadata
-                .namespace
-                .as_deref()
-                .map(strip_control)
-                .as_deref(),
+            &bounded(pod.metadata.name.as_deref().unwrap_or_default()),
+            pod.metadata.namespace.as_deref().map(bounded).as_deref(),
             container.as_deref(),
             cs.restart_count > 0,
         )
@@ -340,8 +336,8 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
 }
 
 fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<String>) -> Finding {
-    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
-    let namespace = pod.metadata.namespace.as_deref().map(strip_control);
+    let name = bounded(pod.metadata.name.as_deref().unwrap_or_default());
+    let namespace = pod.metadata.namespace.as_deref().map(bounded);
     let command = command.unwrap_or_else(|| describe_command(&name, namespace.as_deref()));
     Finding {
         severity: d.severity,
@@ -350,7 +346,7 @@ fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<String>) -> Finding {
         namespace,
         name,
         container: None,
-        status: strip_control(&d.status),
+        status: bounded(&d.status),
         why: strip_control(&d.why),
     }
 }
@@ -386,10 +382,10 @@ fn stuck_finding(pod: &Pod) -> Finding {
             )
         ),
     };
-    let name = strip_control(pod.metadata.name.as_deref().unwrap_or_default());
+    let name = bounded(pod.metadata.name.as_deref().unwrap_or_default());
     let mut command = format!("kubectl get pod {name}");
     if let Some(ns) = pod.metadata.namespace.as_deref() {
-        command += &format!(" -n {}", strip_control(ns));
+        command += &format!(" -n {}", bounded(ns));
     }
     command += " -o jsonpath='{.metadata.finalizers}'";
     let d = Diagnosis {
@@ -1122,6 +1118,56 @@ mod tests {
         let text = format!("{} {}", f.name, f.why);
         assert!(!text.contains(|c: char| c.is_control()), "{text:?}");
         assert!(f.why.chars().count() < 500);
+    }
+
+    #[test]
+    fn names_from_the_api_are_clean_and_bounded_in_every_finding_field() {
+        let long = format!("\x1b[2J{}", "X".repeat(5000));
+        let max = bounded(&long).chars().count();
+        let check = |f: &Finding| {
+            let fields = [Some(&f.name), f.namespace.as_ref(), f.container.as_ref()];
+            for s in fields.into_iter().flatten() {
+                assert!(s.chars().count() <= max, "{s:.20}");
+            }
+            let all = f.commands.iter().chain([&f.name]).chain(f.namespace.iter());
+            for s in all.chain(f.container.iter()) {
+                assert!(!s.chars().any(char::is_control), "{s:.20}");
+            }
+        };
+        let pod = |fixture_name: &str, path: &[&str], now: &str| {
+            let mut v = serde_json::to_value(fixture(fixture_name)).unwrap();
+            let (last, init) = path.split_last().unwrap();
+            let target = init.iter().fold(&mut v, |v, k| match k.parse::<usize>() {
+                Ok(i) => &mut v[i],
+                Err(_) => &mut v[*k],
+            });
+            target[*last] = serde_json::json!(long);
+            pod_findings(&serde_json::from_value(v).unwrap(), at(now))
+        };
+        let now = "2027-01-01T00:00:00Z";
+        let cases = [
+            (
+                "init-crash",
+                vec!["status", "initContainerStatuses", "0", "name"],
+            ),
+            ("init-crash", vec!["metadata", "name"]),
+            ("init-crash", vec!["metadata", "namespace"]),
+            ("stuck", vec!["metadata", "name"]),
+            ("stuck", vec!["metadata", "namespace"]),
+        ];
+        for (name, path) in cases {
+            let found = pod(name, &path, now);
+            assert!(!found.is_empty(), "{path:?}");
+            found.iter().for_each(check);
+        }
+        let mut n = serde_json::to_value(node("not-ready")).unwrap();
+        n["metadata"]["name"] = serde_json::json!(long);
+        let n: Node = serde_json::from_value(n).unwrap();
+        node_findings(&n, at(now)).iter().for_each(check);
+        let e = probe_event(serde_json::json!({
+            "involvedObject": {"kind": "Pod", "name": long, "namespace": long},
+        }));
+        event_findings(&[e]).iter().for_each(check);
     }
 
     #[test]
