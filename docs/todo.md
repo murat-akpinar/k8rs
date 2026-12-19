@@ -473,7 +473,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: TestBackend at 80×24 shows the whole Pods key line ending in `q quit`
   - Acceptance: paste a tui-snapshot at 80×24 of the Pods, Problems and Nodes key lines
 
-- [ ] Fix: the help popup cuts no line
+- [x] Fix: the help popup cuts no line
   - Reproduced: the popup cuts the `l` line. The inner width is `HELP_WIDTH` 52 − 2 = 50 (`src/ui.rs:36`), but `"  " + HELP_KEY_COLUMN (16) + "logs of the selected pod (Pods, Problems)"` is 59 (`src/ui.rs:50`, `:376`).
   - Produces: the `l` text becomes `logs of the selected pod`, as screens.md:897 and :931 have it.
     - The grouped popup of screens.md:883-903 stays in the Phase 4 key-line box.

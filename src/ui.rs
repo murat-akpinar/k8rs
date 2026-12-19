@@ -47,7 +47,7 @@ const HELP_KEYS: [(&str, &str); 11] = [
     ("Esc", "close popup / clear filter"),
     ("/", "filter by name (Pods)"),
     ("n", "pick namespace (Pods)"),
-    ("l", "logs of the selected pod (Pods, Problems)"),
+    ("l", "logs of the selected pod"),
     ("r", "retry now (when disconnected)"),
     ("?", "this help"),
     ("q", "quit"),
@@ -1008,6 +1008,29 @@ mod tests {
         }
         assert_eq!(narrow[23].trim_end(), "  ? close help  q quit");
         assert_eq!(wide[35].trim_end(), "  ? close help   q quit");
+    }
+
+    #[test]
+    fn no_help_line_is_wider_than_the_popup() {
+        let t = theme(Flavour::Mocha, true);
+        for wide in [false, true] {
+            for line in help_lines(wide, &t) {
+                assert!(
+                    line.width() <= usize::from(HELP_WIDTH) - 2,
+                    "{}",
+                    line.to_string()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn help_popup_at_80x24_shows_the_whole_logs_line() {
+        let mut app = blank();
+        app.help = true;
+        let all = screen(80, 24, &app).join("\n");
+        let after = all.split("logs of the selected pod").nth(1).unwrap_or("");
+        assert!(after.trim_start_matches(' ').starts_with('│'), "{all}");
     }
 
     #[test]

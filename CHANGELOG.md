@@ -75,6 +75,7 @@
 - End the app on SIGTERM and SIGHUP through the normal exit path
 - Draw Needs attention on Overview at 120x24
 - Fit the key line hints and always keep help and quit
+- Shorten the help popup logs line so no line is cut
 
 ### Maintenance
 
