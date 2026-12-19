@@ -463,9 +463,9 @@ fn start(options: Options) -> Result<(), String> {
 }
 
 // --- START FEATURE: terminal-lifecycle ---
-// try_init installs a panic hook that restores the terminal; restore() covers the normal
+// try_init installs a panic hook that restores the terminal; leave_terminal() covers the normal
 // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
-// SIGTERM and SIGHUP become Msg::Stop so they leave through the same restore() (decision 009).
+// SIGTERM and SIGHUP become Msg::Stop so they leave through the same leave_terminal() (decision 009).
 fn stop_on_signal(session: &Session) -> Result<(), String> {
     let _guard = session.runtime.enter();
     let register =
@@ -483,13 +483,22 @@ fn stop_on_signal(session: &Session) -> Result<(), String> {
     Ok(())
 }
 
+// A closed terminal (ssh drop, window closed) makes every eprintln! panic, and a panic inside
+// ratatui's panic hook aborts with a core dump. So neither restore() nor Terminal's Drop is used:
+// both print their errors. Leaving must stay silent.
+fn leave_terminal<B: ratatui::backend::Backend>(mut terminal: ratatui::Terminal<B>) {
+    let _ = ratatui::try_restore();
+    let _ = terminal.show_cursor();
+    std::mem::forget(terminal);
+}
+
 fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
     match ratatui::try_init() {
         Ok(mut terminal) => {
             begin_load(&session);
             let result = run(&mut terminal, app, &session, &rx)
                 .map_err(|err| format!("terminal error: {err}"));
-            ratatui::restore();
+            leave_terminal(terminal);
             result
         }
         Err(err) => {
