@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use kube::Api;
@@ -29,14 +30,16 @@ use ratatui::crossterm::terminal::disable_raw_mode;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{
-    App, DescribeEvent, DescribeRequest, LogEvent, LogRequest, Object, RETRY_SECONDS, Subject,
-    YamlRequest, apply_describe, apply_events, apply_load_failure, apply_loaded, apply_log,
-    apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems, wake_in, wants_retry,
+    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
+    Subject, YamlRequest, apply_describe, apply_events, apply_kind, apply_load_failure,
+    apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems,
+    wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta};
 use crate::k8s::{
-    Cluster, Failure, KindUpdate, Loaded, LogBuffer, Signal, connect, load, pod_api, slim,
-    slim_event, slim_node, stream_logs, strip_control, watch_kind,
+    Cluster, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer, Signal, StatefulSetRow,
+    TableRow, connect, load, row_of, scoped_api, slim, slim_event, slim_node, stream_logs,
+    strip_control, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -107,6 +110,7 @@ enum Msg {
     DescribeObject(u64, Box<KindUpdate<Object>>),
     DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
+    Kind(u64, Box<KindUpdate<TableRow>>),
     Retry,
     Stop,
 }
@@ -118,6 +122,7 @@ struct Session {
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
+    kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
 }
 
 // The two watches of the open describe view; aborting them ends the forwarders too.
@@ -307,6 +312,51 @@ fn sync_yaml(app: &App, session: &Session) {
     sync_task(&session.yaml_task, wanted, |t| t.0, || stop_yaml(session));
 }
 
+// The one watch of the Resources tab's kind; a new kind or namespace replaces it.
+fn begin_kind(session: &Session, request: KindRequest) {
+    stop_kind(session);
+    let KindRequest {
+        id,
+        kind,
+        namespace,
+    } = request;
+    let runtime = &session.runtime;
+    let _guard = runtime.enter();
+    let client = session.cluster.watch_client.clone();
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    let all = watcher::Config::default();
+    let ns = namespace.as_deref();
+    let handle = match kind {
+        KindId::Deployment => watch_kind(
+            scoped_api::<Deployment>(&client, ns),
+            all,
+            row_of::<DeploymentRow>,
+            tx,
+        ),
+        KindId::StatefulSet => watch_kind(
+            scoped_api::<StatefulSet>(&client, ns),
+            all,
+            row_of::<StatefulSetRow>,
+            tx,
+        ),
+    };
+    forward(runtime, rx, session.tx.clone(), move |u| {
+        Msg::Kind(id, Box::new(u))
+    });
+    *session.kind_task.borrow_mut() = Some((id, handle));
+}
+
+fn stop_kind(session: &Session) {
+    if let Some((_, handle)) = session.kind_task.borrow_mut().take() {
+        handle.abort();
+    }
+}
+
+fn sync_kind(app: &App, session: &Session) {
+    let wanted = (app.tab == app::Tab::Resources).then_some(app.resources.id);
+    sync_task(&session.kind_task, wanted, |t| t.0, || stop_kind(session));
+}
+
 fn stop_describe(session: &Session) {
     if let Some(task) = session.describe_task.borrow_mut().take() {
         task.handles.iter().for_each(JoinHandle::abort);
@@ -362,7 +412,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
         slim_node,
         node_tx,
     );
-    let pods = pod_api(&client, pod_namespace);
+    let pods = scoped_api::<Pod>(&client, pod_namespace);
     watch_kind(pods, all.clone(), slim, pod_tx);
     let probes = Api::<CoreEvent>::all(client.clone());
     let probe_events = all.fields(PROBE_EVENTS);
@@ -457,6 +507,7 @@ fn start(options: Options) -> Result<(), String> {
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
+        kind_task: RefCell::new(None),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -563,6 +614,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             apply_describe(app, id, DescribeEvent::Events(update));
         }
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
+        Msg::Kind(id, update) => apply_kind(app, id, *update),
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
         Msg::Stop => app.quit = true,
@@ -622,6 +674,10 @@ fn run(
             begin_yaml(session, request);
         }
         sync_yaml(&app, session);
+        if let Some(request) = app.kind_request.take() {
+            begin_kind(session, request);
+        }
+        sync_kind(&app, session);
     }
     Ok(())
 }
@@ -663,6 +719,7 @@ mod tests {
             log_task: RefCell::new(None),
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
+            kind_task: RefCell::new(None),
         }
     }
 
@@ -728,5 +785,20 @@ mod tests {
             parse(&args(&["stray"])),
             Command::Invalid("unknown argument 'stray'".into())
         );
+    }
+
+    #[test]
+    fn the_kind_watch_runs_only_while_the_resources_tab_is_open() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        app.resources.id = 1;
+        let handle = session.runtime.spawn(std::future::pending::<()>());
+        *session.kind_task.borrow_mut() = Some((1, handle));
+        app.tab = app::Tab::Resources;
+        sync_kind(&app, &session);
+        assert!(session.kind_task.borrow().is_some());
+        app.tab = app::Tab::Pods;
+        sync_kind(&app, &session);
+        assert!(session.kind_task.borrow().is_none());
     }
 }

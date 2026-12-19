@@ -58,6 +58,7 @@
 - Row layer and kind registry for the Resources tab
 - Deployment and statefulset rows for the Resources tab
 - Resources tab state and keys
+- Resources watch slot for the selected kind
 
 ### Fixes
 

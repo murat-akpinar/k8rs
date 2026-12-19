@@ -817,7 +817,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: also `n` opens the picker on a namespaced kind; `Esc` with the list hidden only clears the filter
   - Acceptance: `grep -n "allow(dead_code)" src/app.rs` lists only `Tab::Resources`; `cargo clippy --locked --all-targets -- -D warnings` exits 0
 
-- [ ] Resources watch slot (no screen yet)
+- [x] Resources watch slot (no screen yet)
   - Uses: `Resources`, `select_kind`, `visible_rows`; `KindRow`, `table_row`, `DeploymentRow`, `StatefulSetRow`; `watch_kind`, `KindUpdate`, `apply_update`; `sync_task`, `forward`, `WATCH_BUFFER`, `pod_api` (src/main.rs, src/k8s.rs)
   - Produces in `src/k8s/kinds.rs`:
     - `row_of<R: KindRow>(obj: &R::Obj) -> TableRow { table_row(&R::from_obj(obj)) }`
@@ -826,14 +826,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces in `src/app/resources.rs`:
     - `pub struct KindRequest { pub id: u64, pub kind: KindId, pub namespace: Option<String> }`
     - `Resources.{id: u64, listed: bool, error: Option<Failure>}` and `App.kind_request: Option<KindRequest>`
-    - `request_kind(app)`: bumps `id`, clears the rows, sets the request. Called on the first entry to Resources, from `select_kind`, and from picker `Enter`.
+    - `request_kind(app)`: bumps `id`, clears the rows, sets the request. Called on every entry to Resources, from `select_kind`, and from picker `Enter`.
     - `select_kind` rebuilds `Resources` from `Default` and keeps only `kind`, `focus`, `hidden`, `kind_filter` and `id` (`.claude/rules/state.md`). `id` must survive: a reset to 0 makes an answer for the old kind look current. Unit test: after a kind change every other field equals `Resources::default()`, and `id` only grew.
     - `apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>)`: drops a stale `id`; otherwise `keeping_selection` + `apply_update(.., row_order)`, `listed |= Listed`, `error = apply_update(..)`
   - Produces in `src/main.rs`:
     - `Msg::Kind(u64, Box<KindUpdate<TableRow>>)`
     - `Session.kind_task: RefCell<Option<(u64, JoinHandle<()>)>>`
     - `begin_kind(session, KindRequest)`: a `match` on `KindId` → `watch_kind(scoped_api::<Deployment>(..), watcher::Config::default(), row_of::<DeploymentRow>, tx)`, the same for StatefulSet, then `forward`
-    - `stop_kind`; `sync_kind(app, session)` through `sync_task` with `Some(app.resources.id)`
+    - `stop_kind`; `sync_kind(app, session)` through `sync_task`, wanted only while the Resources tab is open
   - Produces in `src/k8s.rs`: the `#[allow(dead_code)]` on `mod workloads` is removed. `mod kinds` keeps its allow, with the TODO retargeted to `"Resources tab drawn" (Box B2)`: `KindEntry.kubectl` is read only by the drawing.
   - Not reachable at runtime yet (tab 6 is not on the bar). No new allow: every new item is called from `handle_key` or the run loop.
   - Acceptance: unit tests:

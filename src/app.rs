@@ -24,8 +24,8 @@ pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
 };
 use logs::{close_log, log_key, open_log};
-pub use resources::{Pane, Resources, entry, visible_rows};
-use resources::{resources_esc, resources_key, settle_kind, step_kind};
+pub use resources::{KindRequest, Pane, Resources, apply_kind, entry, visible_rows};
+use resources::{request_kind, resources_esc, resources_key, settle_kind, step_kind};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};
 use yaml::{close_yaml, open_yaml, yaml_key};
 
@@ -86,6 +86,8 @@ pub struct App {
     pub selected: usize,
     pub detail: bool,
     pub resources: Resources,
+    // Set by a key; the event loop starts the kind's watch and clears it.
+    pub kind_request: Option<KindRequest>,
     pub log: Option<LogView>,
     // Set by a key; the event loop starts the read and clears it.
     pub log_request: Option<LogRequest>,
@@ -135,6 +137,7 @@ impl App {
             selected: 0,
             detail: false,
             resources: Resources::default(),
+            kind_request: None,
             log: None,
             log_request: None,
             log_ids: 0,
@@ -507,6 +510,9 @@ fn picker_key(app: &mut App, code: KeyCode) {
             app.scope = picker_at(&names, at).name;
             app.selected = 0;
             app.picker = None;
+            if app.tab == Tab::Resources {
+                request_kind(app);
+            }
             return;
         }
         _ => at,
@@ -570,7 +576,14 @@ fn tab_key(app: &mut App, code: KeyCode) {
         _ => app.tab,
     };
     if tab != app.tab {
-        (app.tab, app.selected) = (tab, 0);
+        go_to(app, tab);
+    }
+}
+
+fn go_to(app: &mut App, tab: Tab) {
+    (app.tab, app.selected) = (tab, 0);
+    if tab == Tab::Resources {
+        request_kind(app);
     }
 }
 // --- END FEATURE: key-map ---
@@ -1309,5 +1322,123 @@ mod tests {
         a.resources.focus = Pane::Table;
         press(&mut a, KeyCode::Char('n'));
         assert_eq!(at(&a), Some(0));
+    }
+
+    fn denied() -> Failure {
+        Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        }
+    }
+
+    fn row_names(a: &App) -> Vec<&str> {
+        a.resources.rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    #[test]
+    fn apply_kind_sorts_a_list_keeps_the_selection_and_drops_a_stale_id() {
+        let mut a = resources();
+        a.resources.id = 3;
+        a.resources.rows.clear();
+        let listed = vec![table_row("lab", "web"), table_row("lab", "api")];
+        apply_kind(&mut a, 2, KindUpdate::Listed(listed.clone()));
+        assert_eq!((row_names(&a).len(), a.resources.listed), (0, false));
+        apply_kind(&mut a, 3, KindUpdate::Listed(listed));
+        assert_eq!(
+            (row_names(&a), a.resources.listed),
+            (["api", "web"].to_vec(), true)
+        );
+        a.selected = 1;
+        apply_kind(&mut a, 3, KindUpdate::Applied(table_row("lab", "aaa")));
+        assert_eq!(
+            (row_names(&a), a.selected),
+            (["aaa", "api", "web"].to_vec(), 2)
+        );
+    }
+
+    #[test]
+    fn a_failed_watch_keeps_the_rows_and_the_next_list_clears_the_error() {
+        let mut a = resources();
+        a.resources.id = 1;
+        apply_kind(&mut a, 1, KindUpdate::Failed(denied()));
+        assert_eq!(
+            (a.resources.rows.len(), a.resources.error.is_some()),
+            (3, true)
+        );
+        apply_kind(&mut a, 1, KindUpdate::Listed(vec![table_row("lab", "x")]));
+        assert_eq!(
+            (row_names(&a), a.resources.error.is_none()),
+            (vec!["x"], true)
+        );
+    }
+
+    #[test]
+    fn a_kind_change_starts_clean_but_the_request_id_only_grows() {
+        let mut a = resources();
+        a.resources.id = 4;
+        a.resources.listed = true;
+        a.resources.error = Some(denied());
+        a.resources.row_filter = "web".into();
+        a.resources.hidden = true;
+        a.resources.kind_filter = "set".into();
+        a.resources.focus = Pane::Kinds;
+        press(&mut a, KeyCode::Char('j'));
+        let r = &a.resources;
+        assert_eq!(r.kind, KindId::StatefulSet);
+        assert_eq!(
+            (r.rows.len(), r.listed, r.error.is_none()),
+            (0, false, true)
+        );
+        assert_eq!(r.row_filter, "");
+        assert_eq!((r.hidden, r.kind_filter.as_str()), (true, "set"));
+        let request = a.kind_request.take().unwrap();
+        assert_eq!((request.id, request.kind), (5, KindId::StatefulSet));
+    }
+
+    #[test]
+    fn every_entry_to_resources_and_a_namespace_pick_request_the_kind_again() {
+        let mut a = app();
+        go_to(&mut a, Tab::Resources);
+        assert_eq!(a.kind_request.take().map(|r| r.id), Some(1));
+        go_to(&mut a, Tab::Pods);
+        a.scope = Some("lab".into());
+        go_to(&mut a, Tab::Resources);
+        let request = a.kind_request.take().unwrap();
+        assert_eq!((request.id, request.namespace.as_deref()), (2, Some("lab")));
+        a.resources.focus = Pane::Table;
+        a.pods.push(pod("lab", "a"));
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Char('k'));
+        press(&mut a, KeyCode::Enter);
+        let request = a.kind_request.take().unwrap();
+        assert_eq!((request.id, request.namespace), (3, None));
+    }
+
+    #[test]
+    fn a_new_request_closes_the_detail_popup_of_a_row_that_is_gone() {
+        let mut a = resources();
+        a.detail = true;
+        request_kind(&mut a);
+        assert!(!a.detail);
+    }
+
+    #[test]
+    fn a_standing_error_survives_updates_until_the_next_list() {
+        let mut a = resources();
+        a.resources.id = 1;
+        apply_kind(&mut a, 1, KindUpdate::Failed(denied()));
+        apply_kind(&mut a, 1, KindUpdate::Applied(table_row("lab", "x")));
+        assert!(a.resources.error.is_some());
+        apply_kind(&mut a, 1, KindUpdate::Listed(vec![]));
+        assert!(a.resources.error.is_none());
+    }
+
+    #[test]
+    fn a_namespace_pick_on_the_pods_tab_asks_for_no_kind() {
+        let mut a = app();
+        a.tab = Tab::Pods;
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.kind_request.is_none());
     }
 }

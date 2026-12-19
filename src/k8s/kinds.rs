@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt::Debug;
 
 use k8s_openapi::jiff::Timestamp;
@@ -78,9 +79,12 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
     }
 }
 
-pub fn sorted_rows(mut rows: Vec<TableRow>) -> Vec<TableRow> {
-    rows.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
-    rows
+pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
+    table_row(&R::from_obj(obj))
+}
+
+pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
+    (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name))
 }
 // --- END FEATURE: kind-rows ---
 
@@ -151,10 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn sorted_rows_order_by_namespace_then_name() {
-        let row =
-            |ns: &str, name: &str| table_row(&ConfigMapRow::from_obj(&config_map(ns, name, &[])));
-        let sorted = sorted_rows(vec![row("lab", "b"), row("default", "z"), row("lab", "a")]);
+    fn rows_order_by_namespace_then_name() {
+        let row = |ns: &str, name: &str| row_of::<ConfigMapRow>(&config_map(ns, name, &[]));
+        let mut sorted = [row("lab", "b"), row("default", "z"), row("lab", "a")];
+        sorted.sort_by(row_order);
         let order: Vec<_> = sorted
             .iter()
             .map(|r| (r.namespace.as_deref(), r.name.as_str()))

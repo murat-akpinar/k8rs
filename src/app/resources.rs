@@ -1,7 +1,12 @@
 use ratatui::crossterm::event::KeyCode;
 
-use super::{App, filter_rows, moved, name_matches, open_picker, set_filter, tab_key, table_key};
-use crate::k8s::{KINDS, KindEntry, KindGroup, KindId, TableRow};
+use super::{
+    App, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_picker,
+    set_filter, tab_key, table_key,
+};
+use crate::k8s::{
+    Failure, KINDS, KindEntry, KindGroup, KindId, KindUpdate, TableRow, apply_update, row_order,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
@@ -24,6 +29,16 @@ pub struct Resources {
     pub kind_filter: String,
     pub row_filter: String,
     pub rows: Vec<TableRow>,
+    // Identifies the watch the rows belong to; it only grows, so a late answer is told apart.
+    pub id: u64,
+    pub listed: bool,
+    pub error: Option<Failure>,
+}
+
+pub struct KindRequest {
+    pub id: u64,
+    pub kind: KindId,
+    pub namespace: Option<String>,
 }
 
 impl Default for Resources {
@@ -35,6 +50,9 @@ impl Default for Resources {
             kind_filter: String::new(),
             row_filter: String::new(),
             rows: Vec::new(),
+            id: 0,
+            listed: false,
+            error: None,
         }
     }
 }
@@ -50,11 +68,51 @@ pub fn visible_rows(r: &Resources) -> Vec<&TableRow> {
     filter_rows(&r.rows, &r.row_filter)
 }
 
+// Survives a kind change: the list's own state and `id`.
 pub fn select_kind(app: &mut App, id: KindId) {
-    app.resources.kind = id;
-    app.resources.rows.clear();
-    app.resources.row_filter.clear();
+    let old = std::mem::take(&mut app.resources);
+    app.resources = Resources {
+        kind: id,
+        focus: old.focus,
+        hidden: old.hidden,
+        kind_filter: old.kind_filter,
+        id: old.id,
+        ..Resources::default()
+    };
     app.selected = 0;
+    request_kind(app);
+}
+
+// A cluster-wide kind ignores the namespace pick.
+pub fn request_kind(app: &mut App) {
+    let r = &mut app.resources;
+    r.id += 1;
+    r.rows.clear();
+    r.listed = false;
+    r.error = None;
+    app.kind_request = Some(KindRequest {
+        id: r.id,
+        kind: r.kind,
+        namespace: entry(r.kind)
+            .namespaced
+            .then(|| app.scope.clone())
+            .flatten(),
+    });
+    clamp_selection(app);
+}
+
+pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) {
+    if app.resources.id != id {
+        return;
+    }
+    let listed = matches!(update, KindUpdate::Listed(_));
+    keeping_selection(app, |app| {
+        let failure = apply_update(&mut app.resources.rows, update, row_order);
+        if failure.is_some() || listed {
+            app.resources.error = failure;
+        }
+    });
+    app.resources.listed |= listed;
 }
 
 // `to` takes the current position among the kinds the filter keeps, and how many there are.

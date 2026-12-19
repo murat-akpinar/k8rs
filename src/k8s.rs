@@ -7,14 +7,15 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
 use kube::config::KubeConfigOptions;
-use kube::{Api, Client, Config};
+use kube::core::NamespaceResourceScope;
+use kube::{Api, Client, Config, Resource};
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
 
 mod events;
 mod failure;
-// TODO: drop the allow when the Resources tab uses the row layer.
+// TODO: drop the allow when the Resources tab is drawn, in "Resources tab drawn" (Box B2): `KindEntry.kubectl` is read only by the drawing.
 #[allow(dead_code)]
 mod kinds;
 mod logs;
@@ -22,12 +23,10 @@ mod nodes;
 mod pods;
 mod setup;
 mod watch;
-// TODO: drop the allow when the Resources tab uses the workload rows.
-#[allow(dead_code)]
 mod workloads;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::{ApiFailure, Failure};
-pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow};
+pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, row_of, row_order};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,
@@ -36,6 +35,7 @@ pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use setup::SetupError;
 pub use watch::{KindUpdate, apply_update, watch_kind};
+pub use workloads::{DeploymentRow, StatefulSetRow};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.
@@ -105,7 +105,11 @@ pub struct Overview {
     pub certs: Vec<KubeCert>,
 }
 
-pub fn pod_api(client: &Client, namespace: Option<&str>) -> Api<Pod> {
+pub fn scoped_api<K>(client: &Client, namespace: Option<&str>) -> Api<K>
+where
+    K: Resource<Scope = NamespaceResourceScope>,
+    K::DynamicType: Default,
+{
     match namespace {
         Some(ns) => Api::namespaced(client.clone(), ns),
         None => Api::all(client.clone()),
@@ -290,7 +294,7 @@ async fn created_at(namespaces: &Api<Namespace>) -> Result<Option<Timestamp>> {
 async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Result<Overview> {
     let client = &cluster.client;
     let nodes = Api::<Node>::all(client.clone());
-    let pods = pod_api(client, pod_namespace);
+    let pods = scoped_api::<Pod>(client, pod_namespace);
     let namespaces = Api::<Namespace>::all(client.clone());
     let now = Timestamp::now();
     let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {

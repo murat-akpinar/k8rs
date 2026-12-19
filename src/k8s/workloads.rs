@@ -176,4 +176,16 @@ mod tests {
         obj.metadata.name = Some("we\x1b[2Jb".into());
         assert_eq!(DeploymentRow::from_obj(&obj).name(), "we[2Jb");
     }
+
+    #[test]
+    fn a_hostile_deployment_name_reaches_the_table_row_stripped() {
+        let mut obj = Deployment::default();
+        obj.metadata.name = Some("\x1b[31mweb".into());
+        obj.metadata.namespace = Some("la\x07b".into());
+        let row = crate::k8s::row_of::<DeploymentRow>(&obj);
+        assert_eq!(
+            (row.name.as_str(), row.namespace.as_deref()),
+            ("[31mweb", Some("lab"))
+        );
+    }
 }
