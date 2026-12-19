@@ -57,6 +57,7 @@ Look here before writing something new. If something already does the job, don't
 | role styles for every flavour, 16-colour fallback (`theme`, `truecolor`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`) | src/ui.rs |
 | cut text to a width with `…` (`fit_text`) | src/ui.rs |
+| key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
 | AGE as kubectl prints it (`format_age`) | src/ui.rs |
 | certificate days left and ok / warn / error threshold (`cert_info`, `level`) | src/certs.rs |
 | drop control characters from API / kubeconfig text before drawing (`strip_control`) | src/k8s.rs |

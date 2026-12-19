@@ -425,33 +425,30 @@ fn hints(app: &App) -> &'static [&'static str] {
         Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
         Tab::Nodes => &[
-            "1-4 tabs",
             "d describe",
             "y YAML",
-            "j/k move",
             "⏎ detail",
+            "j/k move",
             "? help",
             "q quit",
         ],
         Tab::Problems if !app.problems.findings.is_empty() => &[
-            "1-4 tabs",
             "l logs",
             "d describe",
             "y YAML",
-            "j/k move",
             "⏎ detail",
+            "j/k move",
             "? help",
             "q quit",
         ],
         Tab::Pods => &[
-            "1-4 tabs",
             "l logs",
             "d describe",
             "y YAML",
-            "j/k move",
             "⏎ detail",
             "/ filter",
             "n namespace",
+            "j/k move",
             "? help",
             "q quit",
         ],
@@ -459,9 +456,26 @@ fn hints(app: &App) -> &'static [&'static str] {
     }
 }
 
+const KEY_LINE_TAIL: [&str; 3] = ["? help", "? close help", "q quit"];
+
+fn fit_hints(hints: &[&str], width: usize, sep: &str) -> String {
+    let tail_at = hints
+        .iter()
+        .rposition(|h| !KEY_LINE_TAIL.contains(h))
+        .map_or(0, |i| i + 1);
+    let (body, tail) = hints.split_at(tail_at);
+    let joined = |keep: usize| [&body[..keep], tail].concat().join(sep);
+    (1..=body.len())
+        .rev()
+        .map(joined)
+        .find(|line| line.chars().count() <= width)
+        .unwrap_or_else(|| tail.join(sep))
+}
+
 fn draw_keys(frame: &mut Frame, area: Rect, hints: &[&str], t: &Theme) {
     let sep = if area.width >= WIDE { "   " } else { "  " };
-    let text = format!(" {}", hints.join(sep));
+    let room = usize::from(inset(area).width).saturating_sub(1);
+    let text = format!(" {}", fit_hints(hints, room, sep));
     frame.render_widget(Line::styled(text, t.muted), inset(area));
 }
 
@@ -920,7 +934,7 @@ mod tests {
         assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
         assert_eq!(
             wide[35].trim_end(),
-            "  1-4 tabs   d describe   y YAML   j/k move   ⏎ detail   ? help   q quit"
+            "  d describe   y YAML   ⏎ detail   j/k move   ? help   q quit"
         );
         let narrow = screen(80, 24, &app);
         assert_eq!(
@@ -1049,6 +1063,47 @@ mod tests {
     }
 
     #[test]
+    fn fit_hints_drops_whole_hints_from_the_right_and_keeps_the_tail() {
+        let pods = hints_of(Tab::Pods);
+        for width in [30, 77, 117] {
+            let line = fit_hints(&pods, width, "  ");
+            assert!(line.ends_with("? help  q quit"), "{width}: {line}");
+            assert!(line.chars().count() <= width.max(14), "{width}: {line}");
+            assert!(
+                line.split("  ").all(|h| pods.contains(&h)),
+                "{width}: {line}"
+            );
+        }
+        assert_eq!(
+            fit_hints(&pods, 77, "  "),
+            "l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit"
+        );
+        assert_eq!(
+            fit_hints(&pods, 117, "   "),
+            "l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit"
+        );
+        assert_eq!(
+            fit_hints(&["a", "? help", "q quit"], 3, "  "),
+            "? help  q quit"
+        );
+    }
+
+    #[test]
+    fn pods_key_line_at_80x24_ends_in_q_quit() {
+        let rows = screen(80, 24, &on_pods());
+        assert_eq!(
+            rows[23].trim_end(),
+            "  l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit"
+        );
+    }
+
+    fn hints_of(tab: Tab) -> Vec<&'static str> {
+        let mut app = on_pods();
+        app.tab = tab;
+        hints(&app).to_vec()
+    }
+
+    #[test]
     fn pods_table_draws_kubectl_columns_at_both_widths() {
         let app = on_pods();
         let wide = screen(120, 36, &app);
@@ -1068,7 +1123,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  1-4 tabs   l logs   d describe   y YAML   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit"
+            "  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -1201,9 +1256,11 @@ mod tests {
                 .starts_with("│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu")
         );
         assert!(wide[34].starts_with(" $ kubectl logs api -n demo --previous "));
-        assert!(wide[35].starts_with(
-            "  1-4 tabs   l logs   d describe   y YAML   j/k move   ⏎ detail   ? help   q quit"
-        ));
+        assert!(
+            wide[35].starts_with(
+                "  l logs   d describe   y YAML   ⏎ detail   j/k move   ? help   q quit"
+            )
+        );
         let narrow = screen(80, 24, &on_problems());
         assert!(narrow[3].starts_with("╭─ Problems · 2 ─"));
         assert!(

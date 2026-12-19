@@ -456,7 +456,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: screens.md and todo.md:850/:918 agree with the answer, in the same commit (`docs` commit)
   - Acceptance (manual): the user answered. Under (a), `grep -n "1-4 tabs\|1-6 tabs" docs/todo.md` has no line requiring a tabs hint on Pods, Problems or Nodes. Under (b), `sed -n 1563,1567p docs/screens.md` shows the code's order.
 
-- [ ] Fix: the key line drops whole hints and always ends with `? help  q quit`
+- [x] Fix: the key line drops whole hints and always ends with `? help  q quit`
   - Reproduced: at 80×24 the Pods key line is cut, so `? help` and `q quit` are not visible. `draw_keys` joins every hint and lets the line run off the edge (`src/ui.rs:462-466`).
   - Rule: `docs/screens.md:146`: "always ends with `? help  q quit` … A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle."
   - Uses: the answer of the previous box (hint order); `hints` (`src/ui.rs:417`)
@@ -907,13 +907,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the `b` help text is the Keys table's (screens.md:132)
     - the one-namespace `$` form follows Pods' existing `pods::command`; if it differs from a Resources mockup, stop and ask before coding
   - Produces in `src/ui.rs`:
-    - pure `fit_hints(hints: &[&str], width: usize, sep: &str) -> String`: always ends with `? help  q quit`, drops whole hints from the right before them, never cuts one
+    - Uses: `fit_hints` (Phase 3b): always ends with `? help  q quit`, drops whole hints from the right before them, never cuts one
     - used by `draw_keys` for every tab (shared path; the other tabs are snapshotted below)
   - Produces in `src/ui/resources.rs`:
     - `hints(app) -> Vec<&'static str>` per pane and state (no `d`, `y`, `⏎ open`, `x` until their boxes)
     - `command(app) -> String`: `-A` or `-n <ns>`; denied → `kubectl auth can-i list <kind> -A`; 401 → `kubectl get nodes`
   - Produces: `HELP_KEYS`: `1-6 · Tab`; `/` and `n` for Pods and Resources; `b` shows / hides the kind list (Resources). It still fits at 80×24.
-  - Acceptance: unit tests: `fit_hints`; `hints` for list focus, table focus, list hidden and each state; `command` for all namespaces, one namespace, denied and 401
+  - Acceptance: unit tests: `hints` for list focus, table focus, list hidden and each state; `command` for all namespaces, one namespace, denied and 401
   - Acceptance (original line): against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
   - Acceptance: tui-snapshot 80×24 of the Overview, Nodes, Pods and Problems key lines, each unchanged (the three table lines carry no tabs hint, per screens.md:1563-1565)
 
