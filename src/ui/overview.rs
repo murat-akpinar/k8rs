@@ -17,6 +17,9 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const BLOCK_GAP: u16 = 2;
 const TOP_ROWS_WIDE: u16 = 11;
 const TOP_ROWS_NARROW: u16 = 8;
+// Borders plus wide padding: the same for the certificates and the attention block.
+const WIDE_BLOCK_CHROME: u16 = 4;
+const ATTENTION_MIN_ROWS: u16 = 3;
 const LABEL_WIDE: usize = 14;
 const LABEL_NARROW: usize = 12;
 const NODE_GAUGE_WIDE: u16 = 24;
@@ -57,10 +60,19 @@ impl Look<'_> {
     }
 }
 
+fn wide_look(area: Rect, certs: usize) -> bool {
+    let cert_rows = u16::try_from(certs.max(1)).unwrap_or(u16::MAX);
+    let used = TOP_ROWS_WIDE
+        .saturating_add(1)
+        .saturating_add(cert_rows)
+        .saturating_add(WIDE_BLOCK_CHROME * 2);
+    area.width >= super::WIDE && area.height.saturating_sub(used) >= ATTENTION_MIN_ROWS
+}
+
 pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overview) {
     let t = &app.theme;
     let look = Look {
-        wide: area.width >= super::WIDE,
+        wide: wide_look(area, o.certs.len()),
         t,
     };
     let area = if look.wide { super::inset(area) } else { area };
@@ -454,6 +466,16 @@ mod tests {
 
     fn at(day: i64) -> Timestamp {
         Timestamp::from_second(day * SECONDS_PER_DAY).unwrap()
+    }
+
+    #[test]
+    fn wide_look_needs_room_for_the_attention_block() {
+        let body = |w, h| wide_look(Rect::new(0, 0, w, h), 2);
+        assert!(body(120, 25));
+        assert!(!body(120, 24));
+        assert!(!body(120, 18));
+        assert!(!body(119, 30));
+        assert!(!wide_look(Rect::new(0, 0, 120, 40), usize::MAX));
     }
 
     #[test]

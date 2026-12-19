@@ -72,6 +72,7 @@
 - Bound the API names in findings
 - Skip missing KUBECONFIG entries like kubectl
 - End the app on SIGTERM and SIGHUP through the normal exit path
+- Draw Needs attention on Overview at 120x24
 
 ### Maintenance
 

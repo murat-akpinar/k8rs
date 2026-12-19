@@ -733,6 +733,14 @@ mod tests {
     }
 
     #[test]
+    fn overview_at_120x24_still_draws_needs_attention() {
+        let all = screen(120, 24, &attention_app()).join("\n");
+        assert!(all.contains("Needs attention"), "{all}");
+        let target = sample_findings().remove(0).name;
+        assert!(all.contains(&target), "{all}");
+    }
+
+    #[test]
     fn overview_draws_the_mockup_blocks_at_80_columns() {
         let rows = screen(80, 24, &seeded());
         let row = |n: usize| rows[n].trim_end();

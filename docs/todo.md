@@ -411,7 +411,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual, in tmux): record `s=$(stty -g)`, start k8rs, then run `kill -TERM $(pgrep k8rs)` from another pane. Afterwards `[ "$(stty -g)" = "$s" ]` is true and the cursor is visible. Do the same with `kill -HUP`. Paste the pane.
   - Acceptance: idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
 
-- [ ] Fix: Overview at 120×24 draws "Needs attention"
+- [x] Fix: Overview at 120×24 draws "Needs attention"
   - Reproduced: at 120×24 the "Needs attention" block is missing while 14 problems exist.
     - Cause: `wide` depends on width only (`src/ui/overview.rs:63`).
     - The frame uses 6 fixed rows, so the body has 18.

@@ -173,6 +173,8 @@ The Cluster block is key/value lines plus a `Gauge` for nodes ready. "Pods by ph
 
 Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods, each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
 
+The 120-column layout is used only when the Needs attention block keeps at least 3 inner rows; otherwise the 80-column layout is used, so at 120×24 the block is still drawn.
+
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
  [1 Overview]  2 Nodes   3 Pods   4 Problems
