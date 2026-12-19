@@ -518,6 +518,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md line, if one exists
   - security-reviewer not needed (the filter is typed by the user and the `$` line is never run)
 
+- [ ] Show a pod whose readiness probe flaps (from the phase 3b closure review)
+  - A pod that is Ready at the moment of the list drops its recent `Unhealthy` events, so a readiness probe that flaps Ready/NotReady is hidden while Ready (`recovered` in `src/rules.rs`; the TODO there points here).
+  - Acceptance: decide with the user what "flapping" shows (count of events in the last hour?), then a test with a Ready pod that has repeated Unhealthy events.
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a tui-snapshot of:
     - the Overview at 120×24, 120×36 and 80×24

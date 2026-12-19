@@ -26,6 +26,7 @@
 - Add Phase 3b review fixes to the todo
 - Decide tokio signal for SIGTERM and SIGHUP
 - Key lines of Pods, Problems and Nodes carry no tabs hint
+- Add the flapping readiness probe box to phase 3b
 
 ### Features
 
