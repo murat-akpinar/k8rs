@@ -44,13 +44,13 @@ pub fn kubeconfig_paths(env: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf
 }
 
 // Like kubectl: entries that do not exist are skipped, the first file to set a value wins.
-pub fn read_kubeconfig(paths: &[PathBuf]) -> anyhow::Result<Kubeconfig> {
+pub fn read_kubeconfig(paths: &[PathBuf], home: Option<&Path>) -> anyhow::Result<Kubeconfig> {
     paths
         .iter()
         .filter(|p| p.exists())
         .try_fold(Kubeconfig::default(), |merged, path| {
             let next = Kubeconfig::read_from(path)
-                .with_context(|| format!("could not read {}", tilde(path, None)))?;
+                .with_context(|| format!("could not read {}", tilde(path, home)))?;
             Ok(merged.merge(next)?)
         })
 }
@@ -183,7 +183,7 @@ mod tests {
     fn a_missing_entry_is_skipped_wherever_it_stands() {
         let missing = PathBuf::from("/nonexistent/config");
         for paths in [[missing.clone(), minimal()], [minimal(), missing]] {
-            let config = read_kubeconfig(&paths).unwrap();
+            let config = read_kubeconfig(&paths, None).unwrap();
             assert_eq!(config.current_context.as_deref(), Some("fixture"));
         }
     }
@@ -194,7 +194,7 @@ mod tests {
             "other.yaml",
             "apiVersion: v1\nkind: Config\ncurrent-context: other\ncontexts:\n  - name: other\n    context: {cluster: c, user: u}\n",
         );
-        let config = read_kubeconfig(&[minimal(), other.clone()]).unwrap();
+        let config = read_kubeconfig(&[minimal(), other.clone()], None).unwrap();
         std::fs::remove_file(other).unwrap();
         assert_eq!(config.current_context.as_deref(), Some("fixture"));
         assert_eq!(config.contexts.len(), 2);
@@ -206,10 +206,18 @@ mod tests {
             "bad.yaml",
             "users:\n- user:\n    token: s3cretvalue12345\n  bad: [unclosed\n",
         );
-        let result = read_kubeconfig(&[minimal(), bad.clone()]);
+        let result = read_kubeconfig(&[minimal(), bad.clone()], None);
         std::fs::remove_file(bad).unwrap();
         let text = crate::k8s::error_text(&result.unwrap_err());
         assert!(text.contains("not valid YAML"), "{text}");
         assert!(!text.contains("s3cretvalue"), "{text}");
+    }
+
+    #[test]
+    fn an_unreadable_kubeconfig_is_named_with_a_tilde() {
+        let dir = std::env::temp_dir();
+        let result = read_kubeconfig(std::slice::from_ref(&dir), dir.parent());
+        let text = crate::k8s::error_text(&result.unwrap_err());
+        assert!(text.contains("could not read ~/"), "{text}");
     }
 }

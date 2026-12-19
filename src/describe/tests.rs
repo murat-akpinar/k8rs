@@ -235,3 +235,38 @@ fn a_node_without_a_full_pod_list_shows_no_pod_count() {
     let d = describe_node(&node(), None, &[], now());
     assert!(d.sections[1].1.iter().all(|(k, _)| k != "Pods"));
 }
+
+#[test]
+fn free_text_from_the_api_is_cut_to_a_bounded_length() {
+    use crate::k8s::MAX_ERROR_CHARS;
+    let huge = format!("\u{1b}[2J{}", "X".repeat(5000));
+    let mut pod = fixture("web");
+    pod.metadata.labels = Some([("l".to_owned(), huge.clone())].into());
+    let mut node = node();
+    let conditions = node.status.as_mut().unwrap().conditions.as_mut().unwrap();
+    conditions[2].message = Some(huge.clone());
+    conditions[2].reason = Some(huge.clone());
+    let mut ev = event("Unhealthy", "2026-12-14T19:00:00Z", 1);
+    ev.type_ = Some(huge.clone());
+    ev.reason = Some(huge.clone());
+    ev.source.as_mut().unwrap().component = Some(huge.clone());
+    ev.message = Some(huge.clone());
+    let docs = [
+        describe_pod(&pod, &[ev.clone()], now()),
+        describe_node(&node, None, &[ev], now()),
+    ];
+    for d in docs {
+        let sections = d
+            .sections
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|(_, v)| v));
+        let events = d
+            .events
+            .iter()
+            .flat_map(|e| [&e.kind, &e.reason, &e.from, &e.message]);
+        let titles = [&d.title];
+        for text in sections.chain(events).chain(titles) {
+            assert!(text.chars().count() <= MAX_ERROR_CHARS, "{}", text.len());
+        }
+    }
+}

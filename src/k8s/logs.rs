@@ -7,7 +7,7 @@ use k8s_openapi::api::core::v1::{Container, ContainerState, ContainerStatus, Pod
 use kube::api::LogParams;
 use kube::{Api, Client};
 
-use super::strip_control;
+use super::{bounded, strip_control};
 
 pub const LOG_TAIL: i64 = 1000;
 pub const LOG_LINE_MAX: usize = 4096;
@@ -200,10 +200,10 @@ fn target(spec: &Container, statuses: &[ContainerStatus], init: bool) -> LogTarg
     let status = statuses.iter().find(|s| s.name == spec.name);
     let (state, reason) = run_state(status);
     LogTarget {
-        name: strip_control(&spec.name),
+        name: bounded(&spec.name),
         init,
         state,
-        reason: reason.map(|r| strip_control(&r)),
+        reason: reason.map(|r| bounded(&r)),
         restarts: status.map_or(0, |s| s.restart_count),
         last_exit: status
             .and_then(|s| s.last_state.as_ref()?.terminated.as_ref())
@@ -281,6 +281,21 @@ mod tests {
         assert_eq!(a.lines().len(), LOG_LINES_MAX);
         assert_eq!(a.dropped(), 5);
         assert_eq!(a.lines().last().unwrap(), "new");
+    }
+
+    #[test]
+    fn a_line_cut_while_reading_is_not_cut_again_by_the_buffer() {
+        let text = format!("a{}", "é".repeat(LOG_LINE_MAX));
+        let got = lines_of(text.as_bytes());
+        let mut b = LogBuffer::default();
+        b.push(&got[0]);
+        let line = &b.lines()[0];
+        assert!(!line.contains('\u{fffd}'), "{line:?}");
+        assert_eq!(line.matches('…').count(), 1);
+        assert_eq!(
+            line.chars().filter(|&c| c == 'é').count(),
+            (LOG_LINE_MAX - 1) / 2
+        );
     }
 
     #[test]

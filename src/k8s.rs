@@ -41,7 +41,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
 const PAGE_SIZE: u32 = 500;
-const MAX_ERROR_CHARS: usize = 400;
+pub(crate) const MAX_ERROR_CHARS: usize = 400;
 
 pub struct Cluster {
     pub client: Client,
@@ -170,7 +170,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         let looked_in = setup::looked_in(env.as_deref(), &paths, home.as_deref());
         return Err(SetupError::NoKubeconfig { looked_in });
     }
-    let kubeconfig = setup::read_kubeconfig(&paths)?;
+    let kubeconfig = setup::read_kubeconfig(&paths, home.as_deref())?;
     let context = resolve_context(context, kubeconfig.current_context.clone())?;
     if !kubeconfig.contexts.iter().any(|c| c.name == context) {
         let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
@@ -268,7 +268,7 @@ async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, Str
     let mut names = Vec::new();
     for_each_page(namespaces, |page| {
         let page = page.iter().filter_map(|n| n.metadata.name.as_deref());
-        names.extend(page.map(strip_control));
+        names.extend(page.map(bounded));
     })
     .await
     .context("list namespaces")
@@ -309,7 +309,7 @@ async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Resul
     Ok(Overview {
         context: strip_control(&cluster.context),
         server: strip_control(&cluster.server),
-        k8s_version: strip_control(&version.git_version),
+        k8s_version: bounded(&version.git_version),
         counts: Counts { pods, ..nodes },
         namespaces: namespace_names,
         created,

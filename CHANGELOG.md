@@ -80,6 +80,7 @@
 - The log header of a container that has not started says not started
 - The Pods command line greps case-insensitively like the filter
 - R leaves no retry behind in describe, yaml and the picker; describe needs a pod uid
+- Bound API text in rows, describe and logs; saturate restart counts
 
 ### Maintenance
 

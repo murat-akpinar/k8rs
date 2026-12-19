@@ -8,7 +8,7 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{NodeRow, PodRow, bounded, event_time, strip_control};
+use crate::k8s::{NodeRow, PodRow, bounded, event_time};
 use crate::rules::pod_findings;
 use crate::ui::format_age;
 
@@ -46,12 +46,12 @@ pub struct EventRow {
 }
 
 fn row(key: &str, value: &str) -> Row {
-    (key.to_owned(), strip_control(value))
+    (key.to_owned(), bounded(value))
 }
 
 fn pairs(map: &BTreeMap<String, String>) -> String {
     let all: Vec<String> = map.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    strip_control(&all.join(", "))
+    bounded(&all.join(", "))
 }
 
 fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
@@ -120,7 +120,7 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     }
     parts.sort();
     let texts: Vec<String> = parts.into_iter().map(|(_, t)| t).collect();
-    strip_control(&texts.join(","))
+    bounded(&texts.join(","))
 }
 
 // What a describe view keeps of an object's metadata: the last-applied annotation repeats
@@ -313,11 +313,11 @@ fn event_row(e: &Event, now: Timestamp) -> EventRow {
     };
     let message = e.message.as_deref().unwrap_or_default();
     EventRow {
-        kind: strip_control(e.type_.as_deref().unwrap_or_default()),
-        reason: strip_control(e.reason.as_deref().unwrap_or_default()),
+        kind: bounded(e.type_.as_deref().unwrap_or_default()),
+        reason: bounded(e.reason.as_deref().unwrap_or_default()),
         age,
-        from: strip_control(event_from(e)),
-        message: strip_control(message.lines().next().unwrap_or_default()),
+        from: bounded(event_from(e)),
+        message: bounded(message.lines().next().unwrap_or_default()),
     }
 }
 
@@ -349,7 +349,7 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     sections.push(containers_section(pod));
     sections.push(pod_conditions(&conditions));
     Describe {
-        title: strip_control(&format!("Pod · {}/{}", summary.namespace, summary.name)),
+        title: bounded(&format!("Pod · {}/{}", summary.namespace, summary.name)),
         sections,
         events: event_rows(events, now),
     }
@@ -444,7 +444,7 @@ pub fn describe_node(
     }
     let conditions = node.status.as_ref().and_then(|s| s.conditions.as_deref());
     Describe {
-        title: strip_control(&format!("Node · {}", summary.name)),
+        title: bounded(&format!("Node · {}", summary.name)),
         sections: vec![
             (String::new(), rows),
             (String::new(), sizes),

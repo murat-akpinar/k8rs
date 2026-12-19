@@ -6,7 +6,7 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::jiff::Timestamp;
 use kube::{Api, Client};
 
-use super::{for_each_page, strip_control};
+use super::{bounded, for_each_page};
 
 const NONE: &str = "<none>";
 const NODE_LOST: &str = "NodeLost";
@@ -128,11 +128,11 @@ fn init_reason(state: &ContainerState, index: usize, total: usize) -> String {
 fn init_pass(spec: &[Container], statuses: &[ContainerStatus]) -> Init {
     let mut init = Init::default();
     for (index, c) in statuses.iter().enumerate() {
-        init.restarts += c.restart_count;
+        init.restarts = init.restarts.saturating_add(c.restart_count);
         init.last = init.last.max(last_finished(c));
         let sidecar = spec.iter().any(|s| s.name == c.name && is_sidecar(s));
         if sidecar {
-            init.sidecar_restarts += c.restart_count;
+            init.sidecar_restarts = init.sidecar_restarts.saturating_add(c.restart_count);
             init.sidecar_last = init.sidecar_last.max(last_finished(c));
         }
         let state = c.state.clone().unwrap_or_default();
@@ -152,7 +152,7 @@ fn init_pass(spec: &[Container], statuses: &[ContainerStatus]) -> Init {
 fn main_pass(statuses: &[ContainerStatus]) -> Main {
     let mut main = Main::default();
     for c in statuses.iter().rev() {
-        main.restarts += c.restart_count;
+        main.restarts = main.restarts.saturating_add(c.restart_count);
         main.last = main.last.max(last_finished(c));
         let state = c.state.clone().unwrap_or_default();
         if let Some(reason) = waiting_reason(&state) {
@@ -209,7 +209,7 @@ fn tally(pod: &Pod, spec: &PodSpec, status: &PodStatus) -> Tally {
     };
     if init.reason.is_none() || condition_true(conditions, "Initialized") {
         let main = main_pass(status.container_statuses.as_deref().unwrap_or_default());
-        tally.restarts = init.sidecar_restarts + main.restarts;
+        tally.restarts = init.sidecar_restarts.saturating_add(main.restarts);
         tally.last = init.sidecar_last.max(main.last);
         tally.ready += main.ready;
         if let Some(r) = main.reason.clone() {
@@ -252,7 +252,7 @@ fn last_run(s: &ContainerStatus) -> Option<String> {
         Some(reason) => format!("Terminated · {reason} · exit code {}", t.exit_code),
         None => format!("Terminated · exit code {}", t.exit_code),
     };
-    Some(strip_control(&text))
+    Some(bounded(&text))
 }
 
 fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<ContainerRow> {
@@ -260,8 +260,8 @@ fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<Container
         .map(|c| {
             let status = statuses.iter().find(|s| s.name == c.name);
             ContainerRow {
-                name: strip_control(&c.name),
-                image: strip_control(c.image.as_deref().unwrap_or(NONE)),
+                name: bounded(&c.name),
+                image: bounded(c.image.as_deref().unwrap_or(NONE)),
                 restarts: status.map_or(0, |s| s.restart_count),
                 ready: status.is_some_and(|s| s.ready),
                 last_run: status.and_then(last_run),
@@ -271,7 +271,7 @@ fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<Container
 }
 
 fn or_none(s: Option<&str>) -> String {
-    strip_control(non_empty(s).unwrap_or(NONE))
+    bounded(non_empty(s).unwrap_or(NONE))
 }
 
 impl From<&Pod> for PodRow {
@@ -279,10 +279,10 @@ impl From<&Pod> for PodRow {
         let (spec, status) = (pod.spec.clone().unwrap_or_default(), pod.status.clone());
         let status = status.unwrap_or_default();
         let tally = tally(pod, &spec, &status);
-        let status_text = strip_control(&tally.reason);
+        let status_text = bounded(&tally.reason);
         Self {
-            namespace: strip_control(pod.metadata.namespace.as_deref().unwrap_or_default()),
-            name: strip_control(pod.metadata.name.as_deref().unwrap_or_default()),
+            namespace: bounded(pod.metadata.namespace.as_deref().unwrap_or_default()),
+            name: bounded(pod.metadata.name.as_deref().unwrap_or_default()),
             ready: format!("{}/{}", tally.ready, tally.total),
             health: health(&status_text),
             status: status_text,
@@ -586,5 +586,29 @@ mod tests {
         let c = &slim.spec.as_ref().unwrap().containers[0];
         assert!(c.command.is_none() && c.env.is_none());
         assert_eq!(PodRow::from(&slim), PodRow::from(&p));
+    }
+
+    #[test]
+    fn restart_counts_saturate_instead_of_overflowing() {
+        let mut a = container("a", running(), true);
+        let mut b = container("b", running(), true);
+        (a.restart_count, b.restart_count) = (i32::MAX, i32::MAX);
+        let mut side = container("proxy", running(), true);
+        side.started = Some(true);
+        side.restart_count = i32::MAX;
+        let p = with_init(pod("Running", vec![a, b]), vec![side], true);
+        assert_eq!(PodRow::from(&p).restarts, i32::MAX);
+    }
+
+    #[test]
+    fn long_image_and_status_text_is_cut() {
+        let huge = format!("\x1b[2J{}", "X".repeat(5000));
+        let mut c = container("api", waiting(&huge), false);
+        c.image = huge.clone();
+        let mut p = pod("Running", vec![c]);
+        p.spec.as_mut().unwrap().containers[0].image = Some(huge);
+        let r = PodRow::from(&p);
+        assert!(r.status.chars().count() <= 400, "{}", r.status.len());
+        assert!(r.containers[0].image.chars().count() <= 400);
     }
 }
