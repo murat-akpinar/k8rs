@@ -391,6 +391,11 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(text) = message(r, kind, app.scope.as_deref()) {
         return draw_message(frame, inner, &[(text, true)], t);
     }
+    draw_rows(frame, area, inner, app, &rows);
+}
+
+fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&TableRow]) {
+    let (t, r) = (&app.theme, &app.resources);
     let heads = columns(r.kind);
     let all: Vec<Vec<String>> = r
         .rows
@@ -399,15 +404,7 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
         .collect();
     let natural = natural_widths(heads, &all);
     let avail = usize::from(inner.width).saturating_sub(MARKER_WIDTH);
-    let name = heads.iter().position(|&c| c == "NAME").unwrap_or(0);
-    let shown = shown_columns(&natural, name + 1, avail);
-    let mut widths: Vec<usize> = shown.iter().map(|&i| natural[i]).collect();
-    let over = width_of(&shown, &natural).saturating_sub(avail);
-    if let Some(at) = shown.iter().position(|&i| i == name) {
-        widths[at] = widths[at]
-            .saturating_sub(over)
-            .max(NAME_MIN.min(widths[at]));
-    }
+    let (shown, widths) = fit_columns(heads, &natural, avail);
     let header = Row::new(shown.iter().map(|&i| heads[i])).style(t.muted);
     let body = rows.iter().map(|row| {
         let cells = full_cells(heads, row, app.now);
@@ -436,26 +433,44 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
         draw_scrollbar(frame, area, app.selected, rows.len(), t);
     }
     if shown.len() < heads.len() {
-        let hidden: Vec<&str> = (0..heads.len())
-            .filter(|i| !shown.contains(i))
-            .map(|i| heads[i])
-            .collect();
-        let full =
-            width_of(&(0..heads.len()).collect::<Vec<_>>(), &natural) + MARKER_WIDTH + BORDERS;
-        let note = hidden_note(&hidden, !r.hidden, full);
+        let note = hidden_note_for(app, heads, &shown, &natural);
         let below_rows = grid.y + 2 + u16::try_from(rows.len().min(room)).unwrap_or(0);
-        let y = below_rows.min(inner.bottom().saturating_sub(1));
-        if y < inner.bottom() {
-            let line = Line::styled(fit_text(&note, usize::from(inner.width)), t.muted);
-            frame.render_widget(
-                line,
-                Rect {
-                    y,
-                    height: 1,
-                    ..inner
-                },
-            );
-        }
+        draw_note_row(frame, inner, below_rows, &note, app);
+    }
+}
+
+fn fit_columns(heads: &[&str], natural: &[usize], avail: usize) -> (Vec<usize>, Vec<usize>) {
+    let name = heads.iter().position(|&c| c == "NAME").unwrap_or(0);
+    let shown = shown_columns(natural, name + 1, avail);
+    let mut widths: Vec<usize> = shown.iter().map(|&i| natural[i]).collect();
+    let over = width_of(&shown, natural).saturating_sub(avail);
+    if let Some(at) = shown.iter().position(|&i| i == name) {
+        widths[at] = widths[at]
+            .saturating_sub(over)
+            .max(NAME_MIN.min(widths[at]));
+    }
+    (shown, widths)
+}
+
+fn hidden_note_for(app: &App, heads: &[&str], shown: &[usize], natural: &[usize]) -> String {
+    let hidden: Vec<&str> = (0..heads.len())
+        .filter(|i| !shown.contains(i))
+        .map(|i| heads[i])
+        .collect();
+    let full = width_of(&(0..heads.len()).collect::<Vec<_>>(), natural) + MARKER_WIDTH + BORDERS;
+    hidden_note(&hidden, !app.resources.hidden, full)
+}
+
+fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, app: &App) {
+    let y = below_rows.min(inner.bottom().saturating_sub(1));
+    if y < inner.bottom() {
+        let line = Line::styled(fit_text(note, usize::from(inner.width)), app.theme.muted);
+        let row = Rect {
+            y,
+            height: 1,
+            ..inner
+        };
+        frame.render_widget(line, row);
     }
 }
 

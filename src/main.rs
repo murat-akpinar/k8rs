@@ -28,7 +28,7 @@ use tokio::sync::mpsc as async_mpsc;
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event::{self, Event, KeyEvent};
 use ratatui::crossterm::terminal::disable_raw_mode;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -318,16 +318,16 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
     let _guard = runtime.enter();
     let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
+    let config = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
+    let watch = YamlWatch { config, reveal, tx };
     let handle = match &subject {
         Subject::Pod { namespace, .. } => {
-            let api = Api::<Pod>::namespaced(client, namespace);
-            watch_yaml(api, by_name, reveal, tx)
+            watch_yaml(Api::<Pod>::namespaced(client, namespace), watch)
         }
-        Subject::Node { .. } => watch_yaml(Api::<Node>::all(client), by_name, reveal, tx),
+        Subject::Node { .. } => watch_yaml(Api::<Node>::all(client), watch),
         Subject::Kind {
             kind, namespace, ..
-        } => watch_kind_yaml(&client, *kind, namespace, by_name, reveal, tx),
+        } => watch_kind_yaml(&client, *kind, namespace, watch),
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Yaml(id, Box::new(u))
@@ -335,17 +335,19 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
     *session.yaml_task.borrow_mut() = Some((id, handle));
 }
 
-// The mapper is a const generic, so the choice of reveal is made here once per kind.
-fn watch_yaml<K>(
-    api: Api<K>,
+struct YamlWatch {
     config: watcher::Config,
     reveal: bool,
     tx: async_mpsc::Sender<KindUpdate<YamlDoc>>,
-) -> JoinHandle<()>
+}
+
+// The mapper is a const generic, so the choice of reveal is made here once per kind.
+fn watch_yaml<K>(api: Api<K>, watch: YamlWatch) -> JoinHandle<()>
 where
     K: Shown + DeserializeOwned + Debug + Send + 'static,
     K::DynamicType: Default + Eq + Hash + Clone,
 {
+    let YamlWatch { config, reveal, tx } = watch;
     if reveal {
         watch_kind(api, config, yaml_doc::<K, true>, tx)
     } else {
@@ -357,18 +359,14 @@ fn watch_kind_yaml(
     client: &kube::Client,
     kind: KindId,
     namespace: &str,
-    config: watcher::Config,
-    reveal: bool,
-    tx: async_mpsc::Sender<KindUpdate<YamlDoc>>,
+    watch: YamlWatch,
 ) -> JoinHandle<()> {
     let ns = Some(namespace);
     match kind {
-        KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, ns), config, reveal, tx),
-        KindId::StatefulSet => {
-            watch_yaml(scoped_api::<StatefulSet>(client, ns), config, reveal, tx)
-        }
-        KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), config, reveal, tx),
-        KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), config, reveal, tx),
+        KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, ns), watch),
+        KindId::StatefulSet => watch_yaml(scoped_api::<StatefulSet>(client, ns), watch),
+        KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), watch),
+        KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), watch),
     }
 }
 
@@ -775,16 +773,25 @@ fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
     }
 }
 
+fn apply_key(app: &mut App, key: KeyEvent) {
+    handle_key(app, key);
+    // Read now, not after the batch: the keys typed next belong to the open picker.
+    if std::mem::take(&mut app.contexts_request) {
+        open_contexts(app, list_contexts().map_err(|err| picker_error(&err)));
+    }
+}
+
+fn on_kind_update(app: &mut App, session: &Session, id: u64, update: KindUpdate<TableRow>) {
+    if apply_kind(app, id, update) {
+        stop_kind(session);
+        retry_later(session.tx.clone(), Msg::KindRetry(id));
+    }
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
-        Msg::Terminal(Event::Key(key)) => {
-            handle_key(app, key);
-            // Read now, not after the batch: the keys typed next belong to the open picker.
-            if std::mem::take(&mut app.contexts_request) {
-                open_contexts(app, list_contexts().map_err(|err| picker_error(&err)));
-            }
-        }
+        Msg::Terminal(Event::Key(key)) => apply_key(app, key),
         Msg::Terminal(_) => {}
         Msg::Nodes(epoch, _)
         | Msg::Pods(epoch, _)
@@ -822,12 +829,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             apply_describe(app, id, DescribeEvent::Events(update));
         }
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
-        Msg::Kind(id, update) => {
-            if apply_kind(app, id, *update) {
-                stop_kind(session);
-                retry_later(session.tx.clone(), Msg::KindRetry(id));
-            }
-        }
+        Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(app, session),
         Msg::Retry(_) => {}
@@ -842,14 +844,7 @@ fn run(
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
-    let tx = session.tx.clone();
-    thread::spawn(move || {
-        while let Ok(event) = event::read() {
-            if tx.send(Msg::Terminal(event)).is_err() {
-                return;
-            }
-        }
-    });
+    spawn_terminal_reader(session.tx.clone());
     while !app.quit {
         app.now = Timestamp::now();
         app.height = terminal.size()?.height;
@@ -879,25 +874,39 @@ fn run(
         if wants_retry(&mut app, false) {
             begin_attempt(&app, session);
         }
-        drop_requests_until_connected(&mut app, session);
-        if let Some(request) = app.log_request.take() {
-            begin_log(session, request);
-        }
-        sync_log(&app, session);
-        if let Some(request) = app.describe_request.take() {
-            begin_describe(session, request);
-        }
-        sync_describe(&app, session);
-        if let Some(request) = app.yaml_request.take() {
-            begin_yaml(session, request);
-        }
-        sync_yaml(&app, session);
-        if let Some(request) = app.kind_request.take() {
-            begin_kind(session, request);
-        }
-        sync_kind(&app, session);
+        start_requests(&mut app, session);
     }
     Ok(())
+}
+
+fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) {
+    thread::spawn(move || {
+        while let Ok(event) = event::read() {
+            if tx.send(Msg::Terminal(event)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+fn start_requests(app: &mut App, session: &Session) {
+    drop_requests_until_connected(app, session);
+    if let Some(request) = app.log_request.take() {
+        begin_log(session, request);
+    }
+    sync_log(app, session);
+    if let Some(request) = app.describe_request.take() {
+        begin_describe(session, request);
+    }
+    sync_describe(app, session);
+    if let Some(request) = app.yaml_request.take() {
+        begin_yaml(session, request);
+    }
+    sync_yaml(app, session);
+    if let Some(request) = app.kind_request.take() {
+        begin_kind(session, request);
+    }
+    sync_kind(app, session);
 }
 
 #[cfg(test)]
