@@ -78,6 +78,7 @@
 - Shorten the help popup logs line so no line is cut
 - The namespace picker picks the row it shows
 - The log header of a container that has not started says not started
+- The Pods command line greps case-insensitively like the filter
 
 ### Maintenance
 

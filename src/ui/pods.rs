@@ -110,7 +110,7 @@ pub(super) fn command(app: &App) -> String {
             };
             match app.filter.as_str() {
                 "" => base,
-                filter => format!("{base} | grep {filter}"),
+                filter => format!("{base} | grep -i {filter}"),
             }
         }
     }

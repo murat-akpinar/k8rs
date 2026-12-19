@@ -477,7 +477,7 @@ The filter prompt takes the last body row. It matches on name as the user types,
 │ / web█                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl get pods -A | grep web                                kubectl parity
+ $ kubectl get pods -A | grep -i web                             kubectl parity
   type to filter   ⏎ keep filter   esc clear   ↑↓ move
 ```
 

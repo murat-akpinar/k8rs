@@ -510,7 +510,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - **Kept:** the box is closed with no code change, and its summary cites screens.md:1870. `git diff --stat HEAD -- src` is empty. Commit type `docs` (the box marked `[x]`).
   - Acceptance (manual): the user answered
 
-- [ ] Fix (low): the Pods `$` line filter is case-insensitive like `/`
+- [x] Fix (low): the Pods `$` line filter is case-insensitive like `/`
   - Confirmed in the code: `src/ui/pods.rs:113` is `filter => format!("{base} | grep {filter}"),` with no `-i`. `name_matches` ignores case (MAP Shared helpers), so `kubectl … | grep Web` misses `web-7d4` while k8rs shows it.
   - `docs/screens.md` first if it shows a filtered `$` line (`grep -n "| grep" docs/screens.md`): ask the user to approve `| grep -i`.
   - Produces: `pods::command` prints `| grep -i <filter>`

@@ -1192,7 +1192,7 @@ mod tests {
         assert!(rows[3].starts_with("╭─ Pods · all namespaces · 1 of 3 match ─"));
         assert!(rows[5].starts_with("│▶demo      web-b695798d4-4jqz9 "));
         assert!(rows[19].starts_with("│ / WEB█ "));
-        assert!(rows[22].starts_with(" $ kubectl get pods -A | grep WEB "));
+        assert!(rows[22].starts_with(" $ kubectl get pods -A | grep -i WEB "));
         assert_eq!(
             rows[23].trim_end(),
             "  type to filter  ⏎ keep filter  esc clear  ↑↓ move"
