@@ -61,6 +61,7 @@
 - Resources watch slot for the selected kind
 - Resources tab drawn with the kind list and table
 - Resources in-table states, header state and r to check again
+- Resources key line, help and dollar line per pane and state
 
 ### Fixes
 

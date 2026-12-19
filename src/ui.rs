@@ -18,7 +18,7 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab, entry, number};
+use crate::app::{App, TABS, Tab, number};
 use crate::k8s::Overview;
 use crate::theme::Theme;
 use describe::draw_describe;
@@ -41,14 +41,15 @@ const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
 
-const HELP_KEYS: [(&str, &str); 11] = [
+const HELP_KEYS: [(&str, &str); 12] = [
     ("1-6 · Tab", "switch tab"),
     ("j k · ↑ ↓", "move selection"),
     ("g G", "first / last row"),
     ("Enter", "open detail"),
     ("Esc", "close popup / clear filter"),
-    ("/", "filter by name (Pods)"),
-    ("n", "pick namespace (Pods)"),
+    ("/", "filter (Pods, Resources)"),
+    ("n", "namespace (Pods, Resources)"),
+    ("b", "show / hide kinds (Resources)"),
     ("l", "logs of the selected pod"),
     ("r", "retry now (when disconnected)"),
     ("?", "this help"),
@@ -90,7 +91,7 @@ fn command(app: &App) -> Cow<'static, str> {
         },
         Tab::Pods => pods::command(app).into(),
         Tab::Problems => problems::command(app),
-        Tab::Resources => format!("kubectl get {} -A", entry(app.resources.kind).kubectl).into(),
+        Tab::Resources => resources::command(app).into(),
     }
 }
 
@@ -166,7 +167,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
         (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
         (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
-        (None, None, None) => draw_keys(frame, keys, hints(app), t),
+        (None, None, None) => draw_keys(frame, keys, &hints(app), t),
     }
 }
 
@@ -416,15 +417,30 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
     }
 }
 
-fn hints(app: &App) -> &'static [&'static str] {
+fn hints(app: &App) -> Vec<&'static str> {
+    let own = app.tab == Tab::Resources
+        && app.overview.is_some()
+        && !(app.help || app.typing || app.picker.is_some());
+    if own {
+        resources::hints(app)
+    } else {
+        tab_hints(app).to_vec()
+    }
+}
+
+fn tab_hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
         _ if app.overview.is_none() && app.failure.is_some() => {
             &["r retry now", "? help", "q quit"]
         }
         _ if app.overview.is_none() => &["? help", "q quit"],
-        Tab::Pods if app.typing => &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"],
-        Tab::Pods if app.picker.is_some() => &["j/k move", "⏎ pick", "esc close", "q quit"],
+        Tab::Pods | Tab::Resources if app.typing => {
+            &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"]
+        }
+        Tab::Pods | Tab::Resources if app.picker.is_some() => {
+            &["j/k move", "⏎ pick", "esc close", "q quit"]
+        }
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
         Tab::Nodes => &[
             "d describe",
@@ -1157,6 +1173,50 @@ mod tests {
     }
 
     #[test]
+    fn resources_key_line_at_80x24_drops_whole_hints_from_the_right() {
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.resources.listed = true;
+        app.resources.focus = crate::app::Pane::Table;
+        let rows = screen(80, 24, &app);
+        assert_eq!(
+            rows[23].trim_end(),
+            "  1-6 tabs  j/k move  / filter  n namespace  esc kinds  ? help  q quit"
+        );
+        assert_eq!(
+            rows[22].split("  ").next().unwrap(),
+            " $ kubectl get deployments -A"
+        );
+    }
+
+    #[test]
+    fn the_filter_prompt_and_the_picker_keep_their_own_key_lines_on_resources() {
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.typing = true;
+        assert_eq!(hints(&app)[0], "type to filter");
+        app.typing = false;
+        app.help = true;
+        assert_eq!(hints(&app), ["? close help", "q quit"]);
+    }
+
+    #[test]
+    fn help_lists_the_resources_keys_and_still_fits_at_80x24() {
+        let mut app = connected();
+        app.help = true;
+        let rows = screen(80, 24, &app);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("show / hide kinds (Resources)"))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("The $ line shows the same view as kubectl."))
+        );
+        assert!(rows.iter().any(|r| r.contains("filter (Pods, Resources)")));
+    }
+
+    #[test]
     fn pods_key_line_at_80x24_ends_in_q_quit() {
         let rows = screen(80, 24, &on_pods());
         assert_eq!(
@@ -1168,7 +1228,7 @@ mod tests {
     fn hints_of(tab: Tab) -> Vec<&'static str> {
         let mut app = on_pods();
         app.tab = tab;
-        hints(&app).to_vec()
+        hints(&app)
     }
 
     #[test]

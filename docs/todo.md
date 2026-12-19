@@ -904,7 +904,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot 80×24 of loading and denied on the running app
   - security-reviewer (API error text on screen)
 
-- [ ] Resources key line, help and `$` line; checks against kind
+- [x] Resources key line, help and `$` line; checks against kind
   - Uses: `hints`, `draw_keys`, `HELP_KEYS`, `help_lines`, `command` (src/ui.rs); `kind_state`; the Resources key lines in `docs/screens.md`
   - Wording check, no docs edit needed:
     - `1-6 tabs` (screens.md:1023), `1-6 · Tab` (screens.md:886), the Resources key lines, and the `$` lines `kubectl get <kind> -A`, `kubectl auth can-i list <kind> -A`, `kubectl get nodes` are already in screens.md

@@ -116,14 +116,92 @@ fn group_label(group: &str) -> &str {
     if group.is_empty() { "core" } else { group }
 }
 
+fn scope_args(kind: &KindEntry, scope: Option<&str>) -> String {
+    match (kind.namespaced, scope) {
+        (true, None) => " -A".into(),
+        (true, Some(ns)) => format!(" -n {ns}"),
+        (false, _) => String::new(),
+    }
+}
+
+fn can_i_command(kind: &KindEntry, scope: Option<&str>) -> String {
+    format!(
+        "kubectl auth can-i list {}{}",
+        kind.kubectl,
+        scope_args(kind, scope)
+    )
+}
+
+// The `$` line: what `kubectl` prints for the same state of the view.
+pub(super) fn command(app: &App) -> String {
+    let (r, scope) = (&app.resources, app.scope.as_deref());
+    let kind = entry(r.kind);
+    match kind_state(r) {
+        _ if app.picker.is_some() => "kubectl get namespaces".into(),
+        Some(KindLoaded::Denied { .. }) => can_i_command(kind, scope),
+        Some(KindLoaded::LoginExpired) => "kubectl get nodes".into(),
+        _ => {
+            let base = format!("kubectl get {}{}", kind.kubectl, scope_args(kind, scope));
+            match r.row_filter.as_str() {
+                "" => base,
+                filter => format!("{base} | grep -i {filter}"),
+            }
+        }
+    }
+}
+
+// The key line of the Resources tab for the pane and state; only keys that work are named.
+pub(super) fn hints(app: &App) -> Vec<&'static str> {
+    let (r, kind) = (&app.resources, entry(app.resources.kind));
+    let state = kind_state(r);
+    let again = match &state {
+        Some(KindLoaded::NotInstalled) => Some("r check again"),
+        Some(KindLoaded::Ready(_)) | None => None,
+        Some(_) => Some("r try again"),
+    };
+    let namespace = kind.namespaced.then_some("n namespace");
+    let list = if r.hidden {
+        "b show kinds"
+    } else {
+        "b hide kinds"
+    };
+    let back = match (r.hidden, r.row_filter.is_empty()) {
+        (true, true) => None,
+        (_, false) => Some("esc clear filter"),
+        (false, true) => Some("esc kinds"),
+    };
+    let mut keys = Vec::new();
+    match (r.focus, again) {
+        (Pane::Kinds, _) => {
+            keys.extend(["1-6 tabs", "j/k move", "⏎ open table"]);
+            keys.extend(again);
+            keys.extend(["/ filter kinds"]);
+            keys.extend((!r.kind_filter.is_empty()).then_some("esc clear filter"));
+            keys.push(list);
+        }
+        (Pane::Table, None) => {
+            keys.extend(["1-6 tabs", "j/k move", "/ filter"]);
+            keys.extend(namespace);
+            keys.extend(back);
+            keys.push(list);
+        }
+        (Pane::Table, Some(again)) => {
+            keys.extend(namespace.filter(|_| matches!(state, Some(KindLoaded::Denied { .. }))));
+            keys.push(again);
+            if !matches!(state, Some(KindLoaded::LoginExpired)) {
+                keys.extend(back);
+                keys.push(list);
+            }
+        }
+    }
+    keys.extend(["? help", "q quit"]);
+    keys
+}
+
 fn denied_block(kind: &KindEntry, scope: Option<&str>, quoted: String) -> Block {
     let (resource, where_) = (kind.kubectl, scope_phrase(kind, scope));
     let group = group_label(kind.api_group);
-    let can_i = match (kind.namespaced, scope) {
-        (true, None) => format!("kubectl auth can-i list {resource} -A"),
-        (true, Some(ns)) => format!("kubectl auth can-i list {resource} -n {ns}"),
-        (false, _) => format!("kubectl auth can-i list {resource}"),
-    };
+    let can_i = can_i_command(kind, scope);
     let keys = if kind.namespaced {
         "n  try one namespace   r  try again"
     } else {
@@ -614,5 +692,112 @@ mod tests {
     fn a_core_kind_is_named_core_not_an_empty_group() {
         assert_eq!(group_label(""), "core");
         assert_eq!(group_label("apps"), "apps");
+    }
+
+    const TAIL: [&str; 2] = ["? help", "q quit"];
+
+    fn keys(app: &App) -> String {
+        hints(app).join(" | ")
+    }
+
+    #[test]
+    fn the_list_the_table_and_a_hidden_list_each_name_their_keys() {
+        let mut a = loaded(vec![]);
+        a.resources.focus = Pane::Kinds;
+        assert_eq!(
+            keys(&a),
+            "1-6 tabs | j/k move | ⏎ open table | / filter kinds | b hide kinds | ? help | q quit"
+        );
+        a.resources.focus = Pane::Table;
+        assert_eq!(
+            keys(&a),
+            "1-6 tabs | j/k move | / filter | n namespace | esc kinds | b hide kinds | ? help | q quit"
+        );
+        a.resources.hidden = true;
+        assert_eq!(
+            keys(&a),
+            "1-6 tabs | j/k move | / filter | n namespace | b show kinds | ? help | q quit"
+        );
+        assert!(hints(&a).ends_with(&TAIL));
+    }
+
+    #[test]
+    fn each_failure_names_how_to_ask_again() {
+        let table = |kind| {
+            let mut a = failed(kind, "x");
+            a.resources.focus = Pane::Table;
+            keys(&a)
+        };
+        assert_eq!(
+            table(ApiFailure::Denied),
+            "n namespace | r try again | esc kinds | b hide kinds | ? help | q quit"
+        );
+        assert_eq!(
+            table(ApiFailure::LoginExpired),
+            "r try again | ? help | q quit"
+        );
+        assert_eq!(
+            table(ApiFailure::NotFound),
+            "r check again | esc kinds | b hide kinds | ? help | q quit"
+        );
+        assert_eq!(
+            table(ApiFailure::Unreachable),
+            "r try again | esc kinds | b hide kinds | ? help | q quit"
+        );
+        let on_list = failed(ApiFailure::Unreachable, "x");
+        assert!(keys(&on_list).contains("⏎ open table | r try again | / filter kinds"));
+    }
+
+    #[test]
+    fn the_dollar_line_follows_scope_and_state() {
+        let mut a = loaded(vec![]);
+        assert_eq!(command(&a), "kubectl get deployments -A");
+        a.scope = Some("shop".into());
+        assert_eq!(command(&a), "kubectl get deployments -n shop");
+        let mut denied = failed(ApiFailure::Denied, "x");
+        assert_eq!(command(&denied), "kubectl auth can-i list deployments -A");
+        denied.scope = Some("shop".into());
+        assert_eq!(
+            command(&denied),
+            "kubectl auth can-i list deployments -n shop"
+        );
+        assert_eq!(
+            command(&failed(ApiFailure::LoginExpired, "")),
+            "kubectl get nodes"
+        );
+        assert_eq!(
+            command(&failed(ApiFailure::NotFound, "")),
+            "kubectl get deployments -A"
+        );
+    }
+
+    #[test]
+    fn a_cluster_wide_kind_takes_no_scope_flag() {
+        let nodes_like = KindEntry {
+            namespaced: false,
+            ..*entry(KindId::Deployment)
+        };
+        assert_eq!(scope_args(&nodes_like, Some("shop")), "");
+        assert_eq!(scope_args(&nodes_like, None), "");
+    }
+
+    #[test]
+    fn the_dollar_line_names_the_picker_and_the_row_filter() {
+        let mut a = loaded(vec![]);
+        a.resources.row_filter = "web".into();
+        assert_eq!(command(&a), "kubectl get deployments -A | grep -i web");
+        a.picker = Some(crate::app::Picker { at: 0, name: None });
+        assert_eq!(command(&a), "kubectl get namespaces");
+    }
+
+    #[test]
+    fn esc_is_offered_as_clearing_while_a_filter_is_set() {
+        let mut a = loaded(vec![]);
+        a.resources.focus = Pane::Table;
+        a.resources.row_filter = "web".into();
+        assert!(keys(&a).contains("n namespace | esc clear filter | b hide kinds"));
+        a.resources.focus = Pane::Kinds;
+        a.resources.kind_filter = "dep".into();
+        assert!(keys(&a).contains("/ filter kinds | esc clear filter | b hide kinds"));
     }
 }
