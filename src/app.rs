@@ -45,6 +45,13 @@ pub const TABS: [Tab; 4] = [Tab::Overview, Tab::Nodes, Tab::Pods, Tab::Problems]
 const MAX_FILTER: usize = 253;
 pub const RETRY_SECONDS: u64 = 30;
 
+// `name` is the highlighted namespace (`None` = all), so a list that changes under the
+// picker moves the highlight with the name; `at` is the row it was last on.
+pub struct Picker {
+    pub at: usize,
+    pub name: Option<String>,
+}
+
 pub struct App {
     pub tab: Tab,
     pub help: bool,
@@ -75,7 +82,7 @@ pub struct App {
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
-    pub picker: Option<usize>,
+    pub picker: Option<Picker>,
     pub selected: usize,
     pub detail: bool,
     pub resources: Resources,
@@ -458,23 +465,46 @@ fn filter_key(app: &mut App, code: KeyCode) {
     }
 }
 
+// The row of `p` in the list as it is now: its name's position (+1, row 0 is "all"), or, if
+// the name is gone, the old row clamped to the last one.
+pub fn picker_row(names: &[String], p: &Picker) -> usize {
+    match &p.name {
+        None => 0,
+        Some(n) => names
+            .iter()
+            .position(|x| x == n)
+            .map_or_else(|| p.at.min(names.len()), |i| i + 1),
+    }
+}
+
+fn picker_at(names: &[String], at: usize) -> Picker {
+    Picker {
+        at,
+        name: at.checked_sub(1).and_then(|i| names.get(i).cloned()),
+    }
+}
+
 fn picker_key(app: &mut App, code: KeyCode) {
     let names = namespaces(app);
-    let at = app.picker.unwrap_or(0);
+    let Some(p) = app.picker.as_ref() else {
+        return;
+    };
+    let at = picker_row(&names, p);
     let len = names.len() + 1;
-    app.picker = Some(match code {
+    let to = match code {
         KeyCode::Char('j') | KeyCode::Down => moved(at, len, 1),
         KeyCode::Char('k') | KeyCode::Up => moved(at, len, -1),
         KeyCode::Char('g') => 0,
         KeyCode::Char('G') => len - 1,
         KeyCode::Enter => {
-            app.scope = at.checked_sub(1).and_then(|i| names.get(i).cloned());
+            app.scope = picker_at(&names, at).name;
             app.selected = 0;
             app.picker = None;
             return;
         }
         _ => at,
-    });
+    };
+    app.picker = Some(picker_at(&names, to));
 }
 
 fn node_key(app: &mut App, code: KeyCode) {
@@ -511,7 +541,7 @@ fn open_picker(app: &mut App) {
         .scope
         .as_ref()
         .and_then(|s| names.iter().position(|n| n == s));
-    app.picker = Some(current.map_or(0, |i| i + 1));
+    app.picker = Some(picker_at(&names, current.map_or(0, |i| i + 1)));
 }
 
 fn table_key(app: &mut App, code: KeyCode, len: usize) {
@@ -814,6 +844,10 @@ mod tests {
         a
     }
 
+    fn at(a: &App) -> Option<usize> {
+        a.picker.as_ref().map(|p| p.at)
+    }
+
     fn names(a: &App) -> Vec<&str> {
         visible_pods(a).iter().map(|p| p.name.as_str()).collect()
     }
@@ -860,25 +894,80 @@ mod tests {
         assert!(a.quit);
     }
 
+    fn listed(names: &[&str], name: Option<&str>, at: usize) -> usize {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        picker_row(
+            &names,
+            &Picker {
+                at,
+                name: name.map(str::to_owned),
+            },
+        )
+    }
+
+    #[test]
+    fn picker_row_follows_the_name_and_clamps_when_it_is_gone() {
+        assert_eq!(listed(&["a", "b", "c"], Some("c"), 1), 3);
+        assert_eq!(listed(&["a", "b", "c"], None, 2), 0);
+        assert_eq!(listed(&["a", "b"], Some("c"), 3), 2);
+        assert_eq!(listed(&[], Some("c"), 3), 0);
+    }
+
+    fn shop_pods() -> App {
+        let mut a = pods();
+        a.pods = vec![pod("a", "p"), pod("b", "p"), pod("shop", "p")];
+        a
+    }
+
+    #[test]
+    fn the_picker_keeps_its_namespace_when_the_list_shrinks_before_it() {
+        let mut a = shop_pods();
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Char('G'));
+        a.pods.remove(0);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.scope.as_deref(), Some("shop"));
+    }
+
+    #[test]
+    fn the_picker_clamps_when_its_namespace_is_removed() {
+        let mut a = shop_pods();
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Char('G'));
+        a.pods.pop();
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.scope.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn esc_in_the_picker_leaves_the_scope_as_it_was() {
+        let mut a = shop_pods();
+        a.scope = Some("a".into());
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Char('G'));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((at(&a), a.scope.as_deref()), (None, Some("a")));
+    }
+
     #[test]
     fn the_namespace_picker_scopes_the_pods() {
         let mut a = pods();
         a.overview = None;
         press(&mut a, KeyCode::Char('n'));
-        assert_eq!(a.picker, Some(0));
+        assert_eq!(at(&a), Some(0));
         assert_eq!(namespaces(&a), ["demo", "lab"]);
         press(&mut a, KeyCode::Char('1'));
         assert_eq!(a.tab, Tab::Pods);
         press(&mut a, KeyCode::Char('G'));
         press(&mut a, KeyCode::Char('j'));
-        assert_eq!(a.picker, Some(2));
+        assert_eq!(at(&a), Some(2));
         press(&mut a, KeyCode::Enter);
-        assert_eq!((a.picker, a.scope.as_deref()), (None, Some("lab")));
+        assert_eq!((at(&a), a.scope.as_deref()), (None, Some("lab")));
         assert_eq!(names(&a), ["web-7d4"]);
         press(&mut a, KeyCode::Char('n'));
-        assert_eq!(a.picker, Some(2));
+        assert_eq!(at(&a), Some(2));
         press(&mut a, KeyCode::Esc);
-        assert_eq!((a.picker, a.scope.as_deref()), (None, Some("lab")));
+        assert_eq!((at(&a), a.scope.as_deref()), (None, Some("lab")));
         press(&mut a, KeyCode::Char('n'));
         press(&mut a, KeyCode::Char('g'));
         press(&mut a, KeyCode::Enter);
@@ -932,7 +1021,7 @@ mod tests {
         press(&mut a, KeyCode::Char('/'));
         assert!(!a.typing);
         press(&mut a, KeyCode::Char('n'));
-        assert_eq!(a.picker, None);
+        assert_eq!(at(&a), None);
         a.problems.findings.truncate(1);
         a.detail = true;
         refresh_problems(&mut a, Timestamp::UNIX_EPOCH);
@@ -1185,9 +1274,9 @@ mod tests {
     fn n_opens_the_namespace_picker_in_the_table_of_a_namespaced_kind() {
         let mut a = resources();
         press(&mut a, KeyCode::Char('n'));
-        assert_eq!(a.picker, None);
+        assert_eq!(at(&a), None);
         a.resources.focus = Pane::Table;
         press(&mut a, KeyCode::Char('n'));
-        assert_eq!(a.picker, Some(0));
+        assert_eq!(at(&a), Some(0));
     }
 }

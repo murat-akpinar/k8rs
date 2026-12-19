@@ -10,7 +10,7 @@ use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, height, popup_block,
     selectable_table, titled_block,
 };
-use crate::app::{App, findings_of, in_scope, namespaces, visible_pods};
+use crate::app::{App, Picker, findings_of, in_scope, namespaces, picker_row, visible_pods};
 use crate::k8s::{Health, PodRow};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -153,8 +153,8 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
         draw_detail(frame, inner, app, pod);
     }
-    if let Some(at) = app.picker {
-        draw_picker(frame, inner, app, at);
+    if let Some(p) = &app.picker {
+        draw_picker(frame, inner, app, p);
     }
 }
 
@@ -375,12 +375,16 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
     frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
 }
 
-fn draw_picker(frame: &mut Frame, inner: Rect, app: &App, at: usize) {
+fn draw_picker(frame: &mut Frame, inner: Rect, app: &App, p: &Picker) {
     let t = &app.theme;
     let width = PICKER_WIDTH.min(inner.width);
     let room = usize::from(width).saturating_sub(PICKER_FRAME_COLUMNS);
-    let names = std::iter::once(ALL_NAMESPACES.to_owned()).chain(namespaces(app));
-    let items: Vec<String> = names.map(|n| fit_text(&n, room)).collect();
+    let names = namespaces(app);
+    let at = picker_row(&names, p);
+    let items: Vec<String> = std::iter::once(ALL_NAMESPACES.to_owned())
+        .chain(names)
+        .map(|n| fit_text(&n, room))
+        .collect();
     let rows = u16::try_from(items.len()).unwrap_or(u16::MAX);
     let height = rows.saturating_add(PICKER_FRAME_ROWS).min(inner.height);
     let area = inner.centered(Constraint::Length(width), Constraint::Length(height));

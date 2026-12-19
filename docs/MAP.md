@@ -63,6 +63,7 @@ Look here before writing something new. If something already does the job, don't
 | drop control characters from API / kubeconfig text before drawing (`strip_control`) | src/k8s.rs |
 | read the kubeconfig the way kubectl does: missing `$KUBECONFIG` entries skipped, first file wins (`read_kubeconfig`) | src/k8s/setup.rs |
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
+| the namespace picker's highlighted row in the current list, by name and clamped when the name is gone (`Picker`, `picker_row`); the pickers key and draw code both resolve through it | src/app.rs, src/ui/pods.rs |
 | the `/` filter: case-insensitive substring of the pod name only (`name_matches`); the rows on screen after scope and filter (`visible_pods`) | src/app.rs |
 | watch a kind (LIST once, then changes) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`) | src/k8s/watch.rs |
 | the findings of one pod (`findings_of`), and the count of running pods (`running_pods`) | src/app.rs |

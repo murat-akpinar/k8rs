@@ -481,7 +481,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: TestBackend at 80×24: the `l` line ends in `pod`
   - Acceptance: paste a tui-snapshot of the help popup at 80×24 and 120×36
 
-- [ ] Fix: the namespace picker picks the row it shows
+- [x] Fix: the namespace picker picks the row it shows
   - From reading the code (not run):
     - `App.picker: Option<usize>` (`src/app.rs:78`) holds an index only, where 0 is "all".
     - `picker_key` reads `namespaces(app)` again on every key (`src/app.rs:462`).

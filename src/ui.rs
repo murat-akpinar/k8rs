@@ -1205,7 +1205,10 @@ mod tests {
     #[test]
     fn picker_lists_all_namespaces_and_a_scope_shows_in_header_title_and_command() {
         let mut app = on_pods();
-        app.picker = Some(1);
+        app.picker = Some(crate::app::Picker {
+            at: 1,
+            name: Some("default".into()),
+        });
         let rows = screen(80, 24, &app);
         let all = rows.join("\n");
         assert!(all.contains("╭─ Namespace ─"));
