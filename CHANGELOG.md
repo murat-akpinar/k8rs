@@ -67,6 +67,7 @@
 - Let the log view handle its own r key
 - Bound the waiting reason and image in findings
 - Clear the deleted flag when the object comes back
+- Bound the terminated reason and memory limit in findings
 
 ### Maintenance
 

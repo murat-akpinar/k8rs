@@ -331,7 +331,7 @@ Rules:
 
 Found by the review on 2026-12-19. Each box is a `fix`, except the decision and screen-text boxes. Write the failing test first, then fix. `.claude/rules/state.md`, `security.md`, `reliability.md` and `tui.md` apply. The Decision box takes the next free number, 009. Anything that changes `docs/screens.md`, the signal option or the hint order is the user's answer; a box asks and does not choose.
 
-- [ ] Fix: API status and reason text in a `Finding` goes through `bounded`
+- [x] Fix: API status and reason text in a `Finding` goes through `bounded`
   - Found by reading the code (not run). This breaks state.md "Text from the API":
     - `exit_diagnosis` puts `terminated.reason` into `status` without a length cap (`src/rules.rs:424`)
     - `memory_limit` returns `q.0.clone()` unbounded (`src/rules.rs:526`), and it ends up in `why`

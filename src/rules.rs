@@ -419,10 +419,10 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         Some(Some(t).filter(|t| t.exit_code != 0 || cs.restart_count > 0)?)
     };
     let status = if looping {
-        CRASH_LOOP
+        CRASH_LOOP.to_owned()
     } else {
         run.and_then(|t| t.reason.as_deref())
-            .unwrap_or("Terminated")
+            .map_or_else(|| "Terminated".to_owned(), bounded)
     };
     let mut why = run.map_or_else(
         || "it keeps crashing".to_owned(),
@@ -436,7 +436,7 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     }
     Some(Diagnosis {
         severity: Severity::Error,
-        status: status.to_owned(),
+        status,
         why,
         describe: false,
     })
@@ -523,7 +523,7 @@ fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
         .as_ref()?
         .limits
         .as_ref()?;
-    limits.get("memory").map(|q| q.0.clone())
+    limits.get("memory").map(|q| bounded(&q.0))
 }
 
 fn describe_command(pod: &str, namespace: Option<&str>) -> String {
@@ -738,6 +738,38 @@ mod tests {
         };
         let max = bounded(&long).chars().count();
         for f in [waiting(&long, "web:1"), waiting("ErrImagePull", &long)] {
+            assert!(!f.status.chars().chain(f.why.chars()).any(char::is_control));
+            assert!(f.status.chars().count() <= max);
+            assert!(f.why.chars().count() <= 2 * max + 100);
+        }
+    }
+
+    #[test]
+    fn a_terminated_reason_and_a_memory_limit_from_the_api_are_clean_and_bounded() {
+        let long = format!("\x1b[2J{}", "X".repeat(5000));
+        let max = bounded(&long).chars().count();
+        let finding = |mutate: &dyn Fn(&mut serde_json::Value)| {
+            let mut v = serde_json::to_value(fixture("killed")).unwrap();
+            mutate(&mut v);
+            findings(&serde_json::from_value(v).unwrap()).remove(0)
+        };
+        let running = finding(&|v| {
+            v["status"]["containerStatuses"][0]["state"]["terminated"]["reason"] =
+                serde_json::json!(long)
+        });
+        let looping = finding(&|v| {
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"waiting": {"reason": "CrashLoopBackOff"}});
+            v["status"]["containerStatuses"][0]["lastState"]["terminated"]["reason"] =
+                serde_json::json!(long);
+        });
+        let oom = finding(&|v| {
+            v["status"]["containerStatuses"][0]["state"]["terminated"]["reason"] =
+                serde_json::json!("OOMKilled");
+            v["spec"]["containers"][0]["resources"] =
+                serde_json::json!({"limits": {"memory": long}});
+        });
+        for f in [running, looping, oom] {
             assert!(!f.status.chars().chain(f.why.chars()).any(char::is_control));
             assert!(f.status.chars().count() <= max);
             assert!(f.why.chars().count() <= 2 * max + 100);
