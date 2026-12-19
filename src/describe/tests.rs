@@ -1,4 +1,6 @@
 use super::*;
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
 use k8s_openapi::serde_json::{self, from_value, json};
 
@@ -269,4 +271,184 @@ fn free_text_from_the_api_is_cut_to_a_bounded_length() {
             assert!(text.chars().count() <= MAX_ERROR_CHARS, "{}", text.len());
         }
     }
+}
+
+fn workload(kind: &str, spec: serde_json::Value, status: serde_json::Value) -> serde_json::Value {
+    let mut spec = spec;
+    let base = json!({
+        "selector": {"matchLabels": {"app": "web"}},
+        "template": {"spec": {
+            "nodeSelector": {"disk": "ssd"},
+            "containers": [{"name": "web", "image": "busybox:1.36.1", "env": [
+                {"name": "TOKEN", "value": "dummy-value-k8rs"}
+            ]}]
+        }}
+    });
+    spec.as_object_mut()
+        .unwrap()
+        .extend(base.as_object().unwrap().clone());
+    json!({
+        "kind": kind,
+        "metadata": {"name": "web", "namespace": "lab", "creationTimestamp": "2026-12-14T19:00:00Z",
+            "labels": {"app": "web"},
+            "annotations": {LAST_APPLIED: "dummy-value-k8rs"}},
+        "spec": spec, "status": status
+    })
+}
+
+fn text_of(d: &Describe) -> String {
+    let rows: Vec<String> = d
+        .sections
+        .iter()
+        .flat_map(|(t, r)| {
+            std::iter::once(t.clone()).chain(r.iter().map(|(k, v)| format!("{k} {v}")))
+        })
+        .collect();
+    rows.join("\n")
+}
+
+#[test]
+fn a_deployment_says_replicas_strategy_template_and_conditions() {
+    let obj: Deployment = from_value(workload(
+        "Deployment",
+        json!({"replicas": 3, "strategy": {"type": "RollingUpdate",
+            "rollingUpdate": {"maxUnavailable": "25%", "maxSurge": 1}}}),
+        json!({"updatedReplicas": 3, "readyReplicas": 2, "availableReplicas": 2,
+            "conditions": [
+                {"type": "Available", "status": "True", "reason": "MinimumReplicasAvailable"},
+                {"type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded",
+                 "message": "ReplicaSet has timed out progressing."}]}),
+    ))
+    .unwrap();
+    let d = describe_deployment(&obj, &[], now());
+    assert_eq!(d.title, "Deployment · lab/web");
+    let top = rows(&d, "");
+    assert_eq!(value(top, "Selector"), "app=web");
+    assert_eq!(
+        value(top, "Replicas"),
+        "3 wanted · 3 updated · 2 ready · 2 available"
+    );
+    assert_eq!(
+        value(top, "Strategy"),
+        "RollingUpdate · at most 25% unavailable, 1 extra"
+    );
+    let template = rows(&d, "Pod template");
+    assert_eq!(template[0].1, "  Container   web   busybox:1.36.1");
+    assert_eq!(template[1].1, "    requests none   limits none");
+    let conditions = rows(&d, "Conditions");
+    assert_eq!(conditions[0].1, "  ✓ Available    MinimumReplicasAvailable");
+    assert_eq!(
+        conditions[1].1,
+        "  × Progressing  ReplicaSet has timed out progressing."
+    );
+}
+
+#[test]
+fn a_statefulset_names_its_service_and_current_replicas() {
+    let obj: StatefulSet = from_value(workload(
+        "StatefulSet",
+        json!({"replicas": 1, "serviceName": "db", "updateStrategy": {"type": "OnDelete"}}),
+        json!({"replicas": 1, "readyReplicas": 1, "currentReplicas": 1, "updatedReplicas": 1}),
+    ))
+    .unwrap();
+    let d = describe_statefulset(&obj, &[], now());
+    let top = rows(&d, "");
+    assert_eq!(
+        value(top, "Replicas"),
+        "1 wanted · 1 current · 1 updated · 1 ready"
+    );
+    assert_eq!(
+        (value(top, "Strategy"), value(top, "Service")),
+        ("OnDelete", "db")
+    );
+    assert!(d.sections.iter().all(|(t, _)| t != "Conditions"));
+}
+
+#[test]
+fn a_daemonset_says_nodes_selector_and_misscheduled_only_when_any() {
+    let status = |mis: i32| {
+        json!({"desiredNumberScheduled": 2, "currentNumberScheduled": 2,
+        "numberReady": 1, "updatedNumberScheduled": 2, "numberAvailable": 1,
+        "numberMisscheduled": mis})
+    };
+    let make =
+        |mis| -> DaemonSet { from_value(workload("DaemonSet", json!({}), status(mis))).unwrap() };
+    let d = describe_daemonset(&make(0), &[], now());
+    let top = rows(&d, "");
+    assert_eq!(
+        value(top, "Nodes"),
+        "2 wanted · 2 running · 1 ready · 2 updated · 1 available"
+    );
+    assert_eq!(value(top, "Node selector"), "disk=ssd");
+    assert!(top.iter().all(|(k, _)| k != "Misscheduled"));
+    let d = describe_daemonset(&make(1), &[], now());
+    assert!(value(rows(&d, ""), "Misscheduled").starts_with("1 on nodes"));
+}
+
+#[test]
+fn a_service_lists_type_addresses_and_ports() {
+    let obj: Service = from_value(json!({
+        "metadata": {"name": "web", "namespace": "lab"},
+        "spec": {"type": "NodePort", "clusterIP": "10.0.0.7", "selector": {"app": "web"},
+            "externalIPs": ["7.7.7.7"],
+            "ports": [{"name": "http", "port": 80, "targetPort": "web", "nodePort": 30080, "protocol": "TCP"},
+                      {"port": 53, "protocol": "UDP"}]}
+    }))
+    .unwrap();
+    let d = describe_service(&obj, &[], now());
+    assert_eq!(d.title, "Service · lab/web");
+    let top = rows(&d, "");
+    assert_eq!(value(top, "Type"), "NodePort");
+    assert_eq!(value(top, "Selector"), "app=web");
+    assert_eq!(value(top, "Cluster IP"), "10.0.0.7");
+    assert_eq!(value(top, "External IP"), "7.7.7.7");
+    let ports = rows(&d, "Ports");
+    assert_eq!(ports[0].1, "  http   80/TCP → web   node port 30080");
+    assert_eq!(ports[1].1, "  -   53/UDP → 53");
+}
+
+#[test]
+fn a_held_workload_has_no_env_value_and_describe_never_prints_one() {
+    let obj: Deployment = from_value(workload("Deployment", json!({}), json!({}))).unwrap();
+    let held = whole(&obj);
+    let env = &held.spec.template.spec.as_ref().unwrap().containers[0].env;
+    assert_eq!(env.as_ref().unwrap()[0].value.as_deref(), Some(""));
+    assert!(
+        !held
+            .metadata
+            .annotations
+            .iter()
+            .flatten()
+            .any(|(k, _)| k == LAST_APPLIED)
+    );
+    let all = text_of(&describe_deployment(&obj, &[], now()));
+    assert!(
+        !all.contains("dummy-value-k8rs") && !all.contains("TOKEN"),
+        "{all}"
+    );
+}
+
+#[test]
+fn hostile_text_in_a_service_never_reaches_a_row() {
+    let obj: Service = from_value(json!({
+        "metadata": {"name": "we\u{1b}[2Jb", "namespace": "lab"},
+        "spec": {"type": "ExternalName", "externalName": "evil\u{1b}[2J.example"}
+    }))
+    .unwrap();
+    let all = text_of(&describe_service(&obj, &[], now()));
+    assert!(!all.contains('\u{1b}'), "{all:?}");
+}
+
+#[test]
+fn a_held_workloads_template_annotations_are_bounded() {
+    let mut obj: Deployment = from_value(workload("Deployment", json!({}), json!({}))).unwrap();
+    let meta = obj
+        .spec
+        .template
+        .metadata
+        .get_or_insert_with(Default::default);
+    meta.annotations = Some([("big".to_owned(), "x".repeat(10_000))].into());
+    let held = whole(&obj);
+    let notes = held.spec.template.metadata.unwrap().annotations.unwrap();
+    assert!(notes["big"].chars().count() <= 400);
 }

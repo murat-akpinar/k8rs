@@ -48,6 +48,13 @@ fn external_ip(spec: &ServiceSpec, load_balancer: Vec<String>) -> String {
     }
 }
 
+// The EXTERNAL-IP cell of a Service, as the table shows it.
+pub fn external_ip_text(obj: &Service) -> String {
+    let default = ServiceSpec::default();
+    let spec = obj.spec.as_ref().unwrap_or(&default);
+    bounded(&external_ip(spec, ingress_addresses(obj)))
+}
+
 fn port_text(port: &ServicePort) -> String {
     let protocol = port.protocol.as_deref().unwrap_or("TCP");
     match port.node_port.filter(|&n| n > 0) {
@@ -79,7 +86,7 @@ impl KindRow for ServiceRow {
             created: obj.metadata.creation_timestamp.as_ref().map(|t| t.0),
             kind: bounded(spec.type_.as_deref().unwrap_or("ClusterIP")),
             cluster_ip: or_none(bounded(spec.cluster_ip.as_deref().unwrap_or_default())),
-            external_ip: bounded(&external_ip(spec, ingress_addresses(obj))),
+            external_ip: external_ip_text(obj),
             ports: or_none(bounded(&ports.join(","))),
         }
     }

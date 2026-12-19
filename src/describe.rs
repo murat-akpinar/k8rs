@@ -95,8 +95,6 @@ fn insert_after(rows: &mut Vec<Row>, keys: &[&str], new: Vec<Row>) {
     rows.splice(at..at, new);
 }
 
-// TODO: used by describe_deployment and the other workload describes
-#[allow(dead_code)]
 // A selector as kubectl prints it: `a=b,key in (x,y),!other`, `<none>` when it selects by nothing.
 pub fn selector_text(selector: &LabelSelector) -> String {
     let labels = selector.match_labels.iter().flatten();
@@ -454,6 +452,11 @@ pub fn describe_node(
     }
 }
 // --- END FEATURE: describe-node ---
+
+mod workloads;
+pub use workloads::{
+    describe_daemonset, describe_deployment, describe_service, describe_statefulset, whole,
+};
 
 #[cfg(test)]
 mod tests;

@@ -929,7 +929,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Describe and YAML for workloads and Services
+- [x] Describe and YAML for workloads and Services
   - Uses: `Shown`, `shown`, `to_yaml`, `Describe`, `mask_env`, the object-events watch
   - Produces: `Shown` for `Deployment`, `StatefulSet` and `DaemonSet` (`pod_spec_mut` returns the template spec) and for `Service` (default `None`); and `describe_deployment`, `describe_statefulset`, `describe_daemonset` and `describe_service`, each `(obj: &K, events: &[Event]) -> Describe`
   - Acceptance: `d` and `y` on `lab/web` show the same fields as `kubectl --context kind-k8rs describe deploy web -n lab` and `get deploy web -n lab -o yaml` (except `managedFields` and the last-applied annotation), with template env hidden (tui-snapshot)

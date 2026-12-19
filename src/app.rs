@@ -1601,6 +1601,123 @@ mod tests {
         assert_eq!(a.kind_request.take().map(|r| r.id), Some(4));
     }
 
+    fn subject_of(a: &App) -> Option<Subject> {
+        a.describe_request.as_ref().map(|r| r.subject.clone())
+    }
+
+    #[test]
+    fn d_and_enter_open_describe_and_y_opens_yaml_for_the_selected_row() {
+        for key in [KeyCode::Char('d'), KeyCode::Enter] {
+            let mut a = connected(resources());
+            (a.resources.focus, a.selected) = (Pane::Table, 1);
+            press(&mut a, key);
+            let want = Subject::Kind {
+                kind: KindId::Deployment,
+                namespace: "lab".into(),
+                name: "web".into(),
+            };
+            assert_eq!(subject_of(&a), Some(want));
+            assert!(a.describe.is_some() && a.yaml.is_none());
+            assert_eq!(
+                a.describe.as_ref().map(|v| v.subject.command()),
+                Some("kubectl describe deployment web -n lab".into())
+            );
+        }
+        let mut a = connected(resources());
+        (a.resources.focus, a.selected) = (Pane::Table, 2);
+        press(&mut a, KeyCode::Char('y'));
+        let view = a.yaml.as_ref().unwrap();
+        assert_eq!(
+            view.subject.yaml_command(),
+            "kubectl get deployment web-2 -n shop -o yaml"
+        );
+        assert!(a.describe.is_none() && a.yaml_request.is_some());
+    }
+
+    #[test]
+    fn the_events_of_a_row_are_found_by_kind_and_name_in_its_namespace() {
+        let subject = Subject::Kind {
+            kind: KindId::StatefulSet,
+            namespace: "lab".into(),
+            name: "db".into(),
+        };
+        assert_eq!(
+            subject.event_selector(""),
+            "involvedObject.kind=StatefulSet,involvedObject.name=db"
+        );
+        assert_eq!(subject.event_namespace(), "lab");
+        assert_eq!(subject.title(), "StatefulSet · lab/db");
+    }
+
+    #[test]
+    fn a_row_without_a_name_opens_nothing_and_events_of_a_recreated_object_are_dropped() {
+        let mut a = connected(resources());
+        (a.resources.focus, a.selected) = (Pane::Table, 0);
+        a.resources.rows[0].name.clear();
+        press(&mut a, KeyCode::Char('d'));
+        assert!(a.describe.is_none());
+
+        let event = |reason: &str, uid: Option<&str>| -> Event {
+            let mut e = Event {
+                reason: Some(reason.into()),
+                ..Event::default()
+            };
+            e.involved_object.uid = uid.map(Into::into);
+            e
+        };
+        let events = [
+            event("old", Some("u1")),
+            event("mine", Some("u2")),
+            event("nouid", None),
+        ];
+        let kept = |uid: Option<&str>| -> Vec<String> {
+            let uid = uid.map(String::from);
+            describe::own_events(&events, uid.as_ref())
+                .into_iter()
+                .filter_map(|e| e.reason)
+                .collect()
+        };
+        assert_eq!(kept(Some("u2")), ["mine", "nouid"]);
+        assert_eq!(kept(None), ["old", "mine", "nouid"]);
+    }
+
+    #[test]
+    fn nothing_opens_from_the_kind_list_or_an_empty_table() {
+        let mut a = connected(resources());
+        a.resources.focus = Pane::Kinds;
+        press(&mut a, KeyCode::Char('d'));
+        press(&mut a, KeyCode::Char('y'));
+        assert!(a.describe.is_none() && a.yaml.is_none());
+        let mut a = connected(resources());
+        a.resources.rows.clear();
+        a.resources.focus = Pane::Table;
+        for key in [KeyCode::Char('d'), KeyCode::Char('y'), KeyCode::Enter] {
+            press(&mut a, key);
+        }
+        assert!(a.describe.is_none() && a.yaml.is_none());
+    }
+
+    #[test]
+    fn esc_closes_the_view_and_the_same_row_stays_selected_under_a_filter() {
+        let mut a = connected(resources());
+        (a.resources.focus, a.resources.row_filter, a.selected) = (Pane::Table, "web".into(), 1);
+        press(&mut a, KeyCode::Char('d'));
+        assert_eq!(
+            subject_of(&a).map(|s| s.title()),
+            Some("Deployment · shop/web-2".into())
+        );
+        press(&mut a, KeyCode::Esc);
+        assert!(a.describe.is_none());
+        assert_eq!(
+            (
+                a.selected,
+                a.resources.row_filter.as_str(),
+                a.resources.focus
+            ),
+            (1, "web", Pane::Table)
+        );
+    }
+
     #[test]
     fn a_namespace_pick_on_the_pods_tab_asks_for_no_kind() {
         let mut a = app();

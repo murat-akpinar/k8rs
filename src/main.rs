@@ -8,6 +8,8 @@ mod ui;
 mod yaml;
 
 use std::cell::RefCell;
+use std::fmt::Debug;
+use std::hash::Hash;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
@@ -18,6 +20,7 @@ use std::time::Duration;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
+use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Api;
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
@@ -35,7 +38,7 @@ use crate::app::{
     apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, refresh_problems,
     retry_kind, wake_in, wants_retry,
 };
-use crate::describe::{mask_env, trim_meta};
+use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{
     Cluster, DaemonSetRow, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer,
     ServiceRow, Signal, StatefulSetRow, TableRow, connect, load, row_of, scoped_api, slim,
@@ -43,7 +46,7 @@ use crate::k8s::{
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
-use crate::yaml::{YamlDoc, yaml_doc};
+use crate::yaml::{Shown, YamlDoc, yaml_doc};
 
 const USAGE: &str = "\
 k8rs - a read-only Kubernetes terminal UI
@@ -226,6 +229,9 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
             let api = Api::<Node>::all(client.clone());
             watch_kind(api, by_name, whole_node, object_tx)
         }
+        Subject::Kind {
+            kind, namespace, ..
+        } => watch_object(&client, *kind, namespace, by_name, object_tx),
     };
     let api = Api::<CoreEvent>::namespaced(client, subject.event_namespace());
     let selector = watcher::Config::default().fields(&subject.event_selector(&uid));
@@ -251,6 +257,34 @@ fn whole_pod(pod: &Pod) -> Object {
     Object::Pod(Box::new(pod))
 }
 
+fn watch_object(
+    client: &kube::Client,
+    kind: KindId,
+    namespace: &str,
+    config: watcher::Config,
+    tx: async_mpsc::Sender<KindUpdate<Object>>,
+) -> JoinHandle<()> {
+    let ns = Some(namespace);
+    match kind {
+        KindId::Deployment => {
+            let api = scoped_api::<Deployment>(client, ns);
+            watch_kind(api, config, |o| Object::Deployment(Box::new(whole(o))), tx)
+        }
+        KindId::StatefulSet => {
+            let api = scoped_api::<StatefulSet>(client, ns);
+            watch_kind(api, config, |o| Object::StatefulSet(Box::new(whole(o))), tx)
+        }
+        KindId::DaemonSet => {
+            let api = scoped_api::<DaemonSet>(client, ns);
+            watch_kind(api, config, |o| Object::DaemonSet(Box::new(whole(o))), tx)
+        }
+        KindId::Service => {
+            let api = scoped_api::<Service>(client, ns);
+            watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
+        }
+    }
+}
+
 fn whole_node(node: &Node) -> Object {
     let mut node = node.clone();
     trim_meta(&mut node.metadata);
@@ -270,36 +304,57 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
     let client = session.cluster.watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
     let by_name = watcher::Config::default().fields(&format!("metadata.name={}", subject.name()));
-    let handle = match (&subject, reveal) {
-        (Subject::Pod { namespace, .. }, false) => watch_kind(
-            Api::<Pod>::namespaced(client, namespace),
-            by_name,
-            yaml_doc::<Pod, false>,
-            tx,
-        ),
-        (Subject::Pod { namespace, .. }, true) => watch_kind(
-            Api::<Pod>::namespaced(client, namespace),
-            by_name,
-            yaml_doc::<Pod, true>,
-            tx,
-        ),
-        (Subject::Node { .. }, false) => watch_kind(
-            Api::<Node>::all(client),
-            by_name,
-            yaml_doc::<Node, false>,
-            tx,
-        ),
-        (Subject::Node { .. }, true) => watch_kind(
-            Api::<Node>::all(client),
-            by_name,
-            yaml_doc::<Node, true>,
-            tx,
-        ),
+    let handle = match &subject {
+        Subject::Pod { namespace, .. } => {
+            let api = Api::<Pod>::namespaced(client, namespace);
+            watch_yaml(api, by_name, reveal, tx)
+        }
+        Subject::Node { .. } => watch_yaml(Api::<Node>::all(client), by_name, reveal, tx),
+        Subject::Kind {
+            kind, namespace, ..
+        } => watch_kind_yaml(&client, *kind, namespace, by_name, reveal, tx),
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Yaml(id, Box::new(u))
     });
     *session.yaml_task.borrow_mut() = Some((id, handle));
+}
+
+// The mapper is a const generic, so the choice of reveal is made here once per kind.
+fn watch_yaml<K>(
+    api: Api<K>,
+    config: watcher::Config,
+    reveal: bool,
+    tx: async_mpsc::Sender<KindUpdate<YamlDoc>>,
+) -> JoinHandle<()>
+where
+    K: Shown + DeserializeOwned + Debug + Send + 'static,
+    K::DynamicType: Default + Eq + Hash + Clone,
+{
+    if reveal {
+        watch_kind(api, config, yaml_doc::<K, true>, tx)
+    } else {
+        watch_kind(api, config, yaml_doc::<K, false>, tx)
+    }
+}
+
+fn watch_kind_yaml(
+    client: &kube::Client,
+    kind: KindId,
+    namespace: &str,
+    config: watcher::Config,
+    reveal: bool,
+    tx: async_mpsc::Sender<KindUpdate<YamlDoc>>,
+) -> JoinHandle<()> {
+    let ns = Some(namespace);
+    match kind {
+        KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, ns), config, reveal, tx),
+        KindId::StatefulSet => {
+            watch_yaml(scoped_api::<StatefulSet>(client, ns), config, reveal, tx)
+        }
+        KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), config, reveal, tx),
+        KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), config, reveal, tx),
+    }
 }
 
 fn stop_yaml(session: &Session) {

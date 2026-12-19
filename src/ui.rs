@@ -1181,7 +1181,7 @@ mod tests {
         let rows = screen(80, 24, &app);
         assert_eq!(
             rows[23].trim_end(),
-            "  1-6 tabs  j/k move  / filter  n namespace  esc kinds  ? help  q quit"
+            "  1-6 tabs  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit"
         );
         assert_eq!(
             rows[22].split("  ").next().unwrap(),

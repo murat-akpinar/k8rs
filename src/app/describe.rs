@@ -1,23 +1,68 @@
-use k8s_openapi::api::core::v1::{Event, Node, Pod};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::core::v1::{Event, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
 use super::logs::selected_pod;
-use super::{App, Tab, log_rows, pod_object};
-use crate::describe::{Describe, describe_node, describe_pod};
-use crate::k8s::{Failure, KindUpdate, apply_update, trim_events};
+use super::{App, Tab, log_rows, pod_object, visible_rows};
+use crate::describe::{
+    Describe, describe_daemonset, describe_deployment, describe_node, describe_pod,
+    describe_service, describe_statefulset,
+};
+use crate::k8s::{Failure, KindId, KindUpdate, apply_update, trim_events};
 use crate::rules::Kind;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
-    Pod { namespace: String, name: String },
-    Node { name: String },
+    Pod {
+        namespace: String,
+        name: String,
+    },
+    Node {
+        name: String,
+    },
+    // A Resources row: its objects are found by kind and name, not by uid.
+    Kind {
+        kind: KindId,
+        namespace: String,
+        name: String,
+    },
+}
+
+// The API kind of a Resources kind, as `involvedObject.kind` and the title name it.
+fn api_kind(id: KindId) -> &'static str {
+    match id {
+        KindId::Deployment => "Deployment",
+        KindId::StatefulSet => "StatefulSet",
+        KindId::DaemonSet => "DaemonSet",
+        KindId::Service => "Service",
+    }
 }
 
 impl Subject {
     pub fn name(&self) -> &str {
         match self {
-            Self::Pod { name, .. } | Self::Node { name } => name,
+            Self::Pod { name, .. } | Self::Node { name } | Self::Kind { name, .. } => name,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Self::Pod { namespace, name } => format!("Pod · {namespace}/{name}"),
+            Self::Node { name } => format!("Node · {name}"),
+            Self::Kind {
+                kind,
+                namespace,
+                name,
+            } => format!("{} · {namespace}/{name}", api_kind(*kind)),
+        }
+    }
+
+    // `kubectl` writes the kind in lower case: `deployment`, `statefulset`.
+    fn noun(&self) -> Option<String> {
+        match self {
+            Self::Kind { kind, .. } => Some(api_kind(*kind).to_lowercase()),
+            _ => None,
         }
     }
 
@@ -27,13 +72,19 @@ impl Subject {
         match self {
             Self::Pod { .. } => format!("involvedObject.uid={uid}"),
             Self::Node { name } => format!("involvedObject.kind=Node,involvedObject.name={name}"),
+            Self::Kind { kind, name, .. } => {
+                format!(
+                    "involvedObject.kind={},involvedObject.name={name}",
+                    api_kind(*kind)
+                )
+            }
         }
     }
 
     // Node events are written in `default`.
     pub fn event_namespace(&self) -> &str {
         match self {
-            Self::Pod { namespace, .. } => namespace,
+            Self::Pod { namespace, .. } | Self::Kind { namespace, .. } => namespace,
             Self::Node { .. } => "default",
         }
     }
@@ -44,6 +95,12 @@ impl Subject {
                 format!("kubectl get pod {name} -n {namespace} -o yaml")
             }
             Self::Node { name } => format!("kubectl get node {name} -o yaml"),
+            Self::Kind {
+                namespace, name, ..
+            } => format!(
+                "kubectl get {} {name} -n {namespace} -o yaml",
+                self.noun().unwrap_or_default()
+            ),
         }
     }
 
@@ -51,6 +108,12 @@ impl Subject {
         match self {
             Self::Pod { namespace, name } => format!("kubectl describe pod {name} -n {namespace}"),
             Self::Node { name } => format!("kubectl describe node {name}"),
+            Self::Kind {
+                namespace, name, ..
+            } => format!(
+                "kubectl describe {} {name} -n {namespace}",
+                self.noun().unwrap_or_default()
+            ),
         }
     }
 }
@@ -58,6 +121,10 @@ impl Subject {
 pub enum Object {
     Pod(Box<Pod>),
     Node(Box<Node>),
+    Deployment(Box<Deployment>),
+    StatefulSet(Box<StatefulSet>),
+    DaemonSet(Box<DaemonSet>),
+    Service(Box<Service>),
 }
 
 pub enum EventsState {
@@ -88,6 +155,16 @@ pub enum DescribeEvent {
     Events(Box<KindUpdate<Event>>),
 }
 
+// Events are selected by kind and name, so those of an object that was deleted and created
+// again under the same name are dropped by the uid of the object now shown.
+pub(super) fn own_events(events: &[Event], uid: Option<&String>) -> Vec<Event> {
+    let keep = |e: &&Event| match (e.involved_object.uid.as_ref(), uid) {
+        (Some(theirs), Some(mine)) if !theirs.is_empty() => theirs == mine,
+        _ => true,
+    };
+    events.iter().filter(keep).cloned().collect()
+}
+
 // What the view shows now; pure, so keys and drawing agree on its length.
 pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Describe> {
     match (&view.object, &view.subject) {
@@ -100,6 +177,22 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
                 .is_none()
                 .then(|| app.pod_objs.iter().filter(on).count());
             Some(describe_node(node, count, &view.events, now))
+        }
+        (Some(Object::Deployment(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_deployment(o, &events, now))
+        }
+        (Some(Object::StatefulSet(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_statefulset(o, &events, now))
+        }
+        (Some(Object::DaemonSet(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_daemonset(o, &events, now))
+        }
+        (Some(Object::Service(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_service(o, &events, now))
         }
         _ => None,
     }
@@ -133,10 +226,27 @@ fn node_subject(app: &App) -> Option<Subject> {
     Some(Subject::Node { name })
 }
 
+// The row under the cursor of a Resources table.
+fn kind_subject(app: &App) -> Option<Subject> {
+    if app.tab != Tab::Resources {
+        return None;
+    }
+    let row = *visible_rows(&app.resources).get(app.selected)?;
+    // The event selector needs the name; an empty one would match every object of the kind.
+    if row.name.is_empty() {
+        return None;
+    }
+    Some(Subject::Kind {
+        kind: app.resources.kind,
+        namespace: row.namespace.clone()?,
+        name: row.name.clone(),
+    })
+}
+
 pub(super) fn subject_and_uid(app: &App) -> Option<(Subject, String)> {
     let subject = match selected_pod(app) {
         Some((namespace, name)) => Subject::Pod { namespace, name },
-        None => node_subject(app)?,
+        None => node_subject(app).or_else(|| kind_subject(app))?,
     };
     let uid = match &subject {
         Subject::Pod { namespace, name } => pod_object(app, namespace, name)?.metadata.uid.clone(),
@@ -144,6 +254,7 @@ pub(super) fn subject_and_uid(app: &App) -> Option<(Subject, String)> {
             let is = |n: &&Node| n.metadata.name.as_deref() == Some(name);
             app.node_objs.iter().find(is)?.metadata.uid.clone()
         }
+        Subject::Kind { .. } => None,
     };
     Some((subject, uid.unwrap_or_default()))
 }

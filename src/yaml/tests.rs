@@ -1,5 +1,5 @@
 use super::*;
-use k8s_openapi::serde_json::{from_value, json};
+use k8s_openapi::serde_json::{self, from_value, json};
 
 // The line cap of `cut_line` (4096 bytes) plus its one-char `…` marker.
 const LINE_CAP: usize = 4096 + '…'.len_utf8();
@@ -73,4 +73,41 @@ fn a_long_line_is_cut_and_control_characters_are_gone() {
             .iter()
             .all(|l| l.len() <= LINE_CAP && !l.contains('\u{1b}'))
     );
+}
+
+fn template_env(kind: &str, spec_extra: serde_json::Value) -> serde_json::Value {
+    let mut spec = json!({
+        "selector": {"matchLabels": {"app": "web"}},
+        "template": {"spec": {"containers": [{"name": "c", "image": "busybox", "env": [
+            {"name": "A", "value": SECRET}
+        ]}]}}
+    });
+    spec.as_object_mut()
+        .unwrap()
+        .extend(spec_extra.as_object().unwrap().clone());
+    json!({"kind": kind, "metadata": {"name": "web", "namespace": "lab"}, "spec": spec})
+}
+
+#[test]
+fn a_workloads_template_env_is_hidden_until_revealed() {
+    let deployment: Deployment = from_value(template_env("Deployment", json!({}))).unwrap();
+    let stateful: StatefulSet =
+        from_value(template_env("StatefulSet", json!({"serviceName": "db"}))).unwrap();
+    let daemon: DaemonSet = from_value(template_env("DaemonSet", json!({}))).unwrap();
+    let hidden = [
+        text(&yaml_doc::<Deployment, false>(&deployment)),
+        text(&yaml_doc::<StatefulSet, false>(&stateful)),
+        text(&yaml_doc::<DaemonSet, false>(&daemon)),
+    ];
+    for all in &hidden {
+        assert!(!all.contains(SECRET) && all.contains(HIDDEN), "{all}");
+    }
+    assert!(yaml_doc::<Deployment, false>(&deployment).hidden);
+    assert!(text(&yaml_doc::<Deployment, true>(&deployment)).contains(SECRET));
+}
+
+#[test]
+fn a_service_has_nothing_to_reveal() {
+    let service: Service = from_value(json!({"metadata": {"name": "web"}})).unwrap();
+    assert!(!yaml_doc::<Service, false>(&service).hidden);
 }

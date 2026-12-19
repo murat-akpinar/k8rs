@@ -30,11 +30,7 @@ pub(super) fn hints() -> Vec<&'static str> {
 }
 
 fn title(view: &DescribeView, d: Option<&Describe>) -> String {
-    let name = match (&view.subject, d) {
-        (_, Some(d)) => d.title.clone(),
-        (crate::app::Subject::Pod { namespace, name }, None) => format!("Pod · {namespace}/{name}"),
-        (crate::app::Subject::Node { name }, None) => format!("Node · {name}"),
-    };
+    let name = d.map_or_else(|| view.subject.title(), |d| d.title.clone());
     let deleted = if view.deleted { " · deleted" } else { "" };
     format!("{name} · describe{deleted}")
 }

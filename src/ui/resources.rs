@@ -197,7 +197,7 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
             keys.push(list);
         }
         (Pane::Table, None) => {
-            keys.extend(["1-6 tabs", "j/k move", "/ filter"]);
+            keys.extend(["1-6 tabs", "j/k move", "d describe", "y YAML", "/ filter"]);
             keys.extend(namespace);
             keys.extend(back);
             keys.push(list);
@@ -728,12 +728,12 @@ mod tests {
         a.resources.focus = Pane::Table;
         assert_eq!(
             keys(&a),
-            "1-6 tabs | j/k move | / filter | n namespace | esc kinds | b hide kinds | ? help | q quit"
+            "1-6 tabs | j/k move | d describe | y YAML | / filter | n namespace | esc kinds | b hide kinds | ? help | q quit"
         );
         a.resources.hidden = true;
         assert_eq!(
             keys(&a),
-            "1-6 tabs | j/k move | / filter | n namespace | b show kinds | ? help | q quit"
+            "1-6 tabs | j/k move | d describe | y YAML | / filter | n namespace | b show kinds | ? help | q quit"
         );
         assert!(hints(&a).ends_with(&TAIL));
     }

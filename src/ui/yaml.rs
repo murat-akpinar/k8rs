@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::{draw_message, draw_scrollbar, fit_text, titled_block};
-use crate::app::{App, Subject, YamlView, log_rows};
+use crate::app::{App, YamlView, log_rows};
 use crate::theme::Theme;
 
 const INDENT: &str = " ";
@@ -30,10 +30,7 @@ pub(super) fn hints(view: &YamlView) -> Vec<&'static str> {
 }
 
 fn title(view: &YamlView) -> String {
-    let what = match &view.subject {
-        Subject::Pod { namespace, name } => format!("Pod · {namespace}/{name}"),
-        Subject::Node { name } => format!("Node · {name}"),
-    };
+    let what = view.subject.title();
     let deleted = if view.deleted { " · deleted" } else { "" };
     format!("{what} · YAML{deleted}")
 }

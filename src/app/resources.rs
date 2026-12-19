@@ -1,8 +1,8 @@
 use ratatui::crossterm::event::KeyCode;
 
 use super::{
-    App, Tab, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_picker,
-    set_filter, tab_key, table_key,
+    App, Tab, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_describe,
+    open_picker, open_yaml, set_filter, tab_key, table_key,
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
@@ -195,7 +195,8 @@ pub fn resources_key(app: &mut App, code: KeyCode) {
         (Pane::Kinds, KeyCode::Char('G')) => move_kind(app, |_, len| len.saturating_sub(1)),
         (Pane::Kinds, KeyCode::Enter) => app.resources.focus = Pane::Table,
         (Pane::Kinds, code) => tab_key(app, code),
-        (Pane::Table, KeyCode::Enter) => {}
+        (Pane::Table, KeyCode::Enter | KeyCode::Char('d')) => open_describe(app),
+        (Pane::Table, KeyCode::Char('y')) => open_yaml(app),
         (Pane::Table, KeyCode::Char('n')) if entry(app.resources.kind).namespaced => {
             open_picker(app);
         }

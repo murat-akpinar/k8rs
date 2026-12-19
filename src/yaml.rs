@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use k8s_openapi::api::core::v1::{Node, Pod, PodSpec};
+use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::core::v1::{Node, Pod, PodSpec, Service};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::serde::Serialize;
 use kube::Resource;
 
@@ -12,6 +14,10 @@ pub trait Shown: Resource + Serialize + Clone + PartialEq {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         None
     }
+    // The metadata of a workload's pod template, which holds annotations of its own.
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        None
+    }
 }
 
 impl Shown for Pod {
@@ -21,6 +27,35 @@ impl Shown for Pod {
 }
 
 impl Shown for Node {}
+impl Shown for Service {}
+
+// A workload's env lives in its pod template, which the view masks like a pod's.
+impl Shown for Deployment {
+    fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
+        self.spec.template.spec.as_mut()
+    }
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        self.spec.template.metadata.as_mut()
+    }
+}
+
+impl Shown for StatefulSet {
+    fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
+        self.spec.template.spec.as_mut()
+    }
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        self.spec.template.metadata.as_mut()
+    }
+}
+
+impl Shown for DaemonSet {
+    fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
+        self.spec.template.spec.as_mut()
+    }
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        self.spec.template.metadata.as_mut()
+    }
+}
 
 // --- START FEATURE: yaml-shown ---
 // What the YAML view may show of an object. Unless `reveal`, env values and the last-applied

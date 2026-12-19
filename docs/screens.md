@@ -1460,6 +1460,17 @@ DaemonSets, 120×36:
 
 The describe text is k8rs's own, in plain language: facts first, conditions with `✓` / `×`, then events. It is not `kubectl describe`'s output, but the `$` line names that command.
 
+What each describe shows, after the name, namespace, created time and labels (**approved 2026-12-19**: a Deployment has no ReplicaSet row, because that needs a second watch per Deployment):
+
+| Kind | Rows | Sections |
+|---|---|---|
+| Deployment | `Selector`, `Replicas` (wanted · updated · ready · available), `Strategy` | `Pod template`, `Conditions`, Events |
+| StatefulSet | `Selector`, `Replicas` (wanted · current · updated · ready), `Strategy`, `Service` | `Pod template`, `Conditions` when the object has them, Events |
+| DaemonSet | `Selector`, `Nodes` (wanted · running · ready · updated · available), `Misscheduled` only when above 0, `Node selector`, `Strategy` | `Pod template`, `Conditions` when the object has them, Events |
+| Service | `Type`, `Selector`, `Cluster IP`, `External IP`, `Affinity` | `Ports` (`name   port/protocol → target port`, with `node port N` when set), Events |
+
+The pod template names each container and its image and sizes; env names and values are never read, and the YAML view hides env values like a pod's (`v` reveals).
+
 Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 120×36. It replaces the body under the tab bar; `Esc` returns to the table with the same row selected:
 
 ```text
@@ -1483,8 +1494,8 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 │    ✓ Available    MinimumReplicasAvailable                                                                           │
 │    ✓ Progressing  NewReplicaSetAvailable                                                                             │
 │                                                                                                                      │
-│  ReplicaSet    web-b695798d4 · 2 of 2 pods                                                                           │
 │  Events        none                                                                                                  │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
