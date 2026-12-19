@@ -111,7 +111,7 @@ pub struct Problems {
 pub fn problems(pods: &[Pod], nodes: &[Node], events: &[CoreEvent], now: Timestamp) -> Problems {
     let mut findings: Vec<Finding> = pods.iter().flat_map(|p| pod_findings(p, now)).collect();
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
-    findings.extend(event_findings(&events_of_listed_pods(events, pods)));
+    findings.extend(event_findings(&events_of_listed_pods(events, pods, now)));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     Problems {
@@ -204,6 +204,8 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 // --- START FEATURE: event-rules ---
 // Every string from the API goes through bounded before it reaches a Finding.
 const PROBE_FAILED: &str = "Unhealthy";
+const FLAP_MIN: i32 = 3;
+const FLAP_WINDOW: SignedDuration = SignedDuration::from_hours(1);
 // The server-side twin of `is_probe_event`: the watch asks for these events only.
 pub const PROBE_EVENTS: &str = "type=Warning,reason=Unhealthy,involvedObject.kind=Pod";
 const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
@@ -212,26 +214,36 @@ pub fn is_probe_event(e: &CoreEvent) -> bool {
     e.reason.as_deref() == Some(PROBE_FAILED) && e.involved_object.kind.as_deref() == Some("Pod")
 }
 
-// Events of a pod that is gone (or was replaced under the same name) are dropped, and so are
-// those of a pod that has recovered: they outlive the failure by up to an hour.
-fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod]) -> Vec<CoreEvent> {
+// Events of a pod that is gone (or was replaced under the same name) are dropped. So are
+// those of a pod that has recovered, unless its probe failed FLAP_MIN times in the last hour:
+// that pod is flapping, and a readiness probe stops nothing, so `recovered` cannot tell.
+fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod], now: Timestamp) -> Vec<CoreEvent> {
     let by_uid: HashMap<&str, &Pod> = pods
         .iter()
         .filter_map(|p| Some((p.metadata.uid.as_deref()?, p)))
         .collect();
+    let recent_since = now.checked_sub(FLAP_WINDOW).ok();
+    let in_window =
+        |e: &CoreEvent| crate::k8s::event_time(e).is_some_and(|t| Some(t) >= recent_since);
+    let mut recent: HashMap<&str, i32> = HashMap::new();
+    for e in events.iter().filter(|e| is_probe_event(e) && in_window(e)) {
+        if let Some(uid) = e.involved_object.uid.as_deref() {
+            let sum = recent.entry(uid).or_insert(0);
+            *sum = sum.saturating_add(event_count(e));
+        }
+    }
+    let flapping = |uid: &str| recent.get(uid).is_some_and(|n| *n >= FLAP_MIN);
     let current = |e: &&CoreEvent| match e.involved_object.uid.as_deref() {
         None => true,
-        Some(uid) => by_uid
-            .get(uid)
-            .is_some_and(|p| !recovered(p, crate::k8s::event_time(e))),
+        Some(uid) => by_uid.get(uid).is_some_and(|p| {
+            !recovered(p, crate::k8s::event_time(e)) || (flapping(uid) && in_window(e))
+        }),
     };
     events.iter().filter(current).cloned().collect()
 }
 
 // Ready now and no container stopped since the event: a liveness failure that kills the
 // container leaves a stop after it, so a pod that keeps failing never counts as recovered.
-// A readiness probe stops nothing, so a pod that flaps Ready/NotReady is hidden while Ready.
-// TODO: flapping readiness probes are a box in docs/todo.md (phase 3b); no code change until it is decided.
 fn recovered(pod: &Pod, since: Option<Timestamp>) -> bool {
     let Some(since) = since else {
         return false;
@@ -1223,5 +1235,38 @@ mod tests {
         let p = problems(&[pod], &[], &[mine, gone], Timestamp::UNIX_EPOCH);
         let names: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["web"]);
+    }
+    #[test]
+    fn a_ready_pod_whose_probe_failed_often_in_the_last_hour_is_shown_with_the_count() {
+        let pod = fixture("web");
+        let uid = pod.metadata.uid.clone().unwrap();
+        let now: Timestamp = "2026-12-14T11:00:00Z".parse().unwrap();
+        let event = |at: &str, count: i32| {
+            probe_event(serde_json::json!({
+                "lastTimestamp": at, "count": count,
+                "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": uid}
+            }))
+        };
+        let why = |events: &[CoreEvent]| {
+            let p = problems(std::slice::from_ref(&pod), &[], events, now);
+            p.findings.first().map(|f| f.why.clone())
+        };
+        let recent = event("2026-12-14T10:50:00Z", FLAP_MIN - 1);
+        assert_eq!(why(std::slice::from_ref(&recent)), None, "below the limit");
+        let two = [recent.clone(), event("2026-12-14T10:55:00Z", 1)];
+        let why_text = why(&two).expect("flapping pod is shown");
+        assert!(why_text.contains(&format!("({FLAP_MIN}x)")), "{why_text}");
+        let old = event("2026-12-14T09:00:00Z", FLAP_MIN);
+        assert_eq!(
+            why(std::slice::from_ref(&old)),
+            None,
+            "older than an hour does not count"
+        );
+        let mixed = [old, event("2026-12-14T10:55:00Z", FLAP_MIN)];
+        let why_text = why(&mixed).expect("flapping pod is shown");
+        assert!(
+            why_text.contains(&format!("({FLAP_MIN}x)")),
+            "old events are not added: {why_text}"
+        );
     }
 }

@@ -82,6 +82,7 @@
 - The Pods command line greps case-insensitively like the filter
 - R leaves no retry behind in describe, yaml and the picker; describe needs a pod uid
 - Bound API text in rows, describe and logs; saturate restart counts
+- A Ready pod whose probe failed 3 times in the last hour is shown as flapping
 
 ### Maintenance
 
