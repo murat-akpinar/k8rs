@@ -393,7 +393,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Ask the user which signals to cover: SIGTERM and SIGHUP, and whether to include SIGINT (in raw mode it only arrives from `kill -INT`).
   - Acceptance (manual): the user answered → `grep -n "009-signals" docs/PROJECT.md`
 
-- [ ] Fix: SIGTERM and SIGHUP quit through the normal exit path
+- [x] Fix: SIGTERM and SIGHUP quit through the normal exit path
   - Cannot start until decision 009 is written: `test -f docs/decisions/009-signals.md` passes and the decision is accepted.
   - Uses:
     - decision 009

@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::terminal::disable_raw_mode;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{
     App, DescribeEvent, DescribeRequest, LogEvent, LogRequest, Object, RETRY_SECONDS, Subject,
@@ -107,6 +108,7 @@ enum Msg {
     DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Retry,
+    Stop,
 }
 
 struct Session {
@@ -456,12 +458,31 @@ fn start(options: Options) -> Result<(), String> {
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
     };
+    stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
 }
 
 // --- START FEATURE: terminal-lifecycle ---
 // try_init installs a panic hook that restores the terminal; restore() covers the normal
 // and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
+// SIGTERM and SIGHUP become Msg::Stop so they leave through the same restore() (decision 009).
+fn stop_on_signal(session: &Session) -> Result<(), String> {
+    let _guard = session.runtime.enter();
+    let register =
+        |kind| signal(kind).map_err(|err| format!("could not listen for signals: {err}"));
+    let mut term = register(SignalKind::terminate())?;
+    let mut hup = register(SignalKind::hangup())?;
+    let tx = session.tx.clone();
+    session.runtime.spawn(async move {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = hup.recv() => {}
+        }
+        let _ = tx.send(Msg::Stop);
+    });
+    Ok(())
+}
+
 fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
     match ratatui::try_init() {
         Ok(mut terminal) => {
@@ -535,6 +556,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Retry if wants_retry(app, true) => begin_load(session),
         Msg::Retry => {}
+        Msg::Stop => app.quit = true,
     }
     false
 }
@@ -608,6 +630,39 @@ mod tests {
             flavour,
             context: context.map(str::to_owned),
         })
+    }
+
+    fn session() -> Session {
+        let runtime = Runtime::new().unwrap();
+        let client = {
+            let _guard = runtime.enter();
+            let config = kube::Config::new("http://127.0.0.1:1".parse().unwrap());
+            kube::Client::try_from(config).unwrap()
+        };
+        let cluster = Cluster {
+            client: client.clone(),
+            watch_client: client,
+            context: String::new(),
+            server: String::new(),
+            namespace: String::new(),
+            certs: Vec::new(),
+        };
+        Session {
+            runtime,
+            cluster: Arc::new(cluster),
+            tx: mpsc::channel().0,
+            log_task: RefCell::new(None),
+            describe_task: RefCell::new(None),
+            yaml_task: RefCell::new(None),
+        }
+    }
+
+    #[test]
+    fn stop_ends_the_event_loop() {
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        assert!(!app.quit);
+        apply_msg(&mut app, &session(), Msg::Stop);
+        assert!(app.quit);
     }
 
     #[test]

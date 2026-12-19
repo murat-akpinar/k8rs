@@ -71,6 +71,7 @@
 - Bound the terminated reason and memory limit in findings
 - Bound the API names in findings
 - Skip missing KUBECONFIG entries like kubectl
+- End the app on SIGTERM and SIGHUP through the normal exit path
 
 ### Maintenance
 
