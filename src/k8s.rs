@@ -419,6 +419,12 @@ mod tests {
     use kube::config::Kubeconfig;
 
     #[test]
+    fn pod_scope_names_the_namespace_or_all_of_them() {
+        assert_eq!(pod_scope(None), "all namespaces");
+        assert_eq!(pod_scope(Some("lab")), "namespace lab");
+    }
+
+    #[test]
     fn malformed_kubeconfig_error_never_quotes_the_file() {
         let yaml = "users:\n- user:\n    token: s3cretvalue12345\n  bad: [unclosed\n";
         let err = Kubeconfig::from_yaml(yaml).expect_err("must not parse");

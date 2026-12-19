@@ -98,6 +98,7 @@
 ### Tests
 
 - Cover G on an ended log
+- Cover the watcher step function and pod_scope
 
 ## 0.1.0 — 2026-12-13
 

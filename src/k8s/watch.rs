@@ -130,6 +130,75 @@ mod tests {
         s.to_string()
     }
 
+    use k8s_openapi::api::core::v1::Pod;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ManagedFieldsEntry, ObjectMeta};
+
+    fn pod(name: &str) -> Pod {
+        Pod {
+            metadata: ObjectMeta {
+                name: Some(name.into()),
+                managed_fields: Some(vec![ManagedFieldsEntry::default()]),
+                ..ObjectMeta::default()
+            },
+            ..Pod::default()
+        }
+    }
+
+    fn name_and_stripped(p: &Pod) -> (String, bool) {
+        (
+            p.metadata.name.clone().unwrap_or_default(),
+            p.metadata.managed_fields.is_none(),
+        )
+    }
+
+    fn denied() -> watcher::Error {
+        let status = kube::core::Status::failure("forbidden", "Forbidden").with_code(403);
+        watcher::Error::InitialListFailed(kube::Error::Api(Box::new(status)))
+    }
+
+    #[test]
+    fn a_list_collects_rows_until_init_done_and_a_relist_starts_clean() {
+        let mut listing = vec![("stale".to_string(), false)];
+        let mut send = |event| step(Ok(event), &mut listing, name_and_stripped);
+        assert!(send(Event::Init).is_none());
+        assert!(send(Event::InitApply(pod("a"))).is_none());
+        assert!(send(Event::InitApply(pod("b"))).is_none());
+        let Some((KindUpdate::Listed(rows), false)) = send(Event::InitDone) else {
+            panic!("InitDone must send the list and keep watching");
+        };
+        assert_eq!(rows, [("a".into(), true), ("b".into(), true)]);
+        assert!(listing.is_empty());
+    }
+
+    #[test]
+    fn changes_become_rows_without_managed_fields() {
+        let mut listing = Vec::new();
+        let applied = step(Ok(Event::Apply(pod("a"))), &mut listing, name_and_stripped);
+        assert!(
+            matches!(applied, Some((KindUpdate::Applied(r), false)) if r == ("a".into(), true))
+        );
+        let deleted = step(Ok(Event::Delete(pod("b"))), &mut listing, name_and_stripped);
+        assert!(
+            matches!(deleted, Some((KindUpdate::Deleted(r), false)) if r == ("b".into(), true))
+        );
+    }
+
+    #[test]
+    fn a_denied_watch_stops_but_other_errors_keep_retrying() {
+        let mut listing = Vec::new();
+        let stopped = step::<Pod, _>(Err(denied()), &mut listing, name_and_stripped);
+        assert!(matches!(
+            stopped,
+            Some((KindUpdate::Failed(f), true)) if f.kind == ApiFailure::Denied
+        ));
+        let retried = step::<Pod, _>(
+            Err(watcher::Error::NoResourceVersion),
+            &mut listing,
+            name_and_stripped,
+        );
+        assert!(matches!(retried, Some((KindUpdate::Failed(_), false))));
+    }
+
     #[test]
     fn map_converts_every_row_and_keeps_a_failure() {
         let upper = |s: &String| s.to_uppercase();
