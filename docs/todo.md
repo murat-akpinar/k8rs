@@ -436,7 +436,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: against kind with `seed` + `seed-extra`, paste a tui-snapshot at 120×24 and 120×36
   - Acceptance (manual): the user approved the screens.md line and the number
 
-- [ ] Screen text: hint order and the tabs hint on the Pods, Problems and Nodes key lines
+- [x] Screen text: hint order and the tabs hint on the Pods, Problems and Nodes key lines
   - Three sources disagree. Quoted:
     - `docs/screens.md:1559`: "the earlier Pods, Nodes and Problems mockups show the lines of their own phase; the box that adds the keys redraws them"
     - `docs/screens.md:1563` (Pods, 80 columns): `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit`
@@ -847,7 +847,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces in `src/app.rs` and `src/ui.rs`:
     - `Tab::Resources` in `TABS`
     - `number(tab: Tab) -> u32`, used by `numbered` and `draw_tabs`: bar `1 2 3 4 6`; `5` does nothing; `Tab` cycles Problems → Resources → Overview
-    - `1-4 tabs` → `1-6 tabs` in every hint. screens.md:1023 and 1052 already say `1-6 tabs`; the ui tests that pin the old text change with the spec.
+    - `1-4 tabs` → `1-6 tabs` in every hint that has one; the Pods, Problems and Nodes key lines carry no tabs hint (decided in Phase 3b, screens.md:1563-1565). screens.md:1023 and 1052 already say `1-6 tabs`; the ui tests that pin the old text change with the spec.
   - Produces a new `src/ui/resources.rs`:
     - `draw_resources(frame, body, app)`:
       - kind list: `▾`/`▸`, `fit_text`, `draw_scrollbar` when it does not fit
@@ -915,7 +915,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: `HELP_KEYS`: `1-6 · Tab`; `/` and `n` for Pods and Resources; `b` shows / hides the kind list (Resources). It still fits at 80×24.
   - Acceptance: unit tests: `fit_hints`; `hints` for list focus, table focus, list hidden and each state; `command` for all namespaces, one namespace, denied and 401
   - Acceptance (original line): against kind with `seed` + `seed-extra`, rows match `kubectl --context kind-k8rs get deploy -A` and `get sts -A`; `tui-snapshot` at 120×36 and 80×24, with the kind list shown and hidden, and the 80×24 key line whole
-  - Acceptance: tui-snapshot 80×24 of the Overview, Nodes, Pods and Problems key lines, each unchanged except `1-6 tabs`
+  - Acceptance: tui-snapshot 80×24 of the Overview, Nodes, Pods and Problems key lines, each unchanged (the three table lines carry no tabs hint, per screens.md:1563-1565)
 
 - [ ] DaemonSets and Services
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; the Resources tab shell
