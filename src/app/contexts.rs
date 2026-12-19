@@ -40,7 +40,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
 
 // --- START FEATURE: context-reset ---
 // Nothing of the old context may show under the new name: the state is rebuilt from `Default`.
-// Kept: the theme, the clock and window height, the open tab, and every counter that tells a
+// Kept: the theme, the clock and window height, the open tab, a quit already asked for, and every counter that tells a
 // stale answer from a current one (log, describe, YAML and kind-watch ids only ever grow).
 // Not kept: `timer_pending`. A retry timer already sleeping carries the old epoch and is dropped
 // on arrival, so the flag would stay set with no timer behind it.
@@ -54,6 +54,7 @@ pub fn reset_for_context(app: &mut App, context: String) {
         tab: app.tab,
         now: app.now,
         height: app.height,
+        quit: app.quit,
         log_ids: app.log_ids,
         describe_ids: app.describe_ids,
         yaml_ids: app.yaml_ids,

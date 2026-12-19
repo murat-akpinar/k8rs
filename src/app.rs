@@ -757,6 +757,7 @@ mod tests {
             namespace: None,
         });
         a.height = 30;
+        a.quit = true;
         reset_for_context(&mut a, "dead".into());
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
@@ -771,6 +772,7 @@ mod tests {
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
         assert_eq!((a.tab, a.height), (Tab::Resources, 30));
         assert!(!a.timer_pending);
+        assert!(a.quit);
     }
 
     #[test]
