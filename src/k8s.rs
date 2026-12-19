@@ -6,7 +6,7 @@ use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
-use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::config::KubeConfigOptions;
 use kube::{Api, Client, Config};
 
 use crate::certs::{KubeCert, kubeconfig_certs};
@@ -170,7 +170,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         let looked_in = setup::looked_in(env.as_deref(), &paths, home.as_deref());
         return Err(SetupError::NoKubeconfig { looked_in });
     }
-    let kubeconfig = Kubeconfig::read().context("could not read the kubeconfig")?;
+    let kubeconfig = setup::read_kubeconfig(&paths)?;
     let context = resolve_context(context, kubeconfig.current_context.clone())?;
     if !kubeconfig.contexts.iter().any(|c| c.name == context) {
         let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
@@ -416,6 +416,7 @@ mod tests {
         ContainerState, ContainerStateWaiting, ContainerStatus, NodeCondition, NodeStatus,
         PodStatus,
     };
+    use kube::config::Kubeconfig;
 
     #[test]
     fn malformed_kubeconfig_error_never_quotes_the_file() {

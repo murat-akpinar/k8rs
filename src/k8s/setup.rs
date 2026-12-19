@@ -1,6 +1,9 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
+use kube::config::Kubeconfig;
+
 use super::strip_control;
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
@@ -38,6 +41,18 @@ pub fn kubeconfig_paths(env: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf
     } else {
         from_env
     }
+}
+
+// Like kubectl: entries that do not exist are skipped, the first file to set a value wins.
+pub fn read_kubeconfig(paths: &[PathBuf]) -> anyhow::Result<Kubeconfig> {
+    paths
+        .iter()
+        .filter(|p| p.exists())
+        .try_fold(Kubeconfig::default(), |merged, path| {
+            let next = Kubeconfig::read_from(path)
+                .with_context(|| format!("could not read {}", tilde(path, None)))?;
+            Ok(merged.merge(next)?)
+        })
 }
 
 pub fn tilde(path: &Path, home: Option<&Path>) -> String {
@@ -152,5 +167,49 @@ mod tests {
             "context \"prod\" is not in ~/.kube/config\n\n  Contexts there: kind-k8rs"
         ));
         assert!(text.ends_with("kubectl config get-contexts"));
+    }
+
+    fn minimal() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/kubeconfig/minimal.yaml")
+    }
+
+    fn scratch(name: &str, text: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("k8rs-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_missing_entry_is_skipped_wherever_it_stands() {
+        let missing = PathBuf::from("/nonexistent/config");
+        for paths in [[missing.clone(), minimal()], [minimal(), missing]] {
+            let config = read_kubeconfig(&paths).unwrap();
+            assert_eq!(config.current_context.as_deref(), Some("fixture"));
+        }
+    }
+
+    #[test]
+    fn the_second_file_does_not_override_current_context() {
+        let other = scratch(
+            "other.yaml",
+            "apiVersion: v1\nkind: Config\ncurrent-context: other\ncontexts:\n  - name: other\n    context: {cluster: c, user: u}\n",
+        );
+        let config = read_kubeconfig(&[minimal(), other.clone()]).unwrap();
+        std::fs::remove_file(other).unwrap();
+        assert_eq!(config.current_context.as_deref(), Some("fixture"));
+        assert_eq!(config.contexts.len(), 2);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_still_an_error() {
+        let bad = scratch(
+            "bad.yaml",
+            "users:\n- user:\n    token: s3cretvalue12345\n  bad: [unclosed\n",
+        );
+        let result = read_kubeconfig(&[minimal(), bad.clone()]);
+        std::fs::remove_file(bad).unwrap();
+        let text = crate::k8s::error_text(&result.unwrap_err());
+        assert!(text.contains("not valid YAML"), "{text}");
+        assert!(!text.contains("s3cretvalue"), "{text}");
     }
 }

@@ -360,7 +360,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: only the two final `why` wraps keep a bare `strip_control` (their parts are bounded) → `grep -n "strip_control(" src/rules.rs | grep -v "why: strip_control"` prints nothing
   - security-reviewer (API text on screen)
 
-- [ ] Fix: a `$KUBECONFIG` list with a missing file opens like kubectl does
+- [x] Fix: a `$KUBECONFIG` list with a missing file opens like kubectl does
   - Reproduced: k8rs exits 1 and kubectl works with the same `KUBECONFIG` value.
     - Cause: `Kubeconfig::read()` (`src/k8s.rs:173`) calls `from_env`, which reads every path and fails on the first missing one (`kube-client-5.3.0/src/config/file_config.rs:532-534`).
     - kubectl skips missing entries.
