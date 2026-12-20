@@ -168,9 +168,12 @@ fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String
 // --- START FEATURE: context-names ---
 // Names only: nothing of a user, cluster or credential entry is ever read for display.
 // The names are raw: the one picked is the one `connect` matches, so it cannot be a cleaned copy.
-// Whoever draws one passes it through `bounded` first.
+// Whoever draws one passes it through `bounded` first. Sorted, as `kubectl config get-contexts`
+// prints them.
 pub fn context_names(config: &Kubeconfig) -> Vec<String> {
-    config.contexts.iter().map(|c| c.name.clone()).collect()
+    let mut names: Vec<String> = config.contexts.iter().map(|c| c.name.clone()).collect();
+    names.sort();
+    names
 }
 
 pub fn list_contexts() -> Result<Vec<String>, SetupError> {
@@ -435,14 +438,14 @@ pub fn summarise(nodes: &[Node], pods: &[Pod], now: Timestamp) -> Counts {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn context_names_are_names_only_in_file_order_and_unsafe_ones_stay_raw() {
+    fn context_names_are_names_only_sorted_like_kubectl_and_unsafe_ones_stay_raw() {
         let yaml = "apiVersion: v1\nkind: Config\ncurrent-context: b\n\
             clusters:\n- name: c\n  cluster: {server: 'https://127.0.0.1:1'}\n\
             users:\n- name: u\n  user: {}\n\
             contexts:\n- name: b\n  context: {cluster: c, user: u}\n\
             - name: \"a\\e[2Jx\"\n  context: {cluster: c, user: u}\n";
         let config = Kubeconfig::from_yaml(yaml).unwrap();
-        assert_eq!(context_names(&config), ["b", "a\x1b[2Jx"]);
+        assert_eq!(context_names(&config), ["a\x1b[2Jx", "b"]);
         assert!(context_names(&Kubeconfig::default()).is_empty());
     }
 

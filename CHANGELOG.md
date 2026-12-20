@@ -97,6 +97,7 @@
 - Read the context names off the event loop thread
 - Keep context names that are not safe to draw in the picker
 - Name describe and YAML on the Resources key line only when a row exists
+- List the context names sorted, as kubectl prints them
 
 ### Maintenance
 

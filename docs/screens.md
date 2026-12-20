@@ -1544,7 +1544,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 
 ### Context picker (`x`)
 
-A centred `List` popup that shows names only, with the current one marked `current`. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged.
+A centred `List` popup that shows names only, with the current one marked `current`. The names are sorted, as `kubectl config get-contexts` prints them; the picker opens on the current one. A name with control characters or over the length cap is drawn cleaned or cut with `…`, and a name with nothing printable is drawn as `(unprintable name)`; the name `Enter` picks is always the raw one. While the names are being read only `Esc`, `q` and Ctrl+C work. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged.
 
 Context picker (`x`) over Resources, 120×36:
 
