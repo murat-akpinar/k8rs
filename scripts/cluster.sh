@@ -163,6 +163,108 @@ YAML
   seed_reports
   seed_csr
   seed_limited
+  seed_kinds
+}
+
+# One object of each extra kind the Resources tab lists, in namespace lab. The HPA has no metrics, so it stays inactive.
+seed_kinds() {
+  kubectl --context "$ctx" apply -f - <<'YAML'
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: tick, namespace: lab}
+spec:
+  schedule: "* * * * *"
+  suspend: true
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - {name: c, image: "busybox:1.36.1", command: ["date"]}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: broken-job, namespace: lab}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - {name: c, image: "busybox:1.36.1", command: ["sh", "-c", "exit 1"]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: dead-end, namespace: lab}
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /missing
+            pathType: Prefix
+            backend: {service: {name: nothing-here, port: {number: 80}}}
+          - path: /orphan
+            pathType: Prefix
+            backend: {service: {name: orphan, port: {number: 80}}}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: web, namespace: lab}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: web}
+  minReplicas: 1
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 50}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: web-allow-all, namespace: lab}
+spec:
+  podSelector: {matchLabels: {app: web}}
+  policyTypes: [Ingress]
+  ingress: [{}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: app-settings, namespace: lab}
+data: {greeting: dummy-value-k8rs}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: pod-reader, namespace: lab}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: pod-reader, namespace: lab}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: pod-reader}
+subjects:
+  - {kind: ServiceAccount, name: limited, namespace: lab}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: data, namespace: lab}
+spec:
+  storageClassName: standard
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 100Mi}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: with-volume, namespace: lab}
+spec:
+  containers:
+    - name: c
+      image: busybox:1.36.1
+      command: ["sh", "-c", "sleep infinity"]
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - {name: data, persistentVolumeClaim: {claimName: data}}
+YAML
 }
 
 # Healthy objects the Problems tab must leave out, plus a pod to read logs from.

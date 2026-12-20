@@ -987,7 +987,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 ## Phase 4b: More kinds (read-only)
 
-- [ ] Test objects: more kinds in `seed-extra` and `unseed-extra`
+- [x] Test objects: more kinds in `seed-extra` and `unseed-extra`
   - Uses: `seed-extra`, `unseed-extra`, `capture` and `limited-kubeconfig` from Phase 3
   - Produces, added to `seed-extra`. Namespace `lab` only, idempotent (`kubectl apply`), and `seed` is unchanged:
     - **CronJob `tick`:** `busybox:1.36.1`, runs `date`, `suspend: true`
