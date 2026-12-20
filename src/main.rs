@@ -43,7 +43,7 @@ use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, DaemonSetRow, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer,
     ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts, load, row_of,
-    scoped_api, slim, slim_event, slim_node, stream_logs, strip_control, watch_kind,
+    scoped_api, slim, slim_event, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -124,6 +124,9 @@ enum Msg {
 }
 
 struct Session {
+    // The raw name of the context being connected to or connected: what a retry connects to.
+    // `App.context` is the cleaned copy for the screen and cannot be matched by `connect`.
+    target: RefCell<String>,
     runtime: Runtime,
     cluster: RefCell<Arc<Cluster>>,
     // Grows with every context switch; see `Msg`.
@@ -540,7 +543,8 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_yaml(session);
     stop_kind(session);
     stop_watchers(session);
-    reset_for_context(app, name.to_owned());
+    *session.target.borrow_mut() = name.to_owned();
+    reset_for_context(app, bounded(name));
 }
 
 fn begin_connect(session: &Session, context: String) {
@@ -566,10 +570,14 @@ fn attempt(connected: bool) -> Attempt {
     }
 }
 
-fn begin_attempt(app: &App, session: &Session) {
+fn retry_target(session: &Session) -> String {
+    session.target.borrow().clone()
+}
+
+fn begin_attempt(session: &Session) {
     match attempt(session.connected.get()) {
         Attempt::Load => begin_load(session),
-        Attempt::Connect => begin_connect(session, app.context.clone()),
+        Attempt::Connect => begin_connect(session, retry_target(session)),
     }
 }
 
@@ -684,13 +692,10 @@ fn start(options: Options) -> Result<(), String> {
     );
     let flavour = choose_flavour(options.flavour, saved.as_deref());
     let theme = theme(flavour, truecolor(colorterm.as_deref()));
-    let app = App::new(
-        theme,
-        strip_control(&cluster.context),
-        cluster.server.clone(),
-    );
+    let app = App::new(theme, bounded(&cluster.context), cluster.server.clone());
     let (tx, rx) = mpsc::channel();
     let session = Session {
+        target: RefCell::new(cluster.context.clone()),
         runtime,
         cluster: RefCell::new(Arc::new(cluster)),
         epoch: Cell::new(0),
@@ -845,10 +850,12 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
-        Msg::Retry(_) if wants_retry(app, true) => begin_attempt(app, session),
+        Msg::Retry(_) if wants_retry(app, true) => begin_attempt(session),
         Msg::Retry(_) => {}
         Msg::Stop => app.quit = true,
-        Msg::Contexts(read) if app.contexts_loading => open_contexts(app, read),
+        Msg::Contexts(read) if app.contexts_loading => {
+            open_contexts(app, read, &session.target.borrow());
+        }
         Msg::Contexts(_) => {}
     }
     false
@@ -888,7 +895,7 @@ fn run(
             switch_context(&mut app, session, name);
         }
         if wants_retry(&mut app, false) {
-            begin_attempt(&app, session);
+            begin_attempt(session);
         }
         start_requests(&mut app, session);
     }
@@ -957,6 +964,7 @@ mod tests {
             certs: Vec::new(),
         };
         Session {
+            target: RefCell::new(String::new()),
             runtime,
             cluster: RefCell::new(Arc::new(cluster)),
             epoch: Cell::new(0),
@@ -1009,13 +1017,15 @@ mod tests {
     fn the_read_result_opens_the_picker_only_when_one_was_asked_for_and_only_once() {
         let mut app = App::new(theme(Flavour::Mocha, true), "b".into(), String::new());
         let names = || Msg::Contexts(Ok(vec!["a".into(), "b".into()]));
-        apply_msg(&mut app, &session(), names());
+        let session = session();
+        *session.target.borrow_mut() = "b".into();
+        apply_msg(&mut app, &session, names());
         assert!(app.contexts.is_none());
         app.contexts_loading = true;
-        apply_msg(&mut app, &session(), names());
+        apply_msg(&mut app, &session, names());
         assert_eq!(app.contexts.as_ref().map(|p| p.at), Some(1));
         app.contexts.as_mut().unwrap().at = 0;
-        apply_msg(&mut app, &session(), names());
+        apply_msg(&mut app, &session, names());
         assert_eq!(app.contexts.as_ref().map(|p| p.at), Some(0));
     }
 
@@ -1107,11 +1117,12 @@ mod tests {
         *session.kind_task.borrow_mut() = Some((1, pending()));
         *session.yaml_task.borrow_mut() = Some((1, pending()));
         let old = session.epoch.get();
-        leave_context(&mut app, &session, "dead");
+        leave_context(&mut app, &session, "dead\x1b[2J");
         assert!(session.watch_tasks.borrow().is_empty());
         assert!(session.kind_task.borrow().is_none() && session.yaml_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
-        assert_eq!(app.context, "dead");
+        assert_eq!(app.context, "dead[2J");
+        assert_eq!(retry_target(&session), "dead\x1b[2J");
         apply_msg(
             &mut app,
             &session,

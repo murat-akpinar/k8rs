@@ -640,7 +640,7 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, KindId, KindLoaded};
+    use crate::k8s::{ApiFailure, KindId, KindLoaded, bounded};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -658,7 +658,11 @@ mod tests {
         a.context = current.into();
         press(&mut a, KeyCode::Char('x'));
         assert!(std::mem::take(&mut a.contexts_request));
-        open_contexts(&mut a, Ok(names.iter().map(|n| (*n).to_owned()).collect()));
+        open_contexts(
+            &mut a,
+            Ok(names.iter().map(|n| (*n).to_owned()).collect()),
+            current,
+        );
         a
     }
 
@@ -755,17 +759,58 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_not_safe_to_draw_is_listed_cleaned_and_picked_by_its_raw_name() {
+        let long = "x".repeat(1000);
+        let raw = ["a\x1b[2Jb".to_owned(), long.clone(), "ok".to_owned()];
+        let mut a = app();
+        a.context = bounded("a\x1b[2Jb");
+        open_contexts(&mut a, Ok(raw.to_vec()), "a\x1b[2Jb");
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!(p.at, 0);
+        assert!(p.names.iter().all(|n| bounded(&n.shown) == n.shown));
+        assert_eq!(p.names[0].shown, "a[2Jb");
+        assert_eq!(p.names.len(), 3);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.switch_request.is_none());
+        open_contexts(&mut a, Ok(raw.to_vec()), "a\x1b[2Jb");
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request.as_deref(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn two_names_with_the_same_cleaned_copy_are_still_told_apart() {
+        let (first, second) = ("p\x1bq".to_owned(), "p\x07q".to_owned());
+        let mut a = app();
+        a.context = bounded(&first);
+        open_contexts(&mut a, Ok(vec![first, second.clone()]), "p\x1bq");
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request.as_deref(), Some(second.as_str()));
+    }
+
+    #[test]
+    fn a_name_of_control_characters_only_is_not_a_blank_row() {
+        let mut a = app();
+        open_contexts(&mut a, Ok(vec!["\x1b".into()]), "");
+        assert_eq!(
+            a.contexts.as_ref().unwrap().names[0].shown,
+            "(unprintable name)"
+        );
+    }
+
+    #[test]
     fn opening_the_picker_ends_the_loading_state() {
         let mut a = app();
         press(&mut a, KeyCode::Char('x'));
-        open_contexts(&mut a, Ok(vec!["a".into()]));
+        open_contexts(&mut a, Ok(vec!["a".into()]), "a");
         assert!(!a.contexts_loading && a.contexts.is_some());
     }
 
     #[test]
     fn a_kubeconfig_that_cannot_be_read_opens_the_picker_with_the_reason() {
         let mut a = app();
-        open_contexts(&mut a, Err("no kubeconfig found".into()));
+        open_contexts(&mut a, Err("no kubeconfig found".into()), "");
         let p = a.contexts.as_ref().unwrap();
         assert!(p.names.is_empty() && p.error.is_some());
         press(&mut a, KeyCode::Enter);

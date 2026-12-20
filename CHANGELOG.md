@@ -95,6 +95,7 @@
 - Drop a retry timer that belongs to a context that was left
 - Keep a quit already asked for when the context is switched
 - Read the context names off the event loop thread
+- Keep context names that are not safe to draw in the picker
 
 ### Maintenance
 

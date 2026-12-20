@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use kube::config::Kubeconfig;
 
-use super::strip_control;
+use super::{bounded, strip_control};
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
 pub enum SetupError {
@@ -97,7 +97,7 @@ impl SetupError {
                 format!(
                     "context \"{}\" is not in {kubeconfig}\n\n  Contexts there: {contexts}\n  \
                      Check yourself:  kubectl config get-contexts",
-                    strip_control(name)
+                    bounded(name)
                 )
             }
             Self::Other(err) => super::error_text(err),

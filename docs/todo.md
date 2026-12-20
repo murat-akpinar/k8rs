@@ -968,7 +968,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Open the context picker without reading the kubeconfig on the UI thread (from the Phase 4 review)
   - Acceptance: `x` reads the names off-thread and opens the picker when the result arrives; `q` and Ctrl+C still work while the read is stuck (test with a blocked reader)
 
-- [ ] Context picker keeps contexts whose name is not safe to draw (from the Phase 4 review)
+- [x] Context picker keeps contexts whose name is not safe to draw (from the Phase 4 review)
   - Acceptance: a context with a long or control-character name is listed with a cleaned copy and still picked by its raw name; the current context is never missing from the picker
 
 - [ ] Resources key line names `d` and `y` only on a row (from the Phase 4 review)

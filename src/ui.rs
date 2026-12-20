@@ -1344,7 +1344,11 @@ mod tests {
     #[test]
     fn the_context_picker_marks_the_current_name_and_names_its_command_and_keys() {
         let mut app = on_pods();
-        crate::app::open_contexts(&mut app, Ok(vec!["kind-k8rs".into(), "kind-test".into()]));
+        crate::app::open_contexts(
+            &mut app,
+            Ok(vec!["kind-k8rs".into(), "kind-test".into()]),
+            "kind-k8rs",
+        );
         for (width, height) in [(80, 24), (120, 36)] {
             let rows = screen(width, height, &app);
             let all = rows.join("\n");
@@ -1356,7 +1360,14 @@ mod tests {
             assert!(rows[last - 2].starts_with(" $ kubectl config get-contexts "));
             assert!(rows[last - 1].starts_with("  j/k move"));
         }
-        crate::app::open_contexts(&mut app, Err("no kubeconfig found".into()));
+        crate::app::open_contexts(
+            &mut app,
+            Ok(vec!["kind-k8rs".into(), "bad\x1b[2Jname".into()]),
+            "kind-k8rs",
+        );
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("bad[2Jname") && !all.contains('\x1b'));
+        crate::app::open_contexts(&mut app, Err("no kubeconfig found".into()), "");
         assert!(
             screen(80, 24, &app)
                 .join("\n")

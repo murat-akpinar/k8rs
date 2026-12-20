@@ -1,23 +1,50 @@
 use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Resources, Tab, moved, request_kind};
+use crate::k8s::bounded;
+
+const UNPRINTABLE: &str = "(unprintable name)";
+
+// `raw` is what `connect` matches; `shown` is the only copy that is ever drawn or compared with
+// `App.context`.
+pub struct ContextName {
+    pub raw: String,
+    pub shown: String,
+}
 
 // Names only, as read from the kubeconfig when `x` was pressed; `error` is why that read failed.
 pub struct ContextPicker {
-    pub names: Vec<String>,
+    pub names: Vec<ContextName>,
     pub at: usize,
+    // The row of the context the session is on (matched by raw name); `⏎` on it changes nothing.
+    pub current: Option<usize>,
     pub error: Option<String>,
 }
 
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
-pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>) {
+pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>, current: &str) {
     let (names, error) = match read {
         Ok(names) => (names, None),
         Err(text) => (Vec::new(), Some(text)),
     };
-    let at = names.iter().position(|n| *n == app.context).unwrap_or(0);
+    let names: Vec<ContextName> = names
+        .into_iter()
+        .map(|raw| ContextName {
+            shown: Some(bounded(&raw))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| UNPRINTABLE.to_owned()),
+            raw,
+        })
+        .collect();
+    let current = names.iter().position(|n| n.raw == current);
+    let at = current.unwrap_or(0);
     app.contexts_loading = false;
-    app.contexts = Some(ContextPicker { names, at, error });
+    app.contexts = Some(ContextPicker {
+        names,
+        at,
+        current,
+        error,
+    });
 }
 
 pub fn contexts_key(app: &mut App, code: KeyCode) {
@@ -31,9 +58,9 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('g') => p.at = 0,
         KeyCode::Char('G') => p.at = len.saturating_sub(1),
         KeyCode::Enter => {
-            let chosen = p.names.get(p.at).cloned();
+            let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));
+            app.switch_request = chosen.map(|n| n.raw.clone());
             app.contexts = None;
-            app.switch_request = chosen.filter(|name| *name != app.context);
         }
         _ => {}
     }

@@ -167,15 +167,10 @@ fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String
 
 // --- START FEATURE: context-names ---
 // Names only: nothing of a user, cluster or credential entry is ever read for display.
-// A name that is not already safe to draw (control characters, or over the cap) is left out:
-// the name picked is the one `connect` matches, so it cannot be a cleaned copy.
+// The names are raw: the one picked is the one `connect` matches, so it cannot be a cleaned copy.
+// Whoever draws one passes it through `bounded` first.
 pub fn context_names(config: &Kubeconfig) -> Vec<String> {
-    config
-        .contexts
-        .iter()
-        .filter(|c| bounded(&c.name) == c.name)
-        .map(|c| c.name.clone())
-        .collect()
+    config.contexts.iter().map(|c| c.name.clone()).collect()
 }
 
 pub fn list_contexts() -> Result<Vec<String>, SetupError> {
@@ -206,7 +201,10 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         return Err(SetupError::UnknownContext {
             name: context,
             kubeconfig: shown.collect::<Vec<_>>().join(":"),
-            available: context_names(&kubeconfig),
+            available: context_names(&kubeconfig)
+                .iter()
+                .map(|n| bounded(n))
+                .collect(),
         });
     }
     let options = KubeConfigOptions {
@@ -215,7 +213,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     };
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
-        .with_context(|| format!("could not load context '{}'", strip_control(&context)))?;
+        .with_context(|| format!("could not load context '{}'", bounded(&context)))?;
     // A watch idles longer than API_TIMEOUT, so it gets its own read timeout.
     config.connect_timeout = Some(API_TIMEOUT);
     config.read_timeout = Some(API_TIMEOUT);
@@ -332,7 +330,7 @@ async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Resul
     });
     let (version, nodes, pods, created) = fetched?;
     Ok(Overview {
-        context: strip_control(&cluster.context),
+        context: bounded(&cluster.context),
         server: strip_control(&cluster.server),
         k8s_version: bounded(&version.git_version),
         counts: Counts { pods, ..nodes },
@@ -437,14 +435,14 @@ pub fn summarise(nodes: &[Node], pods: &[Pod], now: Timestamp) -> Counts {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn context_names_are_names_only_in_file_order_and_unsafe_ones_are_left_out() {
+    fn context_names_are_names_only_in_file_order_and_unsafe_ones_stay_raw() {
         let yaml = "apiVersion: v1\nkind: Config\ncurrent-context: b\n\
             clusters:\n- name: c\n  cluster: {server: 'https://127.0.0.1:1'}\n\
             users:\n- name: u\n  user: {}\n\
             contexts:\n- name: b\n  context: {cluster: c, user: u}\n\
             - name: \"a\\e[2Jx\"\n  context: {cluster: c, user: u}\n";
         let config = Kubeconfig::from_yaml(yaml).unwrap();
-        assert_eq!(context_names(&config), ["b"]);
+        assert_eq!(context_names(&config), ["b", "a\x1b[2Jx"]);
         assert!(context_names(&Kubeconfig::default()).is_empty());
     }
 

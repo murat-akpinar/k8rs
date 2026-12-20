@@ -34,7 +34,8 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
     let items: Vec<ListItem> = p
         .names
         .iter()
-        .map(|n| item(n, *n == app.context, room, app))
+        .enumerate()
+        .map(|(i, n)| item(&n.shown, p.current == Some(i), room, app))
         .collect();
     let rows = u16::try_from(items.len().max(1)).unwrap_or(u16::MAX);
     let height = rows.saturating_add(FRAME_ROWS).min(body.height);
