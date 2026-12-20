@@ -18,6 +18,8 @@ const LIST_NARROW: u16 = 24;
 const SPACING: usize = 1;
 const NAME_MIN: usize = 10;
 const BORDERS: usize = 2;
+// Corners, the `─ ` before the title and the space after it.
+const TITLE_FRAME: usize = 5;
 const UNKNOWN: &str = "<unknown>";
 const TOP_GAP: u16 = 2;
 const SIDE_GAP: u16 = 2;
@@ -377,13 +379,15 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
         || kind_title(kind, app.scope.as_deref(), count),
         |(title, _)| title.clone(),
     );
-    let mut block = titled_block(title, t);
-    if area.width >= WIDE {
-        let text = if kind.namespaced {
-            " / filter · n namespace "
-        } else {
-            " / filter "
-        };
+    let hint = (area.width >= WIDE).then_some(if kind.namespaced {
+        " / filter · n namespace "
+    } else {
+        " / filter "
+    });
+    let reserved = hint.map_or(0, |text| text.chars().count() + 1);
+    let room = usize::from(area.width).saturating_sub(TITLE_FRAME + reserved);
+    let mut block = titled_block(fit_text(&title, room), t);
+    if let Some(text) = hint {
         let keys = vec![Span::styled(text, t.muted), Span::styled("─", t.border)];
         block = block.title_top(Line::from(keys).right_aligned());
     }
@@ -587,6 +591,28 @@ mod tests {
             "NAMESPACE NAME READY UP-TO-DATE AVAILABLE AGE"
         ));
         assert!(!contains(&lines, "→"));
+    }
+
+    #[test]
+    fn a_title_wider_than_the_pane_ends_in_an_ellipsis_inside_the_frame() {
+        let mut a = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
+        a.resources.focus = Pane::Table;
+        let lines = screen(80, 24, &a);
+        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
+        let title = title.expect("the table title is drawn");
+        assert!(title.contains('…') && title.trim_end().ends_with('╮'));
+        a.resources.hidden = true;
+        let lines = screen(80, 24, &a);
+        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
+        let title = title.expect("the table title is drawn");
+        assert!(title.contains("all namespaces · 1"));
+        let mut long = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
+        long.scope = Some("n".repeat(120));
+        long.resources.hidden = true;
+        let lines = screen(160, 24, &long);
+        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
+        let title = title.expect("the table title is drawn");
+        assert!(title.contains('…') && title.contains("/ filter · n namespace"));
     }
 
     #[test]
