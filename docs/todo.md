@@ -977,7 +977,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Split `draw_table_pane`, `watch_kind_yaml`, `apply_msg` and `run` to the size limits (from the Phase 4 review and `security-reviewer`)
   - Acceptance: each function ≤ 50 lines and ≤ 5 parameters (`security.md`); behaviour unchanged, snapshot tests stay green
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind, paste a `tui-snapshot` of:
     - the log view (follow and previous)
     - describe
