@@ -1021,7 +1021,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     kubectl --context kind-k8rs get ns lab   # NotFound
     ```
 
-- [ ] Test objects: Gateway API in `seed-extra` and `unseed-extra`
+- [x] Test objects: Gateway API in `seed-extra` and `unseed-extra`
   - Uses: the gateway-api-seed decision; `seed-extra` and `unseed-extra`
   - Produces in `scripts/cluster.sh`:
     - `GATEWAY_API_VERSION` and `GATEWAY_API_SHA256` (the box picks the release and records the version and its date)

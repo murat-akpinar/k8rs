@@ -8,7 +8,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `tests/fixtures/` → test data: `deployments/web`, `statefulsets/db`, `daemonsets/kindnet`, `services/{kube-dns,orphan}` (JSON plus the `kubectl get --no-headers` line), `cert.pem` (self-signed certificate, no key), `kubeconfig/minimal.yaml` (one fake cluster, context and user, no credentials), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
-- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra` (problem pods plus one object of each extra kind), `unseed-extra`, `capture`, `limited-kubeconfig <path>` (context `kind-k8rs`)
+- `scripts/cluster.sh` → local kind test cluster: `up`, `down`, `seed`, `seed-extra` (problem pods plus one object of each extra kind, and the pinned Gateway API CRDs with a GatewayClass, Gateway and HTTPRoute), `unseed-extra`, `capture`, `limited-kubeconfig <path>` (context `kind-k8rs`)
 
 ## Feature index
 Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To search:

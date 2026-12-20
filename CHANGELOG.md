@@ -106,6 +106,7 @@
 - Mark phase closures with a commit the scans can find
 - Stop tracking core dumps and ignore core files
 - Seed one object of each extra kind in seed-extra
+- Seed Gateway API kinds in seed-extra and unseed-extra
 
 ### Refactoring
 

@@ -5,6 +5,10 @@ set -euo pipefail
 name=k8rs
 ctx="kind-$name"
 
+# Gateway API standard-install, release of 2026-12-18.
+GATEWAY_API_VERSION=v1.7.1
+GATEWAY_API_SHA256=cf9ea2a1d53aec68bacc6cc47985cdd8143b6fb217ef6e6944693555acb67f54
+
 up() {
   if grep -qx "$name" <<<"$(kind get clusters 2>/dev/null)"; then
     echo "cluster $name already exists"
@@ -164,6 +168,49 @@ YAML
   seed_csr
   seed_limited
   seed_kinds
+  seed_gateway
+}
+
+# Downloads the pinned Gateway API file to $1/gateway-api.yaml and refuses it unless the sha256 matches.
+fetch_gateway() {
+  local url="https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml"
+  curl -fsSL "$url" -o "$1/gateway-api.yaml" &&
+    echo "$GATEWAY_API_SHA256  $1/gateway-api.yaml" | sha256sum -c --quiet -
+}
+
+# The CRDs are too large for client-side apply, so --server-side. Nothing is applied unless the hash matches.
+seed_gateway() {
+  local dir
+  dir=$(mktemp -d)
+  fetch_gateway "$dir" || { rm -f "$dir/gateway-api.yaml"; rmdir "$dir"; echo "Gateway API download or sha256 check failed" >&2; return 1; }
+  kubectl --context "$ctx" apply --server-side -f "$dir/gateway-api.yaml"
+  rm -f "$dir/gateway-api.yaml"
+  rmdir "$dir"
+  for crd in gatewayclasses gateways httproutes; do
+    kubectl --context "$ctx" wait --for condition=Established --timeout=60s "crd/$crd.gateway.networking.k8s.io"
+  done
+  kubectl --context "$ctx" apply -f - <<'YAML'
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: k8rs-none}
+spec: {controllerName: k8rs.test/no-controller}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: front, namespace: lab}
+spec:
+  gatewayClassName: k8rs-none
+  listeners:
+    - {name: http, protocol: HTTP, port: 80}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: front, namespace: lab}
+spec:
+  parentRefs: [{name: front}]
+  rules:
+    - backendRefs: [{name: orphan, port: 80}]
+YAML
 }
 
 # One object of each extra kind the Resources tab lists, in namespace lab. The HPA has no metrics, so it stays inactive.
@@ -437,13 +484,35 @@ spec:
 YAML
 }
 
+# Removes the Gateway objects and CRDs. A failed download leaves the CRDs and returns 1; the caller still cleans the rest.
+unseed_gateway() {
+  if ! kubectl --context "$ctx" get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
+    echo "Gateway API CRDs not installed, skipping"
+    return 0
+  fi
+  kubectl --context "$ctx" delete gatewayclass k8rs-none --ignore-not-found
+  local dir
+  dir=$(mktemp -d)
+  if fetch_gateway "$dir"; then
+    kubectl --context "$ctx" delete --ignore-not-found -f "$dir/gateway-api.yaml"
+    rm -f "$dir/gateway-api.yaml"; rmdir "$dir"
+  else
+    rm -f "$dir/gateway-api.yaml"; rmdir "$dir"
+    echo "Gateway API download or sha256 check failed: its CRDs stay installed" >&2
+    return 1
+  fi
+}
+
 unseed_extra() {
+  local rc=0
+  unseed_gateway || rc=1
   kubectl --context "$ctx" patch pod stuck -n lab --type=merge \
     -p '{"metadata":{"finalizers":null}}' 2>/dev/null || true
   kubectl --context "$ctx" delete csr k8rs-pending --ignore-not-found
   kubectl --context "$ctx" delete clusterrolebinding limited --ignore-not-found
   kubectl --context "$ctx" delete clusterrole limited --ignore-not-found
   kubectl --context "$ctx" delete namespace lab --ignore-not-found
+  return $rc
 }
 
 case "${1:-}" in
