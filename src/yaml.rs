@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Node, Pod, PodSpec, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -29,6 +30,7 @@ impl Shown for Pod {
 
 impl Shown for Node {}
 impl Shown for Service {}
+impl Shown for HorizontalPodAutoscaler {}
 
 // A workload's env lives in its pod template, which the view masks like a pod's.
 impl Shown for Deployment {

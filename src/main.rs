@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
@@ -42,10 +43,10 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, JobRow, KindId,
-    KindUpdate, Loaded, LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow, TableRow,
-    connect, list_contexts, load, row_of, scoped_api, slim, slim_event, slim_job, slim_node,
-    stream_logs, watch_kind,
+    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow, JobRow,
+    KindId, KindUpdate, Loaded, LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow,
+    TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event, slim_job,
+    slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -313,6 +314,10 @@ fn watch_object(
             let api = scoped_api::<CronJob>(client, ns);
             watch_kind(api, config, |o| Object::CronJob(Box::new(whole(o))), tx)
         }
+        KindId::Hpa => {
+            let api = scoped_api::<HorizontalPodAutoscaler>(client, ns);
+            watch_kind(api, config, |o| Object::Hpa(Box::new(whole(o))), tx)
+        }
         KindId::Service => {
             let api = scoped_api::<Service>(client, ns);
             watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
@@ -389,6 +394,7 @@ fn watch_kind_yaml(
         KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), watch),
         KindId::Job => watch_yaml(scoped_api::<Job>(client, ns), watch),
         KindId::CronJob => watch_yaml(scoped_api::<CronJob>(client, ns), watch),
+        KindId::Hpa => watch_yaml(scoped_api::<HorizontalPodAutoscaler>(client, ns), watch),
         KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), watch),
         KindId::Event => no_watch(),
     }
@@ -443,6 +449,12 @@ fn begin_kind(session: &Session, request: KindRequest) {
             scoped_api::<CronJob>(&client, ns),
             all,
             row_of::<CronJobRow>,
+            tx,
+        ),
+        KindId::Hpa => watch_kind(
+            scoped_api::<HorizontalPodAutoscaler>(&client, ns),
+            all,
+            row_of::<HpaRow>,
             tx,
         ),
         KindId::Service => watch_kind(

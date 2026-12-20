@@ -5,6 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 
 use super::events::EventListRow;
+use super::hpas::HpaRow;
 use super::jobs::{CronJobRow, JobRow};
 use super::services::ServiceRow;
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
@@ -46,6 +47,7 @@ pub enum KindId {
     DaemonSet,
     Job,
     CronJob,
+    Hpa,
     Service,
     Event,
 }
@@ -108,6 +110,15 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::Hpa,
+        group: KindGroup::Workloads,
+        title: "HorizontalPodAutoscalers",
+        short: Some("hpa"),
+        kubectl: "horizontalpodautoscalers",
+        api_group: "autoscaling",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Service,
         group: KindGroup::Network,
         title: "Services",
@@ -155,6 +166,7 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::DaemonSet => DaemonSetRow::COLUMNS,
         KindId::Job => JobRow::COLUMNS,
         KindId::CronJob => CronJobRow::COLUMNS,
+        KindId::Hpa => HpaRow::COLUMNS,
         KindId::Service => ServiceRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }

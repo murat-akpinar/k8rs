@@ -466,6 +466,7 @@ capture() {
   capture_object jobs job broken-job lab
   capture_object jobs job migrate shop
   capture_object cronjobs cronjob tick lab
+  capture_object hpas hpa web lab
   pod=$(kubectl --context "$ctx" -n lab get pod -l batch.kubernetes.io/job-name=broken-job -o jsonpath='{.items[0].metadata.name}')
   [ -n "$pod" ] || { echo "no pod for Job lab/broken-job; run seed-extra first" >&2; return 1; }
   kubectl --context "$ctx" -n lab get pod "$pod" -o json >tests/fixtures/jobs/broken-job-pod.json

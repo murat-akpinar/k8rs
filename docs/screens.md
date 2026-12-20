@@ -1488,6 +1488,21 @@ Jobs, 120×36 (sample rows, as `kubectl get jobs -A` prints them today):
  $ kubectl get jobs -A                                                                                   kubectl parity
 ```
 
+### Workloads: HorizontalPodAutoscalers
+
+**Approved 2026-12-20:** the user approved the text. Headers and sample data read from `kubectl --context kind-k8rs get hpa -A` on 2026-12-20; the `TARGETS` format from kubectl v1.37.0 `pkg/printers/internalversion/printers.go` (`formatHPAMetrics` line 2543, `printHorizontalPodAutoscaler` line 2644).
+
+| Kind | Columns, as `kubectl get horizontalpodautoscalers -A` | `$` line |
+|---|---|---|
+| HorizontalPodAutoscalers | `NAMESPACE` `NAME` `REFERENCE` `TARGETS` `MINPODS` `MAXPODS` `REPLICAS` `AGE` | `kubectl get horizontalpodautoscalers -A` |
+
+- `REFERENCE` is the scale target's `kind/name`. `MINPODS` is `<unset>` when `minReplicas` is missing. `REPLICAS` is `status.currentReplicas`.
+- `TARGETS` is built as kubectl does, one entry per metric: a `Resource` metric prints `cpu: <current>/<target>`, with `<current>` as `<unknown>` until the status has it and the target as `50%`, `<auto>` when no utilization is set, or the average value (`cpu: 100m/200m`). At most two entries, then `+ N more...`; no metrics prints `<none>`. The first box handles `Resource` and `ContainerResource`; `Pods`, `Object` and `External` print `<unknown type>` with a `// TODO` that the phase closure turns into a box.
+- A `TARGETS` cell that contains `<unknown>` is in the warn colour: `lab/web` shows it, because kind has no metrics server.
+- Both `d` and `y`. `$` lines in the detail views: `kubectl describe hpa <name> -n <ns>` / `kubectl get hpa <name> -n <ns> -o yaml`.
+- Describe rows: `Reference`, `Metrics` (current / target), `Min replicas`, `Max replicas`, `Replicas` (current · desired); sections `Conditions` (`ScalingActive=False` is `×`, `AbleToScale=True` is `✓`) and Events.
+- With the kind list shown at 120×36 every column fits. At 80×24 columns are hidden from the right, starting with `AGE`, and the `→` line names them.
+
 ### Events: the full list
 
 **Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.

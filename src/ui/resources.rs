@@ -130,6 +130,7 @@ fn cell_style(t: &Theme, heads: &[&str], cells: &[String], at: usize) -> Style {
     match (heads[at], cells[at].as_str()) {
         ("STATUS", "Failed") => t.error,
         ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
+        ("TARGETS", cell) if cell.contains("<unknown>") => t.warn,
         _ if ready_is_short(heads, cells, at) => t.warn,
         _ => t.text,
     }
@@ -1154,6 +1155,14 @@ mod tests {
         ]);
         assert_eq!(cell_style(&t, crons, &held, 4), t.warn);
         assert_eq!(cell_style(&t, crons, &held, 3), t.text);
+        let hpas = columns(crate::k8s::KindId::Hpa);
+        let target =
+            |text: &str| cells(&["lab", "web", "Deployment/web", text, "1", "10", "2", "1m"]);
+        assert_eq!(
+            cell_style(&t, hpas, &target("cpu: <unknown>/50%"), 3),
+            t.warn
+        );
+        assert_eq!(cell_style(&t, hpas, &target("cpu: 20%/50%"), 3), t.text);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulSet};
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
 use k8s_openapi::api::core::v1::{Event, Pod, PodTemplateSpec, Service};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -260,14 +261,21 @@ const DEFAULT_CONCURRENCY: &str = "Allow";
 
 const BAD_WHEN_TRUE: [&str; 2] = ["Failed", "FailureTarget"];
 
+// A condition that is the problem when True has its mark turned round.
+fn invert_if_bad(kind: &str, status: String, bad_when_true: &[&str]) -> String {
+    match (bad_when_true.contains(&kind), status.as_str()) {
+        (true, "True") => "False".to_owned(),
+        (true, "False") => "True".to_owned(),
+        _ => status,
+    }
+}
+
+// The HPA is pinned at its minimum or maximum.
+const HPA_BAD_WHEN_TRUE: [&str; 1] = ["ScalingLimited"];
+
 fn job_conditions(conditions: Option<Vec<JobCondition>>) -> Option<Section> {
     let all = conditions.into_iter().flatten().map(|c| {
-        let bad = BAD_WHEN_TRUE.contains(&c.type_.as_str());
-        let status = match (bad, c.status.as_str()) {
-            (true, "True") => "False".to_owned(),
-            (true, "False") => "True".to_owned(),
-            _ => c.status,
-        };
+        let status = invert_if_bad(&c.type_, c.status, &BAD_WHEN_TRUE);
         cond(Some(c.type_), Some(status), c.reason, c.message)
     });
     conditions_section(all.collect())
@@ -393,6 +401,54 @@ pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Descr
         .map(|j| template_section(&j.template));
     let sections = vec![Some(head(&cj.metadata, facts, now)), template, None];
     finish("CronJob", &cj.metadata, sections, events, now)
+}
+
+fn metrics_text(hpa: &HorizontalPodAutoscaler) -> String {
+    let all = crate::k8s::metric_texts(hpa);
+    if all.is_empty() {
+        NONE.to_owned()
+    } else {
+        all.join(", ")
+    }
+}
+
+pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timestamp) -> Describe {
+    let spec = &hpa.spec;
+    let status = hpa.status.clone().unwrap_or_default();
+    let target = &spec.scale_target_ref;
+    let min = spec
+        .min_replicas
+        .map_or_else(|| "<unset>".to_owned(), |n| n.to_string());
+    let facts = vec![
+        row("Reference", &format!("{}/{}", target.kind, target.name)),
+        row("Metrics", &metrics_text(hpa)),
+        row("Min replicas", &min),
+        row("Max replicas", &spec.max_replicas.to_string()),
+        row(
+            "Replicas",
+            &format!(
+                "{} current · {} desired",
+                count(status.current_replicas),
+                status.desired_replicas
+            ),
+        ),
+    ];
+    let conditions = status.conditions.into_iter().flatten();
+    let conditions = conditions.map(|c| {
+        let status = invert_if_bad(&c.type_, c.status, &HPA_BAD_WHEN_TRUE);
+        cond(Some(c.type_), Some(status), c.reason, c.message)
+    });
+    let sections = vec![
+        Some(head(&hpa.metadata, facts, now)),
+        conditions_section(conditions.collect()),
+    ];
+    finish(
+        "HorizontalPodAutoscaler",
+        &hpa.metadata,
+        sections,
+        events,
+        now,
+    )
 }
 
 fn port_line(p: &k8s_openapi::api::core::v1::ServicePort) -> String {

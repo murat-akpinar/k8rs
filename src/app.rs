@@ -2032,8 +2032,17 @@ mod tests {
     }
 
     #[test]
-    fn d_and_y_on_a_job_and_a_cronjob_name_kubectl_describe_and_get() {
-        for (kind, noun) in [(KindId::Job, "job"), (KindId::CronJob, "cronjob")] {
+    fn d_and_y_on_a_job_cronjob_and_hpa_name_kubectl_describe_and_get() {
+        let kinds = [
+            (KindId::Job, "job", "Job"),
+            (KindId::CronJob, "cronjob", "CronJob"),
+            (
+                KindId::Hpa,
+                "horizontalpodautoscaler",
+                "HorizontalPodAutoscaler",
+            ),
+        ];
+        for (kind, noun, api) in kinds {
             let mut a = connected(resources());
             a.resources.kind = kind;
             (a.resources.focus, a.selected) = (Pane::Table, 1);
@@ -2049,10 +2058,7 @@ mod tests {
             );
             assert_eq!(
                 subject.event_selector(""),
-                format!(
-                    "involvedObject.kind={},involvedObject.name=web",
-                    if noun == "job" { "Job" } else { "CronJob" }
-                )
+                format!("involvedObject.kind={api},involvedObject.name=web")
             );
         }
     }

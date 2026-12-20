@@ -1,5 +1,6 @@
 use super::*;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
@@ -524,4 +525,47 @@ fn a_job_condition_with_an_unknown_status_is_not_drawn_as_fine() {
     conds.iter_mut().for_each(|c| c.status = "Unknown".into());
     let all = text_of(&describe_job(&job, &[], &[], now()));
     assert!(!all.contains("✓ Failed"), "{all}");
+}
+
+#[test]
+fn an_hpa_describe_lists_metrics_replicas_and_marks_a_false_condition() {
+    let hpa: HorizontalPodAutoscaler = from_value(json!({
+        "metadata": {"name": "web", "namespace": "lab"},
+        "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "web"}, "maxReplicas": 10,
+            "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 50}}}]},
+        "status": {"currentReplicas": 2, "desiredReplicas": 4, "conditions": [
+            {"type": "AbleToScale", "status": "True", "reason": "SucceededGetScale"},
+            {"type": "ScalingActive", "status": "False", "reason": "FailedGetResourceMetric", "message": "no metrics\\u001b[2J"}]}
+    }))
+    .unwrap();
+    let view = describe_hpa(&hpa, &[], now());
+    assert_eq!(view.title, "HorizontalPodAutoscaler · lab/web");
+    let all = text_of(&view);
+    for want in [
+        "Deployment/web",
+        "cpu: <unknown>/50%",
+        "<unset>",
+        "2 current · 4 desired",
+        "✓ AbleToScale",
+        "× ScalingActive  no metrics",
+    ] {
+        assert!(all.contains(want), "missing {want:?} in {all}");
+    }
+    assert!(!all.contains('\u{1b}'));
+}
+
+#[test]
+fn an_hpa_describe_lists_every_metric_and_marks_scaling_limited_as_a_problem() {
+    let metric = |name: &str| json!({"type": "Resource", "resource": {"name": name, "target": {"type": "Utilization", "averageUtilization": 50}}});
+    let hpa: HorizontalPodAutoscaler = from_value(json!({
+        "metadata": {"name": "web", "namespace": "lab"},
+        "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "web"}, "maxReplicas": 2,
+            "metrics": [metric("cpu"), metric("memory"), metric("ephemeral-storage")]},
+        "status": {"desiredReplicas": 2, "conditions": [
+            {"type": "ScalingLimited", "status": "True", "reason": "TooManyReplicas"}]}
+    }))
+    .unwrap();
+    let all = text_of(&describe_hpa(&hpa, &[], now()));
+    assert!(all.contains("ephemeral-storage: <unknown>/50%"), "{all}");
+    assert!(all.contains("× ScalingLimited"), "{all}");
 }

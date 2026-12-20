@@ -1,4 +1,5 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Event, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
@@ -7,8 +8,8 @@ use ratatui::crossterm::event::KeyCode;
 use super::logs::selected_pod;
 use super::{App, Tab, log_rows, pod_object, visible_rows};
 use crate::describe::{
-    Describe, describe_cronjob, describe_daemonset, describe_deployment, describe_job,
-    describe_node, describe_pod, describe_service, describe_statefulset,
+    Describe, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
+    describe_job, describe_node, describe_pod, describe_service, describe_statefulset,
 };
 use crate::k8s::{Failure, KindId, KindUpdate, apply_update, trim_events};
 use crate::rules::Kind;
@@ -38,6 +39,7 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::DaemonSet => "DaemonSet",
         KindId::Job => "Job",
         KindId::CronJob => "CronJob",
+        KindId::Hpa => "HorizontalPodAutoscaler",
         KindId::Service => "Service",
         KindId::Event => "Event",
     }
@@ -130,6 +132,7 @@ pub enum Object {
     DaemonSet(Box<DaemonSet>),
     Job(Box<Job>),
     CronJob(Box<CronJob>),
+    Hpa(Box<HorizontalPodAutoscaler>),
     Service(Box<Service>),
 }
 
@@ -203,6 +206,10 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
         (Some(Object::CronJob(o)), _) => {
             let events = own_events(&view.events, o.metadata.uid.as_ref());
             Some(describe_cronjob(o, &events, now))
+        }
+        (Some(Object::Hpa(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_hpa(o, &events, now))
         }
         (Some(Object::Service(o)), _) => {
             let events = own_events(&view.events, o.metadata.uid.as_ref());
