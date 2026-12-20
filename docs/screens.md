@@ -1480,11 +1480,11 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 ╭─ Deployment · demo/web · describe ───────────────────────────────────────────────────────────────────────────────────╮
 │  Name          web                                                                                                   │
 │  Namespace     demo                                                                                                  │
-│  Created       2026-12-16 21:50 (14m ago)                                                                            │
-│  Labels        none                                                                                                  │
+│  Created       2026-12-16 21:50 UTC (14m ago)                                                                        │
 │  Selector      app=web                                                                                               │
 │  Replicas      2 wanted · 2 updated · 2 ready · 2 available                                                          │
 │  Strategy      RollingUpdate · at most 25% unavailable, 25% extra                                                    │
+│  Annotation    deployment.kubernetes.io/revision=1                                                                   │
 │                                                                                                                      │
 │  Pod template                                                                                                        │
 │    Container   web   busybox:1.36.1                                                                                  │
@@ -1494,7 +1494,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 │    ✓ Available    MinimumReplicasAvailable                                                                           │
 │    ✓ Progressing  NewReplicaSetAvailable                                                                             │
 │                                                                                                                      │
-│  Events        none                                                                                                  │
+│  Events  none                                                                                                        │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1521,11 +1521,11 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 ╭─ Deployment · demo/web · describe ───────────────────────────────────────────╮
 │  Name          web                                                           ▲
 │  Namespace     demo                                                          █
-│  Created       2026-12-16 21:50 (14m ago)                                    █
-│  Labels        none                                                          █
+│  Created       2026-12-16 21:50 UTC (14m ago)                                █
 │  Selector      app=web                                                       █
 │  Replicas      2 wanted · 2 updated · 2 ready · 2 available                  █
 │  Strategy      RollingUpdate · at most 25% unavailable, 25% extra            █
+│  Annotation    deployment.kubernetes.io/revision=1                           █
 │                                                                              █
 │  Pod template                                                                █
 │    Container   web   busybox:1.36.1                                          █
