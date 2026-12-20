@@ -108,6 +108,7 @@
 - Take Needs attention, pod popup text and pod groups from the rules
 - Split the message step out of run and attention_lines, and name the bare numbers in the Problems screen
 - Split the four functions over the size limits
+- Split the functions that were over the size limit at phase closure
 
 ### Tests
 

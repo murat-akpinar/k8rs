@@ -834,6 +834,25 @@ mod tests {
 
     #[test]
     fn a_context_switch_clears_every_store_and_keeps_the_counters() {
+        let mut a = every_store_filled();
+        reset_for_context(&mut a, "dead".into());
+        assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
+        assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
+        assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
+        assert!(a.overview.is_none());
+        assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
+        assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
+        assert!(a.resources.rows.is_empty() && !a.resources.listed);
+        assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
+        assert!(a.kind_request.is_none());
+        assert!(a.loading && a.failure.is_none());
+        assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
+        assert_eq!((a.tab, a.height), (Tab::Resources, 30));
+        assert!(!a.timer_pending && !a.contexts_loading);
+        assert!(a.quit);
+    }
+
+    fn every_store_filled() -> App {
         let mut a = app();
         a.tab = Tab::Resources;
         a.server = "https://old".into();
@@ -868,21 +887,7 @@ mod tests {
         a.height = 30;
         a.quit = true;
         a.contexts_loading = true;
-        reset_for_context(&mut a, "dead".into());
-        assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
-        assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
-        assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
-        assert!(a.overview.is_none());
-        assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
-        assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
-        assert!(a.resources.rows.is_empty() && !a.resources.listed);
-        assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
-        assert!(a.kind_request.is_none());
-        assert!(a.loading && a.failure.is_none());
-        assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
-        assert_eq!((a.tab, a.height), (Tab::Resources, 30));
-        assert!(!a.timer_pending && !a.contexts_loading);
-        assert!(a.quit);
+        a
     }
 
     #[test]

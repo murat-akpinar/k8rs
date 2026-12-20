@@ -1,4 +1,4 @@
-use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Event, PodTemplateSpec, Service};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
@@ -193,6 +193,21 @@ pub fn describe_statefulset(obj: &StatefulSet, events: &[Event], now: Timestamp)
     finish("StatefulSet", &obj.metadata, sections, events, now)
 }
 
+fn daemonset_strategy(spec: &DaemonSetSpec) -> String {
+    let strategy = spec.update_strategy.as_ref();
+    let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
+    match strategy
+        .and_then(|s| s.type_.as_deref())
+        .unwrap_or("RollingUpdate")
+    {
+        "RollingUpdate" => format!(
+            "RollingUpdate · at most {} unavailable",
+            limit_text(rolling.and_then(|r| r.max_unavailable.as_ref()))
+        ),
+        other => other.to_owned(),
+    }
+}
+
 pub fn describe_daemonset(obj: &DaemonSet, events: &[Event], now: Timestamp) -> Describe {
     let spec = &obj.spec;
     let status = obj.status.clone().unwrap_or_default();
@@ -204,18 +219,7 @@ pub fn describe_daemonset(obj: &DaemonSet, events: &[Event], now: Timestamp) -> 
         count(status.updated_number_scheduled),
         count(status.number_available)
     );
-    let strategy = spec.update_strategy.as_ref();
-    let rolling = strategy.and_then(|s| s.rolling_update.as_ref());
-    let how = match strategy
-        .and_then(|s| s.type_.as_deref())
-        .unwrap_or("RollingUpdate")
-    {
-        "RollingUpdate" => format!(
-            "RollingUpdate · at most {} unavailable",
-            limit_text(rolling.and_then(|r| r.max_unavailable.as_ref()))
-        ),
-        other => other.to_owned(),
-    };
+    let how = daemonset_strategy(spec);
     let node_selector = spec
         .template
         .spec

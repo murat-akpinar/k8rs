@@ -59,32 +59,40 @@ fn failed_state(failure: Option<&Failure>, t: &Theme) -> (&'static str, Style) {
     (label, t.error)
 }
 
+fn unreachable_lines(server: &str, context: &str) -> Vec<String> {
+    vec![
+        format!("k8rs could not connect to {server}"),
+        format!("for context {context}."),
+        String::new(),
+        "Likely causes".into(),
+        "• the cluster is stopped (for kind: docker ps)".into(),
+        "• a VPN or proxy is blocking the address".into(),
+        "• the kubeconfig points at an old address".into(),
+    ]
+}
+
+fn login_expired_lines(server: &str, context: &str) -> Vec<String> {
+    vec![
+        format!("{server} did not accept the credentials"),
+        format!("of context {context}."),
+        String::new(),
+        "Log in again the way you normally do for this".into(),
+        "cluster (your cloud CLI or kubelogin), then press r.".into(),
+        "Check it yourself:  kubectl get nodes".into(),
+    ]
+}
+
 fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
     let (server, context) = (&app.server, &app.context);
     let text = failure.text.clone();
     match &failure.kind {
         ApiFailure::Unreachable => (
             "Can't reach the API server",
-            vec![
-                format!("k8rs could not connect to {server}"),
-                format!("for context {context}."),
-                String::new(),
-                "Likely causes".into(),
-                "• the cluster is stopped (for kind: docker ps)".into(),
-                "• a VPN or proxy is blocking the address".into(),
-                "• the kubeconfig points at an old address".into(),
-            ],
+            unreachable_lines(server, context),
         ),
         ApiFailure::LoginExpired => (
             "Your login has expired",
-            vec![
-                format!("{server} did not accept the credentials"),
-                format!("of context {context}."),
-                String::new(),
-                "Log in again the way you normally do for this".into(),
-                "cluster (your cloud CLI or kubelogin), then press r.".into(),
-                "Check it yourself:  kubectl get nodes".into(),
-            ],
+            login_expired_lines(server, context),
         ),
         ApiFailure::Denied => (
             "You may not read this cluster",

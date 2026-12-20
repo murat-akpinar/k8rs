@@ -807,6 +807,20 @@ fn on_kind_update(app: &mut App, session: &Session, id: u64, update: KindUpdate<
     }
 }
 
+fn apply_log_msg(app: &mut App, session: &Session, msg: Msg) {
+    match msg {
+        Msg::LogSignal(id, Signal::Open) => apply_log(app, id, LogEvent::Open),
+        Msg::LogSignal(id, Signal::Lines) => {
+            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
+        }
+        Msg::LogEnd(id, result) => {
+            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
+            apply_log(app, id, LogEvent::End(*result));
+        }
+        _ => {}
+    }
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
@@ -833,14 +847,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         }
         Msg::Loaded(_, result) => on_loaded(app, session, *result),
         Msg::Connected(_, result) => on_connected(app, session, *result),
-        Msg::LogSignal(id, Signal::Open) => apply_log(app, id, LogEvent::Open),
-        Msg::LogSignal(id, Signal::Lines) => {
-            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
-        }
-        Msg::LogEnd(id, result) => {
-            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
-            apply_log(app, id, LogEvent::End(*result));
-        }
+        Msg::LogSignal(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
         Msg::DescribeObject(id, update) => {
             apply_describe(app, id, DescribeEvent::Object(update));
         }

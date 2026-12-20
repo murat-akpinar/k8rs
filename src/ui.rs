@@ -124,19 +124,34 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
-    let body = match stale_notice(app) {
-        Some(notice) => {
-            let [line, rest] =
-                Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
-            let text = format!(
-                " {}",
-                fit_text(&notice, usize::from(line.width).saturating_sub(2))
-            );
-            frame.render_widget(Line::styled(text, t.error), inset(line));
-            rest
-        }
-        None => body,
+    let body = draw_stale_notice(frame, body, app);
+    draw_view(frame, body, app);
+    if let Some(p) = &app.contexts {
+        draw_contexts(frame, body, app, p);
+    }
+    if app.help {
+        draw_help(frame, body, t);
+    }
+    draw_command(frame, dollar, &command(app), t);
+    draw_key_line(frame, keys, app);
+}
+
+// Returns the body that is left under the notice line, if there is one.
+fn draw_stale_notice(frame: &mut Frame, body: Rect, app: &App) -> Rect {
+    let Some(notice) = stale_notice(app) else {
+        return body;
     };
+    let [line, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
+    let text = format!(
+        " {}",
+        fit_text(&notice, usize::from(line.width).saturating_sub(2))
+    );
+    frame.render_widget(Line::styled(text, app.theme.error), inset(line));
+    rest
+}
+
+fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
+    let t = &app.theme;
     match (&app.overview, app.tab) {
         (Some(_), _) if app.yaml.is_some() => {
             if let Some(view) = &app.yaml {
@@ -163,13 +178,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
             None => draw_placeholder(frame, body, app, t),
         },
     }
-    if let Some(p) = &app.contexts {
-        draw_contexts(frame, body, app, p);
-    }
-    if app.help {
-        draw_help(frame, body, t);
-    }
-    draw_command(frame, dollar, &command(app), t);
+}
+
+fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
+    let t = &app.theme;
     match (&app.yaml, &app.describe, &app.log) {
         (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
         (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
