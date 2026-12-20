@@ -2,7 +2,7 @@
 
 **Approved:** 2026-12-13 by the user, with the three choices in "Decided at approval" below. **Problems tab (tab 4) approved 2026-12-14:** the user left the decision to Claude, who approved it (cluster-wide list without `/` and `n`, `lab/stuck` and `shop/worker` as warnings, popup over the table's full width).
 
-**Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
+**Failed Jobs in Problems (Phase 4b) approved 2026-12-20 by the user**, as worded below: the Job row, the popup without Container and Where, and the Jobs notes. **Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
 
 **Resources tab, detail views and context picker (Phase 4) approved 2026-12-17**: the user left the choice to Claude, who approved them as drawn (section "Resources (tab 6)").
 
@@ -171,7 +171,7 @@ The Cluster block is key/value lines plus a `Gauge` for nodes ready. "Pods by ph
 - **Failing:** phase Failed, or any container waiting with an error reason such as `CrashLoopBackOff` or `ImagePullBackOff`.
 - **Completed:** phase Succeeded.
 
-Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods, each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
+Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods and nodes that need attention (never Jobs), each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
 
 The 120-column layout is used only when the Needs attention block keeps at least 3 inner rows; otherwise the 80-column layout is used, so at 120×24 the block is still drawn.
 
@@ -519,17 +519,19 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out: those are normal starting up, not a problem. Example row (not in the sample data below):
   `× lab/broken  CreateContainerError · it cannot start (CreateContainerError); kubelet says: failed to create c…`
 - Node findings (not ready, pressure) and probe failures from events use the same row, with `Node` or the pod name. The sample below has none of them: probe failures arrive with the events box, and `lab/unhealthy` joins the list then.
-- Sample data: kind with `seed` + `seed-extra` (12 findings: the 10 `lab` problem pods other than `unhealthy`, `demo/api` and `shop/worker`).
+- A failed Job (a `Failed=True` condition) is an error row `× lab/broken-job  BackoffLimitExceeded · the Job failed and will not run again; <condition message>`. STATUS is the condition's own reason. Its pods get no row of their own, and Jobs never reach the Overview.
+- Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy`, `broken-job`, `demo/api` and `shop/worker`).
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
 │ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could not be pulled                             │
 │ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is not valid                                 │
+│ × lab/broken-job       BackoffLimitExceeded · the Job failed and will not run again; Job has reached the specified b…│
 │ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit code 0) and is started again               │
 │ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (exit code 1); the app has not started    │
@@ -538,7 +540,6 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 │ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)                                             │
 │ ◷ lab/stuck            Terminating · still shutting down after its grace period; finalizer k8rs.test/hold holds it   │
 │ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu                                             │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -564,11 +565,12 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│
 │ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could n…│
 │ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is n…│
+│ × lab/broken-job       BackoffLimitExceeded · the Job failed and will not ru…│
 │ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit co…│
 │ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (…│
@@ -580,7 +582,6 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs api -n demo --previous                           kubectl parity
@@ -589,13 +590,13 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 
 ### Problem detail popup
 
-`Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. The sample is `lab/oom`. At 80 columns the "Where" line is dropped.
+`Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. A Job finding has no Container or Where section: Status, What it means and the commands (`kubectl describe job <job> -n <ns>`, `kubectl logs job/<job> -n <ns>`). The sample is `lab/oom`. At 80 columns the "Where" line is dropped.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
 │ × demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │╭─ Problem · lab/oom ────────────────────────────────────────────────────────────────────────────────────────────────╮│
 ││                                                                                                                    ││
@@ -634,7 +635,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
 │╭─ Problem · lab/oom ────────────────────────────────────────────────────────╮│
 ││                                                                            ││
 ││  Status     × error · OOMKilled                                            ││
@@ -662,6 +663,8 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
 - **Events denied (403):** one `Note` line at the top of the block; pod and node findings still show, and probe failures are simply absent. No retry loop.
+- **Jobs denied (403):** a second `Note` line, `Jobs are denied (403), so failed Jobs are not shown.`; other findings still show. No retry loop.
+- **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away when the watch recovers. With events denied too, each source has its own Note line.
 - **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away when the watch recovers.
 
 Loading, 120×36 and 80×24:
@@ -806,13 +809,14 @@ Events denied (403):
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 · 10 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
 │ Note  Events are denied (403), so probe failures are not shown.                                                      │
 │                                                                                                                      │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
 │ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could not be pulled                             │
 │ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is not valid                                 │
+│ × lab/broken-job       BackoffLimitExceeded · the Job failed and will not run again; Job has reached the specified b…│
 │ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit code 0) and is started again               │
 │ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (exit code 1); the app has not started    │
@@ -821,7 +825,6 @@ Events denied (403):
 │ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)                                             │
 │ ◷ lab/stuck            Terminating · still shutting down after its grace period; finalizer k8rs.test/hold holds it   │
 │ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu                                             │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -845,13 +848,14 @@ Events denied (403):
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Problems · 12 ──────────────────────────────────────────────────────────────╮
+╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
 │ Note  Events are denied (403), so probe failures are not shown.              │
 │                                                                              │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│
 │ × lab/bad-image        ErrImagePull · the image busybox:doesnotexist could n…│
 │ × lab/bad-name         InvalidImageName · the image name NGINX:::latest is n…│
+│ × lab/broken-job       BackoffLimitExceeded · the Job failed and will not ru…│
 │ × lab/clean-exit       CrashLoopBackOff · it ended without an error (exit co…│
 │ × lab/crash            CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/init-crash/init  Init:CrashLoopBackOff · init container init crashed (…│
@@ -860,7 +864,6 @@ Events denied (403):
 │ × lab/stopped          CrashLoopBackOff · it was stopped (exit code 143)     │
 │ ◷ lab/stuck            Terminating · still shutting down after its grace per…│
 │ ◷ shop/worker          Pending · no node can accept it: Insufficient cpu     │
-│                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────

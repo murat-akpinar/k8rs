@@ -1069,7 +1069,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: no credentials → this prints nothing: `grep -rlE "BEGIN [A-Z ]*PRIVATE|eyJ[A-Za-z0-9_-]{20,}" tests/fixtures`
   - security-reviewer (API text on screen)
 
-- [ ] Rule: failed Jobs in Problems
+- [x] Rule: failed Jobs in Problems
   - Uses: `Finding`, `Severity`, `Kind`, `problems`, `pod_findings`; the job fixtures; `watch_kind`; `reset_for_context`
   - `docs/screens.md` first: the Job row in Problems (`× lab/broken-job  BackoffLimitExceeded · why`) and the one-line "may not list jobs" note, in the Problems section
   - Produces:
@@ -1088,13 +1088,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - an always-on typed Job watch through `watch_kind::<Job>`, under either listing decision, added to `reset_for_context` and its test
   - Expected rows:
     - The `broken-job` pod is phase Failed, with its container terminated (reason `Error`, exit 1), no waiting reason and 0 restarts.
-    - Expected (an assumption, checked by the unit test): `pod_findings` on `broken-job-pod.json` is empty, so the only `broken-job` row is the Job row. Phase 3 does not state this; it follows from how its rules are triggered.
-    - If the test shows a pod finding, stop and ask; do not change a pod rule here.
+    - The assumption that `pod_findings` on `broken-job-pod.json` is empty was wrong: it gives `Error · it crashed (exit code 1)`. The user ruled (2026-12-20) to leave the pod rule alone and have `problems` drop a pod finding whose Job owner (ownerReference uid) has its own finding.
   - A 403 on jobs gives the one-line note. Pod, node and event findings still show. No retry loop.
   - Acceptance: tests pass → `cargo test --locked --all-targets rules::`:
     - `broken-job` gives one Error with status `BackoffLimitExceeded`
     - `migrate` gives none
-    - `pod_findings` on `broken-job-pod.json` is empty
+    - `problems` over `broken-job` and `broken-job-pod.json` yields only the Job row (`pod_findings` itself is unchanged)
     - `overview_findings` over a `Problems` holding the `broken-job` finding and one pod finding yields only the pod finding, and the `summarise` Failing count with `broken-job-pod.json` among the pods is unchanged
   - Acceptance: against kind with `seed` + `seed-extra`, the Problems tab shows `lab/broken-job` (Job, `BackoffLimitExceeded`), and no `lab/broken-job-*` pod row and no `shop/migrate` row (tui-snapshot)
   - Acceptance: with `limited-kubeconfig`, the jobs note shows and the pod rows stay (tui-snapshot). Then `rm` the kubeconfig.

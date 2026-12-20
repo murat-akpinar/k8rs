@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{Event, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -8,7 +9,7 @@ use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, TableRow,
     apply_update, trim_events,
 };
-use crate::rules::{Finding, Problems, is_probe_event, problems};
+use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
 
 mod contexts;
@@ -90,6 +91,7 @@ pub struct App {
     pub pod_objs: Vec<Pod>,
     pub node_objs: Vec<Node>,
     pub event_objs: Vec<Event>,
+    pub job_objs: Vec<Job>,
     pub pods_listed: bool,
     pub problems: Problems,
     pub loading: bool,
@@ -100,6 +102,7 @@ pub struct App {
     pub nodes_error: Option<Failure>,
     pub pods_error: Option<Failure>,
     pub events_error: Option<Failure>,
+    pub jobs_error: Option<Failure>,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -147,6 +150,7 @@ impl App {
             pod_objs: Vec::new(),
             node_objs: Vec::new(),
             event_objs: Vec::new(),
+            job_objs: Vec::new(),
             pods_listed: false,
             problems: Problems::default(),
             loading: true,
@@ -157,6 +161,7 @@ impl App {
             nodes_error: None,
             pods_error: None,
             events_error: None,
+            jobs_error: None,
             scope: None,
             filter: String::new(),
             typing: false,
@@ -223,7 +228,9 @@ pub fn findings_of<'a>(
     namespace: &'a str,
     name: &'a str,
 ) -> impl Iterator<Item = &'a Finding> {
-    let same = move |f: &&Finding| f.namespace.as_deref() == Some(namespace) && f.name == name;
+    let same = move |f: &&Finding| {
+        f.kind == Kind::Pod && f.namespace.as_deref() == Some(namespace) && f.name == name
+    };
     app.problems.findings.iter().filter(same)
 }
 
@@ -287,10 +294,24 @@ pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
     trim_events(&mut app.event_objs);
 }
 
+pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
+    let by_key = |a: &Job, b: &Job| {
+        let key = |j: &Job| (j.metadata.namespace.clone(), j.metadata.name.clone());
+        key(a).cmp(&key(b))
+    };
+    app.jobs_error = apply_update(&mut app.job_objs, update, by_key);
+}
+
 // Once per batch of updates, and again when `next_wake` passes.
 pub fn refresh_problems(app: &mut App, now: Timestamp) {
     keeping_selection(app, |app| {
-        app.problems = problems(&app.pod_objs, &app.node_objs, &app.event_objs, now);
+        let sources = Sources {
+            pods: &app.pod_objs,
+            nodes: &app.node_objs,
+            events: &app.event_objs,
+            jobs: &app.job_objs,
+        };
+        app.problems = problems(&sources, now);
     });
 }
 
@@ -350,7 +371,10 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
             .iter()
             .map(|f| {
                 (
-                    format!("{:?}/{}/{:?}", f.namespace, f.name, f.container),
+                    format!(
+                        "{:?}/{:?}/{}/{:?}",
+                        f.kind, f.namespace, f.name, f.container
+                    ),
                     f.status.clone(),
                 )
             })
@@ -839,6 +863,7 @@ mod tests {
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
+        assert!(a.job_objs.is_empty() && a.jobs_error.is_none());
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
@@ -861,6 +886,8 @@ mod tests {
         a.pod_objs = vec![Pod::default()];
         a.node_objs = vec![Node::default()];
         a.event_objs = vec![Event::default()];
+        a.job_objs = vec![Job::default()];
+        a.jobs_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.pods_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
@@ -1401,6 +1428,26 @@ mod tests {
             .filter_map(|e| e.metadata.name.as_deref())
             .collect();
         assert_eq!(names, ["b"]);
+    }
+
+    #[test]
+    fn a_jobs_failure_is_kept_until_the_watch_delivers_again() {
+        let mut a = app();
+        let denied = Failure::from_error(&anyhow::anyhow!("jobs is forbidden"));
+        apply_jobs(&mut a, KindUpdate::Failed(denied));
+        assert!(a.jobs_error.is_some());
+        apply_jobs(&mut a, KindUpdate::Listed(vec![Job::default()]));
+        assert!(a.jobs_error.is_none() && a.job_objs.len() == 1);
+    }
+
+    #[test]
+    fn a_job_finding_is_not_a_pod_finding_of_the_same_name() {
+        let mut a = app();
+        let mut job = finding("api");
+        job.kind = Kind::Job;
+        job.namespace = Some("demo".into());
+        a.problems.findings = vec![job];
+        assert_eq!(findings_of(&a, "demo", "api").count(), 0);
     }
 
     fn pod_json(name: &str, deleted: Option<&str>) -> Pod {

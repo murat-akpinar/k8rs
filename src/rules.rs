@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Container, ContainerStateTerminated, ContainerStatus, Event as CoreEvent, Node, NodeCondition,
     Pod, PodSpec, PodStatus,
@@ -36,6 +37,7 @@ pub enum Severity {
 pub enum Kind {
     Pod,
     Node,
+    Job,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +102,15 @@ pub fn pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp> {
     deletion_deadline(pod).filter(|d| *d > now)
 }
 
+// What `problems` reads; a new source is one field here and one line at the app's call site.
+#[derive(Clone, Copy, Default)]
+pub struct Sources<'a> {
+    pub pods: &'a [Pod],
+    pub nodes: &'a [Node],
+    pub events: &'a [CoreEvent],
+    pub jobs: &'a [Job],
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Problems {
     pub findings: Vec<Finding>,
@@ -108,10 +119,19 @@ pub struct Problems {
 
 // Errors first, then warnings, then namespace and name. `next_wake` is the soonest moment a
 // finding appears without any cluster event: the caller sleeps until then.
-pub fn problems(pods: &[Pod], nodes: &[Node], events: &[CoreEvent], now: Timestamp) -> Problems {
-    let mut findings: Vec<Finding> = pods.iter().flat_map(|p| pod_findings(p, now)).collect();
+pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
+    let Sources {
+        pods,
+        nodes,
+        events,
+        jobs,
+    } = *src;
+    let failed = failed_job_uids(jobs);
+    let kept: Vec<&Pod> = pods.iter().filter(|p| !owned_by(p, &failed)).collect();
+    let mut findings: Vec<Finding> = kept.iter().flat_map(|p| pod_findings(p, now)).collect();
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
-    findings.extend(event_findings(&events_of_listed_pods(events, pods, now)));
+    findings.extend(event_findings(&events_of_listed_pods(events, &kept, now)));
+    findings.extend(jobs.iter().flat_map(job_findings));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     Problems {
@@ -123,6 +143,74 @@ pub fn problems(pods: &[Pod], nodes: &[Node], events: &[CoreEvent], now: Timesta
             .min(),
     }
 }
+
+fn failed_job_uids(jobs: &[Job]) -> HashSet<&str> {
+    let failed = jobs.iter().filter(|j| !job_findings(j).is_empty());
+    failed.filter_map(|j| j.metadata.uid.as_deref()).collect()
+}
+
+// The Job's row already says why its pods ended; a row per pod would say it again.
+fn owned_by(pod: &Pod, job_uids: &HashSet<&str>) -> bool {
+    let owners = pod.metadata.owner_references.iter().flatten();
+    owners
+        .clone()
+        .any(|o| o.kind == "Job" && job_uids.contains(o.uid.as_str()))
+}
+
+// The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs.
+pub fn overview_findings(p: &Problems) -> impl Iterator<Item = &Finding> {
+    p.findings
+        .iter()
+        .filter(|f| matches!(f.kind, Kind::Pod | Kind::Node))
+}
+
+// --- START FEATURE: job-rules ---
+// Status is the condition's own reason, read and never recomputed. API text goes through bounded.
+pub fn job_findings(job: &Job) -> Vec<Finding> {
+    let failed = job
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .find(|c| c.type_ == "Failed" && c.status == "True");
+    let Some(condition) = failed else {
+        return Vec::new();
+    };
+    let name = bounded(job.metadata.name.as_deref().unwrap_or_default());
+    let namespace = job.metadata.namespace.as_deref().map(bounded);
+    let mut why = "the Job failed and will not run again".to_owned();
+    if let Some(m) = condition
+        .message
+        .as_deref()
+        .map(bounded)
+        .filter(|m| !m.is_empty())
+    {
+        why += &format!("; {m}");
+    }
+    let flags = namespace
+        .as_deref()
+        .map_or_else(String::new, |ns| format!(" -n {ns}"));
+    let status = condition
+        .reason
+        .as_deref()
+        .map(bounded)
+        .filter(|r| !r.is_empty());
+    vec![Finding {
+        severity: Severity::Error,
+        kind: Kind::Job,
+        namespace,
+        status: status.unwrap_or_else(|| "Failed".to_owned()),
+        why,
+        commands: vec![
+            format!("kubectl describe job {name}{flags}"),
+            format!("kubectl logs job/{name}{flags}"),
+        ],
+        name,
+        container: None,
+    }]
+}
+// --- END FEATURE: job-rules ---
 
 // --- START FEATURE: node-rules ---
 // Every string from the API goes through bounded before it reaches a Finding.
@@ -217,10 +305,10 @@ pub fn is_probe_event(e: &CoreEvent) -> bool {
 // Events of a pod that is gone (or was replaced under the same name) are dropped. So are
 // those of a pod that has recovered, unless its probe failed FLAP_MIN times in the last hour:
 // that pod is flapping, and a readiness probe stops nothing, so `recovered` cannot tell.
-fn events_of_listed_pods(events: &[CoreEvent], pods: &[Pod], now: Timestamp) -> Vec<CoreEvent> {
+fn events_of_listed_pods(events: &[CoreEvent], pods: &[&Pod], now: Timestamp) -> Vec<CoreEvent> {
     let by_uid: HashMap<&str, &Pod> = pods
         .iter()
-        .filter_map(|p| Some((p.metadata.uid.as_deref()?, p)))
+        .filter_map(|p| Some((p.metadata.uid.as_deref()?, *p)))
         .collect();
     let recent_since = now.checked_sub(FLAP_WINDOW).ok();
     let in_window =
@@ -562,6 +650,7 @@ fn logs_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use k8s_openapi::api::batch::v1::JobCondition;
 
     #[test]
     fn exit_table_rows() {
@@ -936,15 +1025,27 @@ mod tests {
         let names = ["worker", "stuck", "oom", "crash", "web"];
         let pods: Vec<Pod> = names.iter().map(|n| fixture(n)).collect();
         let before = at("2026-12-14T19:27:24Z");
-        let p = problems(&pods, &[], &[], before);
+        let p = problems(
+            &Sources {
+                pods: &pods,
+                ..Default::default()
+            },
+            before,
+        );
         let order: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "worker"]);
         assert_eq!(p.next_wake, Some(at("2026-12-14T19:27:25Z")));
-        let after = problems(&pods, &[], &[], at("2026-12-14T19:27:25Z"));
+        let after = problems(
+            &Sources {
+                pods: &pods,
+                ..Default::default()
+            },
+            at("2026-12-14T19:27:25Z"),
+        );
         let order: Vec<&str> = after.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(order, ["crash", "oom", "stuck", "worker"]);
         assert_eq!(after.next_wake, None);
-        assert_eq!(problems(&[], &[], &[], before), Problems::default());
+        assert_eq!(problems(&Sources::default(), before), Problems::default());
     }
 
     fn node(name: &str) -> Node {
@@ -1024,12 +1125,34 @@ mod tests {
         let nodes = [node("not-ready")];
         let early = at("2026-12-14T19:27:00Z");
         assert_eq!(
-            problems(&pods, &nodes, &[], early).next_wake,
+            problems(
+                &Sources {
+                    pods: &pods,
+                    nodes: &nodes,
+                    ..Default::default()
+                },
+                early
+            )
+            .next_wake,
             Some(at("2026-12-14T19:27:25Z"))
         );
-        let p = problems(&pods, &nodes, &[], at("2026-12-14T20:00:00Z"));
+        let p = problems(
+            &Sources {
+                pods: &pods,
+                nodes: &nodes,
+                ..Default::default()
+            },
+            at("2026-12-14T20:00:00Z"),
+        );
         assert_eq!(p.next_wake, Some(at("2026-12-14T20:28:11Z")));
-        let late = problems(&pods, &nodes, &[], at("2026-12-14T20:30:00Z"));
+        let late = problems(
+            &Sources {
+                pods: &pods,
+                nodes: &nodes,
+                ..Default::default()
+            },
+            at("2026-12-14T20:30:00Z"),
+        );
         let names: Vec<&str> = late.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["k8rs-control-plane", "stuck"]);
         assert_eq!(late.next_wake, None);
@@ -1193,9 +1316,11 @@ mod tests {
         }));
         let shown = |pod: &Pod| {
             problems(
-                std::slice::from_ref(pod),
-                &[],
-                std::slice::from_ref(&event),
+                &Sources {
+                    pods: std::slice::from_ref(pod),
+                    events: std::slice::from_ref(&event),
+                    ..Default::default()
+                },
                 Timestamp::UNIX_EPOCH,
             )
             .findings
@@ -1232,7 +1357,14 @@ mod tests {
         let gone = probe_event(serde_json::json!({
             "involvedObject": {"kind": "Pod", "name": "old", "namespace": "lab", "uid": "dead"}
         }));
-        let p = problems(&[pod], &[], &[mine, gone], Timestamp::UNIX_EPOCH);
+        let p = problems(
+            &Sources {
+                pods: &[pod],
+                events: &[mine, gone],
+                ..Default::default()
+            },
+            Timestamp::UNIX_EPOCH,
+        );
         let names: Vec<&str> = p.findings.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["web"]);
     }
@@ -1248,7 +1380,14 @@ mod tests {
             }))
         };
         let why = |events: &[CoreEvent]| {
-            let p = problems(std::slice::from_ref(&pod), &[], events, now);
+            let p = problems(
+                &Sources {
+                    pods: std::slice::from_ref(&pod),
+                    events,
+                    ..Default::default()
+                },
+                now,
+            );
             p.findings.first().map(|f| f.why.clone())
         };
         let recent = event("2026-12-14T10:50:00Z", FLAP_MIN - 1);
@@ -1267,6 +1406,152 @@ mod tests {
         assert!(
             why_text.contains(&format!("({FLAP_MIN}x)")),
             "old events are not added: {why_text}"
+        );
+    }
+
+    fn job_fixture(name: &str) -> Job {
+        let path = format!(
+            "{}/tests/fixtures/jobs/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_failed_job_is_one_error_with_the_conditions_own_reason() {
+        let found = job_findings(&job_fixture("broken-job"));
+        assert_eq!(found.len(), 1);
+        let f = &found[0];
+        assert_eq!(f.severity, Severity::Error);
+        assert_eq!(
+            (f.kind, f.status.as_str()),
+            (Kind::Job, "BackoffLimitExceeded")
+        );
+        assert_eq!(
+            (f.namespace.as_deref(), f.name.as_str()),
+            (Some("lab"), "broken-job")
+        );
+        assert_eq!(
+            f.why,
+            "the Job failed and will not run again; Job has reached the specified backoff limit"
+        );
+        assert_eq!(
+            f.commands,
+            [
+                "kubectl describe job broken-job -n lab",
+                "kubectl logs job/broken-job -n lab"
+            ]
+        );
+        assert!(job_findings(&job_fixture("migrate")).is_empty());
+    }
+
+    fn failed(job: &mut Job) -> &mut JobCondition {
+        &mut job.status.as_mut().unwrap().conditions.as_mut().unwrap()[1]
+    }
+
+    #[test]
+    fn a_job_condition_that_is_not_true_or_has_no_text_still_reads_safely() {
+        let mut job = job_fixture("broken-job");
+        failed(&mut job).status = "False".into();
+        assert!(
+            job_findings(&job).is_empty(),
+            "Failed=False is not a failure"
+        );
+        failed(&mut job).status = "True".into();
+        failed(&mut job).reason = Some("Bad\x1b[31m".into());
+        failed(&mut job).message = None;
+        let f = &job_findings(&job)[0];
+        assert_eq!(
+            (f.status.as_str(), f.why.as_str()),
+            ("Bad[31m", "the Job failed and will not run again")
+        );
+        failed(&mut job).reason = None;
+        assert_eq!(job_findings(&job)[0].status, "Failed");
+    }
+
+    fn job_pod() -> Pod {
+        let path = format!(
+            "{}/tests/fixtures/jobs/broken-job-pod.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_pod_of_a_failed_job_gets_no_row_of_its_own_but_a_loose_pod_does() {
+        let (pod, now) = (job_pod(), Timestamp::UNIX_EPOCH);
+        assert_eq!(
+            pod_findings(&pod, now).len(),
+            1,
+            "the pod rule is unchanged"
+        );
+        let (jobs, pods) = ([job_fixture("broken-job")], [pod.clone()]);
+        let names = |jobs: &[Job], pods: &[Pod]| -> Vec<(Kind, String)> {
+            let p = problems(
+                &Sources {
+                    pods,
+                    jobs,
+                    ..Default::default()
+                },
+                now,
+            );
+            p.findings.into_iter().map(|f| (f.kind, f.name)).collect()
+        };
+        assert_eq!(names(&jobs, &pods), [(Kind::Job, "broken-job".to_owned())]);
+        let ok = [job_fixture("migrate")];
+        assert_eq!(
+            names(&ok, &pods).len(),
+            1,
+            "a healthy Job does not hide its pod"
+        );
+        let mut loose = pod;
+        loose.metadata.owner_references = None;
+        let both = names(&jobs, &[loose]);
+        assert_eq!(both.len(), 2, "a pod without that owner keeps its row");
+    }
+
+    #[test]
+    fn a_probe_event_of_a_failed_jobs_pod_adds_no_row_either() {
+        let pod = job_pod();
+        let uid = pod.metadata.uid.clone().unwrap();
+        let (ns, name) = ("lab", pod.metadata.name.clone().unwrap());
+        let event = probe_event(serde_json::json!({
+            "involvedObject": {"kind": "Pod", "name": name, "namespace": ns, "uid": uid}
+        }));
+        let src = Sources {
+            pods: &[pod],
+            events: &[event],
+            jobs: &[job_fixture("broken-job")],
+            ..Default::default()
+        };
+        let kinds: Vec<Kind> = problems(&src, Timestamp::UNIX_EPOCH)
+            .findings
+            .iter()
+            .map(|f| f.kind)
+            .collect();
+        assert_eq!(kinds, [Kind::Job]);
+    }
+
+    #[test]
+    fn the_overview_keeps_pod_and_node_findings_and_never_jobs() {
+        let jobs = [job_fixture("broken-job")];
+        let pods = [fixture("crash")];
+        let p = problems(
+            &Sources {
+                pods: &pods,
+                jobs: &jobs,
+                ..Default::default()
+            },
+            Timestamp::UNIX_EPOCH,
+        );
+        assert_eq!(p.findings.len(), 2);
+        let kept: Vec<Kind> = overview_findings(&p).map(|f| f.kind).collect();
+        assert_eq!(kept, [Kind::Pod]);
+        let pods = [fixture("crash"), job_pod()];
+        let counts = crate::k8s::summarise(&[], &pods, Timestamp::UNIX_EPOCH);
+        assert_eq!(
+            counts.pods.failing, 2,
+            "a Job finding cannot reach the Failing count"
         );
     }
 }

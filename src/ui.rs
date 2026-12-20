@@ -1466,6 +1466,67 @@ mod tests {
     }
 
     #[test]
+    fn jobs_notes_sit_under_the_events_note_and_go_when_the_watch_recovers() {
+        let mut app = on_problems();
+        app.jobs_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "jobs is forbidden".into(),
+        });
+        let rows = screen(120, 36, &app);
+        assert!(
+            rows[4].starts_with("│ Note  Jobs are denied (403), so failed Jobs are not shown."),
+            "{}",
+            rows[4]
+        );
+        assert!(rows[6].starts_with("│▶× demo/api"), "{}", rows[6]);
+        app.events_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "events is forbidden".into(),
+        });
+        app.jobs_error = Some(Failure {
+            kind: ApiFailure::Other("boom".into()),
+            text: "boom".into(),
+        });
+        let both = screen(80, 24, &app);
+        assert!(both[4].contains("Events are denied"), "{}", both[4]);
+        assert!(
+            both[5].contains("Jobs could not be read (boom)"),
+            "{}",
+            both[5]
+        );
+        assert!(both[7].starts_with("│▶× demo/api"), "{}", both[7]);
+        app.events_error = None;
+        app.jobs_error = None;
+        assert!(!screen(80, 24, &app).join("\n").contains("Note"));
+    }
+
+    #[test]
+    fn a_job_finding_opens_a_popup_without_the_container_of_a_pod_with_the_same_name() {
+        let mut app = on_problems();
+        let mut job = app.problems.findings[0].clone();
+        job.kind = crate::rules::Kind::Job;
+        job.status = "BackoffLimitExceeded".into();
+        job.commands = vec!["kubectl logs job/api -n demo".into()];
+        app.problems.findings = vec![job];
+        app.pods = vec![PodRow {
+            namespace: "demo".into(),
+            name: "api".into(),
+            containers: vec![crate::k8s::ContainerRow {
+                name: "pod-only".into(),
+                ..crate::k8s::ContainerRow::default()
+            }],
+            ..PodRow::default()
+        }];
+        app.detail = true;
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains("BackoffLimitExceeded") && text.contains("kubectl logs job/api"));
+        assert!(
+            !text.contains("pod-only") && !text.contains("Where"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn denied_events_add_one_note_line_above_the_findings_that_still_show() {
         let mut app = on_problems();
         app.events_error = Some(Failure {

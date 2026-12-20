@@ -9,7 +9,7 @@ use super::{fit_text, titled_block};
 use crate::app::{App, running_pods};
 use crate::certs::{CertKind, KubeCert, Level, level, share_left};
 use crate::k8s::{Overview, PodGroups};
-use crate::rules::Finding;
+use crate::rules::{Finding, overview_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -374,7 +374,7 @@ fn entry_line(f: &Finding, name_w: usize, width: usize, t: &Theme) -> Line<'stat
 }
 
 fn attention_placeholder(app: &App, running: usize, t: &Theme) -> Option<Line<'static>> {
-    if !app.problems.findings.is_empty() {
+    if overview_findings(&app.problems).next().is_some() {
         return None;
     }
     Some(if app.pods_listed {
@@ -389,7 +389,8 @@ fn attention_placeholder(app: &App, running: usize, t: &Theme) -> Option<Line<'s
 }
 
 fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line<'static>> {
-    let (t, findings) = (look.t, &app.problems.findings);
+    let t = look.t;
+    let findings: Vec<&Finding> = overview_findings(&app.problems).collect();
     let running = running_pods(app);
     if let Some(line) = attention_placeholder(app, running, t) {
         return vec![line];
@@ -434,7 +435,7 @@ fn attention_lines(app: &App, rows: usize, width: usize, look: Look) -> Vec<Line
 }
 
 fn attention_title(app: &App, look: Look) -> String {
-    let listed = app.problems.findings.len();
+    let listed = overview_findings(&app.problems).count();
     let running = running_pods(app);
     if listed == 0 {
         return "Needs attention".into();

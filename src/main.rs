@@ -35,7 +35,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
-    Subject, YamlRequest, apply_describe, apply_events, apply_kind, apply_load_failure,
+    Subject, YamlRequest, apply_describe, apply_events, apply_jobs, apply_kind, apply_load_failure,
     apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key, open_contexts,
     refresh_problems, reset_for_context, resume_view, retry_kind, wake_in, wants_retry,
 };
@@ -44,7 +44,7 @@ use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, CronJobRow, DaemonSetRow, DeploymentRow, Failure, JobRow, KindId, KindUpdate, Loaded,
     LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts,
-    load, row_of, scoped_api, slim, slim_event, slim_node, stream_logs, watch_kind,
+    load, row_of, scoped_api, slim, slim_event, slim_job, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -110,6 +110,7 @@ enum Msg {
     Nodes(u64, Box<KindUpdate<Node>>),
     Pods(u64, Box<KindUpdate<Pod>>),
     Events(u64, Box<KindUpdate<CoreEvent>>),
+    Jobs(u64, Box<KindUpdate<Job>>),
     Loaded(u64, Box<Result<Loaded, Failure>>),
     Connected(u64, Box<Result<Cluster, SetupError>>),
     LogSignal(u64, Signal),
@@ -511,6 +512,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
     let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
+    let (job_tx, job_rx) = async_mpsc::channel(WATCH_BUFFER);
     let all = watcher::Config::default();
     let pods = scoped_api::<Pod>(&client, pod_namespace);
     let probes = Api::<CoreEvent>::all(client.clone());
@@ -522,7 +524,18 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
             node_tx,
         ),
         watch_kind(pods, all.clone(), slim, pod_tx),
-        watch_kind(probes, all.fields(PROBE_EVENTS), slim_event, event_tx),
+        watch_kind(
+            probes,
+            all.clone().fields(PROBE_EVENTS),
+            slim_event,
+            event_tx,
+        ),
+        watch_kind(
+            scoped_api::<Job>(&client, pod_namespace),
+            all,
+            slim_job,
+            job_tx,
+        ),
     ];
     *session.watch_tasks.borrow_mut() = handles;
     let tx = &session.tx;
@@ -534,6 +547,9 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     });
     forward(runtime, event_rx, tx.clone(), move |u| {
         Msg::Events(epoch, Box::new(u))
+    });
+    forward(runtime, job_rx, tx.clone(), move |u| {
+        Msg::Jobs(epoch, Box::new(u))
     });
 }
 
@@ -847,6 +863,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Nodes(epoch, _)
         | Msg::Pods(epoch, _)
         | Msg::Events(epoch, _)
+        | Msg::Jobs(epoch, _)
         | Msg::Loaded(epoch, _)
         | Msg::Connected(epoch, _)
         | Msg::Retry(epoch)
@@ -861,6 +878,10 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         }
         Msg::Events(_, update) => {
             apply_events(app, *update);
+            return true;
+        }
+        Msg::Jobs(_, update) => {
+            apply_jobs(app, *update);
             return true;
         }
         Msg::Loaded(_, result) => on_loaded(app, session, *result),

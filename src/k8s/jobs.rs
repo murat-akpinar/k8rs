@@ -1,4 +1,5 @@
-use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
+use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition, JobStatus};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
@@ -35,6 +36,30 @@ fn job_status(job: &Job) -> &'static str {
         })
         .or_else(|| first(&LATE_STATUS_ORDER))
         .unwrap_or("Running")
+}
+
+// The Problems rule reads the identity and the conditions; the pod template and the counters stay behind.
+pub fn slim_job(job: &Job) -> Job {
+    let meta = &job.metadata;
+    let conditions = job.status.as_ref().and_then(|s| s.conditions.clone());
+    let cut = |c: JobCondition| JobCondition {
+        message: c.message.as_deref().map(bounded),
+        reason: c.reason.as_deref().map(bounded),
+        ..c
+    };
+    Job {
+        metadata: ObjectMeta {
+            name: meta.name.clone(),
+            namespace: meta.namespace.clone(),
+            uid: meta.uid.clone(),
+            ..ObjectMeta::default()
+        },
+        status: Some(JobStatus {
+            conditions: conditions.map(|c| c.into_iter().map(cut).collect()),
+            ..JobStatus::default()
+        }),
+        spec: None,
+    }
 }
 
 // `succeeded/completions`; without `completions`, `succeeded/1` or `succeeded/1 of <parallelism>`.
@@ -194,6 +219,16 @@ mod tests {
         let base = format!("{}/tests/fixtures/{dir}/{name}", env!("CARGO_MANIFEST_DIR"));
         let read = |ext| std::fs::read_to_string(format!("{base}.{ext}")).unwrap();
         (serde_json::from_str(&read("json")).unwrap(), read("txt"))
+    }
+
+    #[test]
+    fn slim_job_bounds_the_reason_as_well_as_the_message() {
+        let job: Job = from_value(json!({"metadata": {"name": "j"}, "status": {"conditions": [
+            {"type": "Failed", "status": "True", "reason": "R".repeat(100_000)}]}}))
+        .unwrap();
+        let slim = slim_job(&job);
+        let kept = slim.status.unwrap().conditions.unwrap();
+        assert!(kept[0].reason.as_deref().unwrap().len() < 1000);
     }
 
     // The words of the captured `kubectl get --no-headers` line between NAME and AGE.

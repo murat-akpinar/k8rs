@@ -11,8 +11,8 @@ use super::{
     selectable_table, titled_block,
 };
 use crate::app::{App, running_pods};
-use crate::k8s::{ApiFailure, ContainerRow, PodRow};
-use crate::rules::{Finding, Severity};
+use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow};
+use crate::rules::{Finding, Kind, Severity};
 use crate::theme::Theme;
 
 const SPACING: usize = 1;
@@ -23,10 +23,8 @@ const INDENT: &str = "  ";
 const DEEP: &str = "    ";
 const GAP: &str = "   ";
 const LABEL: usize = 12;
-const EVENTS_DENIED: &str = "Events are denied (403), so probe failures are not shown.";
 const INDENT_NOTE: &str = "  ";
 const NOTE_MARGIN: &str = " ";
-const NOTE_ROWS: u16 = 2;
 const NOTE_LABEL_WIDTH: usize = 5;
 const COLUMN_GAPS: usize = 2;
 const BORDERS: u16 = 2;
@@ -170,33 +168,56 @@ fn message(app: &App) -> Vec<(String, bool)> {
     }
 }
 
-// The note takes the block's first row and a blank one; the rest is the body.
-fn draw_events_note(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
-    let Some(failure) = &app.events_error else {
-        return inner;
-    };
-    let t = &app.theme;
-    let reason = match failure.kind {
-        ApiFailure::Denied => EVENTS_DENIED.to_owned(),
+fn note_text(failure: &Failure, source: &str, missing: &str) -> String {
+    match failure.kind {
+        ApiFailure::Denied => format!("{source} are denied (403), so {missing} are not shown."),
         _ => format!(
-            "Events could not be read ({}), so probe failures may be missing.",
+            "{source} could not be read ({}), so {missing} may be missing.",
             failure.text
         ),
-    };
-    let text = format!("{INDENT_NOTE}{reason}");
-    let line = Line::from(vec![
-        Span::raw(NOTE_MARGIN),
-        Span::styled("Note", t.warn),
-        Span::styled(
-            fit_text(
-                &text,
-                usize::from(inner.width).saturating_sub(NOTE_LABEL_WIDTH),
-            ),
-            t.text,
-        ),
-    ]);
-    frame.render_widget(line, Rect { height: 1, ..inner });
-    let used = inner.height.min(NOTE_ROWS);
+    }
+}
+
+fn notes(app: &App) -> Vec<String> {
+    let events = app
+        .events_error
+        .as_ref()
+        .map(|f| note_text(f, "Events", "probe failures"));
+    let jobs = app
+        .jobs_error
+        .as_ref()
+        .map(|f| note_text(f, "Jobs", "failed Jobs"));
+    events.into_iter().chain(jobs).collect()
+}
+
+// One row per note and a blank one after them; the rest is the body.
+fn draw_notes(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
+    let notes = notes(app);
+    if notes.is_empty() {
+        return inner;
+    }
+    let t = &app.theme;
+    let room = usize::from(inner.width).saturating_sub(NOTE_LABEL_WIDTH);
+    let lines: Vec<Line> = notes
+        .iter()
+        .map(|text| {
+            Line::from(vec![
+                Span::raw(NOTE_MARGIN),
+                Span::styled("Note", t.warn),
+                Span::styled(fit_text(&format!("{INDENT_NOTE}{text}"), room), t.text),
+            ])
+        })
+        .collect();
+    let used = inner
+        .height
+        .min(u16::try_from(lines.len() + 1).unwrap_or(u16::MAX));
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            height: used,
+            ..inner
+        },
+    );
     Rect {
         y: inner.y + used,
         height: inner.height - used,
@@ -211,7 +232,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let block = titled_block(title(findings, area.width >= WIDE), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let inner = draw_events_note(frame, inner, app);
+    let inner = draw_notes(frame, inner, app);
     if !shown {
         return draw_message(frame, inner, &message(app), t);
     }
@@ -230,7 +251,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn pod_of<'a>(app: &'a App, f: &Finding) -> Option<&'a PodRow> {
-    let namespace = f.namespace.as_ref()?;
+    let namespace = f.namespace.as_ref().filter(|_| f.kind == Kind::Pod)?;
     let mut pods = app.pods.iter();
     pods.find(|p| &p.namespace == namespace && p.name == f.name)
 }

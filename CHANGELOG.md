@@ -67,6 +67,7 @@
 - Describe and YAML for workloads and Services from the Resources tab
 - Context switching with a context picker and a state reset
 - Add Jobs and CronJobs to the Resources tab
+- Add failed Jobs to the Problems tab
 
 ### Fixes
 
