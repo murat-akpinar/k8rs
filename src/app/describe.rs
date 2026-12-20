@@ -1,4 +1,5 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Event, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
@@ -6,8 +7,8 @@ use ratatui::crossterm::event::KeyCode;
 use super::logs::selected_pod;
 use super::{App, Tab, log_rows, pod_object, visible_rows};
 use crate::describe::{
-    Describe, describe_daemonset, describe_deployment, describe_node, describe_pod,
-    describe_service, describe_statefulset,
+    Describe, describe_cronjob, describe_daemonset, describe_deployment, describe_job,
+    describe_node, describe_pod, describe_service, describe_statefulset,
 };
 use crate::k8s::{Failure, KindId, KindUpdate, apply_update, trim_events};
 use crate::rules::Kind;
@@ -35,6 +36,8 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::Deployment => "Deployment",
         KindId::StatefulSet => "StatefulSet",
         KindId::DaemonSet => "DaemonSet",
+        KindId::Job => "Job",
+        KindId::CronJob => "CronJob",
         KindId::Service => "Service",
     }
 }
@@ -124,6 +127,8 @@ pub enum Object {
     Deployment(Box<Deployment>),
     StatefulSet(Box<StatefulSet>),
     DaemonSet(Box<DaemonSet>),
+    Job(Box<Job>),
+    CronJob(Box<CronJob>),
     Service(Box<Service>),
 }
 
@@ -189,6 +194,14 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
         (Some(Object::DaemonSet(o)), _) => {
             let events = own_events(&view.events, o.metadata.uid.as_ref());
             Some(describe_daemonset(o, &events, now))
+        }
+        (Some(Object::Job(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_job(o, &app.pod_objs, &events, now))
+        }
+        (Some(Object::CronJob(o)), _) => {
+            let events = own_events(&view.events, o.metadata.uid.as_ref());
+            Some(describe_cronjob(o, &events, now))
         }
         (Some(Object::Service(o)), _) => {
             let events = own_events(&view.events, o.metadata.uid.as_ref());

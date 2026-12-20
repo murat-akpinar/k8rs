@@ -1,5 +1,6 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulSet};
-use k8s_openapi::api::core::v1::{Event, PodTemplateSpec, Service};
+use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
+use k8s_openapi::api::core::v1::{Event, Pod, PodTemplateSpec, Service};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
@@ -247,6 +248,151 @@ pub fn describe_daemonset(obj: &DaemonSet, events: &[Event], now: Timestamp) -> 
         conditions_section(conditions.collect()),
     ];
     finish("DaemonSet", &obj.metadata, sections, events, now)
+}
+
+// A Job's `Failed` and `FailureTarget` are the problem when True, so their mark is turned round.
+// Server defaults of the batch API, shown when the object leaves a field unset.
+const DEFAULT_BACKOFF_LIMIT: i32 = 6;
+const DEFAULT_PARALLELISM: i32 = 1;
+const DEFAULT_SUCCESS_HISTORY: i32 = 3;
+const DEFAULT_FAILED_HISTORY: i32 = 1;
+const DEFAULT_CONCURRENCY: &str = "Allow";
+
+const BAD_WHEN_TRUE: [&str; 2] = ["Failed", "FailureTarget"];
+
+fn job_conditions(conditions: Option<Vec<JobCondition>>) -> Option<Section> {
+    let all = conditions.into_iter().flatten().map(|c| {
+        let bad = BAD_WHEN_TRUE.contains(&c.type_.as_str());
+        let status = match (bad, c.status.as_str()) {
+            (true, "True") => "False".to_owned(),
+            (true, "False") => "True".to_owned(),
+            _ => c.status,
+        };
+        cond(Some(c.type_), Some(status), c.reason, c.message)
+    });
+    conditions_section(all.collect())
+}
+
+// The pods whose controller owner is this Job, by uid (a name could belong to an older Job).
+fn pods_section(job: &Job, pods: &[Pod]) -> Section {
+    let uid = job.metadata.uid.as_deref().filter(|u| !u.is_empty());
+    let owned = |p: &&Pod| {
+        let mut owners = p.metadata.owner_references.iter().flatten();
+        owners.any(|o| o.controller == Some(true) && Some(o.uid.as_str()) == uid)
+    };
+    let mut names: Vec<&str> = pods
+        .iter()
+        .filter(owned)
+        .filter_map(|p| p.metadata.name.as_deref())
+        .collect();
+    names.sort_unstable();
+    let rows = names.into_iter().map(|n| row("", n)).collect::<Vec<_>>();
+    let rows = if rows.is_empty() {
+        vec![row("", NONE)]
+    } else {
+        rows
+    };
+    ("Pods".into(), rows)
+}
+
+pub fn describe_job(job: &Job, pods: &[Pod], events: &[Event], now: Timestamp) -> Describe {
+    let spec = job.spec.clone().unwrap_or_default();
+    let status = job.status.clone().unwrap_or_default();
+    let wanted = spec
+        .completions
+        .map_or_else(|| NONE.to_owned(), |n| n.to_string());
+    let mut facts = Vec::new();
+    facts.extend(spec.selector.as_ref().map(selector));
+    facts.push(row(
+        "Completions",
+        &format!("{} succeeded · {wanted} wanted", count(status.succeeded)),
+    ));
+    facts.push(row(
+        "Parallelism",
+        &spec.parallelism.unwrap_or(DEFAULT_PARALLELISM).to_string(),
+    ));
+    facts.push(row(
+        "Backoff limit",
+        &spec
+            .backoff_limit
+            .unwrap_or(DEFAULT_BACKOFF_LIMIT)
+            .to_string(),
+    ));
+    facts.push(row(
+        "Pods",
+        &format!(
+            "{} active · {} succeeded · {} failed",
+            count(status.active),
+            count(status.succeeded),
+            count(status.failed)
+        ),
+    ));
+    if spec.suspend == Some(true) {
+        facts.push(row("Suspended", "yes"));
+    }
+    let template = Some(template_section(&spec.template));
+    let sections = vec![
+        Some(head(&job.metadata, facts, now)),
+        Some(pods_section(job, pods)),
+        template,
+        job_conditions(status.conditions),
+    ];
+    finish("Job", &job.metadata, sections, events, now)
+}
+
+pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Describe {
+    let spec = &cj.spec;
+    let status = cj.status.clone().unwrap_or_default();
+    let active: Vec<&str> = status
+        .active
+        .iter()
+        .flatten()
+        .filter_map(|r| r.name.as_deref())
+        .collect();
+    let active = if active.is_empty() {
+        NONE.to_owned()
+    } else {
+        active.join(", ")
+    };
+    let last = status.last_schedule_time.as_ref().map_or_else(
+        || NONE.to_owned(),
+        |t| format!("{} ago", crate::ui::format_age(t.0, now)),
+    );
+    let kept = format!(
+        "{} successful · {} failed",
+        spec.successful_jobs_history_limit
+            .unwrap_or(DEFAULT_SUCCESS_HISTORY),
+        spec.failed_jobs_history_limit
+            .unwrap_or(DEFAULT_FAILED_HISTORY)
+    );
+    let mut facts = vec![row("Schedule", &spec.schedule)];
+    facts.extend(spec.time_zone.as_deref().map(|z| row("Time zone", z)));
+    facts.extend([
+        row(
+            "Suspended",
+            if spec.suspend == Some(true) {
+                "yes"
+            } else {
+                "no"
+            },
+        ),
+        row(
+            "Concurrency",
+            spec.concurrency_policy
+                .as_deref()
+                .unwrap_or(DEFAULT_CONCURRENCY),
+        ),
+        row("Active jobs", &active),
+        row("Last schedule", &last),
+        row("History kept", &kept),
+    ]);
+    let template = spec
+        .job_template
+        .spec
+        .as_ref()
+        .map(|j| template_section(&j.template));
+    let sections = vec![Some(head(&cj.metadata, facts, now)), template, None];
+    finish("CronJob", &cj.metadata, sections, events, now)
 }
 
 fn port_line(p: &k8s_openapi::api::core::v1::ServicePort) -> String {

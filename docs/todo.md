@@ -1045,7 +1045,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: `unseed-extra` run a second time (CRDs already gone) exits 0 and prints the skip note
   - Acceptance: after `seed-extra`, with `GATEWAY_API_SHA256` changed locally, `unseed-extra` exits non-zero, `kubectl --context kind-k8rs get ns lab` is NotFound, and each RBAC object that `unseed-extra` deletes is NotFound by name (the box lists them); revert the change, then run `unseed-extra` once more so the CRDs go
 
-- [ ] Jobs and CronJobs
+- [x] Jobs and CronJobs
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`; `Loaded`; `Shown`, `shown`, `to_yaml`, `Describe`, `EventRow`, `meta_section`; the object-events watch; `strip_control`; the pod watch store from Phase 2 Live updates (name in MAP)
   - `docs/screens.md` first: the columns, states and `$` lines for Jobs and CronJobs in the Resources section. No new mockup.
   - Produces:

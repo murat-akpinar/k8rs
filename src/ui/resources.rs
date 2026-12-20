@@ -1,5 +1,6 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, HighlightSpacing, List, ListState, Paragraph, Row, TableState, Wrap};
 
@@ -10,6 +11,7 @@ use super::{
 };
 use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, kind_state, visible_rows};
 use crate::k8s::{KINDS, KindEntry, KindLoaded, TableRow, columns};
+use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
 const OTHER_MARKER: &str = "▷";
@@ -66,7 +68,11 @@ fn full_cells(columns: &[&str], row: &TableRow, now: Timestamp) -> Vec<String> {
             "AGE" => row
                 .created
                 .map_or_else(|| UNKNOWN.into(), |created| format_age(created, now)),
-            _ => rest.next().cloned().unwrap_or_default(),
+            _ => {
+                let cell = rest.next().cloned().unwrap_or_default();
+                let live = row.ages.iter().find(|(head, _)| *head == c);
+                live.map_or(cell, |(_, since)| format_age(*since, now))
+            }
         })
         .collect()
 }
@@ -100,6 +106,16 @@ fn ready_is_short(columns: &[&str], cells: &[String], at: usize) -> bool {
             (Ok(ready), Some(Ok(desired))) if ready < desired
         ),
         None => short_of_ready(ready),
+    }
+}
+
+// A Failed Job is an error; a suspended CronJob, or a Deployment short of its replicas, a warning.
+fn cell_style(t: &Theme, heads: &[&str], cells: &[String], at: usize) -> Style {
+    match (heads[at], cells[at].as_str()) {
+        ("STATUS", "Failed") => t.error,
+        ("SUSPEND", "True") => t.warn,
+        _ if ready_is_short(heads, cells, at) => t.warn,
+        _ => t.text,
     }
 }
 
@@ -417,8 +433,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     let body = rows.iter().map(|row| {
         let cells = full_cells(heads, row, app.now);
         Row::new(shown.iter().zip(&widths).map(|(&i, &w)| {
-            let warn = ready_is_short(heads, &cells, i);
-            Cell::from(fit_text(&cells[i], w)).style(if warn { t.warn } else { t.text })
+            Cell::from(fit_text(&cells[i], w)).style(cell_style(t, heads, &cells, i))
         }))
     });
     let table = selectable_table(body, Some(header), &widths, SPACING, t);
@@ -524,6 +539,7 @@ mod tests {
             name: name.into(),
             created: None,
             cells: cells.iter().map(|c| (*c).into()).collect(),
+            ages: Vec::new(),
         }
     }
 
@@ -894,5 +910,46 @@ mod tests {
             !ready_is_short(heads, &cells("2"), 0),
             "only the READY column"
         );
+    }
+
+    fn at(s: i64) -> Timestamp {
+        Timestamp::from_second(s).unwrap()
+    }
+
+    #[test]
+    fn live_cells_are_ages_drawn_from_the_timestamp_not_the_stored_cell() {
+        let mut job = row("lab", "broken-job", &["Failed", "0/1", ""]);
+        job.created = Some(at(0));
+        job.ages = vec![("DURATION", at(0))];
+        let heads = columns(crate::k8s::KindId::Job);
+        assert_eq!(
+            full_cells(heads, &job, at(173)),
+            ["lab", "broken-job", "Failed", "0/1", "2m53s", "2m53s"]
+        );
+        assert_eq!(full_cells(heads, &job, at(7200))[4], "120m");
+    }
+
+    #[test]
+    fn a_failed_status_is_an_error_and_a_suspended_cronjob_a_warning() {
+        let t = theme(Flavour::Mocha, true);
+        let jobs = columns(crate::k8s::KindId::Job);
+        let cells = |c: &[&str]| c.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let failed = cells(&["lab", "j", "Failed", "0/1", "1s", "1s"]);
+        assert_eq!(cell_style(&t, jobs, &failed, 2), t.error);
+        let done = cells(&["lab", "j", "Complete", "1/1", "1s", "1s"]);
+        assert_eq!(cell_style(&t, jobs, &done, 2), t.text);
+        let crons = columns(crate::k8s::KindId::CronJob);
+        let held = cells(&[
+            "lab",
+            "c",
+            "* * * * *",
+            "<none>",
+            "True",
+            "0",
+            "<none>",
+            "1s",
+        ]);
+        assert_eq!(cell_style(&t, crons, &held, 4), t.warn);
+        assert_eq!(cell_style(&t, crons, &held, 3), t.text);
     }
 }

@@ -66,6 +66,7 @@
 - DaemonSets and Services in the Resources tab
 - Describe and YAML for workloads and Services from the Resources tab
 - Context switching with a context picker and a state reset
+- Add Jobs and CronJobs to the Resources tab
 
 ### Fixes
 

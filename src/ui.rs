@@ -1202,6 +1202,7 @@ mod tests {
             name: "web".into(),
             created: None,
             cells: vec!["web".into(); 6],
+            ages: Vec::new(),
         }];
         app.resources.focus = crate::app::Pane::Table;
         let rows = screen(80, 24, &app);

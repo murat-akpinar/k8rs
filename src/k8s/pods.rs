@@ -301,10 +301,11 @@ impl From<&Pod> for PodRow {
 
 // What the store keeps of a watched pod: everything the rules and `PodRow::from` read, and none
 // of the fields that can be huge or secret-bearing (annotations, env values, command, volumes).
+// Owner references stay: a Job's describe finds its pods by them, and they are small.
 pub fn slim(pod: &Pod) -> Pod {
     let mut pod = pod.clone();
     let meta = &mut pod.metadata;
-    (meta.annotations, meta.labels, meta.owner_references) = (None, None, None);
+    (meta.annotations, meta.labels) = (None, None);
     if let Some(spec) = pod.spec.as_mut() {
         spec.volumes = None;
         let all = spec.containers.iter_mut();
@@ -586,6 +587,18 @@ mod tests {
         let c = &slim.spec.as_ref().unwrap().containers[0];
         assert!(c.command.is_none() && c.env.is_none());
         assert_eq!(PodRow::from(&slim), PodRow::from(&p));
+    }
+
+    #[test]
+    fn slim_keeps_the_owner_references_a_job_finds_its_pods_by() {
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        let owner = k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference {
+            uid: "u1".into(),
+            controller: Some(true),
+            ..Default::default()
+        };
+        p.metadata.owner_references = Some(vec![owner.clone()]);
+        assert_eq!(slim(&p).metadata.owner_references, Some(vec![owner]));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Node, Pod, PodSpec, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::serde::Serialize;
@@ -54,6 +55,30 @@ impl Shown for DaemonSet {
     }
     fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
         self.spec.template.metadata.as_mut()
+    }
+}
+
+impl Shown for Job {
+    fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
+        self.spec.as_mut()?.template.spec.as_mut()
+    }
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        self.spec.as_mut()?.template.metadata.as_mut()
+    }
+}
+
+impl Shown for CronJob {
+    fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
+        self.spec.job_template.spec.as_mut()?.template.spec.as_mut()
+    }
+    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
+        self.spec
+            .job_template
+            .spec
+            .as_mut()?
+            .template
+            .metadata
+            .as_mut()
     }
 }
 

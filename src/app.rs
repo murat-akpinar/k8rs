@@ -873,6 +873,7 @@ mod tests {
             name: "web".into(),
             created: None,
             cells: Vec::new(),
+            ages: Vec::new(),
         }];
         a.resources.listed = true;
         a.resources.row_filter = "w".into();
@@ -1152,6 +1153,7 @@ mod tests {
             name: name.into(),
             created: None,
             cells: vec![],
+            ages: Vec::new(),
         };
         let rows = [row("web", "app"), row("lab", "Web-1")];
         let found = filter_rows(&rows, "web");
@@ -1471,6 +1473,7 @@ mod tests {
             name: name.into(),
             created: None,
             cells: vec![],
+            ages: Vec::new(),
         }
     }
 
@@ -1900,6 +1903,32 @@ mod tests {
             "kubectl get deployment web-2 -n shop -o yaml"
         );
         assert!(a.describe.is_none() && a.yaml_request.is_some());
+    }
+
+    #[test]
+    fn d_and_y_on_a_job_and_a_cronjob_name_kubectl_describe_and_get() {
+        for (kind, noun) in [(KindId::Job, "job"), (KindId::CronJob, "cronjob")] {
+            let mut a = connected(resources());
+            a.resources.kind = kind;
+            (a.resources.focus, a.selected) = (Pane::Table, 1);
+            press(&mut a, KeyCode::Char('d'));
+            let subject = a.describe.as_ref().map(|v| v.subject.clone()).unwrap();
+            assert_eq!(
+                subject.command(),
+                format!("kubectl describe {noun} web -n lab")
+            );
+            assert_eq!(
+                subject.yaml_command(),
+                format!("kubectl get {noun} web -n lab -o yaml")
+            );
+            assert_eq!(
+                subject.event_selector(""),
+                format!(
+                    "involvedObject.kind={},involvedObject.name=web",
+                    if noun == "job" { "Job" } else { "CronJob" }
+                )
+            );
+        }
     }
 
     #[test]

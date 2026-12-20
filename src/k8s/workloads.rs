@@ -6,13 +6,13 @@ use super::bounded;
 use super::kinds::KindRow;
 
 #[derive(Debug, PartialEq)]
-struct Identity {
-    namespace: String,
-    name: String,
-    created: Option<Timestamp>,
+pub(super) struct Identity {
+    pub namespace: String,
+    pub name: String,
+    pub created: Option<Timestamp>,
 }
 
-fn identity(meta: &ObjectMeta) -> Identity {
+pub(super) fn identity(meta: &ObjectMeta) -> Identity {
     let text = |s: &Option<String>| bounded(s.as_deref().unwrap_or_default());
     Identity {
         namespace: text(&meta.namespace),

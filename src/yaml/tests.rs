@@ -1,4 +1,5 @@
 use super::*;
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::serde_json::{self, from_value, json};
 
 // The line cap of `cut_line` (4096 bytes) plus its one-char `…` marker.
@@ -110,4 +111,22 @@ fn a_workloads_template_env_is_hidden_until_revealed() {
 fn a_service_has_nothing_to_reveal() {
     let service: Service = from_value(json!({"metadata": {"name": "web"}})).unwrap();
     assert!(!yaml_doc::<Service, false>(&service).hidden);
+}
+
+#[test]
+fn a_job_and_a_cronjob_hide_the_env_of_their_template() {
+    let job: Job = from_value(template_env("Job", json!({}))).unwrap();
+    let cron: CronJob = from_value(json!({
+        "metadata": {"name": "tick", "namespace": "lab"},
+        "spec": {"schedule": "* * * * *", "jobTemplate": {"spec": template_env("Job", json!({}))["spec"].clone()}}
+    }))
+    .unwrap();
+    for all in [
+        text(&yaml_doc::<Job, false>(&job)),
+        text(&yaml_doc::<CronJob, false>(&cron)),
+    ] {
+        assert!(!all.contains(SECRET) && all.contains(HIDDEN), "{all}");
+    }
+    assert!(yaml_doc::<CronJob, false>(&cron).hidden);
+    assert!(text(&yaml_doc::<CronJob, true>(&cron)).contains(SECRET));
 }

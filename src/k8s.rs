@@ -16,6 +16,7 @@ use crate::rules::{Severity, pod_findings};
 
 mod events;
 mod failure;
+mod jobs;
 mod kinds;
 mod logs;
 mod nodes;
@@ -27,6 +28,7 @@ mod workloads;
 pub use events::{event_time, slim_event, trim_events};
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
+pub use jobs::{CronJobRow, JobRow};
 pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, columns, row_of, row_order};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,

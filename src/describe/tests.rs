@@ -1,5 +1,6 @@
 use super::*;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
 use k8s_openapi::serde_json::{self, from_value, json};
@@ -451,4 +452,76 @@ fn a_held_workloads_template_annotations_are_bounded() {
     let held = whole(&obj);
     let notes = held.spec.template.metadata.unwrap().annotations.unwrap();
     assert!(notes["big"].chars().count() <= 400);
+}
+
+fn read<T: k8s_openapi::serde::de::DeserializeOwned>(path: &str) -> T {
+    let path = format!("{}/tests/fixtures/{path}.json", env!("CARGO_MANIFEST_DIR"));
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_job_names_its_own_pods_by_controller_uid_and_its_failed_conditions() {
+    let job: Job = read("jobs/broken-job");
+    let pod: Pod = read("jobs/broken-job-pod");
+    let mut stranger = pod.clone();
+    stranger.metadata.name = Some("older-job-pod".into());
+    stranger.metadata.owner_references.as_mut().unwrap()[0].uid = "someone-else".into();
+    let mut loose = pod.clone();
+    loose.metadata.name = Some("not-controlled".into());
+    loose.metadata.owner_references.as_mut().unwrap()[0].controller = Some(false);
+    let d = describe_job(&job, &[stranger, loose, pod.clone()], &[], now());
+    let all = text_of(&d);
+    assert!(all.contains(pod.metadata.name.as_deref().unwrap()), "{all}");
+    assert!(
+        !all.contains("older-job-pod") && !all.contains("not-controlled"),
+        "{all}"
+    );
+    assert!(
+        all.contains("Backoff limit 0") && all.contains("0 active · 0 succeeded · 1 failed"),
+        "{all}"
+    );
+    assert!(
+        all.contains("× Failed") && all.contains("× FailureTarget"),
+        "{all}"
+    );
+    assert!(rows(&d, "Pods").len() == 1);
+}
+
+#[test]
+fn a_job_without_pods_says_none_and_never_matches_an_empty_uid() {
+    let mut job: Job = read("jobs/broken-job");
+    let pod: Pod = read("jobs/broken-job-pod");
+    job.metadata.uid = Some(String::new());
+    let mut orphan = pod.clone();
+    orphan.metadata.owner_references.as_mut().unwrap()[0].uid = String::new();
+    let d = describe_job(&job, &[orphan], &[], now());
+    assert_eq!(rows(&d, "Pods"), [row("", "none")]);
+}
+
+#[test]
+fn a_cronjob_says_schedule_suspension_and_history() {
+    let cj: CronJob = read("cronjobs/tick");
+    let all = text_of(&describe_cronjob(&cj, &[], now()));
+    for want in [
+        "Schedule * * * * *",
+        "Suspended yes",
+        "Concurrency Allow",
+        "Active jobs none",
+        "Last schedule none",
+        "History kept 3 successful · 1 failed",
+        "Pod template",
+    ] {
+        assert!(all.contains(want), "{want} missing in {all}");
+    }
+    assert!(!all.contains("Time zone"));
+    assert!(!all.contains("dummy-value-k8rs"));
+}
+
+#[test]
+fn a_job_condition_with_an_unknown_status_is_not_drawn_as_fine() {
+    let mut job: Job = read("jobs/broken-job");
+    let conds = job.status.as_mut().unwrap().conditions.as_mut().unwrap();
+    conds.iter_mut().for_each(|c| c.status = "Unknown".into());
+    let all = text_of(&describe_job(&job, &[], &[], now()));
+    assert!(!all.contains("✓ Failed"), "{all}");
 }

@@ -1454,6 +1454,37 @@ DaemonSets, 120×36:
   1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
 ```
 
+### Workloads: Jobs and CronJobs
+
+**Approved 2026-12-20:** the user left the choice to Claude, who approved it and chose live `DURATION` and `LAST SCHEDULE` cells. Headers and sample data read from `kubectl --context kind-k8rs get jobs,cronjobs -A` on 2026-12-20; STATUS strings from kubectl v1.37.0 `pkg/printers/internalversion/printers.go` (`printJob` line 1293, `printCronJob` line 1357).
+
+| Kind | Columns, as `kubectl get <kind> -A` | `$` line |
+|---|---|---|
+| Jobs | `NAMESPACE` `NAME` `STATUS` `COMPLETIONS` `DURATION` `AGE` | `kubectl get jobs -A` |
+| CronJobs | `NAMESPACE` `NAME` `SCHEDULE` `TIMEZONE` `SUSPEND` `ACTIVE` `LAST SCHEDULE` `AGE` | `kubectl get cronjobs -A` |
+
+- Job `STATUS` is the first that holds, a condition counting only when its status is `True`: `Complete`, `Failed`, `Terminating` (the object has a deletion timestamp), `Suspended`, `FailureTarget`, `SuccessCriteriaMet`, else `Running`. A `Failed` cell is in the error colour; `Complete` is plain.
+- `COMPLETIONS` is `succeeded/completions`; with no `completions` set, `succeeded/1`, or `succeeded/1 of N` when `parallelism` is above 1.
+- `DURATION` is empty until the Job has started, then `completionTime − startTime`, or `now − startTime` while there is no completion time. A Failed Job has none, so `lab/broken-job` keeps counting, exactly as kubectl shows it.
+- CronJob `TIMEZONE` is `spec.timeZone` or `<none>`; `SUSPEND` is `True`, `False` or `<unset>`; `ACTIVE` is the number of running Jobs; `LAST SCHEDULE` is the age of `status.lastScheduleTime`, or `<none>`. A suspended CronJob has its `SUSPEND` cell in the warn colour.
+- **Live cells.** `DURATION` (while it has no completion time) and `LAST SCHEDULE` are ages, so like `AGE` they are drawn from a timestamp at draw time and never go stale between watch events.
+- Both have `d` and `y`. Their `$` lines in the detail views are `kubectl describe job <name> -n <ns>` / `kubectl get job <name> -n <ns> -o yaml` and the CronJob equivalents. The Jobs table's `$` line is `kubectl get jobs -A`; `l` is not offered (see Detail views).
+- With the kind list shown at 120×36 every column fits. At 80×24 CronJobs hides `TIMEZONE` `SUSPEND` `ACTIVE` from the right, and the `→` line names them.
+
+Jobs, 120×36 (sample rows, as `kubectl get jobs -A` prints them today):
+
+```text
+╭─ Kinds ───────── / filter ─╮╭─ Workloads › Jobs · all namespaces · 2 ──────────────────── / filter · n namespace ───╮
+│ ▾ Workloads                ││ NAMESPACE   NAME        STATUS   COMPLETIONS DURATION AGE                             │
+│   Deployments              ││▶lab         broken-job  Failed   0/1         2m53s    2m53s                           │
+│   StatefulSets             ││ shop        migrate     Complete 1/1         17s      3d11h                           │
+│   DaemonSets               ││                                                                                       │
+│▷  Jobs                     ││                                                                                       │
+│   CronJobs                 ││                                                                                       │
+╰────────────────────────────╯╰───────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl get jobs -A                                                                                   kubectl parity
+```
+
 ### Detail views (`d`, `y`)
 
 `d` (describe) and `y` (YAML) replace the body under the tab bar; the tab bar, the `$` line and the key line stay. `Enter` in a Resources table does the same as `d` where the kind has `d`, else `y` where it has `y`, else nothing. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was. `l` is never offered in Resources: a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`. The list watch keeps running underneath. If the object is deleted, the view keeps its last content and the title ends with `· deleted`. A hint is drawn only for keys the kind has. `Enter` on Nodes and Pods still opens the popup.
@@ -1467,6 +1498,8 @@ What each describe shows, after the name, namespace, created time and labels (**
 | Deployment | `Selector`, `Replicas` (wanted · updated · ready · available), `Strategy` | `Pod template`, `Conditions`, Events |
 | StatefulSet | `Selector`, `Replicas` (wanted · current · updated · ready), `Strategy`, `Service` | `Pod template`, `Conditions` when the object has them, Events |
 | DaemonSet | `Selector`, `Nodes` (wanted · running · ready · updated · available), `Misscheduled` only when above 0, `Node selector`, `Strategy` | `Pod template`, `Conditions` when the object has them, Events |
+| Job | `Selector`, `Completions` (succeeded · wanted), `Parallelism`, `Backoff limit`, `Pods` (active · succeeded · failed), `Suspended` only when true | `Pods` (the names of the Job's pods from the pod watch, found by controller owner uid, or `none`), `Pod template`, `Conditions` (`Failed` and `FailureTarget` are `×` when true), Events |
+| CronJob | `Schedule`, `Time zone` when set, `Suspended`, `Concurrency`, `Active jobs` (names), `Last schedule`, `History kept` (successful · failed) | `Pod template` (the Job template's), `Conditions` when the object has them, Events |
 | Service | `Type`, `Selector`, `Cluster IP`, `External IP`, `Affinity` | `Ports` (`name   port/protocol → target port`, with `node port N` when set), Events |
 
 The pod template names each container and its image and sizes; env names and values are never read, and the YAML view hides env values like a pod's (`v` reveals).

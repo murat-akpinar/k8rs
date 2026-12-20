@@ -4,6 +4,7 @@ use std::fmt::Debug;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 
+use super::jobs::{CronJobRow, JobRow};
 use super::services::ServiceRow;
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
@@ -16,6 +17,8 @@ pub struct TableRow {
     pub name: String,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
+    // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
+    pub ages: Vec<(&'static str, Timestamp)>,
 }
 
 // TODO: drop the allow when the kind boxes use Storage, Config, Access and Events.
@@ -36,6 +39,8 @@ pub enum KindId {
     Deployment,
     StatefulSet,
     DaemonSet,
+    Job,
+    CronJob,
     Service,
 }
 
@@ -79,6 +84,24 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::Job,
+        group: KindGroup::Workloads,
+        title: "Jobs",
+        short: None,
+        kubectl: "jobs",
+        api_group: "batch",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::CronJob,
+        group: KindGroup::Workloads,
+        title: "CronJobs",
+        short: Some("cj"),
+        kubectl: "cronjobs",
+        api_group: "batch",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Service,
         group: KindGroup::Network,
         title: "Services",
@@ -99,6 +122,9 @@ pub trait KindRow: Sized {
     fn created(&self) -> Option<Timestamp>;
     // Every column except a final `AGE`.
     fn cells(&self) -> Vec<String>;
+    fn ages(&self) -> Vec<(&'static str, Timestamp)> {
+        Vec::new()
+    }
 }
 
 pub fn columns(id: KindId) -> &'static [&'static str] {
@@ -106,6 +132,8 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Deployment => DeploymentRow::COLUMNS,
         KindId::StatefulSet => StatefulSetRow::COLUMNS,
         KindId::DaemonSet => DaemonSetRow::COLUMNS,
+        KindId::Job => JobRow::COLUMNS,
+        KindId::CronJob => CronJobRow::COLUMNS,
         KindId::Service => ServiceRow::COLUMNS,
     }
 }
@@ -116,6 +144,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         name: row.name().to_owned(),
         created: row.created(),
         cells: row.cells(),
+        ages: row.ages(),
     }
 }
 

@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod, Service};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
@@ -41,9 +42,9 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, DaemonSetRow, DeploymentRow, Failure, KindId, KindUpdate, Loaded, LogBuffer,
-    ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts, load, row_of,
-    scoped_api, slim, slim_event, slim_node, stream_logs, watch_kind,
+    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, Failure, JobRow, KindId, KindUpdate, Loaded,
+    LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts,
+    load, row_of, scoped_api, slim, slim_event, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -297,6 +298,14 @@ fn watch_object(
             let api = scoped_api::<DaemonSet>(client, ns);
             watch_kind(api, config, |o| Object::DaemonSet(Box::new(whole(o))), tx)
         }
+        KindId::Job => {
+            let api = scoped_api::<Job>(client, ns);
+            watch_kind(api, config, |o| Object::Job(Box::new(whole(o))), tx)
+        }
+        KindId::CronJob => {
+            let api = scoped_api::<CronJob>(client, ns);
+            watch_kind(api, config, |o| Object::CronJob(Box::new(whole(o))), tx)
+        }
         KindId::Service => {
             let api = scoped_api::<Service>(client, ns);
             watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
@@ -370,6 +379,8 @@ fn watch_kind_yaml(
         KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, ns), watch),
         KindId::StatefulSet => watch_yaml(scoped_api::<StatefulSet>(client, ns), watch),
         KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), watch),
+        KindId::Job => watch_yaml(scoped_api::<Job>(client, ns), watch),
+        KindId::CronJob => watch_yaml(scoped_api::<CronJob>(client, ns), watch),
         KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), watch),
     }
 }
@@ -416,6 +427,13 @@ fn begin_kind(session: &Session, request: KindRequest) {
             scoped_api::<DaemonSet>(&client, ns),
             all,
             row_of::<DaemonSetRow>,
+            tx,
+        ),
+        KindId::Job => watch_kind(scoped_api::<Job>(&client, ns), all, row_of::<JobRow>, tx),
+        KindId::CronJob => watch_kind(
+            scoped_api::<CronJob>(&client, ns),
+            all,
+            row_of::<CronJobRow>,
             tx,
         ),
         KindId::Service => watch_kind(
