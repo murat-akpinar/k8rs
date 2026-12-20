@@ -1134,7 +1134,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Rule: an HPA that cannot scale
+- [x] Rule: an HPA that cannot scale
   - Uses: `Finding`, `Sources`, `problems`, `overview_findings`; `tests/fixtures/hpas/web.json`; `watch_kind`; `reset_for_context`
   - `docs/screens.md` first: the HPA row in Problems and the one-line "may not list horizontalpodautoscalers" note
   - Produces:

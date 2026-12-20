@@ -2,7 +2,7 @@
 
 **Approved:** 2026-12-13 by the user, with the three choices in "Decided at approval" below. **Problems tab (tab 4) approved 2026-12-14:** the user left the decision to Claude, who approved it (cluster-wide list without `/` and `n`, `lab/stuck` and `shop/worker` as warnings, popup over the table's full width).
 
-**Failed Jobs in Problems (Phase 4b) approved 2026-12-20 by the user**, as worded below: the Job row, the popup without Container and Where, and the Jobs notes. **Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
+**HPAs that cannot scale in Problems (Phase 4b) approved 2026-12-20 by the user**, as worded below: the HPA row, the popup without Container and Where, and the HorizontalPodAutoscalers notes. **Failed Jobs in Problems (Phase 4b) approved 2026-12-20 by the user**, as worded below: the Job row, the popup without Container and Where, and the Jobs notes. **Tab bar, Keys table and Help popup (Phase 4) approved 2026-12-17 by the user**, as drawn, with `x` (context picker), `b` (kind list) and `d` / `y` on Pods, Nodes and Problems.
 
 **Resources tab, detail views and context picker (Phase 4) approved 2026-12-17**: the user left the choice to Claude, who approved them as drawn (section "Resources (tab 6)").
 
@@ -520,6 +520,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
   `× lab/broken  CreateContainerError · it cannot start (CreateContainerError); kubelet says: failed to create c…`
 - Node findings (not ready, pressure) and probe failures from events use the same row, with `Node` or the pod name. The sample below has none of them: probe failures arrive with the events box, and `lab/unhealthy` joins the list then.
 - A failed Job (a `Failed=True` condition) is an error row `× lab/broken-job  BackoffLimitExceeded · the Job failed and will not run again; <condition message>`. STATUS is the condition's own reason. Its pods get no row of their own, and Jobs never reach the Overview.
+- An HPA whose `ScalingActive` condition is `False` is a warning row `◷ lab/web  FailedGetResourceMetric · metrics not available, the HPA does nothing: <condition message>`. STATUS is the condition's own reason. A reason that starts `FailedGet` and ends `Metric` reads "metrics not available, the HPA does nothing: "; any other reason (for example `InvalidSelector`) reads "the HPA is not scaling: ". `ScalingDisabled` (the target is scaled to 0) is not a problem and has no row. The popup has no Container and no Where; its command is `kubectl describe hpa web -n lab`. HPAs never reach the Overview.
 - Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy`, `broken-job`, `demo/api` and `shop/worker`).
 
 ```text
@@ -665,6 +666,8 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - **Events denied (403):** one `Note` line at the top of the block; pod and node findings still show, and probe failures are simply absent. No retry loop.
 - **Jobs denied (403):** a second `Note` line, `Jobs are denied (403), so failed Jobs are not shown.`; other findings still show. No retry loop.
 - **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away when the watch recovers. With events denied too, each source has its own Note line.
+- **HorizontalPodAutoscalers denied (403):** a `Note` line, `HorizontalPodAutoscalers are denied (403), so stuck HPAs are not shown.`; other findings still show. No retry loop.
+- **HorizontalPodAutoscalers unreadable (any other failure):** `HorizontalPodAutoscalers could not be read (<reason>), so stuck HPAs may be missing.` It goes away when the watch recovers. Each source has its own Note line.
 - **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away when the watch recovers.
 
 Loading, 120×36 and 80×24:

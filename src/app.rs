@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{Event, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
@@ -92,6 +93,7 @@ pub struct App {
     pub node_objs: Vec<Node>,
     pub event_objs: Vec<Event>,
     pub job_objs: Vec<Job>,
+    pub hpa_objs: Vec<HorizontalPodAutoscaler>,
     pub pods_listed: bool,
     pub problems: Problems,
     pub loading: bool,
@@ -103,6 +105,7 @@ pub struct App {
     pub pods_error: Option<Failure>,
     pub events_error: Option<Failure>,
     pub jobs_error: Option<Failure>,
+    pub hpas_error: Option<Failure>,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -151,6 +154,7 @@ impl App {
             node_objs: Vec::new(),
             event_objs: Vec::new(),
             job_objs: Vec::new(),
+            hpa_objs: Vec::new(),
             pods_listed: false,
             problems: Problems::default(),
             loading: true,
@@ -162,6 +166,7 @@ impl App {
             pods_error: None,
             events_error: None,
             jobs_error: None,
+            hpas_error: None,
             scope: None,
             filter: String::new(),
             typing: false,
@@ -294,6 +299,15 @@ pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
     trim_events(&mut app.event_objs);
 }
 
+pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
+    let by_key = |a: &HorizontalPodAutoscaler, b: &HorizontalPodAutoscaler| {
+        let key =
+            |h: &HorizontalPodAutoscaler| (h.metadata.namespace.clone(), h.metadata.name.clone());
+        key(a).cmp(&key(b))
+    };
+    app.hpas_error = apply_update(&mut app.hpa_objs, update, by_key);
+}
+
 pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
     let by_key = |a: &Job, b: &Job| {
         let key = |j: &Job| (j.metadata.namespace.clone(), j.metadata.name.clone());
@@ -310,6 +324,7 @@ pub fn refresh_problems(app: &mut App, now: Timestamp) {
             nodes: &app.node_objs,
             events: &app.event_objs,
             jobs: &app.job_objs,
+            hpas: &app.hpa_objs,
         };
         app.problems = problems(&sources, now);
     });
@@ -864,6 +879,7 @@ mod tests {
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
         assert!(a.job_objs.is_empty() && a.jobs_error.is_none());
+        assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
@@ -888,6 +904,8 @@ mod tests {
         a.event_objs = vec![Event::default()];
         a.job_objs = vec![Job::default()];
         a.jobs_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
+        a.hpa_objs = vec![HorizontalPodAutoscaler::default()];
+        a.hpas_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.pods_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
@@ -1440,6 +1458,19 @@ mod tests {
         assert!(a.jobs_error.is_some());
         apply_jobs(&mut a, KindUpdate::Listed(vec![Job::default()]));
         assert!(a.jobs_error.is_none() && a.job_objs.len() == 1);
+    }
+
+    #[test]
+    fn an_hpas_failure_is_kept_until_the_watch_delivers_again() {
+        let mut a = app();
+        let denied = Failure::from_error(&anyhow::anyhow!("horizontalpodautoscalers is forbidden"));
+        apply_hpas(&mut a, KindUpdate::Failed(denied));
+        assert!(a.hpas_error.is_some());
+        apply_hpas(
+            &mut a,
+            KindUpdate::Listed(vec![HorizontalPodAutoscaler::default()]),
+        );
+        assert!(a.hpas_error.is_none() && a.hpa_objs.len() == 1);
     }
 
     #[test]

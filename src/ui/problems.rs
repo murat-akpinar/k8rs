@@ -187,7 +187,11 @@ fn notes(app: &App) -> Vec<String> {
         .jobs_error
         .as_ref()
         .map(|f| note_text(f, "Jobs", "failed Jobs"));
-    events.into_iter().chain(jobs).collect()
+    let hpas = app
+        .hpas_error
+        .as_ref()
+        .map(|f| note_text(f, "HorizontalPodAutoscalers", "stuck HPAs"));
+    events.into_iter().chain(jobs).chain(hpas).collect()
 }
 
 // One row per note and a blank one after them; the rest is the body.

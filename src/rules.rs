@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Container, ContainerStateTerminated, ContainerStatus, Event as CoreEvent, Node, NodeCondition,
@@ -38,6 +39,7 @@ pub enum Kind {
     Pod,
     Node,
     Job,
+    Hpa,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +111,7 @@ pub struct Sources<'a> {
     pub nodes: &'a [Node],
     pub events: &'a [CoreEvent],
     pub jobs: &'a [Job],
+    pub hpas: &'a [HorizontalPodAutoscaler],
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -125,6 +128,7 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
         nodes,
         events,
         jobs,
+        hpas,
     } = *src;
     let failed = failed_job_uids(jobs);
     let kept: Vec<&Pod> = pods.iter().filter(|p| !owned_by(p, &failed)).collect();
@@ -132,6 +136,7 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
     findings.extend(event_findings(&events_of_listed_pods(events, &kept, now)));
     findings.extend(jobs.iter().flat_map(job_findings));
+    findings.extend(hpas.iter().flat_map(hpa_findings));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     Problems {
@@ -157,7 +162,7 @@ fn owned_by(pod: &Pod, job_uids: &HashSet<&str>) -> bool {
         .any(|o| o.kind == "Job" && job_uids.contains(o.uid.as_str()))
 }
 
-// The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs.
+// The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs or HPAs.
 pub fn overview_findings(p: &Problems) -> impl Iterator<Item = &Finding> {
     p.findings
         .iter()
@@ -211,6 +216,51 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
     }]
 }
 // --- END FEATURE: job-rules ---
+
+// --- START FEATURE: hpa-rules ---
+// Status is the ScalingActive=False condition's own reason. ScalingDisabled (target at 0) is not a problem.
+pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
+    let conditions = hpa.status.as_ref().and_then(|s| s.conditions.as_deref());
+    let stuck = conditions
+        .unwrap_or_default()
+        .iter()
+        .find(|c| c.type_ == "ScalingActive" && c.status == "False");
+    let Some(condition) = stuck else {
+        return Vec::new();
+    };
+    let reason = bounded(condition.reason.as_deref().unwrap_or_default());
+    if reason == "ScalingDisabled" {
+        return Vec::new();
+    }
+    let lead = if reason.starts_with("FailedGet") && reason.ends_with("Metric") {
+        "metrics not available, the HPA does nothing: "
+    } else {
+        "the HPA is not scaling: "
+    };
+    let name = bounded(hpa.metadata.name.as_deref().unwrap_or_default());
+    let namespace = hpa.metadata.namespace.as_deref().map(bounded);
+    let flags = namespace
+        .as_deref()
+        .map_or_else(String::new, |ns| format!(" -n {ns}"));
+    vec![Finding {
+        severity: Severity::Warn,
+        kind: Kind::Hpa,
+        namespace,
+        status: if reason.is_empty() {
+            "ScalingActive".to_owned()
+        } else {
+            reason
+        },
+        why: format!(
+            "{lead}{}",
+            bounded(condition.message.as_deref().unwrap_or_default())
+        ),
+        commands: vec![format!("kubectl describe hpa {name}{flags}")],
+        name,
+        container: None,
+    }]
+}
+// --- END FEATURE: hpa-rules ---
 
 // --- START FEATURE: node-rules ---
 // Every string from the API goes through bounded before it reaches a Finding.
@@ -1407,6 +1457,86 @@ mod tests {
             why_text.contains(&format!("({FLAP_MIN}x)")),
             "old events are not added: {why_text}"
         );
+    }
+
+    fn hpa_fixture() -> HorizontalPodAutoscaler {
+        let path = format!(
+            "{}/tests/fixtures/hpas/web.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    fn hpa_with(reason: &str, status: &str) -> HorizontalPodAutoscaler {
+        let mut h = hpa_fixture();
+        let all = h.status.as_mut().unwrap().conditions.as_mut().unwrap();
+        let c = all.iter_mut().find(|c| c.type_ == "ScalingActive").unwrap();
+        c.reason = Some(reason.into());
+        c.status = status.into();
+        h
+    }
+
+    #[test]
+    fn an_hpa_without_metrics_is_one_warning_with_the_conditions_own_reason() {
+        let found = hpa_findings(&hpa_fixture());
+        assert_eq!(found.len(), 1);
+        let f = &found[0];
+        assert_eq!((f.severity, f.kind), (Severity::Warn, Kind::Hpa));
+        assert_eq!(f.status, "FailedGetResourceMetric");
+        assert!(
+            f.why
+                .starts_with("metrics not available, the HPA does nothing: ")
+        );
+        assert!(
+            f.why.contains("unable to compute the replica count"),
+            "{}",
+            f.why
+        );
+        assert_eq!(
+            (
+                f.namespace.as_deref(),
+                f.name.as_str(),
+                f.container.as_ref()
+            ),
+            (Some("lab"), "web", None)
+        );
+        assert_eq!(f.commands, ["kubectl describe hpa web -n lab"]);
+    }
+
+    #[test]
+    fn any_other_reason_says_the_hpa_is_not_scaling_and_a_healthy_one_says_nothing() {
+        let f = &hpa_findings(&hpa_with("InvalidSelector", "False"))[0];
+        assert!(f.why.starts_with("the HPA is not scaling: "), "{}", f.why);
+        assert_eq!(f.status, "InvalidSelector");
+        let near = &hpa_findings(&hpa_with("FailedGetResource", "False"))[0];
+        assert!(near.why.starts_with("the HPA is not scaling: "));
+        assert!(hpa_findings(&hpa_with("ScalingDisabled", "False")).is_empty());
+        assert!(hpa_findings(&hpa_with("ValidMetricFound", "True")).is_empty());
+        assert!(hpa_findings(&HorizontalPodAutoscaler::default()).is_empty());
+    }
+
+    #[test]
+    fn an_hpa_reason_and_message_are_stripped_and_cut() {
+        let mut h = hpa_with("Bad\x1b[31m", "False");
+        h.status.as_mut().unwrap().conditions.as_mut().unwrap()[1].message =
+            Some("m".repeat(100_000));
+        let f = &hpa_findings(&h)[0];
+        assert_eq!(f.status, "Bad[31m");
+        assert!(f.why.len() < 1000);
+    }
+
+    #[test]
+    fn an_hpa_row_sorts_after_errors_and_never_reaches_the_overview() {
+        let hpas = [hpa_fixture()];
+        let found = problems(
+            &Sources {
+                hpas: &hpas,
+                ..Sources::default()
+            },
+            Timestamp::UNIX_EPOCH,
+        );
+        assert_eq!(found.findings.len(), 1);
+        assert_eq!(overview_findings(&found).count(), 0);
     }
 
     fn job_fixture(name: &str) -> Job {

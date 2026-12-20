@@ -29,7 +29,7 @@ mod workloads;
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
-pub use hpas::{HpaRow, metric_texts};
+pub use hpas::{HpaRow, metric_texts, slim_hpa};
 pub use jobs::{CronJobRow, JobRow, slim_job};
 pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, columns, row_of, row_order};
 pub use logs::{

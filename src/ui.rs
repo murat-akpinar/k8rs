@@ -1502,6 +1502,43 @@ mod tests {
     }
 
     #[test]
+    fn the_hpa_note_follows_the_jobs_note_and_goes_when_the_watch_recovers() {
+        let mut app = on_problems();
+        app.jobs_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "jobs is forbidden".into(),
+        });
+        app.hpas_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "horizontalpodautoscalers is forbidden".into(),
+        });
+        let rows = screen(120, 36, &app);
+        assert!(rows[4].contains("Jobs are denied"), "{}", rows[4]);
+        assert!(
+            rows[5].starts_with(
+                "│ Note  HorizontalPodAutoscalers are denied (403), so stuck HPAs are not shown."
+            ),
+            "{}",
+            rows[5]
+        );
+        assert!(rows[7].starts_with("│▶× demo/api"), "{}", rows[7]);
+        app.hpas_error = Some(Failure {
+            kind: ApiFailure::Other("boom".into()),
+            text: "boom".into(),
+        });
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains(
+            "HorizontalPodAutoscalers could not be read (boom), so stuck HPAs may be missing."
+        ));
+        app.hpas_error = None;
+        assert!(
+            !screen(120, 36, &app)
+                .join("\n")
+                .contains("HorizontalPodAutoscalers")
+        );
+    }
+
+    #[test]
     fn a_job_finding_opens_a_popup_without_the_container_of_a_pod_with_the_same_name() {
         let mut app = on_problems();
         let mut job = app.problems.findings[0].clone();
