@@ -2,15 +2,17 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, HighlightSpacing, List, ListState, Paragraph, Row, TableState, Wrap};
+use ratatui::widgets::{
+    Cell, Clear, HighlightSpacing, List, ListState, Paragraph, Row, TableState, Wrap,
+};
 
 use super::failure::retrying;
 use super::{
-    MARKER, MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age,
+    MARKER, MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, popup_block,
     selectable_table, titled_block,
 };
 use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, kind_state, visible_rows};
-use crate::k8s::{KINDS, KindEntry, KindLoaded, TableRow, columns};
+use crate::k8s::{KINDS, KindEntry, KindId, KindLoaded, TableRow, columns};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -26,6 +28,11 @@ const UNKNOWN: &str = "<unknown>";
 const TOP_GAP: u16 = 2;
 const SIDE_GAP: u16 = 2;
 const KIND_INDENT: &str = "   ";
+const POPUP_WIDTH: u16 = 100;
+// `kind/name` of an event's object; a longer one is cut with `…` so it does not push columns out.
+const OBJECT_CAP: usize = 30;
+// A free-text column: sized as its header, then given whatever room is left.
+const FLEX: &str = "MESSAGE";
 
 fn kind_title(entry: &KindEntry, scope: Option<&str>, count: Option<usize>) -> String {
     let scope = match (entry.namespaced, scope) {
@@ -81,7 +88,16 @@ fn natural_widths(columns: &[&str], rows: &[Vec<String>]) -> Vec<usize> {
     (0..columns.len())
         .map(|i| {
             let cells = rows.iter().map(|r| r[i].chars().count());
-            cells.fold(columns[i].chars().count(), usize::max)
+            let head = columns[i].chars().count();
+            if columns[i] == FLEX {
+                return head;
+            }
+            let cap = if columns[i] == "OBJECT" {
+                OBJECT_CAP
+            } else {
+                usize::MAX
+            };
+            cells.fold(head, usize::max).min(cap)
         })
         .collect()
 }
@@ -113,7 +129,7 @@ fn ready_is_short(columns: &[&str], cells: &[String], at: usize) -> bool {
 fn cell_style(t: &Theme, heads: &[&str], cells: &[String], at: usize) -> Style {
     match (heads[at], cells[at].as_str()) {
         ("STATUS", "Failed") => t.error,
-        ("SUSPEND", "True") => t.warn,
+        ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
         _ if ready_is_short(heads, cells, at) => t.warn,
         _ => t.text,
     }
@@ -176,7 +192,16 @@ pub(super) fn command(app: &App) -> String {
         Some(KindLoaded::Denied { .. }) => can_i_command(kind, scope),
         Some(KindLoaded::LoginExpired) => "kubectl get nodes".into(),
         _ => {
-            let base = format!("kubectl get {}{}", kind.kubectl, scope_args(kind, scope));
+            let sort = if r.kind == KindId::Event {
+                " --sort-by=.lastTimestamp"
+            } else {
+                ""
+            };
+            let base = format!(
+                "kubectl get {}{}{sort}",
+                kind.kubectl,
+                scope_args(kind, scope)
+            );
             match r.row_filter.as_str() {
                 "" => base,
                 filter => format!("{base} | grep -i {filter}"),
@@ -187,6 +212,9 @@ pub(super) fn command(app: &App) -> String {
 
 // The key line of the Resources tab for the pane and state; only keys that work are named.
 pub(super) fn hints(app: &App) -> Vec<&'static str> {
+    if app.detail {
+        return vec!["esc close", "? help", "q quit"];
+    }
     let (r, kind) = (&app.resources, entry(app.resources.kind));
     let state = kind_state(r);
     let again = match &state {
@@ -216,7 +244,9 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
         }
         (Pane::Table, None) => {
             keys.extend(["1-6 tabs", "j/k move"]);
-            if !visible_rows(r).is_empty() {
+            if !visible_rows(r).is_empty() && r.kind == KindId::Event {
+                keys.push("⏎ message");
+            } else if !visible_rows(r).is_empty() {
                 keys.extend(["d describe", "y YAML"]);
             }
             keys.push("/ filter");
@@ -451,6 +481,12 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
         ..inner
     };
     frame.render_stateful_widget(table, grid, &mut state);
+    if let Some(row) = (app.detail && r.kind == KindId::Event)
+        .then(|| rows.get(app.selected))
+        .flatten()
+    {
+        draw_event_popup(frame, inner, row, app);
+    }
     let room = usize::from(grid.height.saturating_sub(1));
     if rows.len() > room {
         draw_scrollbar(frame, area, app.selected, rows.len(), t);
@@ -462,6 +498,51 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     }
 }
 
+// Cuts a line into rows of at most `width` characters; an empty line is one empty row.
+fn hard_wrap(line: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return vec![String::new()];
+    }
+    chars.chunks(width).map(|c| c.iter().collect()).collect()
+}
+
+// The popup of an Events row: its columns by name, then `detail` (count, source, whole message).
+fn draw_event_popup(frame: &mut Frame, inner: Rect, row: &TableRow, app: &App) {
+    let t = &app.theme;
+    let cells = full_cells(columns(KindId::Event), row, app.now);
+    let heads = ["Namespace", "Last seen", "Type", "Reason", "Object"];
+    let lines: Vec<String> = heads
+        .iter()
+        .zip(&cells)
+        .map(|(head, cell)| format!("{head:<10} {cell}"))
+        .collect();
+    let width = inner.width.saturating_sub(2 * SIDE_GAP).min(POPUP_WIDTH);
+    let text_width = usize::from(width.saturating_sub(2)).max(1);
+    let rows = lines
+        .iter()
+        .map(String::as_str)
+        .chain(row.detail.iter().flat_map(|d| d.lines()))
+        .flat_map(|l| hard_wrap(l, text_width));
+    let mut rows: Vec<String> = rows.collect();
+    let room = usize::from(inner.height.saturating_sub(2));
+    if rows.len() > room {
+        rows.truncate(room.saturating_sub(1));
+        rows.push("…".into());
+    }
+    let height = u16::try_from(rows.len() + 2).unwrap_or(u16::MAX);
+    let area = Rect {
+        x: inner.x + inner.width.saturating_sub(width) / 2,
+        y: inner.y + inner.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    frame.render_widget(Clear, area);
+    let block = popup_block(format!("Event · {}", row.name), " esc close ", t);
+    let body = Paragraph::new(rows.into_iter().map(Line::from).collect::<Vec<_>>());
+    frame.render_widget(body.style(t.popup).block(block), area);
+}
+
 fn fit_columns(heads: &[&str], natural: &[usize], avail: usize) -> (Vec<usize>, Vec<usize>) {
     let name = heads.iter().position(|&c| c == "NAME").unwrap_or(0);
     let shown = shown_columns(natural, name + 1, avail);
@@ -471,6 +552,9 @@ fn fit_columns(heads: &[&str], natural: &[usize], avail: usize) -> (Vec<usize>, 
         widths[at] = widths[at]
             .saturating_sub(over)
             .max(NAME_MIN.min(widths[at]));
+    }
+    if let Some(at) = shown.iter().position(|&i| heads[i] == FLEX) {
+        widths[at] += avail.saturating_sub(width_of(&shown, natural));
     }
     (shown, widths)
 }
@@ -540,6 +624,7 @@ mod tests {
             created: None,
             cells: cells.iter().map(|c| (*c).into()).collect(),
             ages: Vec::new(),
+            ..TableRow::default()
         }
     }
 
@@ -709,6 +794,124 @@ mod tests {
         assert!(contains(&lines, "kubectl auth can-i list deployments -A"));
         assert!(contains(&lines, "n  try one namespace   r  try again"));
         assert!(!contains(&lines, "Retrying"), "a 403 does not heal itself");
+    }
+
+    fn events_app() -> App {
+        let mut a = loaded(vec![
+            row(
+                "lab",
+                "e1",
+                &[
+                    "",
+                    "Normal",
+                    "Scheduled",
+                    "pod/crash",
+                    "Successfully assigned lab/crash",
+                ],
+            ),
+            TableRow {
+                detail: Some(
+                    "Count      19\nFrom       kubelet\n\nBack-off restarting failed container"
+                        .into(),
+                ),
+                ..row(
+                    "lab",
+                    "e2",
+                    &[
+                        "",
+                        "Warning",
+                        "BackOff",
+                        "pod/crash",
+                        "Back-off restarting failed container",
+                    ],
+                )
+            },
+        ]);
+        a.resources.kind = KindId::Event;
+        a.resources.focus = Pane::Table;
+        a.selected = 1;
+        a
+    }
+
+    #[test]
+    fn events_show_their_columns_and_the_message_takes_the_room_left() {
+        let a = events_app();
+        let wide = screen(120, 36, &a);
+        for head in [
+            "NAMESPACE",
+            "LAST SEEN",
+            "TYPE",
+            "REASON",
+            "OBJECT",
+            "MESSAGE",
+        ] {
+            assert!(contains(&wide, head), "{head}");
+        }
+        assert!(contains(&wide, "Back-off restarting failed container"));
+        let narrow = screen(80, 24, &a);
+        assert!(contains(&narrow, "MESSAGE") && contains(&narrow, "Back-off"));
+        assert!(contains(&narrow, "→ "), "hidden columns are named");
+        assert_eq!(
+            command(&a),
+            "kubectl get events -A --sort-by=.lastTimestamp"
+        );
+    }
+
+    #[test]
+    fn the_event_popup_shows_the_whole_message_and_the_key_line_offers_no_describe() {
+        let mut a = events_app();
+        assert!(hints(&a).contains(&"⏎ message"));
+        assert!(!hints(&a).contains(&"d describe") && !hints(&a).contains(&"y YAML"));
+        a.detail = true;
+        let lines = screen(80, 24, &a);
+        for text in [
+            "Event · e2",
+            "Reason     BackOff",
+            "Object     pod/crash",
+            "Count      19",
+            "kubelet",
+        ] {
+            assert!(contains(&lines, text), "{text}");
+        }
+        assert_eq!(hints(&a), ["esc close", "? help", "q quit"]);
+    }
+
+    #[test]
+    fn a_long_message_wraps_exactly_and_a_short_terminal_ends_it_with_an_ellipsis() {
+        assert_eq!(hard_wrap("abcde", 2), ["ab", "cd", "e"]);
+        assert_eq!(hard_wrap("", 2), [""]);
+        let mut a = events_app();
+        let long = format!("{} END", "word ".repeat(600));
+        a.resources.rows[1].detail = Some(format!("Count      1\nFrom       x\n\n{long}"));
+        a.detail = true;
+        let lines = screen(80, 24, &a);
+        assert!(!contains(&lines, "END"), "the tail does not fit");
+        assert!(
+            lines.iter().any(|l| l.contains("│…")),
+            "and the popup says so"
+        );
+        a.resources.rows[1].detail = Some("Count      1\nFrom       x\n\nshort END".into());
+        assert!(contains(&screen(80, 24, &a), "short END"));
+    }
+
+    #[test]
+    fn the_event_popup_is_drawn_only_for_the_events_kind() {
+        let mut a = events_app();
+        a.resources.kind = KindId::Service;
+        a.detail = true;
+        assert!(!contains(&screen(120, 36, &a), "Event ·"));
+    }
+
+    #[test]
+    fn denied_events_name_list_events() {
+        let mut a = failed(ApiFailure::Denied, "events is forbidden");
+        a.resources.kind = KindId::Event;
+        let lines = screen(80, 24, &a);
+        assert!(contains(
+            &lines,
+            "You may not list events in all namespaces"
+        ));
+        assert!(contains(&lines, "kubectl auth can-i list events -A"));
     }
 
     #[test]
@@ -951,5 +1154,14 @@ mod tests {
         ]);
         assert_eq!(cell_style(&t, crons, &held, 4), t.warn);
         assert_eq!(cell_style(&t, crons, &held, 3), t.text);
+    }
+
+    #[test]
+    fn a_warning_event_has_its_type_in_the_warn_colour() {
+        let t = theme(Flavour::Mocha, true);
+        let heads = columns(KindId::Event);
+        let cells = |kind: &str| ["lab", "1s", kind, "R", "pod/x", "m"].map(str::to_owned);
+        assert_eq!(cell_style(&t, heads, &cells("Warning"), 2), t.warn);
+        assert_eq!(cell_style(&t, heads, &cells("Normal"), 2), t.text);
     }
 }

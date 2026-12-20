@@ -42,9 +42,10 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, Failure, JobRow, KindId, KindUpdate, Loaded,
-    LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow, TableRow, connect, list_contexts,
-    load, row_of, scoped_api, slim, slim_event, slim_job, slim_node, stream_logs, watch_kind,
+    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, JobRow, KindId,
+    KindUpdate, Loaded, LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow, TableRow,
+    connect, list_contexts, load, row_of, scoped_api, slim, slim_event, slim_job, slim_node,
+    stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -278,6 +279,11 @@ fn whole_pod(pod: &Pod) -> Object {
     Object::Pod(Box::new(pod))
 }
 
+// Events have no describe or YAML view (`kind_subject` gives them no subject), so no task is asked for.
+fn no_watch() -> JoinHandle<()> {
+    tokio::spawn(std::future::ready(()))
+}
+
 fn watch_object(
     client: &kube::Client,
     kind: KindId,
@@ -311,6 +317,7 @@ fn watch_object(
             let api = scoped_api::<Service>(client, ns);
             watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
         }
+        KindId::Event => no_watch(),
     }
 }
 
@@ -383,6 +390,7 @@ fn watch_kind_yaml(
         KindId::Job => watch_yaml(scoped_api::<Job>(client, ns), watch),
         KindId::CronJob => watch_yaml(scoped_api::<CronJob>(client, ns), watch),
         KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), watch),
+        KindId::Event => no_watch(),
     }
 }
 
@@ -441,6 +449,13 @@ fn begin_kind(session: &Session, request: KindRequest) {
             scoped_api::<Service>(&client, ns),
             all,
             row_of::<ServiceRow>,
+            tx,
+        ),
+        // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
+        KindId::Event => watch_kind(
+            scoped_api::<CoreEvent>(&client, ns),
+            all,
+            row_of::<EventListRow>,
             tx,
         ),
     };

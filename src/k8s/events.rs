@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use k8s_openapi::api::core::v1::Event;
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
+use super::kinds::{KindRow, TableRow};
+use super::{bounded, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
 
@@ -37,6 +38,142 @@ pub fn event_time(e: &Event) -> Option<Timestamp> {
         .or(e.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
+// --- START FEATURE: event-list-row ---
+// One row of the Events kind. Every API string passes `bounded`; the popup's whole message
+// passes `whole_message`, which keeps line breaks and cuts at EVENT_MESSAGE_MAX bytes.
+#[derive(Debug, PartialEq)]
+pub struct EventListRow {
+    namespace: String,
+    name: String,
+    pub kind: String,
+    pub reason: String,
+    pub object: String,
+    pub message: String,
+    pub whole: String,
+    count: i32,
+    from: String,
+    pub seen: Option<Timestamp>,
+    pub last: Option<Timestamp>,
+}
+
+pub const EVENT_MESSAGE_MAX: usize = 4096;
+
+fn whole_message(text: &str) -> String {
+    // The cut comes first so a huge message is never copied whole.
+    let end = (0..=text.len().min(EVENT_MESSAGE_MAX * 2))
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    let lines: Vec<String> = text[..end].lines().map(strip_control).collect();
+    let mut whole = lines.join("\n");
+    if whole.len() > EVENT_MESSAGE_MAX {
+        let end = (0..=EVENT_MESSAGE_MAX)
+            .rev()
+            .find(|&i| whole.is_char_boundary(i))
+            .unwrap_or(0);
+        whole.truncate(end);
+        whole.push('…');
+    }
+    whole
+}
+
+impl KindRow for EventListRow {
+    type Obj = Event;
+    const COLUMNS: &'static [&'static str] = &[
+        "NAMESPACE",
+        "LAST SEEN",
+        "TYPE",
+        "REASON",
+        "OBJECT",
+        "MESSAGE",
+    ];
+
+    fn from_obj(e: &Event) -> Self {
+        let text = |s: Option<&str>| bounded(s.unwrap_or_default());
+        let involved = &e.involved_object;
+        let object = format!(
+            "{}/{}",
+            text(involved.kind.as_deref()).to_lowercase(),
+            text(involved.name.as_deref())
+        );
+        let message = e.message.as_deref().unwrap_or_default();
+        Self {
+            namespace: text(e.metadata.namespace.as_deref()),
+            name: text(e.metadata.name.as_deref()),
+            kind: text(e.type_.as_deref()),
+            reason: text(e.reason.as_deref()),
+            object,
+            message: bounded(message.lines().next().unwrap_or_default()),
+            whole: whole_message(message),
+            count: e
+                .series
+                .as_ref()
+                .and_then(|s| s.count)
+                .or(e.count)
+                .unwrap_or(1),
+            from: text(
+                e.reporting_component
+                    .as_deref()
+                    .filter(|c| !c.is_empty())
+                    .or(e.source.as_ref().and_then(|s| s.component.as_deref())),
+            ),
+            seen: event_time(e),
+            last: e.last_timestamp.as_ref().map(|t| t.0),
+        }
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn namespace(&self) -> Option<&str> {
+        Some(&self.namespace)
+    }
+    fn created(&self) -> Option<Timestamp> {
+        None
+    }
+    fn cells(&self) -> Vec<String> {
+        let seen = if self.seen.is_some() { "" } else { "<unknown>" };
+        vec![
+            seen.into(),
+            self.kind.clone(),
+            self.reason.clone(),
+            self.object.clone(),
+            self.message.clone(),
+        ]
+    }
+    fn ages(&self) -> Vec<(&'static str, Timestamp)> {
+        self.seen.map(|t| ("LAST SEEN", t)).into_iter().collect()
+    }
+    // kubectl sorts by `lastTimestamp` alone: events without one come first.
+    fn sort(&self) -> Option<Timestamp> {
+        self.last
+    }
+    fn detail(&self) -> Option<String> {
+        let (count, from) = (self.count, &self.from);
+        Some(format!(
+            "Count      {count}\nFrom       {from}\n\n{}",
+            self.whole
+        ))
+    }
+}
+// --- END FEATURE: event-list-row ---
+
+// Keeps the newest EVENTS_MAX rows (by the time they were last seen); the order stays.
+pub fn trim_event_rows(rows: &mut Vec<TableRow>) {
+    let excess = rows.len().saturating_sub(EVENTS_MAX);
+    if excess == 0 {
+        return;
+    }
+    let seen = |r: &TableRow| r.ages.first().map(|(_, t)| *t);
+    let mut oldest_first: Vec<usize> = (0..rows.len()).collect();
+    oldest_first.sort_by_key(|&i| seen(&rows[i]));
+    let drop: HashSet<usize> = oldest_first.into_iter().take(excess).collect();
+    let mut at = 0;
+    rows.retain(|_| {
+        at += 1;
+        !drop.contains(&(at - 1))
+    });
+}
+
 // Keeps the newest EVENTS_MAX; the store stays in key order.
 pub fn trim_events(events: &mut Vec<Event>) {
     let excess = events.len().saturating_sub(EVENTS_MAX);
@@ -56,10 +193,81 @@ pub fn trim_events(events: &mut Vec<Event>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k8s_openapi::serde_json::{from_value, json};
+    use k8s_openapi::serde_json::{from_str, from_value, json};
 
     fn event(name: &str, last: Option<&str>) -> Event {
         from_value(json!({"metadata": {"name": name}, "lastTimestamp": last})).unwrap()
+    }
+
+    use crate::k8s::kinds::{row_of, row_order};
+
+    fn fixture() -> Vec<Event> {
+        let text = include_str!("../../tests/fixtures/events/lab-all.json");
+        let list: k8s_openapi::serde_json::Value = from_str(text).unwrap();
+        from_value(list["items"].clone()).unwrap()
+    }
+
+    // `kubectl get events --sort-by=.lastTimestamp`: events without one first (checked on
+    // kind-k8rs: no `<nil>` follows a timestamp), then ascending; the order among the first is open.
+    #[test]
+    fn rows_order_like_kubectl_by_last_timestamp_with_none_first() {
+        let events = fixture();
+        let mut rows: Vec<TableRow> = events.iter().map(row_of::<EventListRow>).collect();
+        rows.sort_by(row_order);
+        let stamps: Vec<Option<Timestamp>> = rows.iter().map(|r| r.sort).collect();
+        let nones = stamps.iter().take_while(|s| s.is_none()).count();
+        assert!(
+            nones > 0 && nones < stamps.len(),
+            "the fixture has both kinds"
+        );
+        assert!(stamps[nones..].iter().all(Option::is_some));
+        assert!(stamps.windows(2).all(|w| w[0] <= w[1]));
+        let mut expected: Vec<_> = events
+            .iter()
+            .filter_map(|e| e.last_timestamp.clone())
+            .collect();
+        expected.sort_by_key(|t| t.0);
+        let got: Vec<_> = stamps[nones..].iter().flatten().copied().collect();
+        assert_eq!(got, expected.iter().map(|t| t.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_row_reads_object_type_and_the_time_it_was_last_seen() {
+        let e: Event = from_value(json!({
+            "metadata": {"name": "crash.1", "namespace": "lab"},
+            "type": "Warning", "reason": "BackOff", "count": 19,
+            "involvedObject": {"kind": "Pod", "name": "crash"},
+            "source": {"component": "kubelet"},
+            "message": "Back-off\nrestarting",
+            "lastTimestamp": "2026-12-20T10:05:31Z"
+        }))
+        .unwrap();
+        let row = row_of::<EventListRow>(&e);
+        assert_eq!(row.namespace.as_deref(), Some("lab"));
+        assert_eq!(
+            row.cells,
+            ["", "Warning", "BackOff", "pod/crash", "Back-off"]
+        );
+        assert_eq!(
+            row.ages,
+            [("LAST SEEN", "2026-12-20T10:05:31Z".parse().unwrap())]
+        );
+        assert_eq!(
+            row.detail.as_deref(),
+            Some("Count      19\nFrom       kubelet\n\nBack-off\nrestarting")
+        );
+    }
+
+    #[test]
+    fn the_whole_message_is_stripped_and_cut_at_the_bound() {
+        let long = format!("a\u{1b}[31m{}", "é".repeat(EVENT_MESSAGE_MAX));
+        let e: Event = from_value(json!({"metadata": {"name": "e"}, "message": long})).unwrap();
+        let row = EventListRow::from_obj(&e);
+        assert!(!row.whole.contains('\u{1b}'));
+        assert!(row.whole.len() <= EVENT_MESSAGE_MAX + '…'.len_utf8());
+        assert!(row.whole.ends_with('…'));
+        assert!(row.message.chars().count() <= crate::k8s::MAX_ERROR_CHARS);
+        assert_eq!(row.cells()[0], "<unknown>", "no time at all");
     }
 
     #[test]

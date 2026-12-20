@@ -6,7 +6,7 @@ use super::{
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
-    loaded_failure, row_order,
+    loaded_failure, row_order, trim_event_rows,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,10 +119,18 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
         return false;
     }
     let listed = matches!(update, KindUpdate::Listed(_));
+    let first = listed && !app.resources.listed;
     keeping_selection(app, |app| {
         let failure = apply_update(&mut app.resources.rows, update, row_order);
         if failure.is_some() || listed {
             app.resources.error = failure;
+        }
+        if app.resources.kind == KindId::Event {
+            trim_event_rows(&mut app.resources.rows);
+            // The newest events are at the end; the table opens there.
+            if first {
+                app.selected = app.resources.rows.len().saturating_sub(1);
+            }
         }
     });
     let r = &mut app.resources;
@@ -195,6 +203,10 @@ pub fn resources_key(app: &mut App, code: KeyCode) {
         (Pane::Kinds, KeyCode::Char('G')) => move_kind(app, |_, len| len.saturating_sub(1)),
         (Pane::Kinds, KeyCode::Enter) => app.resources.focus = Pane::Table,
         (Pane::Kinds, code) => tab_key(app, code),
+        (Pane::Table, KeyCode::Char('d' | 'y')) if app.resources.kind == KindId::Event => {}
+        (Pane::Table, KeyCode::Enter) if app.resources.kind == KindId::Event => {
+            table_key(app, code, visible_rows(&app.resources).len());
+        }
         (Pane::Table, KeyCode::Enter | KeyCode::Char('d')) => open_describe(app),
         (Pane::Table, KeyCode::Char('y')) => open_yaml(app),
         (Pane::Table, KeyCode::Char('n')) if entry(app.resources.kind).namespaced => {

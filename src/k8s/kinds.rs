@@ -4,6 +4,7 @@ use std::fmt::Debug;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 
+use super::events::EventListRow;
 use super::jobs::{CronJobRow, JobRow};
 use super::services::ServiceRow;
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
@@ -11,7 +12,7 @@ use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 // --- START FEATURE: kind-rows ---
 // The one input of the Resources table: every kind becomes `TableRow`s through `KindRow`.
 // When the last header is `AGE`, the cell is drawn from `created` at draw time, so it never goes stale.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
@@ -19,9 +20,13 @@ pub struct TableRow {
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
     pub ages: Vec<(&'static str, Timestamp)>,
+    // Puts a row ahead of the name order: `None` first, then ascending.
+    pub sort: Option<Timestamp>,
+    // The whole text a row's popup shows, where the kind has one.
+    pub detail: Option<String>,
 }
 
-// TODO: drop the allow when the kind boxes use Storage, Config, Access and Events.
+// TODO: drop the allow when the kind boxes use Storage, Config and Access.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
@@ -42,6 +47,7 @@ pub enum KindId {
     Job,
     CronJob,
     Service,
+    Event,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +116,15 @@ pub const KINDS: &[KindEntry] = &[
         api_group: "",
         namespaced: true,
     },
+    KindEntry {
+        id: KindId::Event,
+        group: KindGroup::Events,
+        title: "Events",
+        short: Some("ev"),
+        kubectl: "events",
+        api_group: "",
+        namespaced: true,
+    },
 ];
 
 pub trait KindRow: Sized {
@@ -125,6 +140,12 @@ pub trait KindRow: Sized {
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
     }
+    fn sort(&self) -> Option<Timestamp> {
+        None
+    }
+    fn detail(&self) -> Option<String> {
+        None
+    }
 }
 
 pub fn columns(id: KindId) -> &'static [&'static str] {
@@ -135,6 +156,7 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Job => JobRow::COLUMNS,
         KindId::CronJob => CronJobRow::COLUMNS,
         KindId::Service => ServiceRow::COLUMNS,
+        KindId::Event => EventListRow::COLUMNS,
     }
 }
 
@@ -145,6 +167,8 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         created: row.created(),
         cells: row.cells(),
         ages: row.ages(),
+        sort: row.sort(),
+        detail: row.detail(),
     }
 }
 
@@ -153,7 +177,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
 }
 
 pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
-    (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name))
+    (a.sort, &a.namespace, &a.name).cmp(&(b.sort, &b.namespace, &b.name))
 }
 // --- END FEATURE: kind-rows ---
 

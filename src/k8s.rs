@@ -25,7 +25,7 @@ mod services;
 mod setup;
 mod watch;
 mod workloads;
-pub use events::{event_time, slim_event, trim_events};
+pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
 pub use jobs::{CronJobRow, JobRow, slim_job};

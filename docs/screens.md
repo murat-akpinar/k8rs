@@ -1488,6 +1488,52 @@ Jobs, 120×36 (sample rows, as `kubectl get jobs -A` prints them today):
  $ kubectl get jobs -A                                                                                   kubectl parity
 ```
 
+### Events: the full list
+
+**Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.
+
+| Kind | Columns, as `kubectl get events -A` | `$` line |
+|---|---|---|
+| Events | `NAMESPACE` `LAST SEEN` `TYPE` `REASON` `OBJECT` `MESSAGE` | `kubectl get events -A --sort-by=.lastTimestamp`, or `-n <ns>` |
+
+- **Order.** Oldest first, as kubectl prints it, and the table opens with the last row selected, so the newest events are on screen. `LAST SEEN` is the age of the event's last time (`event_time`), drawn at draw time like `AGE`.
+- **Events without `lastTimestamp`.** Events from newer emitters (`eventTime` only) have no `lastTimestamp`. kubectl sorts them first and does not look at `eventTime`, and their order among themselves is not defined (checked on kind-k8rs: no event without one comes after one with); k8rs puts them first too, by namespace and name. On `kind-k8rs` that is most events: they come before the ones with a `lastTimestamp`, and their `LAST SEEN` still shows their real age.
+- **Rows.** `OBJECT` is `kind/name` in lower case (`pod/crash`), cut at 30 characters with `…`. `Warning` is in the warn colour, the word always there. `MESSAGE` is its first line; it takes the room the other columns leave and is cut with `…`. Columns that do not fit are hidden from the right as everywhere, so with the kind list shown at 120×36 `OBJECT` is hidden when a namespace is long (`b` shows it); the `→` line names it.
+- **The watch.** All event types, opened only while Events is the selected kind, the newest 1000 kept. The Problems tab's Warning watch is separate.
+- **`Enter`** opens a popup with the whole message, control characters stripped and cut at 4096 bytes with `…`, plus namespace, last seen, type, reason, object, count and source (`reportingComponent`, else `source.component`). `Esc` closes it.
+- Denied (403): `× cannot be read: 403 Forbidden (list events …)`, as the other kinds.
+
+Events, 120×36, the kind list hidden with `b` (sample rows from `kind-k8rs`, 2026-12-20; the newest event is last and selected):
+
+```text
+╭─ Events › Events · ev · all namespaces · 116 ─────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE          LAST SEEN TYPE    REASON                       OBJECT                         MESSAGE             ▲
+│ lab                11m       Normal  Created                      pod/init-crash                 Container created   ║
+│ lab                76s       Warning BackOff                      pod/stopped                    Back-off restarting…█
+│ lab                73s       Normal  Pulled                       pod/oom                        Container image "bu…█
+│▶lab                48s       Warning BackOff                      pod/clean-exit                 Back-off restarting…▼
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl get events -A --sort-by=.lastTimestamp                                                        kubectl parity
+  1-6 tabs   j/k move   ⏎ message   / filter   n namespace   b show kinds   ? help   q quit
+```
+
+With the kind list shown at 120×36 `OBJECT` does not fit and the `→` line says `→ OBJECT: b hides the kind list`. The popup (`Enter`), 80×24:
+
+```text
+╭─ Event · clean-exit.18f2ecb6755e4180 ──────────╮
+│Namespace  lab                                  │
+│Last seen  34s                                  │
+│Type       Warning                              │
+│Reason     BackOff                              │
+│Object     pod/clean-exit                       │
+│Count      31                                   │
+│From       kubelet                              │
+│                                                │
+│Back-off restarting failed container c in pod   │
+│clean-exit_lab(60d4d7f0-216f-4f68-9ec7-70ef339a…│
+╰─────────────────────────────────────── esc close ─╯
+```
+
 ### Detail views (`d`, `y`)
 
 `d` (describe) and `y` (YAML) replace the body under the tab bar; the tab bar, the `$` line and the key line stay. `Enter` in a Resources table does the same as `d` where the kind has `d`, else `y` where it has `y`, else nothing. `Esc` closes the view only and returns to the table with the same row selected; an active table filter stays as it was. `l` is never offered in Resources: a Job's describe names its pods, and its `$` line shows `kubectl logs job/<j>`. The list watch keeps running underneath. If the object is deleted, the view keeps its last content and the title ends with `· deleted`. A hint is drawn only for keys the kind has. `Enter` on Nodes and Pods still opens the popup.

@@ -469,6 +469,8 @@ capture() {
   pod=$(kubectl --context "$ctx" -n lab get pod -l batch.kubernetes.io/job-name=broken-job -o jsonpath='{.items[0].metadata.name}')
   [ -n "$pod" ] || { echo "no pod for Job lab/broken-job; run seed-extra first" >&2; return 1; }
   kubectl --context "$ctx" -n lab get pod "$pod" -o json >tests/fixtures/jobs/broken-job-pod.json
+  mkdir -p tests/fixtures/events
+  kubectl --context "$ctx" -n lab get events -o json >tests/fixtures/events/lab-all.json
 }
 
 # The object as JSON plus the line `kubectl get` prints for it; tests compare the two.

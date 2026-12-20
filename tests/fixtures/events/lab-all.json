@@ -1,0 +1,2914 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.973597Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "bad-config",
+                "namespace": "lab",
+                "resourceVersion": "206104",
+                "uid": "f59f790c-e014-4c9c-af2b-e9a4814272c4"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/bad-config to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "bad-config.18f2ecb61029b371",
+                "namespace": "lab",
+                "resourceVersion": "206107",
+                "uid": "076d4ffb-3a25-4463-81e0-8c8e28f4c903"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 119,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-config",
+                "namespace": "lab",
+                "resourceVersion": "206106",
+                "uid": "f59f790c-e014-4c9c-af2b-e9a4814272c4"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:02:51Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "bad-config.18f2ecb633c5b31f",
+                "namespace": "lab",
+                "resourceVersion": "209240",
+                "uid": "61a53ea8-6e99-4541-825d-ca063e56ba38"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 119,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-config",
+                "namespace": "lab",
+                "resourceVersion": "206106",
+                "uid": "f59f790c-e014-4c9c-af2b-e9a4814272c4"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:02:51Z",
+            "message": "Error: configmap \"no-such-config\" not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "bad-config.18f2ecb633c7ec55",
+                "namespace": "lab",
+                "resourceVersion": "209241",
+                "uid": "5b985557-881b-42f1-a146-e69bdf1452c0"
+            },
+            "reason": "Failed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.953632Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206096",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/bad-image to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "bad-image.18f2ecb60ef8e5e7",
+                "namespace": "lab",
+                "resourceVersion": "206099",
+                "uid": "dbcfd5aa-4ce2-4615-a0f4-ea07e7f3651e"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 5,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206098",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:40:42Z",
+            "message": "Pulling image \"busybox:doesnotexist\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "bad-image.18f2ecb6314fe750",
+                "namespace": "lab",
+                "resourceVersion": "206947",
+                "uid": "de6e4182-981d-49a4-8078-8059a5013696"
+            },
+            "reason": "Pulling",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 5,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206098",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:40:44Z",
+            "message": "Failed to pull image \"busybox:doesnotexist\": rpc error: code = NotFound desc = failed to pull and unpack image \"docker.io/library/busybox:doesnotexist\": failed to resolve reference \"docker.io/library/busybox:doesnotexist\": docker.io/library/busybox:doesnotexist: not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "bad-image.18f2ecb69f240126",
+                "namespace": "lab",
+                "resourceVersion": "206952",
+                "uid": "c043e5f4-19f8-4549-b876-2f6e1bba76f1"
+            },
+            "reason": "Failed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 5,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206098",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:40:44Z",
+            "message": "Error: ErrImagePull",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "bad-image.18f2ecb69f28e6be",
+                "namespace": "lab",
+                "resourceVersion": "206953",
+                "uid": "4f1ce656-9fcd-4392-aa78-f135e1525356"
+            },
+            "reason": "Failed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 110,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206098",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:03:01Z",
+            "message": "Back-off pulling image \"busybox:doesnotexist\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "bad-image.18f2ecb6b1aedeb9",
+                "namespace": "lab",
+                "resourceVersion": "209258",
+                "uid": "ea7d3797-6c4c-4518-a513-c114630854d9"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 110,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-image",
+                "namespace": "lab",
+                "resourceVersion": "206098",
+                "uid": "fbf088ce-67c2-46c4-9267-74058787aa99"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:03:01Z",
+            "message": "Error: ImagePullBackOff",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "bad-image.18f2ecb6b1aff7f6",
+                "namespace": "lab",
+                "resourceVersion": "209259",
+                "uid": "c0e216e1-5e82-4640-b880-0d590a45481d"
+            },
+            "reason": "Failed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.963032Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "bad-name",
+                "namespace": "lab",
+                "resourceVersion": "206100",
+                "uid": "99c8d3e4-03c2-4079-87d8-b7fd76abdc56"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/bad-name to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "bad-name.18f2ecb60f884553",
+                "namespace": "lab",
+                "resourceVersion": "206103",
+                "uid": "3a2c94ab-49fe-40cb-bb4e-1c41797d5b98"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 117,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-name",
+                "namespace": "lab",
+                "resourceVersion": "206101",
+                "uid": "99c8d3e4-03c2-4079-87d8-b7fd76abdc56"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:02:57Z",
+            "message": "Failed to apply default image tag \"NGINX:::latest\": couldn't parse image name \"NGINX:::latest\": invalid reference format: repository name (library/NGINX) must be lowercase",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "bad-name.18f2ecb632fa586a",
+                "namespace": "lab",
+                "resourceVersion": "209253",
+                "uid": "c5f276d3-4fff-4130-8ef2-1af5864fbb20"
+            },
+            "reason": "InspectFailed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 12,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "bad-name",
+                "namespace": "lab",
+                "resourceVersion": "206101",
+                "uid": "99c8d3e4-03c2-4079-87d8-b7fd76abdc56"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:40:01Z",
+            "message": "Error: InvalidImageName",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "bad-name.18f2ecb632fab75e",
+                "namespace": "lab",
+                "resourceVersion": "206832",
+                "uid": "db65d06c-dbe5-4753-8406-7a93c75c6b53"
+            },
+            "reason": "Failed",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:49.627734Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "broken-job-7tfpl",
+                "namespace": "lab",
+                "resourceVersion": "206265",
+                "uid": "10f4f495-29ee-4ad1-a484-0345a265e6dd"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/broken-job-7tfpl to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "broken-job-7tfpl.18f2ecb672c19335",
+                "namespace": "lab",
+                "resourceVersion": "206270",
+                "uid": "8c64d116-ad06-4818-a986-07deab75998f"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "broken-job-7tfpl",
+                "namespace": "lab",
+                "resourceVersion": "206268",
+                "uid": "10f4f495-29ee-4ad1-a484-0345a265e6dd"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:50Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "broken-job-7tfpl.18f2ecb68c3c583f",
+                "namespace": "lab",
+                "resourceVersion": "206310",
+                "uid": "74027971-d32c-4079-a5e7-08351a8ff8d9"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "broken-job-7tfpl",
+                "namespace": "lab",
+                "resourceVersion": "206268",
+                "uid": "10f4f495-29ee-4ad1-a484-0345a265e6dd"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:50Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "broken-job-7tfpl.18f2ecb68e277162",
+                "namespace": "lab",
+                "resourceVersion": "206312",
+                "uid": "76d4becc-eec1-4d1c-a624-b2e47d8f1db0"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "broken-job-7tfpl",
+                "namespace": "lab",
+                "resourceVersion": "206268",
+                "uid": "10f4f495-29ee-4ad1-a484-0345a265e6dd"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:50Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "broken-job-7tfpl.18f2ecb6919cbb8b",
+                "namespace": "lab",
+                "resourceVersion": "206313",
+                "uid": "3a472822-741d-4b71-b00e-ded4e8e765ef"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "batch/v1",
+                "kind": "Job",
+                "name": "broken-job",
+                "namespace": "lab",
+                "resourceVersion": "206264",
+                "uid": "94cf0fe9-ace5-4848-8765-721d6cff5070"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Created pod: broken-job-7tfpl",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "broken-job.18f2ecb67275b280",
+                "namespace": "lab",
+                "resourceVersion": "206266",
+                "uid": "87cb32a2-1b51-443c-8cff-7b9c493199b6"
+            },
+            "reason": "SuccessfulCreate",
+            "reportingComponent": "job-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "job-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:52Z",
+            "involvedObject": {
+                "apiVersion": "batch/v1",
+                "kind": "Job",
+                "name": "broken-job",
+                "namespace": "lab",
+                "resourceVersion": "206391",
+                "uid": "94cf0fe9-ace5-4848-8765-721d6cff5070"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:52Z",
+            "message": "Job has reached the specified backoff limit",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:52Z",
+                "name": "broken-job.18f2ecb7272b0e0c",
+                "namespace": "lab",
+                "resourceVersion": "206394",
+                "uid": "aa673af9-cd1d-49c0-b714-087976c2255a"
+            },
+            "reason": "BackoffLimitExceeded",
+            "reportingComponent": "job-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "job-controller"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.340156Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "chatty",
+                "namespace": "lab",
+                "resourceVersion": "206145",
+                "uid": "926b20ef-8a51-4838-b5ec-f68a6bf9d0da"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/chatty to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "chatty.18f2ecb6260530b3",
+                "namespace": "lab",
+                "resourceVersion": "206157",
+                "uid": "26928514-a2d3-4f62-875c-048c1eaa5b44"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "chatty",
+                "namespace": "lab",
+                "resourceVersion": "206151",
+                "uid": "926b20ef-8a51-4838-b5ec-f68a6bf9d0da"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "chatty.18f2ecb6529095d2",
+                "namespace": "lab",
+                "resourceVersion": "206236",
+                "uid": "0e1cdddd-1b0b-4e99-8fac-4f3f33db9192"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "chatty",
+                "namespace": "lab",
+                "resourceVersion": "206151",
+                "uid": "926b20ef-8a51-4838-b5ec-f68a6bf9d0da"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "chatty.18f2ecb656e91204",
+                "namespace": "lab",
+                "resourceVersion": "206246",
+                "uid": "e39eb15a-496d-4e36-ad47-c5da7ce9ed73"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "chatty",
+                "namespace": "lab",
+                "resourceVersion": "206151",
+                "uid": "926b20ef-8a51-4838-b5ec-f68a6bf9d0da"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "chatty.18f2ecb65abeedeb",
+                "namespace": "lab",
+                "resourceVersion": "206258",
+                "uid": "c67c6fe0-b7d4-4b85-b509-3fc70acc279a"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.411979Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "clean-exit",
+                "namespace": "lab",
+                "resourceVersion": "206071",
+                "uid": "60d4d7f0-216f-4f68-9ec7-70ef339a790c"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/clean-exit to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "clean-exit.18f2ecb5eeafd96d",
+                "namespace": "lab",
+                "resourceVersion": "206073",
+                "uid": "55a10f8e-310d-4bdd-b408-78c88e3c8674"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "clean-exit",
+                "namespace": "lab",
+                "resourceVersion": "206072",
+                "uid": "60d4d7f0-216f-4f68-9ec7-70ef339a790c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:17Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "clean-exit.18f2ecb607c3f0f6",
+                "namespace": "lab",
+                "resourceVersion": "209394",
+                "uid": "14478d3e-c048-4307-bd1b-2406c62da26a"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "clean-exit",
+                "namespace": "lab",
+                "resourceVersion": "206072",
+                "uid": "60d4d7f0-216f-4f68-9ec7-70ef339a790c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:59:16Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "clean-exit.18f2ecb6096583bb",
+                "namespace": "lab",
+                "resourceVersion": "208907",
+                "uid": "dff7ef04-40ac-4eb8-b512-e546da56ca11"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "clean-exit",
+                "namespace": "lab",
+                "resourceVersion": "206072",
+                "uid": "60d4d7f0-216f-4f68-9ec7-70ef339a790c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:55Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "clean-exit.18f2ecb60c37e9cd",
+                "namespace": "lab",
+                "resourceVersion": "208379",
+                "uid": "6362cd5a-87ef-4f0f-a9ef-3d4be352370d"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 28,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "clean-exit",
+                "namespace": "lab",
+                "resourceVersion": "206072",
+                "uid": "60d4d7f0-216f-4f68-9ec7-70ef339a790c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:05:31Z",
+            "message": "Back-off restarting failed container c in pod clean-exit_lab(60d4d7f0-216f-4f68-9ec7-70ef339a790c)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "clean-exit.18f2ecb6755e4180",
+                "namespace": "lab",
+                "resourceVersion": "209518",
+                "uid": "45b2809e-2772-49b9-b1d4-d81170046088"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.253309Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "crash",
+                "namespace": "lab",
+                "resourceVersion": "206067",
+                "uid": "aa675898-76ee-4c79-9fdf-fffbbf333d88"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/crash to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "crash.18f2ecb5e53abdfc",
+                "namespace": "lab",
+                "resourceVersion": "206069",
+                "uid": "52daf591-23ad-4a27-b1e7-c9136f796c8b"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "crash",
+                "namespace": "lab",
+                "resourceVersion": "206068",
+                "uid": "aa675898-76ee-4c79-9fdf-fffbbf333d88"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:03:56Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "crash.18f2ecb5fe7c0280",
+                "namespace": "lab",
+                "resourceVersion": "209348",
+                "uid": "91678908-f3c7-472f-b7bb-d3be19b8ac03"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "crash",
+                "namespace": "lab",
+                "resourceVersion": "206068",
+                "uid": "aa675898-76ee-4c79-9fdf-fffbbf333d88"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:45Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "crash.18f2ecb5fff100c2",
+                "namespace": "lab",
+                "resourceVersion": "208843",
+                "uid": "2dee4d16-7231-498f-beba-5b9664ece71d"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:47Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "crash",
+                "namespace": "lab",
+                "resourceVersion": "206068",
+                "uid": "aa675898-76ee-4c79-9fdf-fffbbf333d88"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:39Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "crash.18f2ecb60335b947",
+                "namespace": "lab",
+                "resourceVersion": "208337",
+                "uid": "30fda5ff-ae7d-4493-9ce2-845fc41f04a2"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 27,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "crash",
+                "namespace": "lab",
+                "resourceVersion": "206068",
+                "uid": "aa675898-76ee-4c79-9fdf-fffbbf333d88"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:58Z",
+            "message": "Back-off restarting failed container c in pod crash_lab(aa675898-76ee-4c79-9fdf-fffbbf333d88)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "crash.18f2ecb675858fe9",
+                "namespace": "lab",
+                "resourceVersion": "209463",
+                "uid": "d9fd8bcd-21f0-46fd-a5ff-1d0211b829a2"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "name": "data",
+                "namespace": "lab",
+                "resourceVersion": "206280",
+                "uid": "0a3d2d09-a232-4f67-bd62-1fa83fe5b114"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "waiting for first consumer to be created before binding",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "data.18f2ecb6758d2e26",
+                "namespace": "lab",
+                "resourceVersion": "206283",
+                "uid": "84db25d7-5099-4842-8031-63d5e6bc86cc"
+            },
+            "reason": "WaitForFirstConsumer",
+            "reportingComponent": "persistentvolume-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "persistentvolume-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 2,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "name": "data",
+                "namespace": "lab",
+                "resourceVersion": "206293",
+                "uid": "0a3d2d09-a232-4f67-bd62-1fa83fe5b114"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:51Z",
+            "message": "Waiting for a volume to be created either by the external provisioner 'rancher.io/local-path' or manually by the system administrator. If volume creation is delayed, please verify that the provisioner is running and correctly registered.",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "data.18f2ecb679789dce",
+                "namespace": "lab",
+                "resourceVersion": "206382",
+                "uid": "44d0080c-e5fb-43ee-bc9c-f3d61a292e4e"
+            },
+            "reason": "ExternalProvisioning",
+            "reportingComponent": "persistentvolume-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "persistentvolume-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "name": "data",
+                "namespace": "lab",
+                "resourceVersion": "206293",
+                "uid": "0a3d2d09-a232-4f67-bd62-1fa83fe5b114"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "External provisioner is provisioning volume for claim \"lab/data\"",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "data.18f2ecb679a030b6",
+                "namespace": "lab",
+                "resourceVersion": "206297",
+                "uid": "85d974c3-3f6d-406f-a6b9-b7274397e2d0"
+            },
+            "reason": "Provisioning",
+            "reportingComponent": "rancher.io/local-path_local-path-provisioner-75f7fc7dc5-nhzbc_aab5e56a-f759-4e9d-97eb-115fc12d3c22",
+            "reportingInstance": "",
+            "source": {
+                "component": "rancher.io/local-path_local-path-provisioner-75f7fc7dc5-nhzbc_aab5e56a-f759-4e9d-97eb-115fc12d3c22"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:52Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "name": "data",
+                "namespace": "lab",
+                "resourceVersion": "206293",
+                "uid": "0a3d2d09-a232-4f67-bd62-1fa83fe5b114"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:52Z",
+            "message": "Successfully provisioned volume pvc-0a3d2d09-a232-4f67-bd62-1fa83fe5b114",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:52Z",
+                "name": "data.18f2ecb72eb92711",
+                "namespace": "lab",
+                "resourceVersion": "206399",
+                "uid": "21912aed-b3e6-4231-9381-921aa9ca3234"
+            },
+            "reason": "ProvisioningSucceeded",
+            "reportingComponent": "rancher.io/local-path_local-path-provisioner-75f7fc7dc5-nhzbc_aab5e56a-f759-4e9d-97eb-115fc12d3c22",
+            "reportingInstance": "",
+            "source": {
+                "component": "rancher.io/local-path_local-path-provisioner-75f7fc7dc5-nhzbc_aab5e56a-f759-4e9d-97eb-115fc12d3c22"
+            },
+            "type": "Normal"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.340654Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "db-0",
+                "namespace": "lab",
+                "resourceVersion": "206148",
+                "uid": "356f9c1f-11a2-47b0-9bc1-a5e18b2fa353"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/db-0 to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "db-0.18f2ecb6260b9ad2",
+                "namespace": "lab",
+                "resourceVersion": "206160",
+                "uid": "999148eb-20ea-4e42-944a-b970fa7bc5d0"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "db-0",
+                "namespace": "lab",
+                "resourceVersion": "206153",
+                "uid": "356f9c1f-11a2-47b0-9bc1-a5e18b2fa353"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "db-0.18f2ecb651684df6",
+                "namespace": "lab",
+                "resourceVersion": "206232",
+                "uid": "9456578c-e2f5-438c-8e70-4bbddf50de15"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "db-0",
+                "namespace": "lab",
+                "resourceVersion": "206153",
+                "uid": "356f9c1f-11a2-47b0-9bc1-a5e18b2fa353"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "db-0.18f2ecb65683d8d5",
+                "namespace": "lab",
+                "resourceVersion": "206243",
+                "uid": "482b4d14-767e-4d4a-9ff8-25d10fbe6765"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "db-0",
+                "namespace": "lab",
+                "resourceVersion": "206153",
+                "uid": "356f9c1f-11a2-47b0-9bc1-a5e18b2fa353"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "db-0.18f2ecb65abeede0",
+                "namespace": "lab",
+                "resourceVersion": "206259",
+                "uid": "c88bb719-f6ed-4314-b8f9-2284e8e644cf"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "apps/v1",
+                "kind": "StatefulSet",
+                "name": "db",
+                "namespace": "lab",
+                "resourceVersion": "206137",
+                "uid": "20070279-3b23-4bea-a3e0-38f80dadcb79"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:48Z",
+            "message": "Create Pod db-0 in StatefulSet db successful",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "db.18f2ecb6258d5cb0",
+                "namespace": "lab",
+                "resourceVersion": "206152",
+                "uid": "e0a933ff-aee8-472a-8259-7ed35cbcb529"
+            },
+            "reason": "SuccessfulCreate",
+            "reportingComponent": "statefulset-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "statefulset-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.348209Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "http",
+                "namespace": "lab",
+                "resourceVersion": "206156",
+                "uid": "858dde41-59c5-4360-8c03-a700e5782dfb"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/http to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "http.18f2ecb6267d9c12",
+                "namespace": "lab",
+                "resourceVersion": "206163",
+                "uid": "bc9e3351-c8ee-4400-8849-0c34906e0f0f"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "http",
+                "namespace": "lab",
+                "resourceVersion": "206162",
+                "uid": "858dde41-59c5-4360-8c03-a700e5782dfb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "http.18f2ecb650f87371",
+                "namespace": "lab",
+                "resourceVersion": "206230",
+                "uid": "676d162e-f584-4e6c-9b1b-9cf3f1b59762"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "http",
+                "namespace": "lab",
+                "resourceVersion": "206162",
+                "uid": "858dde41-59c5-4360-8c03-a700e5782dfb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "http.18f2ecb65490dec1",
+                "namespace": "lab",
+                "resourceVersion": "206239",
+                "uid": "a6ad1710-41ed-403b-b5a1-5c971b56ecf0"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "http",
+                "namespace": "lab",
+                "resourceVersion": "206162",
+                "uid": "858dde41-59c5-4360-8c03-a700e5782dfb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "http.18f2ecb657be09ba",
+                "namespace": "lab",
+                "resourceVersion": "206248",
+                "uid": "3bbbc2f8-d8d3-4dc5-825b-263672921969"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.982703Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "init-crash",
+                "namespace": "lab",
+                "resourceVersion": "206108",
+                "uid": "f0c569bb-b49d-4e49-8360-75d1aa289728"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/init-crash to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "init-crash.18f2ecb610b46794",
+                "namespace": "lab",
+                "resourceVersion": "206111",
+                "uid": "2b7178d0-a369-4abf-b06a-2935f16b145c"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.initContainers{init}",
+                "kind": "Pod",
+                "name": "init-crash",
+                "namespace": "lab",
+                "resourceVersion": "206109",
+                "uid": "f0c569bb-b49d-4e49-8360-75d1aa289728"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:08Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "init-crash.18f2ecb634fc2aa2",
+                "namespace": "lab",
+                "resourceVersion": "209377",
+                "uid": "4c1d0ad0-a83a-472d-9c89-1121560faf56"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.initContainers{init}",
+                "kind": "Pod",
+                "name": "init-crash",
+                "namespace": "lab",
+                "resourceVersion": "206109",
+                "uid": "f0c569bb-b49d-4e49-8360-75d1aa289728"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:47Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "init-crash.18f2ecb63791d230",
+                "namespace": "lab",
+                "resourceVersion": "208850",
+                "uid": "e183a52b-9ff2-4931-9d4f-0f0905949550"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.initContainers{init}",
+                "kind": "Pod",
+                "name": "init-crash",
+                "namespace": "lab",
+                "resourceVersion": "206109",
+                "uid": "f0c569bb-b49d-4e49-8360-75d1aa289728"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:43Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "init-crash.18f2ecb63aabdfee",
+                "namespace": "lab",
+                "resourceVersion": "208350",
+                "uid": "1350f8df-a633-473f-8a62-8c463abead7c"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 29,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.initContainers{init}",
+                "kind": "Pod",
+                "name": "init-crash",
+                "namespace": "lab",
+                "resourceVersion": "206109",
+                "uid": "f0c569bb-b49d-4e49-8360-75d1aa289728"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:05:31Z",
+            "message": "Back-off restarting failed container init in pod init-crash_lab(f0c569bb-b49d-4e49-8360-75d1aa289728)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "init-crash.18f2ecb6b198c166",
+                "namespace": "lab",
+                "resourceVersion": "209516",
+                "uid": "b869bf2a-c8b8-405f-9fb9-2200d7099d89"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.746075Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "killed",
+                "namespace": "lab",
+                "resourceVersion": "206082",
+                "uid": "1c9ff5b9-48f8-4511-817a-3c7befd0af7c"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/killed to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "killed.18f2ecb60299d0f8",
+                "namespace": "lab",
+                "resourceVersion": "206084",
+                "uid": "ecadd222-644e-4cc1-b3fd-15dfa3490303"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "killed",
+                "namespace": "lab",
+                "resourceVersion": "206083",
+                "uid": "1c9ff5b9-48f8-4511-817a-3c7befd0af7c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:03:39Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "killed.18f2ecb61cfd85dd",
+                "namespace": "lab",
+                "resourceVersion": "209319",
+                "uid": "6cd596f4-f6eb-44d4-a926-453df7df2749"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "killed",
+                "namespace": "lab",
+                "resourceVersion": "206083",
+                "uid": "1c9ff5b9-48f8-4511-817a-3c7befd0af7c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:38Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "killed.18f2ecb61e9c29d8",
+                "namespace": "lab",
+                "resourceVersion": "208826",
+                "uid": "89595d59-3ff5-40c1-a4aa-9609dbf9e89d"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "killed",
+                "namespace": "lab",
+                "resourceVersion": "206083",
+                "uid": "1c9ff5b9-48f8-4511-817a-3c7befd0af7c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:30Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "killed.18f2ecb62125b99a",
+                "namespace": "lab",
+                "resourceVersion": "208312",
+                "uid": "63ca2b3f-e7e6-4268-adbd-cd442d670431"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 28,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "killed",
+                "namespace": "lab",
+                "resourceVersion": "206083",
+                "uid": "1c9ff5b9-48f8-4511-817a-3c7befd0af7c"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:48Z",
+            "message": "Back-off restarting failed container c in pod killed_lab(1c9ff5b9-48f8-4511-817a-3c7befd0af7c)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "killed.18f2ecb675498ed7",
+                "namespace": "lab",
+                "resourceVersion": "209447",
+                "uid": "a060a7cd-b70f-4c9f-8b18-b00e8abbcd44"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.938428Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "oom",
+                "namespace": "lab",
+                "resourceVersion": "206093",
+                "uid": "3823f40e-d381-47ab-8aa1-5b7e0fc42830"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/oom to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "oom.18f2ecb60e10d0bd",
+                "namespace": "lab",
+                "resourceVersion": "206095",
+                "uid": "72979637-88e0-4b1a-af47-5728db11d538"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{oom}",
+                "kind": "Pod",
+                "name": "oom",
+                "namespace": "lab",
+                "resourceVersion": "206094",
+                "uid": "3823f40e-d381-47ab-8aa1-5b7e0fc42830"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:07Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "oom.18f2ecb62c4a1ffb",
+                "namespace": "lab",
+                "resourceVersion": "209371",
+                "uid": "127ac16f-9f5a-4b6f-977c-b7651f30d8b4"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{oom}",
+                "kind": "Pod",
+                "name": "oom",
+                "namespace": "lab",
+                "resourceVersion": "206094",
+                "uid": "3823f40e-d381-47ab-8aa1-5b7e0fc42830"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:59:04Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "oom.18f2ecb63001f95c",
+                "namespace": "lab",
+                "resourceVersion": "208885",
+                "uid": "f2c81e48-c190-446e-8d72-c7668cde44c6"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{oom}",
+                "kind": "Pod",
+                "name": "oom",
+                "namespace": "lab",
+                "resourceVersion": "206094",
+                "uid": "3823f40e-d381-47ab-8aa1-5b7e0fc42830"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:37Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "oom.18f2ecb633c064bf",
+                "namespace": "lab",
+                "resourceVersion": "208329",
+                "uid": "5b1d2513-5285-47bb-8852-074dbd9efb2b"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 29,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:50Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{oom}",
+                "kind": "Pod",
+                "name": "oom",
+                "namespace": "lab",
+                "resourceVersion": "206094",
+                "uid": "3823f40e-d381-47ab-8aa1-5b7e0fc42830"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:05:29Z",
+            "message": "Back-off restarting failed container oom in pod oom_lab(3823f40e-d381-47ab-8aa1-5b7e0fc42830)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:50Z",
+                "name": "oom.18f2ecb6b1a9ffd8",
+                "namespace": "lab",
+                "resourceVersion": "209510",
+                "uid": "67b86485-e3c9-4491-a570-c4968a8a91c4"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.577210Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "stopped",
+                "namespace": "lab",
+                "resourceVersion": "206075",
+                "uid": "92810db2-30e2-4bf0-a4d5-ed5445d14512"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/stopped to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "stopped.18f2ecb5f8891a49",
+                "namespace": "lab",
+                "resourceVersion": "206077",
+                "uid": "277b1aa5-c829-4248-a190-297f2ee96582"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "stopped",
+                "namespace": "lab",
+                "resourceVersion": "206076",
+                "uid": "92810db2-30e2-4bf0-a4d5-ed5445d14512"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:03Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "stopped.18f2ecb612190bd0",
+                "namespace": "lab",
+                "resourceVersion": "209362",
+                "uid": "13d32d0b-083c-4bfa-b2fc-22a489305dd2"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 10,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "stopped",
+                "namespace": "lab",
+                "resourceVersion": "206076",
+                "uid": "92810db2-30e2-4bf0-a4d5-ed5445d14512"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "stopped.18f2ecb613841a80",
+                "namespace": "lab",
+                "resourceVersion": "208858",
+                "uid": "412dcf5b-7e94-47d7-ab47-b99be8ffb237"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 9,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "stopped",
+                "namespace": "lab",
+                "resourceVersion": "206076",
+                "uid": "92810db2-30e2-4bf0-a4d5-ed5445d14512"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:53:48Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "stopped.18f2ecb616695dca",
+                "namespace": "lab",
+                "resourceVersion": "208364",
+                "uid": "23df4f0f-92a6-4136-af39-349cd36630c5"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 28,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "stopped",
+                "namespace": "lab",
+                "resourceVersion": "206076",
+                "uid": "92810db2-30e2-4bf0-a4d5-ed5445d14512"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:05:18Z",
+            "message": "Back-off restarting failed container c in pod stopped_lab(92810db2-30e2-4bf0-a4d5-ed5445d14512)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "stopped.18f2ecb67575d9a9",
+                "namespace": "lab",
+                "resourceVersion": "209492",
+                "uid": "73570cc1-fde6-41ad-b633-a240dc74afbb"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.002779Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "stuck",
+                "namespace": "lab",
+                "resourceVersion": "206116",
+                "uid": "214d1669-8e1b-4f52-9c30-616e22365d83"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/stuck to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "stuck.18f2ecb611e6ba1d",
+                "namespace": "lab",
+                "resourceVersion": "206119",
+                "uid": "263449d3-2499-4bf1-aa20-e80d07f6f431"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 102,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "name": "unbound",
+                "namespace": "lab",
+                "resourceVersion": "206196",
+                "uid": "c6231260-1274-4863-9ccc-1957203d03e7"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:02:51Z",
+            "message": "storageclass.storage.k8s.io \"none-such\" not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "unbound.18f2ecb639d11d3a",
+                "namespace": "lab",
+                "resourceVersion": "209239",
+                "uid": "d8a04410-99ed-447a-bba1-af369a681f4c"
+            },
+            "reason": "ProvisioningFailed",
+            "reportingComponent": "persistentvolume-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "persistentvolume-controller"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:47.992320Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206112",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/unhealthy to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:47Z",
+                "name": "unhealthy.18f2ecb61147200f",
+                "namespace": "lab",
+                "resourceVersion": "206115",
+                "uid": "12d1a1c8-00a9-4c75-b62e-b30ad211605f"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 13,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:04:32Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "unhealthy.18f2ecb634b6abb0",
+                "namespace": "lab",
+                "resourceVersion": "209421",
+                "uid": "2d7154d4-9b31-40e5-b987-c0ba7ff9e151"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:20Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "unhealthy.18f2ecb636ccef75",
+                "namespace": "lab",
+                "resourceVersion": "208794",
+                "uid": "5a636d41-2ea9-4ce7-96e4-17d749cab0c8"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 6,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:41:15Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "unhealthy.18f2ecb63a3efa26",
+                "namespace": "lab",
+                "resourceVersion": "207034",
+                "uid": "09c92c26-42d1-47c4-9be4-edce88af4ff9"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 11,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:51Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:58:21Z",
+            "message": "Liveness probe failed: dial tcp 10.244.0.74:9: connect: connection refused",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:51Z",
+                "name": "unhealthy.18f2ecb6d6966c17",
+                "namespace": "lab",
+                "resourceVersion": "208798",
+                "uid": "a07bcaf0-5548-48f8-8750-86ecc79df1ec"
+            },
+            "reason": "Unhealthy",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 6,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:51Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:41:18Z",
+            "message": "Container c failed liveness probe, will be restarted",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:51Z",
+                "name": "unhealthy.18f2ecb6d6a52a33",
+                "namespace": "lab",
+                "resourceVersion": "207040",
+                "uid": "82beae9a-5376-409f-ae9f-4b2c98cdb443"
+            },
+            "reason": "Killing",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 24,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:40:33Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "unhealthy",
+                "namespace": "lab",
+                "resourceVersion": "206113",
+                "uid": "ed64f3c3-1bbf-411d-a22d-ccc462a03fcb"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:03:22Z",
+            "message": "Back-off restarting failed container c in pod unhealthy_lab(ed64f3c3-1bbf-411d-a22d-ccc462a03fcb)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:40:33Z",
+                "name": "unhealthy.18f2ecdc92c3f479",
+                "namespace": "lab",
+                "resourceVersion": "209293",
+                "uid": "470e6b36-1ee4-4a91-879e-cfea0a684fad"
+            },
+            "reason": "BackOff",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.332404Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "web-55ff88695f-gg9d8",
+                "namespace": "lab",
+                "resourceVersion": "206140",
+                "uid": "1ffdd4b4-dcea-4613-818b-a8c69c681c40"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/web-55ff88695f-gg9d8 to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "web-55ff88695f-gg9d8.18f2ecb6258c6d71",
+                "namespace": "lab",
+                "resourceVersion": "206150",
+                "uid": "309dc45b-e38a-4763-84c0-bf94203387f5"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-gg9d8",
+                "namespace": "lab",
+                "resourceVersion": "206147",
+                "uid": "1ffdd4b4-dcea-4613-818b-a8c69c681c40"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-gg9d8.18f2ecb651d30417",
+                "namespace": "lab",
+                "resourceVersion": "206234",
+                "uid": "3f72a80f-4aaf-4732-a637-57c0735b1638"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-gg9d8",
+                "namespace": "lab",
+                "resourceVersion": "206147",
+                "uid": "1ffdd4b4-dcea-4613-818b-a8c69c681c40"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-gg9d8.18f2ecb655f81829",
+                "namespace": "lab",
+                "resourceVersion": "206240",
+                "uid": "10bf14c6-ea0c-40ca-b6d9-7ea790cedb8b"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-gg9d8",
+                "namespace": "lab",
+                "resourceVersion": "206147",
+                "uid": "1ffdd4b4-dcea-4613-818b-a8c69c681c40"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-gg9d8.18f2ecb65944ddc9",
+                "namespace": "lab",
+                "resourceVersion": "206252",
+                "uid": "60b8aa21-3fc6-4462-8129-aea2ba044844"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:48.320997Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "web-55ff88695f-hx7pk",
+                "namespace": "lab",
+                "resourceVersion": "206136",
+                "uid": "a04992a1-6ca8-4187-8eaa-e85ab475eead"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/web-55ff88695f-hx7pk to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "web-55ff88695f-hx7pk.18f2ecb624de6555",
+                "namespace": "lab",
+                "resourceVersion": "206142",
+                "uid": "c153d855-8935-45f4-b996-952ca843972e"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-hx7pk",
+                "namespace": "lab",
+                "resourceVersion": "206138",
+                "uid": "a04992a1-6ca8-4187-8eaa-e85ab475eead"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-hx7pk.18f2ecb64f91df8f",
+                "namespace": "lab",
+                "resourceVersion": "206228",
+                "uid": "690ad530-ab41-4349-b0ba-eb8310a3aa05"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-hx7pk",
+                "namespace": "lab",
+                "resourceVersion": "206138",
+                "uid": "a04992a1-6ca8-4187-8eaa-e85ab475eead"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-hx7pk.18f2ecb652db3dba",
+                "namespace": "lab",
+                "resourceVersion": "206238",
+                "uid": "eb636785-8558-4753-b59e-9489a2919867"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "web-55ff88695f-hx7pk",
+                "namespace": "lab",
+                "resourceVersion": "206138",
+                "uid": "a04992a1-6ca8-4187-8eaa-e85ab475eead"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:49Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web-55ff88695f-hx7pk.18f2ecb6561d20cf",
+                "namespace": "lab",
+                "resourceVersion": "206241",
+                "uid": "9714d294-2e2c-46b5-8529-33ab32b6a78f"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "apps/v1",
+                "kind": "ReplicaSet",
+                "name": "web-55ff88695f",
+                "namespace": "lab",
+                "resourceVersion": "206133",
+                "uid": "284eedc5-0361-427f-b8b6-d027700fa5a3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:48Z",
+            "message": "Created pod: web-55ff88695f-hx7pk",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "web-55ff88695f.18f2ecb624a353df",
+                "namespace": "lab",
+                "resourceVersion": "206139",
+                "uid": "09dd0b35-9c7c-4979-b1ae-5f781786e27c"
+            },
+            "reason": "SuccessfulCreate",
+            "reportingComponent": "replicaset-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "replicaset-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "apps/v1",
+                "kind": "ReplicaSet",
+                "name": "web-55ff88695f",
+                "namespace": "lab",
+                "resourceVersion": "206133",
+                "uid": "284eedc5-0361-427f-b8b6-d027700fa5a3"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:48Z",
+            "message": "Created pod: web-55ff88695f-gg9d8",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "web-55ff88695f.18f2ecb6250868dc",
+                "namespace": "lab",
+                "resourceVersion": "206144",
+                "uid": "4568487a-e184-4d3d-ae92-f2762aea1a88"
+            },
+            "reason": "SuccessfulCreate",
+            "reportingComponent": "replicaset-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "replicaset-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:48Z",
+            "involvedObject": {
+                "apiVersion": "apps/v1",
+                "kind": "Deployment",
+                "name": "web",
+                "namespace": "lab",
+                "resourceVersion": "206132",
+                "uid": "e6534f29-3050-4099-a26d-11733f68da40"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:48Z",
+            "message": "Scaled up replica set web-55ff88695f from 0 to 2",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:48Z",
+                "name": "web.18f2ecb6244596c7",
+                "namespace": "lab",
+                "resourceVersion": "206134",
+                "uid": "2b051af9-6f53-4b35-ad32-a542cbee4ef5"
+            },
+            "reason": "ScalingReplicaSet",
+            "reportingComponent": "deployment-controller",
+            "reportingInstance": "",
+            "source": {
+                "component": "deployment-controller"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 101,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "autoscaling/v2",
+                "kind": "HorizontalPodAutoscaler",
+                "name": "web",
+                "namespace": "lab",
+                "resourceVersion": "206271",
+                "uid": "f5834c6c-8c1f-4c96-bb7a-1f849c3ea64b"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T10:02:50Z",
+            "message": "failed to get cpu utilization: unable to get metrics for resource cpu: unable to fetch metrics from resource metrics API: the server could not find the requested resource (get pods.metrics.k8s.io)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web.18f2ecb673953675",
+                "namespace": "lab",
+                "resourceVersion": "209238",
+                "uid": "db16cfaa-43ac-4aa9-af94-476f853dfcee"
+            },
+            "reason": "FailedGetResourceMetric",
+            "reportingComponent": "horizontal-pod-autoscaler",
+            "reportingInstance": "",
+            "source": {
+                "component": "horizontal-pod-autoscaler"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 12,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:49Z",
+            "involvedObject": {
+                "apiVersion": "autoscaling/v2",
+                "kind": "HorizontalPodAutoscaler",
+                "name": "web",
+                "namespace": "lab",
+                "resourceVersion": "206271",
+                "uid": "f5834c6c-8c1f-4c96-bb7a-1f849c3ea64b"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:40:34Z",
+            "message": "invalid metrics (1 invalid out of 1), first error is: failed to get cpu resource metric value: failed to get cpu utilization: unable to get metrics for resource cpu: unable to fetch metrics from resource metrics API: the server could not find the requested resource (get pods.metrics.k8s.io)",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:49Z",
+                "name": "web.18f2ecb673fb12dc",
+                "namespace": "lab",
+                "resourceVersion": "206912",
+                "uid": "d933163c-ce97-49a0-aca7-2700ee3a0eda"
+            },
+            "reason": "FailedComputeMetricsReplicas",
+            "reportingComponent": "horizontal-pod-autoscaler",
+            "reportingInstance": "",
+            "source": {
+                "component": "horizontal-pod-autoscaler"
+            },
+            "type": "Warning"
+        },
+        {
+            "action": "Binding",
+            "apiVersion": "v1",
+            "eventTime": "2026-12-20T09:37:53.743748Z",
+            "firstTimestamp": null,
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "with-volume",
+                "namespace": "lab",
+                "resourceVersion": "206285",
+                "uid": "730c9fbf-52d6-4e46-99ea-f30f44cf607d"
+            },
+            "kind": "Event",
+            "lastTimestamp": null,
+            "message": "Successfully assigned lab/with-volume to k8rs-control-plane",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:53Z",
+                "name": "with-volume.18f2ecb768170ea9",
+                "namespace": "lab",
+                "resourceVersion": "206406",
+                "uid": "b74d5921-f1a4-4dda-936e-59afa794a0d0"
+            },
+            "reason": "Scheduled",
+            "reportingComponent": "default-scheduler",
+            "reportingInstance": "default-scheduler-k8rs-control-plane",
+            "source": {},
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:54Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "with-volume",
+                "namespace": "lab",
+                "resourceVersion": "206405",
+                "uid": "730c9fbf-52d6-4e46-99ea-f30f44cf607d"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:54Z",
+            "message": "Container image \"busybox:1.36.1\" already present on machine and can be accessed by the pod",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:54Z",
+                "name": "with-volume.18f2ecb786534708",
+                "namespace": "lab",
+                "resourceVersion": "206411",
+                "uid": "e88b0be6-d3cb-4100-9157-4a8b1cbefd14"
+            },
+            "reason": "Pulled",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:54Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "with-volume",
+                "namespace": "lab",
+                "resourceVersion": "206405",
+                "uid": "730c9fbf-52d6-4e46-99ea-f30f44cf607d"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:54Z",
+            "message": "Container created",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:54Z",
+                "name": "with-volume.18f2ecb788095725",
+                "namespace": "lab",
+                "resourceVersion": "206413",
+                "uid": "7080b42b-7c6d-4456-bdb6-16fc7b89e9cb"
+            },
+            "reason": "Created",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 1,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-20T09:37:54Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "fieldPath": "spec.containers{c}",
+                "kind": "Pod",
+                "name": "with-volume",
+                "namespace": "lab",
+                "resourceVersion": "206405",
+                "uid": "730c9fbf-52d6-4e46-99ea-f30f44cf607d"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-20T09:37:54Z",
+            "message": "Container started",
+            "metadata": {
+                "creationTimestamp": "2026-12-20T09:37:54Z",
+                "name": "with-volume.18f2ecb78b05bd3a",
+                "namespace": "lab",
+                "resourceVersion": "206414",
+                "uid": "30c81caf-0b74-41d6-a81c-e39f01b35512"
+            },
+            "reason": "Started",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Normal"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

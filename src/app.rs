@@ -901,6 +901,7 @@ mod tests {
             created: None,
             cells: Vec::new(),
             ages: Vec::new(),
+            ..TableRow::default()
         }];
         a.resources.listed = true;
         a.resources.row_filter = "w".into();
@@ -1181,6 +1182,7 @@ mod tests {
             created: None,
             cells: vec![],
             ages: Vec::new(),
+            ..TableRow::default()
         };
         let rows = [row("web", "app"), row("lab", "Web-1")];
         let found = filter_rows(&rows, "web");
@@ -1521,6 +1523,7 @@ mod tests {
             created: None,
             cells: vec![],
             ages: Vec::new(),
+            ..TableRow::default()
         }
     }
 
@@ -1541,6 +1544,82 @@ mod tests {
         }
     }
 
+    fn event_rows(n: usize) -> Vec<TableRow> {
+        (0..n)
+            .map(|i| TableRow {
+                detail: Some(format!("Count      1\nFrom       kubelet\n\nmessage {i}")),
+                ..table_row("lab", &format!("e{i}"))
+            })
+            .collect()
+    }
+
+    fn listed_events(a: &mut App, n: usize) {
+        resources::select_kind(a, KindId::Event);
+        let id = a.resources.id;
+        apply_kind(a, id, KindUpdate::Listed(event_rows(n)));
+        a.resources.focus = Pane::Table;
+    }
+
+    #[test]
+    fn the_events_table_opens_at_its_newest_row_and_enter_opens_the_message_not_describe() {
+        let mut a = resources();
+        listed_events(&mut a, 5);
+        assert_eq!(a.selected, 4, "the newest event, at the bottom");
+        press(&mut a, KeyCode::Char('d'));
+        press(&mut a, KeyCode::Char('y'));
+        assert!(a.describe.is_none() && a.yaml.is_none() && !a.detail);
+        assert!(a.describe_request.is_none() && a.yaml_request.is_none());
+        press(&mut a, KeyCode::Enter);
+        assert!(a.detail && a.describe.is_none() && a.describe_request.is_none());
+        press(&mut a, KeyCode::Char('d'));
+        assert!(
+            a.describe.is_none(),
+            "keys of the table do nothing under the popup"
+        );
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.detail);
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.selected, 3);
+    }
+
+    #[test]
+    fn a_relist_keeps_the_events_position() {
+        let mut a = resources();
+        listed_events(&mut a, 5);
+        press(&mut a, KeyCode::Char('k'));
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(event_rows(5)));
+        assert_eq!(a.selected, 3, "only the first list opens at the bottom");
+    }
+
+    #[test]
+    fn events_open_at_the_bottom_again_after_another_kind_and_back() {
+        let mut a = resources();
+        listed_events(&mut a, 5);
+        press(&mut a, KeyCode::Char('k'));
+        resources::select_kind(&mut a, KindId::Service);
+        assert_eq!(a.selected, 0);
+        listed_events(&mut a, 3);
+        assert_eq!((a.selected, a.detail), (2, false));
+    }
+
+    #[test]
+    fn the_events_store_keeps_the_newest_thousand() {
+        let mut a = resources();
+        resources::select_kind(&mut a, KindId::Event);
+        let id = a.resources.id;
+        let at = |i: usize| Timestamp::from_second(i64::try_from(i).unwrap()).unwrap();
+        let rows = (0..1002)
+            .map(|i| TableRow {
+                ages: vec![("LAST SEEN", at(i))],
+                ..table_row("lab", &format!("e{i:04}"))
+            })
+            .collect();
+        apply_kind(&mut a, id, KindUpdate::Listed(rows));
+        assert_eq!(a.resources.rows.len(), 1000);
+        assert!(a.resources.rows.iter().all(|r| r.name.as_str() >= "e0002"));
+    }
+
     #[test]
     fn enter_on_a_kind_moves_to_its_table_and_a_kind_change_drops_the_rows() {
         let mut a = resources();
@@ -1553,9 +1632,9 @@ mod tests {
         assert_eq!(a.resources.kind, KindId::StatefulSet);
         assert_eq!((a.resources.rows.len(), a.selected), (0, 0));
         press(&mut a, KeyCode::Char('G'));
-        assert_eq!(a.resources.kind, KindId::Service);
+        assert_eq!(a.resources.kind, KindId::Event);
         press(&mut a, KeyCode::Char('j'));
-        assert_eq!(a.resources.kind, KindId::Service, "the last kind stays");
+        assert_eq!(a.resources.kind, KindId::Event, "the last kind stays");
         press(&mut a, KeyCode::Char('g'));
         assert_eq!(a.resources.kind, KindId::Deployment);
         press(&mut a, KeyCode::Char('k'));

@@ -39,6 +39,7 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::Job => "Job",
         KindId::CronJob => "CronJob",
         KindId::Service => "Service",
+        KindId::Event => "Event",
     }
 }
 
@@ -242,6 +243,9 @@ fn node_subject(app: &App) -> Option<Subject> {
 // The row under the cursor of a Resources table.
 fn kind_subject(app: &App) -> Option<Subject> {
     if app.tab != Tab::Resources {
+        return None;
+    }
+    if app.resources.kind == KindId::Event {
         return None;
     }
     let row = *visible_rows(&app.resources).get(app.selected)?;

@@ -1100,12 +1100,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Events: the full list
+- [x] Events: the full list
   - Uses: `EventRow` and its conversion from Phase 4 "Describe with events"; `EVENTS_MAX` from Phase 3; `watch_kind`; `KindId`, `KINDS`; `Loaded`; `reset_for_context`
   - `docs/screens.md` first: the Events columns, the full-message popup, and the order. Oldest first, as `kubectl get events --sort-by=.lastTimestamp` prints it, with the view opening scrolled to the bottom.
   - Produces:
-    - `EventListRow { namespace: String, object: String, event: EventRow }`
-    - a pure `event_list_rows(events: &[Event], now: Timestamp) -> Vec<EventListRow>`, sorted ascending by `lastTimestamp`. Events without `lastTimestamp` take the position kubectl gives them; the box reads it once from kubectl output on kind and writes it into the test.
+    - `EventListRow`, a `KindRow` over `Event` (the row layer's `TableRow` gains `sort` and `detail`), sorted by `row_order` on `lastTimestamp`; the age is a live `LAST SEEN` cell. Events without `lastTimestamp` come first, their order among themselves undefined: kubectl output on kind showed no such event after one with a timestamp.
     - `KindId::Event` and its `KINDS` entry (group Events)
   - Its own all-types watch (`watch_kind::<Event>`) is open only while Events is selected and keeps the newest `EVENTS_MAX`. It does not share the Problems Warning watch, where Normal events would push the warnings out. It is added to `reset_for_context`.
   - `Enter` opens the full stripped message, cut at a named bound.
