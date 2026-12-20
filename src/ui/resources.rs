@@ -197,7 +197,11 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
             keys.push(list);
         }
         (Pane::Table, None) => {
-            keys.extend(["1-6 tabs", "j/k move", "d describe", "y YAML", "/ filter"]);
+            keys.extend(["1-6 tabs", "j/k move"]);
+            if !visible_rows(r).is_empty() {
+                keys.extend(["d describe", "y YAML"]);
+            }
+            keys.push("/ filter");
             keys.extend(namespace);
             keys.extend(back);
             keys.push(list);
@@ -734,7 +738,7 @@ mod tests {
 
     #[test]
     fn the_list_the_table_and_a_hidden_list_each_name_their_keys() {
-        let mut a = loaded(vec![]);
+        let mut a = loaded(vec![row("lab", "web", &["1/1"])]);
         a.resources.focus = Pane::Kinds;
         assert_eq!(
             keys(&a),
@@ -751,6 +755,24 @@ mod tests {
             "1-6 tabs | j/k move | d describe | y YAML | / filter | n namespace | b show kinds | ? help | q quit"
         );
         assert!(hints(&a).ends_with(&TAIL));
+    }
+
+    #[test]
+    fn describe_and_yaml_are_named_only_while_a_row_can_be_opened() {
+        let named = |a: &App| keys(a).contains("d describe") || keys(a).contains("y YAML");
+        let mut loading = app();
+        loading.resources.focus = Pane::Table;
+        assert!(!named(&loading));
+        let mut empty = loaded(vec![]);
+        empty.resources.focus = Pane::Table;
+        assert!(!named(&empty));
+        let mut filtered = loaded(vec![row("lab", "web", &["1/1"])]);
+        filtered.resources.focus = Pane::Table;
+        assert!(named(&filtered));
+        filtered.resources.row_filter = "zzz".into();
+        assert!(!named(&filtered));
+        filtered.resources.row_filter.clear();
+        assert!(named(&filtered));
     }
 
     #[test]

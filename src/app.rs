@@ -800,6 +800,21 @@ mod tests {
     }
 
     #[test]
+    fn d_and_y_open_nothing_on_a_resources_table_without_a_row() {
+        let mut a = app();
+        a.tab = Tab::Resources;
+        a.resources.focus = Pane::Table;
+        for listed in [false, true] {
+            a.resources.listed = listed;
+            press(&mut a, KeyCode::Char('d'));
+            press(&mut a, KeyCode::Char('y'));
+            press(&mut a, KeyCode::Enter);
+            assert!(a.describe.is_none() && a.yaml.is_none());
+            assert!(a.describe_request.is_none() && a.yaml_request.is_none());
+        }
+    }
+
+    #[test]
     fn opening_the_picker_ends_the_loading_state() {
         let mut a = app();
         press(&mut a, KeyCode::Char('x'));

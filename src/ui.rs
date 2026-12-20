@@ -1185,6 +1185,12 @@ mod tests {
         let mut app = connected();
         app.tab = Tab::Resources;
         app.resources.listed = true;
+        app.resources.rows = vec![crate::k8s::TableRow {
+            namespace: Some("lab".into()),
+            name: "web".into(),
+            created: None,
+            cells: vec!["web".into(); 6],
+        }];
         app.resources.focus = crate::app::Pane::Table;
         let rows = screen(80, 24, &app);
         assert_eq!(

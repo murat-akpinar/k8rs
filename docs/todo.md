@@ -971,7 +971,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Context picker keeps contexts whose name is not safe to draw (from the Phase 4 review)
   - Acceptance: a context with a long or control-character name is listed with a cleaned copy and still picked by its raw name; the current context is never missing from the picker
 
-- [ ] Resources key line names `d` and `y` only on a row (from the Phase 4 review)
+- [x] Resources key line names `d` and `y` only on a row (from the Phase 4 review)
   - Acceptance: while loading and on an empty table the key line has no `d describe` / `y YAML`; a test per state
 
 - [x] Split `draw_table_pane`, `watch_kind_yaml`, `apply_msg` and `run` to the size limits (from the Phase 4 review and `security-reviewer`)
