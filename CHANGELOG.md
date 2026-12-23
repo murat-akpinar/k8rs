@@ -123,6 +123,7 @@
 - Split the message step out of run and attention_lines, and name the bare numbers in the Problems screen
 - Split the four functions over the size limits
 - Split the functions that were over the size limit at phase closure
+- Split start_watchers into one watch_store call per store
 
 ### Tests
 

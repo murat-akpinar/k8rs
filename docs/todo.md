@@ -1183,7 +1183,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Split `start_watchers` (`src/main.rs`, 59 lines) to the size limit (from the Storage box's `security-reviewer`)
+- [x] Split `start_watchers` (`src/main.rs`, 59 lines) to the size limit (from the Storage box's `security-reviewer`)
   - Acceptance: the function is ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
 - [ ] Ingresses and IngressClasses

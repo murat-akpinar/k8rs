@@ -80,7 +80,7 @@ Look here before writing something new. If something already does the job, don't
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
 | the namespace picker's highlighted row in the current list, by name and clamped when the name is gone (`Picker`, `picker_row`); the pickers key and draw code both resolve through it | src/app.rs, src/ui/pods.rs |
 | the `/` filter: case-insensitive substring of the pod name only (`name_matches`); the rows on screen after scope and filter (`visible_pods`) | src/app.rs |
-| watch a kind (LIST once, then changes) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`) | src/k8s/watch.rs |
+| watch a kind (LIST once, then changes) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`); an always-on store's watch, forwarded with its epoch (`watch_store`, listed in `start_watchers`) | src/k8s/watch.rs, src/main.rs |
 | the findings of one pod (`findings_of`), and the count of running pods (`running_pods`) | src/app.rs |
 | popup block with a key hint in its bottom border (`popup_block`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |
 | any API error as `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |

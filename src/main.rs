@@ -522,62 +522,42 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
 // into the one channel the event loop blocks on. Pods follow the load's fallback namespace.
 fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     stop_watchers(session);
-    let runtime = &session.runtime;
-    let _guard = runtime.enter();
-    let epoch = session.epoch.get();
+    let _guard = session.runtime.enter();
     let client = session.cluster().watch_client.clone();
-    let (node_tx, node_rx) = async_mpsc::channel(WATCH_BUFFER);
-    let (pod_tx, pod_rx) = async_mpsc::channel(WATCH_BUFFER);
-    let (event_tx, event_rx) = async_mpsc::channel(WATCH_BUFFER);
-    let (job_tx, job_rx) = async_mpsc::channel(WATCH_BUFFER);
-    let (hpa_tx, hpa_rx) = async_mpsc::channel(WATCH_BUFFER);
     let all = watcher::Config::default();
+    let probes = all.clone().fields(PROBE_EVENTS);
+    let nodes = Api::<Node>::all(client.clone());
     let pods = scoped_api::<Pod>(&client, pod_namespace);
-    let probes = Api::<CoreEvent>::all(client.clone());
-    let handles = vec![
-        watch_kind(
-            Api::<Node>::all(client.clone()),
-            all.clone(),
-            slim_node,
-            node_tx,
-        ),
-        watch_kind(pods, all.clone(), slim, pod_tx),
-        watch_kind(
-            probes,
-            all.clone().fields(PROBE_EVENTS),
-            slim_event,
-            event_tx,
-        ),
-        watch_kind(
-            scoped_api::<Job>(&client, pod_namespace),
-            all.clone(),
-            slim_job,
-            job_tx,
-        ),
-        watch_kind(
-            scoped_api::<HorizontalPodAutoscaler>(&client, pod_namespace),
-            all,
-            slim_hpa,
-            hpa_tx,
-        ),
+    let events = Api::<CoreEvent>::all(client.clone());
+    let jobs = scoped_api::<Job>(&client, pod_namespace);
+    let hpas = scoped_api::<HorizontalPodAutoscaler>(&client, pod_namespace);
+    *session.watch_tasks.borrow_mut() = vec![
+        watch_store(session, nodes, all.clone(), slim_node, Msg::Nodes),
+        watch_store(session, pods, all.clone(), slim, Msg::Pods),
+        watch_store(session, events, probes, slim_event, Msg::Events),
+        watch_store(session, jobs, all.clone(), slim_job, Msg::Jobs),
+        watch_store(session, hpas, all, slim_hpa, Msg::Hpas),
     ];
-    *session.watch_tasks.borrow_mut() = handles;
-    let tx = &session.tx;
-    forward(runtime, node_rx, tx.clone(), move |u| {
-        Msg::Nodes(epoch, Box::new(u))
+}
+
+// One store's watch, forwarded under the current epoch. Call it inside the runtime.
+fn watch_store<K, R>(
+    session: &Session,
+    api: Api<K>,
+    config: watcher::Config,
+    to_row: fn(&K) -> R,
+    msg: fn(u64, Box<KindUpdate<R>>) -> Msg,
+) -> JoinHandle<()>
+where
+    K: kube::Resource + Clone + DeserializeOwned + Debug + Send + 'static,
+    R: Send + 'static,
+{
+    let epoch = session.epoch.get();
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    forward(&session.runtime, rx, session.tx.clone(), move |u| {
+        msg(epoch, Box::new(u))
     });
-    forward(runtime, pod_rx, tx.clone(), move |u| {
-        Msg::Pods(epoch, Box::new(u))
-    });
-    forward(runtime, event_rx, tx.clone(), move |u| {
-        Msg::Events(epoch, Box::new(u))
-    });
-    forward(runtime, job_rx, tx.clone(), move |u| {
-        Msg::Jobs(epoch, Box::new(u))
-    });
-    forward(runtime, hpa_rx, tx.clone(), move |u| {
-        Msg::Hpas(epoch, Box::new(u))
-    });
+    watch_kind(api, config, to_row, tx)
 }
 
 fn stop_watchers(session: &Session) {
