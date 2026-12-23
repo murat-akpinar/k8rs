@@ -13,6 +13,7 @@ use std::borrow::Cow;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, HighlightSpacing, Paragraph, Row, Scrollbar,
@@ -52,11 +53,11 @@ const HELP_KEYS: [(&str, &str); 13] = [
     ("/", "filter (Pods, Resources)"),
     ("n", "namespace (Pods, Resources)"),
     ("x", "switch context"),
-    ("b", "show / hide kinds (Resources)"),
+    ("← →", "prev / next kind (Resources)"),
+    ("Shift+← →", "prev / next group (Resources)"),
     ("l", "logs of the selected pod"),
     ("r", "retry now (when disconnected)"),
-    ("?", "this help"),
-    ("q", "quit"),
+    ("? · q", "help · quit"),
 ];
 
 fn title(tab: Tab) -> &'static str {
@@ -269,14 +270,24 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
     let selected = TABS.iter().position(|&tab| tab == app.tab);
     let titles = TABS
         .iter()
-        .map(|&tab| format!(" {} {} ", number(tab), title(tab)));
-    let tabs = Tabs::new(titles)
+        .map(|&tab| format!(" {} {} ", number(tab), title(tab)))
+        .collect();
+    let t = &app.theme;
+    frame.render_widget(tab_row(titles, selected, t.tab_selected, t), inset(area));
+}
+
+fn tab_row(
+    titles: Vec<String>,
+    selected: Option<usize>,
+    highlight: Style,
+    t: &Theme,
+) -> Tabs<'static> {
+    Tabs::new(titles)
         .select(selected)
         .padding("", "")
         .divider(" ")
-        .style(app.theme.text)
-        .highlight_style(app.theme.tab_selected);
-    frame.render_widget(tabs, inset(area));
+        .style(t.text)
+        .highlight_style(highlight)
 }
 
 // ponytail: counts chars, not display width; wide (CJK) names may still overflow by a cell.
@@ -497,7 +508,17 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
 
 const KEY_LINE_TAIL: [&str; 3] = ["? help", "? close help", "q quit"];
 
+// A line that is too wide gives up the group hint first (docs/screens.md), then hints from the right.
 fn fit_hints(hints: &[&str], width: usize, sep: &str) -> String {
+    let all = hints.join(sep);
+    if all.chars().count() <= width {
+        return all;
+    }
+    let hints: Vec<&str> = hints
+        .iter()
+        .copied()
+        .filter(|h| *h != resources::GROUP_HINT)
+        .collect();
     let tail_at = hints
         .iter()
         .rposition(|h| !KEY_LINE_TAIL.contains(h))
@@ -1194,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn resources_key_line_at_80x24_drops_whole_hints_from_the_right() {
+    fn resources_key_line_gives_up_the_group_hint_at_80_columns() {
         let mut app = connected();
         app.tab = Tab::Resources;
         app.resources.listed = true;
@@ -1206,11 +1227,14 @@ mod tests {
             ages: Vec::new(),
             ..Default::default()
         }];
-        app.resources.focus = crate::app::Pane::Table;
         let rows = screen(80, 24, &app);
         assert_eq!(
             rows[23].trim_end(),
-            "  1-6 tabs  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit"
+            "  ←/→ kind  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit"
+        );
+        assert_eq!(
+            screen(120, 36, &app)[35].trim_end(),
+            "  ←/→ kind   ⇧←/→ group   j/k move   d describe   y YAML   / filter   n namespace   ? help   q quit"
         );
         assert_eq!(
             rows[22].split("  ").next().unwrap(),
@@ -1234,10 +1258,12 @@ mod tests {
         let mut app = connected();
         app.help = true;
         let rows = screen(80, 24, &app);
-        assert!(
-            rows.iter()
-                .any(|r| r.contains("show / hide kinds (Resources)"))
-        );
+        for text in [
+            "prev / next kind (Resources)",
+            "prev / next group (Resources)",
+        ] {
+            assert!(rows.iter().any(|r| r.contains(text)), "{text}");
+        }
         assert!(
             rows.iter()
                 .any(|r| r.contains("The $ line shows the same view as kubectl."))

@@ -78,6 +78,7 @@
 - Add PersistentVolumeClaims, PersistentVolumes and StorageClasses to the Resources tab
 - Add Ingresses and IngressClasses to the Resources tab
 - Add NetworkPolicies to the Resources tab
+- Replace the Resources kind list with group and kind sub-tabs
 
 ### Fixes
 

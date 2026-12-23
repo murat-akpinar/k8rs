@@ -2,23 +2,22 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Cell, Clear, HighlightSpacing, List, ListState, Paragraph, Row, TableState, Wrap,
-};
+use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState, Wrap};
 
 use super::failure::retrying;
 use super::{
-    MARKER, MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, popup_block,
-    selectable_table, titled_block,
+    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
+    selectable_table, tab_row, titled_block,
 };
-use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, kind_state, visible_rows};
-use crate::k8s::{KINDS, KindEntry, KindId, KindLoaded, TableRow, columns, has_describe};
+use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, visible_rows};
+use crate::k8s::{KindEntry, KindId, KindLoaded, TableRow, columns, has_describe};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
-const OTHER_MARKER: &str = "▷";
-const LIST_WIDE: u16 = 28;
-const LIST_NARROW: u16 = 24;
+pub(super) const GROUP_HINT: &str = "⇧←/→ group";
+// Every name of a tab row has a cell on both sides and one between it and the next.
+const TAB_SIDES: usize = 2;
+const TAB_GAP: usize = 1;
 const SPACING: usize = 1;
 const NAME_MIN: usize = 10;
 const BORDERS: usize = 2;
@@ -27,7 +26,6 @@ const TITLE_FRAME: usize = 5;
 const UNKNOWN: &str = "<unknown>";
 const TOP_GAP: u16 = 2;
 const SIDE_GAP: u16 = 2;
-const KIND_INDENT: &str = "   ";
 const POPUP_WIDTH: u16 = 100;
 // `kind/name` of an event's object; a longer one is cut with `…` so it does not push columns out.
 const OBJECT_CAP: usize = 30;
@@ -40,7 +38,7 @@ fn kind_title(entry: &KindEntry, scope: Option<&str>, count: Option<usize>) -> S
         (true, Some(ns)) => format!("namespace {ns}"),
         (true, None) => "all namespaces".to_owned(),
     };
-    let mut parts = vec![format!("{:?} › {}", entry.group, entry.title)];
+    let mut parts = vec![entry.title.to_owned()];
     parts.extend(entry.short.map(str::to_owned));
     parts.push(scope);
     parts.extend(count.map(|n| n.to_string()));
@@ -227,53 +225,29 @@ fn row_keys(r: &Resources) -> Vec<&'static str> {
     describe.into_iter().chain(["y YAML"]).collect()
 }
 
-// The key line of the Resources tab for the pane and state; only keys that work are named.
+// The key line of the Resources tab for the state; only keys that work are named.
 pub(super) fn hints(app: &App) -> Vec<&'static str> {
     if app.detail {
         return vec!["esc close", "? help", "q quit"];
     }
     let (r, kind) = (&app.resources, entry(app.resources.kind));
-    let state = kind_state(r);
-    let again = match &state {
-        Some(KindLoaded::NotInstalled) => Some("r check again"),
-        Some(KindLoaded::Ready(_)) | None => None,
-        Some(_) => Some("r try again"),
-    };
     let namespace = kind.namespaced.then_some("n namespace");
-    let list = if r.hidden {
-        "b show kinds"
-    } else {
-        "b hide kinds"
-    };
-    let back = match (r.hidden, r.row_filter.is_empty()) {
-        (true, true) => None,
-        (_, false) => Some("esc clear filter"),
-        (false, true) => Some("esc kinds"),
-    };
-    let mut keys = Vec::new();
-    match (r.focus, again) {
-        (Pane::Kinds, _) => {
-            keys.extend(["1-6 tabs", "j/k move", "⏎ open table"]);
-            keys.extend(again);
-            keys.extend(["/ filter kinds"]);
-            keys.extend((!r.kind_filter.is_empty()).then_some("esc clear filter"));
-            keys.push(list);
-        }
-        (Pane::Table, None) => {
-            keys.extend(["1-6 tabs", "j/k move"]);
+    let mut keys = vec!["←/→ kind", GROUP_HINT];
+    match kind_state(r) {
+        Some(KindLoaded::Ready(_)) | None => {
+            keys.extend((!visible_rows(r).is_empty()).then_some("j/k move"));
             keys.extend(row_keys(r));
             keys.push("/ filter");
-            keys.extend(namespace.into_iter().chain(back));
-            keys.push(list);
+            keys.extend(namespace);
+            keys.extend((!r.row_filter.is_empty()).then_some("esc clear filter"));
         }
-        (Pane::Table, Some(again)) => {
-            keys.extend(namespace.filter(|_| matches!(state, Some(KindLoaded::Denied { .. }))));
-            keys.push(again);
-            if !matches!(state, Some(KindLoaded::LoginExpired)) {
-                keys.extend(back);
-                keys.push(list);
-            }
+        Some(KindLoaded::Denied { .. }) => {
+            keys.extend(namespace);
+            keys.push("r try again");
         }
+        Some(KindLoaded::NotInstalled) => keys.push("r check again"),
+        Some(KindLoaded::LoginExpired) => keys = vec!["r try again"],
+        Some(KindLoaded::Failed(_)) => keys.push("r try again"),
     }
     keys.extend(["? help", "q quit"]);
     keys
@@ -381,49 +355,52 @@ fn draw_state_block(frame: &mut Frame, inner: Rect, lines: &[String], app: &App)
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
 }
 
-fn hidden_note(hidden: &[&str], list_shown: bool, full: usize) -> String {
-    let how = if list_shown {
-        "b hides the kind list".to_owned()
-    } else {
-        format!("a wider terminal shows them (≥ {full} columns)")
-    };
-    format!(" → {}: {how}", hidden.join(", "))
+fn hidden_note(hidden: &[&str], full: usize) -> String {
+    format!(
+        " → {}: a wider terminal shows them (≥ {full} columns)",
+        hidden.join(", ")
+    )
 }
 
-fn draw_kinds(frame: &mut Frame, area: Rect, app: &App) {
-    let (t, r) = (&app.theme, &app.resources);
-    let mut block = titled_block("Kinds", t);
-    if area.width >= LIST_WIDE {
-        let hint = vec![
-            Span::styled(" / filter ", t.muted),
-            Span::styled("─", t.border),
-        ];
-        block = block.title_top(Line::from(hint).right_aligned());
+// The names of a tab row that is `width` wide: short names replace the longest full ones until it fits.
+fn tab_names(kinds: &[&'static KindEntry], width: usize) -> Vec<&'static str> {
+    let mut names: Vec<&str> = kinds.iter().map(|e| e.title).collect();
+    let wide = |names: &[&str]| {
+        let text: usize = names.iter().map(|n| n.chars().count() + TAB_SIDES).sum();
+        text + TAB_GAP * names.len().saturating_sub(1)
+    };
+    while wide(&names) > width {
+        let longest = (0..names.len())
+            .filter(|&i| names[i] == kinds[i].title && kinds[i].short.is_some())
+            .max_by_key(|&i| names[i].chars().count());
+        let Some((at, short)) = longest.and_then(|i| Some((i, kinds[i].short?))) else {
+            break;
+        };
+        names[at] = short;
     }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines = kind_lines(KINDS, r.kind, &r.kind_filter);
-    let room = usize::from(inner.width).saturating_sub(MARKER_WIDTH);
-    let items: Vec<String> = lines
+    names
+}
+
+fn draw_sub_tabs(frame: &mut Frame, group_row: Rect, kind_row: Rect, app: &App) {
+    let (t, kind) = (&app.theme, app.resources.kind);
+    let (groups, current) = (groups(), entry(kind).group);
+    let titles = groups.iter().map(|g| format!(" {g:?} ")).collect();
+    let at = groups.iter().position(|&g| g == current);
+    frame.render_widget(tab_row(titles, at, t.tab_selected, t), inset(group_row));
+    let kinds: Vec<&KindEntry> = kinds_of(current).collect();
+    let at = kinds.iter().position(|e| e.id == kind);
+    let titles = tab_names(&kinds, usize::from(inset(kind_row).width))
         .iter()
-        .map(|line| match line {
-            KindLine::Group { group, expanded } => {
-                let fold = if *expanded { '▾' } else { '▸' };
-                fit_text(&format!("{fold} {group:?}"), room)
+        .enumerate()
+        .map(|(i, name)| {
+            if Some(i) == at {
+                format!("‹{name}›")
+            } else {
+                format!(" {name} ")
             }
-            KindLine::Kind(id) => fit_text(&format!("{KIND_INDENT}{}", entry(*id).title), room),
         })
         .collect();
-    let at = lines.iter().position(|l| *l == KindLine::Kind(r.kind));
-    let focused = r.focus == Pane::Kinds;
-    let list = List::new(items)
-        .highlight_symbol(if focused { MARKER } else { OTHER_MARKER })
-        .highlight_spacing(HighlightSpacing::Always)
-        .highlight_style(if focused { t.selected } else { t.text });
-    frame.render_stateful_widget(list, inner, &mut ListState::default().with_selected(at));
-    if lines.len() > usize::from(inner.height) {
-        draw_scrollbar(frame, area, at.unwrap_or(0), lines.len(), t);
-    }
+    frame.render_widget(tab_row(titles, at, t.accent, t), inset(kind_row));
 }
 
 fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
@@ -479,13 +456,6 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
         }))
     });
     let table = selectable_table(body, Some(header), &widths, SPACING, t);
-    let table = if r.focus == Pane::Table {
-        table
-    } else {
-        table
-            .highlight_symbol(OTHER_MARKER)
-            .row_highlight_style(t.text)
-    };
     let mut state = TableState::default().with_selected(Some(app.selected));
     let note_row = u16::from(shown.len() < heads.len());
     let grid = Rect {
@@ -493,18 +463,12 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
         ..inner
     };
     frame.render_stateful_widget(table, grid, &mut state);
-    if let Some(row) = (app.detail && r.kind == KindId::Event)
-        .then(|| rows.get(app.selected))
-        .flatten()
-    {
-        draw_event_popup(frame, inner, row, app);
-    }
     let room = usize::from(grid.height.saturating_sub(1));
     if rows.len() > room {
         draw_scrollbar(frame, area, app.selected, rows.len(), t);
     }
     if shown.len() < heads.len() {
-        let note = hidden_note_for(app, heads, &shown, &natural);
+        let note = hidden_note_for(heads, &shown, &natural);
         let below_rows = grid.y + 2 + u16::try_from(rows.len().min(room)).unwrap_or(0);
         draw_note_row(frame, inner, below_rows, &note, app);
     }
@@ -520,7 +484,8 @@ fn hard_wrap(line: &str, width: usize) -> Vec<String> {
 }
 
 // The popup of an Events row: its columns by name, then `detail` (count, source, whole message).
-fn draw_event_popup(frame: &mut Frame, inner: Rect, row: &TableRow, app: &App) {
+// Drawn over the sub-tabs too, so a long message has room at 80×24.
+fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
     let t = &app.theme;
     let cells = full_cells(columns(KindId::Event), row, app.now);
     let heads = ["Namespace", "Last seen", "Type", "Reason", "Object"];
@@ -529,7 +494,7 @@ fn draw_event_popup(frame: &mut Frame, inner: Rect, row: &TableRow, app: &App) {
         .zip(&cells)
         .map(|(head, cell)| format!("{head:<10} {cell}"))
         .collect();
-    let width = inner.width.saturating_sub(2 * SIDE_GAP).min(POPUP_WIDTH);
+    let width = body.width.saturating_sub(2 * SIDE_GAP).min(POPUP_WIDTH);
     let text_width = usize::from(width.saturating_sub(2)).max(1);
     let rows = lines
         .iter()
@@ -537,15 +502,15 @@ fn draw_event_popup(frame: &mut Frame, inner: Rect, row: &TableRow, app: &App) {
         .chain(row.detail.iter().flat_map(|d| d.lines()))
         .flat_map(|l| hard_wrap(l, text_width));
     let mut rows: Vec<String> = rows.collect();
-    let room = usize::from(inner.height.saturating_sub(2));
+    let room = usize::from(body.height.saturating_sub(2));
     if rows.len() > room {
         rows.truncate(room.saturating_sub(1));
         rows.push("…".into());
     }
     let height = u16::try_from(rows.len() + 2).unwrap_or(u16::MAX);
     let area = Rect {
-        x: inner.x + inner.width.saturating_sub(width) / 2,
-        y: inner.y + inner.height.saturating_sub(height) / 2,
+        x: body.x + body.width.saturating_sub(width) / 2,
+        y: body.y + body.height.saturating_sub(height) / 2,
         width,
         height,
     };
@@ -571,13 +536,13 @@ fn fit_columns(heads: &[&str], natural: &[usize], avail: usize) -> (Vec<usize>, 
     (shown, widths)
 }
 
-fn hidden_note_for(app: &App, heads: &[&str], shown: &[usize], natural: &[usize]) -> String {
+fn hidden_note_for(heads: &[&str], shown: &[usize], natural: &[usize]) -> String {
     let hidden: Vec<&str> = (0..heads.len())
         .filter(|i| !shown.contains(i))
         .map(|i| heads[i])
         .collect();
     let full = width_of(&(0..heads.len()).collect::<Vec<_>>(), natural) + MARKER_WIDTH + BORDERS;
-    hidden_note(&hidden, !app.resources.hidden, full)
+    hidden_note(&hidden, full)
 }
 
 fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, app: &App) {
@@ -594,25 +559,30 @@ fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, ap
 }
 
 pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
-    if app.resources.hidden {
-        return draw_table_pane(frame, body, app);
-    }
-    let width = if body.width >= WIDE {
-        LIST_WIDE
-    } else {
-        LIST_NARROW
-    };
-    let [list, table] =
-        Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(body);
-    draw_kinds(frame, list, app);
+    let [groups, kinds, table] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(body);
+    draw_sub_tabs(frame, groups, kinds, app);
     draw_table_pane(frame, table, app);
+    let r = &app.resources;
+    let listed = matches!(kind_state(r), Some(KindLoaded::Ready(_)));
+    if app.detail
+        && listed
+        && r.kind == KindId::Event
+        && let Some(row) = visible_rows(r).get(app.selected)
+    {
+        draw_event_popup(frame, body, row, app);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::RETRY_SECONDS;
-    use crate::k8s::{ApiFailure, Failure, KindGroup, KindId};
+    use crate::k8s::{ApiFailure, Failure, KINDS, KindGroup, KindId};
     use crate::theme::{Flavour, theme};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -660,27 +630,91 @@ mod tests {
     }
 
     #[test]
-    fn title_names_group_short_name_scope_and_count() {
+    fn title_names_the_kind_its_short_name_scope_and_count() {
         let deploy = entry(KindId::Deployment);
         assert_eq!(
             kind_title(deploy, None, Some(3)),
-            "Workloads › Deployments · deploy · all namespaces · 3"
+            "Deployments · deploy · all namespaces · 3"
         );
         assert_eq!(
             kind_title(deploy, Some("shop"), None),
-            "Workloads › Deployments · deploy · namespace shop"
+            "Deployments · deploy · namespace shop"
         );
         let cluster_wide = KindEntry {
             namespaced: false,
             short: None,
-            group: KindGroup::Storage,
             title: "StorageClasses",
             ..*deploy
         };
         assert_eq!(
             kind_title(&cluster_wide, Some("shop"), Some(1)),
-            "Storage › StorageClasses · cluster-wide · 1"
+            "StorageClasses · cluster-wide · 1"
         );
+    }
+
+    #[test]
+    fn a_kind_row_takes_short_names_longest_first_until_it_fits() {
+        let kinds: Vec<&KindEntry> = kinds_of(KindGroup::Workloads).collect();
+        let full = tab_names(&kinds, 200);
+        assert_eq!(full, kinds.iter().map(|e| e.title).collect::<Vec<_>>());
+        assert_eq!(
+            tab_names(&kinds, 78),
+            [
+                "Deployments",
+                "StatefulSets",
+                "DaemonSets",
+                "Jobs",
+                "CronJobs",
+                "hpa"
+            ]
+        );
+        assert_eq!(tab_names(&kinds, 60)[..2], ["Deployments", "sts"]);
+        assert_eq!(
+            tab_names(&kinds, 0),
+            ["deploy", "sts", "ds", "Jobs", "cj", "hpa"],
+            "a kind without a short name keeps its full one"
+        );
+    }
+
+    #[test]
+    fn the_group_and_kind_rows_of_every_kind_fit_80_columns() {
+        for want in KINDS {
+            let mut a = app();
+            a.resources.kind = want.id;
+            let lines = screen(80, 24, &a);
+            assert_eq!(
+                lines[0].trim_end(),
+                "  Workloads   Network   Storage   Events"
+            );
+            let row = lines[1].trim_end();
+            let shown = |e: &KindEntry| {
+                let name =
+                    |n: &str| row.contains(&format!(" {n} ")) || row.ends_with(&format!(" {n}"));
+                name(e.title) || e.short.is_some_and(name)
+            };
+            let others = kinds_of(want.group).filter(|e| e.id != want.id);
+            assert!(others.into_iter().all(shown), "{row}");
+            assert!(row.contains('‹') && row.contains('›'), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_chosen_group_is_reversed_and_the_chosen_kind_is_accent_text_in_angle_marks() {
+        let mut a = app();
+        a.resources.kind = KindId::Ingress;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw_resources(f, f.area(), &a)).unwrap();
+        let buf = terminal.backend().buffer();
+        let line = |y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert_eq!(
+            line(1).trim_end(),
+            "  Services  ‹Ingresses›  IngressClasses   NetworkPolicies"
+        );
+        assert_eq!(buf[(14, 0)].symbol(), "N");
+        assert_eq!(buf[(14, 0)].modifier, a.theme.tab_selected.add_modifier);
+        assert_eq!(buf[(13, 1)].symbol(), "I");
+        assert_eq!(Some(buf[(13, 1)].fg), a.theme.accent.fg);
+        assert_eq!(Some(buf[(2, 1)].fg), a.theme.text.fg);
     }
 
     #[test]
@@ -691,13 +725,10 @@ mod tests {
     }
 
     #[test]
-    fn deployments_table_beside_the_kind_list_at_80x24() {
-        let mut a = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
-        a.resources.focus = Pane::Table;
-        let lines = screen(80, 24, &a);
-        assert!(lines[0].contains("Kinds"));
-        assert!(contains(&lines, "▾ Workloads"));
-        assert!(contains(&lines, "▷  "), "list marker is the other pane's");
+    fn deployments_table_takes_the_whole_width_at_80x24() {
+        let lines = screen(80, 24, &loaded(vec![row("lab", "web", &["1/1", "1", "1"])]));
+        assert!(lines[2].starts_with("╭─ Deployments · deploy · all namespaces · 1 ─"));
+        assert!(lines[2].ends_with('╮'));
         assert!(contains(&lines, "▶lab"));
         assert!(contains(
             &lines,
@@ -707,45 +738,33 @@ mod tests {
     }
 
     #[test]
-    fn a_title_wider_than_the_pane_ends_in_an_ellipsis_inside_the_frame() {
-        let mut a = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
-        a.resources.focus = Pane::Table;
-        let lines = screen(80, 24, &a);
-        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
-        let title = title.expect("the table title is drawn");
-        assert!(title.contains('…') && title.trim_end().ends_with('╮'));
-        a.resources.hidden = true;
-        let lines = screen(80, 24, &a);
-        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
-        let title = title.expect("the table title is drawn");
-        assert!(title.contains("all namespaces · 1"));
+    fn a_title_wider_than_the_table_ends_in_an_ellipsis_inside_the_frame() {
         let mut long = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
         long.scope = Some("n".repeat(120));
-        long.resources.hidden = true;
-        let lines = screen(160, 24, &long);
-        let title = lines.iter().find(|l| l.contains("Workloads › Deployments"));
-        let title = title.expect("the table title is drawn");
+        let title = &screen(80, 24, &long)[2];
+        assert!(title.contains('…') && title.ends_with('╮'), "{title}");
+        let title = &screen(160, 24, &long)[2];
         assert!(title.contains('…') && title.contains("/ filter · n namespace"));
     }
 
     #[test]
     fn a_wide_row_hides_columns_and_names_them() {
-        let mut a = loaded(vec![row(
+        let a = loaded(vec![row(
             "kube-system",
-            "coredns-with-a-long-name",
+            &"x".repeat(45),
             &["1/1", "1", "1"],
         )]);
-        a.resources.focus = Pane::Table;
         let lines = screen(80, 24, &a);
         assert!(contains(
             &lines,
-            "→ UP-TO-DATE, AVAILABLE: b hides the kind list"
+            "→ UP-TO-DATE, AVAILABLE: a wider terminal shows them (≥ 97 columns)"
         ));
         assert!(contains(&lines, "NAMESPACE   NAME"));
-        a.resources.hidden = true;
-        let lines = screen(80, 24, &a);
-        assert!(contains(&lines, "UP-TO-DATE"), "the whole width fits them");
-        assert!(!contains(&lines, "→"));
+        assert!(contains(&screen(96, 24, &a), "→ AVAILABLE"));
+        assert!(
+            !contains(&screen(97, 24, &a), "→"),
+            "the named width is enough"
+        );
     }
 
     #[test]
@@ -754,13 +773,12 @@ mod tests {
             .map(|i| {
                 row(
                     "kube-system",
-                    &format!("coredns-with-a-long-name-{i:02}"),
+                    &format!("{}-{i:02}", "x".repeat(60)),
                     &["1/1", "1", "1"],
                 )
             })
             .collect();
-        let mut a = loaded(rows);
-        a.resources.focus = Pane::Table;
+        let a = loaded(rows);
         assert!(contains(
             &screen(80, 24, &a),
             "→ READY, UP-TO-DATE, AVAILABLE"
@@ -840,7 +858,6 @@ mod tests {
             },
         ]);
         a.resources.kind = KindId::Event;
-        a.resources.focus = Pane::Table;
         a.selected = 1;
         a
     }
@@ -862,7 +879,7 @@ mod tests {
         assert!(contains(&wide, "Back-off restarting failed container"));
         let narrow = screen(80, 24, &a);
         assert!(contains(&narrow, "MESSAGE") && contains(&narrow, "Back-off"));
-        assert!(contains(&narrow, "→ "), "hidden columns are named");
+        assert!(contains(&narrow, "OBJECT") && !contains(&narrow, "→ "));
         assert_eq!(
             command(&a),
             "kubectl get events -A --sort-by=.lastTimestamp"
@@ -904,6 +921,23 @@ mod tests {
         );
         a.resources.rows[1].detail = Some("Count      1\nFrom       x\n\nshort END".into());
         assert!(contains(&screen(80, 24, &a), "short END"));
+    }
+
+    #[test]
+    fn a_400_character_message_is_whole_in_the_body_of_an_80x24_screen() {
+        let mut a = events_app();
+        let long = format!("{}END", "x".repeat(397));
+        a.resources.rows[1].detail = Some(format!("Count      1\nFrom       x\n\n{long}"));
+        a.detail = true;
+        assert!(contains(&screen(80, 18, &a), "END"));
+        a.resources.error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "x".into(),
+        });
+        assert!(
+            !contains(&screen(80, 18, &a), "Event ·"),
+            "no row, no popup"
+        );
     }
 
     #[test]
@@ -994,37 +1028,29 @@ mod tests {
     }
 
     #[test]
-    fn the_list_the_table_and_a_hidden_list_each_name_their_keys() {
-        let mut a = loaded(vec![row("lab", "web", &["1/1"])]);
-        a.resources.focus = Pane::Kinds;
+    fn a_table_with_rows_names_the_keys_of_the_kinds_the_groups_and_the_row() {
+        let a = loaded(vec![row("lab", "web", &["1/1"])]);
         assert_eq!(
             keys(&a),
-            "1-6 tabs | j/k move | ⏎ open table | / filter kinds | b hide kinds | ? help | q quit"
-        );
-        a.resources.focus = Pane::Table;
-        assert_eq!(
-            keys(&a),
-            "1-6 tabs | j/k move | d describe | y YAML | / filter | n namespace | esc kinds | b hide kinds | ? help | q quit"
-        );
-        a.resources.hidden = true;
-        assert_eq!(
-            keys(&a),
-            "1-6 tabs | j/k move | d describe | y YAML | / filter | n namespace | b show kinds | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | j/k move | d describe | y YAML | / filter | n namespace | ? help | q quit"
         );
         assert!(hints(&a).ends_with(&TAIL));
+        let mut empty = loaded(vec![]);
+        empty.resources.kind = KindId::IngressClass;
+        assert_eq!(
+            keys(&empty),
+            "←/→ kind | ⇧←/→ group | / filter | ? help | q quit"
+        );
     }
 
     #[test]
     fn describe_and_yaml_are_named_only_while_a_row_can_be_opened() {
         let named = |a: &App| keys(a).contains("d describe") || keys(a).contains("y YAML");
-        let mut loading = app();
-        loading.resources.focus = Pane::Table;
+        let loading = app();
         assert!(!named(&loading));
-        let mut empty = loaded(vec![]);
-        empty.resources.focus = Pane::Table;
+        let empty = loaded(vec![]);
         assert!(!named(&empty));
         let mut filtered = loaded(vec![row("lab", "web", &["1/1"])]);
-        filtered.resources.focus = Pane::Table;
         assert!(named(&filtered));
         filtered.resources.row_filter = "zzz".into();
         assert!(!named(&filtered));
@@ -1033,15 +1059,11 @@ mod tests {
     }
 
     #[test]
-    fn each_failure_names_how_to_ask_again() {
-        let table = |kind| {
-            let mut a = failed(kind, "x");
-            a.resources.focus = Pane::Table;
-            keys(&a)
-        };
+    fn each_failure_names_how_to_ask_again_and_how_to_leave_the_kind() {
+        let table = |kind| keys(&failed(kind, "x"));
         assert_eq!(
             table(ApiFailure::Denied),
-            "n namespace | r try again | esc kinds | b hide kinds | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | n namespace | r try again | ? help | q quit"
         );
         assert_eq!(
             table(ApiFailure::LoginExpired),
@@ -1049,14 +1071,12 @@ mod tests {
         );
         assert_eq!(
             table(ApiFailure::NotFound),
-            "r check again | esc kinds | b hide kinds | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | r check again | ? help | q quit"
         );
         assert_eq!(
             table(ApiFailure::Unreachable),
-            "r try again | esc kinds | b hide kinds | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | r try again | ? help | q quit"
         );
-        let on_list = failed(ApiFailure::Unreachable, "x");
-        assert!(keys(&on_list).contains("⏎ open table | r try again | / filter kinds"));
     }
 
     #[test]
@@ -1104,12 +1124,10 @@ mod tests {
     #[test]
     fn esc_is_offered_as_clearing_while_a_filter_is_set() {
         let mut a = loaded(vec![]);
-        a.resources.focus = Pane::Table;
         a.resources.row_filter = "web".into();
-        assert!(keys(&a).contains("n namespace | esc clear filter | b hide kinds"));
-        a.resources.focus = Pane::Kinds;
-        a.resources.kind_filter = "dep".into();
-        assert!(keys(&a).contains("/ filter kinds | esc clear filter | b hide kinds"));
+        assert!(keys(&a).contains("n namespace | esc clear filter | ? help"));
+        a.resources.row_filter.clear();
+        assert!(!keys(&a).contains("esc"));
     }
 
     #[test]
@@ -1199,13 +1217,8 @@ mod tests {
         let mut a = loaded(vec![class]);
         a.scope = Some("shop".into());
         a.resources.kind = KindId::StorageClass;
-        a.resources.focus = Pane::Table;
-        a.resources.hidden = true;
         let lines = screen(120, 24, &a);
-        assert!(contains(
-            &lines,
-            "Storage › StorageClasses · sc · cluster-wide · 1"
-        ));
+        assert!(contains(&lines, "StorageClasses · sc · cluster-wide · 1"));
         assert!(contains(
             &lines,
             "▶standard (default) rancher.io/local-path"
@@ -1213,7 +1226,7 @@ mod tests {
         assert_eq!(command(&a), "kubectl get storageclasses");
         assert_eq!(
             keys(&a),
-            "1-6 tabs | j/k move | y YAML | / filter | b show kinds | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | j/k move | y YAML | / filter | ? help | q quit"
         );
     }
 

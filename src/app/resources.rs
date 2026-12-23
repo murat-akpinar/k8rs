@@ -1,31 +1,18 @@
-use ratatui::crossterm::event::KeyCode;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
-    App, Tab, clamp_selection, filter_rows, keeping_selection, moved, name_matches, open_describe,
-    open_picker, open_yaml, set_filter, tab_key, table_key,
+    App, Tab, clamp_selection, filter_rows, keeping_selection, moved, open_describe, open_picker,
+    open_yaml, table_key,
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
     has_describe, loaded_failure, row_order, trim_event_rows,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pane {
-    Kinds,
-    Table,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum KindLine {
-    Group { group: KindGroup, expanded: bool },
-    Kind(KindId),
-}
-
 pub struct Resources {
     pub kind: KindId,
-    pub focus: Pane,
-    pub hidden: bool,
-    pub kind_filter: String,
+    // The kind last open in each group, one per group; a group not here opens its first kind.
+    pub last_kinds: Vec<KindId>,
     pub row_filter: String,
     pub rows: Vec<TableRow>,
     // Identifies the watch the rows belong to; it only grows, so a late answer is told apart.
@@ -46,9 +33,7 @@ impl Default for Resources {
     fn default() -> Self {
         Self {
             kind: KINDS[0].id,
-            focus: Pane::Kinds,
-            hidden: false,
-            kind_filter: String::new(),
+            last_kinds: Vec::new(),
             row_filter: String::new(),
             rows: Vec::new(),
             id: 0,
@@ -70,14 +55,15 @@ pub fn visible_rows(r: &Resources) -> Vec<&TableRow> {
     filter_rows(&r.rows, &r.row_filter)
 }
 
-// Survives a kind change: the list's own state and `id`.
+// Survives a kind change: the last kind of each group and `id`.
 pub fn select_kind(app: &mut App, id: KindId) {
     let old = std::mem::take(&mut app.resources);
+    let mut last_kinds = old.last_kinds;
+    last_kinds.retain(|&k| entry(k).group != entry(id).group);
+    last_kinds.push(id);
     app.resources = Resources {
         kind: id,
-        focus: old.focus,
-        hidden: old.hidden,
-        kind_filter: old.kind_filter,
+        last_kinds,
         id: old.id,
         ..Resources::default()
     };
@@ -153,114 +139,64 @@ pub fn retry_kind(app: &mut App, id: u64) {
     }
 }
 
-// `to` takes the current position among the kinds the filter keeps, and how many there are.
-fn move_kind(app: &mut App, to: impl FnOnce(usize, usize) -> usize) {
-    let ids: Vec<KindId> = matching(KINDS, &app.resources.kind_filter)
-        .map(|e| e.id)
-        .collect();
-    let at = ids
-        .iter()
-        .position(|&id| id == app.resources.kind)
-        .unwrap_or(0);
-    if let Some(&id) = ids
-        .get(to(at, ids.len()))
-        .filter(|&&id| id != app.resources.kind)
-    {
+// The groups that have a kind, in registry order.
+pub fn groups() -> Vec<KindGroup> {
+    let mut groups: Vec<KindGroup> = KINDS.iter().map(|e| e.group).collect();
+    groups.dedup();
+    groups
+}
+
+pub fn kinds_of(group: KindGroup) -> impl Iterator<Item = &'static KindEntry> {
+    KINDS.iter().filter(move |e| e.group == group)
+}
+
+fn change_kind(app: &mut App, id: KindId) {
+    if id != app.resources.kind {
         select_kind(app, id);
     }
 }
 
-pub fn step_kind(app: &mut App, by: isize) {
-    move_kind(app, |at, len| moved(at, len, by));
+fn step_kind(app: &mut App, by: isize) {
+    let at = KINDS.iter().position(|e| e.id == app.resources.kind);
+    change_kind(app, KINDS[moved(at.unwrap_or(0), KINDS.len(), by)].id);
 }
 
-// After the kind filter changed: a current kind that no longer matches gives way to the first match.
-pub fn settle_kind(app: &mut App) {
-    let ids: Vec<KindId> = matching(KINDS, &app.resources.kind_filter)
-        .map(|e| e.id)
-        .collect();
-    if let Some(&first) = ids.first().filter(|_| !ids.contains(&app.resources.kind)) {
-        select_kind(app, first);
+fn step_group(app: &mut App, by: isize) {
+    let (groups, current) = (groups(), entry(app.resources.kind).group);
+    let at = groups.iter().position(|&g| g == current).unwrap_or(0);
+    let to = groups[moved(at, groups.len(), by)];
+    if to == current {
+        return;
+    }
+    let mut seen = app.resources.last_kinds.iter().copied();
+    let first = kinds_of(to).map(|e| e.id).next();
+    if let Some(id) = seen.find(|&k| entry(k).group == to).or(first) {
+        change_kind(app, id);
     }
 }
 
 // --- START FEATURE: resources-keys ---
 // The keys of the Resources tab, as in docs/screens.md (Rules). Read-only: no key here changes the cluster.
-fn toggle_list(app: &mut App) {
-    let r = &mut app.resources;
-    r.hidden = !r.hidden;
-    r.focus = if r.hidden { Pane::Table } else { Pane::Kinds };
-}
-
-pub fn resources_key(app: &mut App, code: KeyCode) {
-    match (app.resources.focus, code) {
-        (_, KeyCode::Char('/')) => app.typing = true,
-        (_, KeyCode::Char('b')) => toggle_list(app),
-        (_, KeyCode::Char('r')) if app.resources.error.is_some() => request_kind(app),
-        (Pane::Kinds, KeyCode::Char('j') | KeyCode::Down) => step_kind(app, 1),
-        (Pane::Kinds, KeyCode::Char('k') | KeyCode::Up) => step_kind(app, -1),
-        (Pane::Kinds, KeyCode::Char('g')) => move_kind(app, |_, _| 0),
-        (Pane::Kinds, KeyCode::Char('G')) => move_kind(app, |_, len| len.saturating_sub(1)),
-        (Pane::Kinds, KeyCode::Enter) => app.resources.focus = Pane::Table,
-        (Pane::Kinds, code) => tab_key(app, code),
-        (Pane::Table, KeyCode::Char('d' | 'y')) if app.resources.kind == KindId::Event => {}
-        (Pane::Table, KeyCode::Enter) if app.resources.kind == KindId::Event => {
-            table_key(app, code, visible_rows(&app.resources).len());
-        }
-        (Pane::Table, KeyCode::Enter | KeyCode::Char('d')) => {
-            if has_describe(app.resources.kind) {
-                open_describe(app);
-            }
-        }
-        (Pane::Table, KeyCode::Char('y')) => open_yaml(app),
-        (Pane::Table, KeyCode::Char('n')) if entry(app.resources.kind).namespaced => {
-            open_picker(app);
-        }
-        (Pane::Table, code) => table_key(app, code, visible_rows(&app.resources).len()),
-    }
-}
-
-// An active filter goes first; then the table gives focus back to the list, if the list is shown.
-pub fn resources_esc(app: &mut App) {
-    let r = &app.resources;
-    let filtered = match r.focus {
-        Pane::Kinds => !r.kind_filter.is_empty(),
-        Pane::Table => !r.row_filter.is_empty(),
+pub fn resources_key(app: &mut App, key: KeyEvent) {
+    let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
+        step_group
+    } else {
+        step_kind
     };
-    if filtered {
-        set_filter(app, String::clear);
-    } else if r.focus == Pane::Table && !r.hidden {
-        app.resources.focus = Pane::Kinds;
+    let kind = app.resources.kind;
+    let rows = visible_rows(&app.resources).len();
+    match key.code {
+        KeyCode::Left => step(app, -1),
+        KeyCode::Right => step(app, 1),
+        KeyCode::Char('/') => app.typing = true,
+        KeyCode::Char('r') if app.resources.error.is_some() => request_kind(app),
+        KeyCode::Char('d' | 'y') if kind == KindId::Event => {}
+        KeyCode::Enter if kind == KindId::Event => table_key(app, key.code, rows),
+        KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
+        KeyCode::Enter | KeyCode::Char('y') => open_yaml(app),
+        KeyCode::Char('n') if entry(kind).namespaced => open_picker(app),
+        code => table_key(app, code, rows),
     }
-}
-
-// The kinds the kind list's `/` filter keeps, in registry order; moving between kinds walks this.
-pub fn matching<'a>(
-    kinds: &'a [KindEntry],
-    filter: &'a str,
-) -> impl Iterator<Item = &'a KindEntry> {
-    kinds.iter().filter(move |e| name_matches(e.title, filter))
-}
-
-pub fn kind_lines(kinds: &[KindEntry], selected: KindId, filter: &str) -> Vec<KindLine> {
-    let open = kinds.iter().find(|e| e.id == selected).map(|e| e.group);
-    let shown: Vec<&KindEntry> = matching(kinds, filter).collect();
-    let mut groups: Vec<KindGroup> = Vec::new();
-    for e in &shown {
-        if !groups.contains(&e.group) {
-            groups.push(e.group);
-        }
-    }
-    let mut lines = Vec::new();
-    for g in groups {
-        let expanded = !filter.is_empty() || open == Some(g);
-        lines.push(KindLine::Group { group: g, expanded });
-        if expanded {
-            let ids = shown.iter().filter(|e| e.group == g);
-            lines.extend(ids.map(|e| KindLine::Kind(e.id)));
-        }
-    }
-    lines
 }
 // --- END FEATURE: resources-keys ---
 
@@ -268,58 +204,22 @@ pub fn kind_lines(kinds: &[KindEntry], selected: KindId, filter: &str) -> Vec<Ki
 mod tests {
     use super::*;
 
-    const fn kind(id: KindId, group: KindGroup, title: &'static str) -> KindEntry {
-        KindEntry {
-            id,
-            group,
-            title,
-            short: None,
-            kubectl: "",
-            api_group: "",
-            namespaced: true,
-        }
-    }
-
-    // Deployments are in Workloads, StatefulSets in Network: two groups from the two ids that exist.
-    const TWO_GROUPS: &[KindEntry] = &[
-        kind(KindId::Deployment, KindGroup::Workloads, "Deployments"),
-        kind(KindId::StatefulSet, KindGroup::Network, "StatefulSets"),
-    ];
-
-    fn group(group: KindGroup, expanded: bool) -> KindLine {
-        KindLine::Group { group, expanded }
-    }
-
     #[test]
-    fn without_a_filter_only_the_selected_kinds_group_is_expanded() {
+    fn every_group_is_one_run_of_the_registry_in_its_order() {
         assert_eq!(
-            kind_lines(TWO_GROUPS, KindId::StatefulSet, ""),
+            groups(),
             [
-                group(KindGroup::Workloads, false),
-                group(KindGroup::Network, true),
-                KindLine::Kind(KindId::StatefulSet),
+                KindGroup::Workloads,
+                KindGroup::Network,
+                KindGroup::Storage,
+                KindGroup::Events,
             ]
         );
-    }
-
-    #[test]
-    fn a_filter_expands_every_group_with_a_match_and_leaves_out_the_rest() {
-        assert_eq!(
-            kind_lines(TWO_GROUPS, KindId::Deployment, "sets"),
-            [
-                group(KindGroup::Network, true),
-                KindLine::Kind(KindId::StatefulSet),
-            ]
-        );
-        assert_eq!(
-            kind_lines(TWO_GROUPS, KindId::Deployment, "S"),
-            [
-                group(KindGroup::Workloads, true),
-                KindLine::Kind(KindId::Deployment),
-                group(KindGroup::Network, true),
-                KindLine::Kind(KindId::StatefulSet),
-            ]
-        );
-        assert_eq!(kind_lines(TWO_GROUPS, KindId::Deployment, "zzz"), []);
+        let walked: Vec<KindId> = groups()
+            .into_iter()
+            .flat_map(kinds_of)
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(walked, KINDS.iter().map(|e| e.id).collect::<Vec<_>>());
     }
 }

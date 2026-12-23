@@ -30,10 +30,10 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use resources::{
-    KindLine, KindRequest, Pane, Resources, apply_kind, entry, kind_lines, kind_state, retry_kind,
+    KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, retry_kind,
     visible_rows,
 };
-use resources::{request_kind, resources_esc, resources_key, settle_kind, step_kind};
+use resources::{request_kind, resources_key};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};
 use yaml::{close_yaml, open_yaml, yaml_key};
 
@@ -486,7 +486,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             Tab::Nodes => node_key(app, code),
             Tab::Pods => pod_key(app, code),
             Tab::Problems => problem_key(app, code),
-            Tab::Resources => resources_key(app, code),
+            Tab::Resources => resources_key(app, key),
             Tab::Overview => tab_key(app, code),
         },
     }
@@ -503,40 +503,27 @@ fn close(app: &mut App) {
         close_log(app);
     } else if app.help || app.detail || app.picker.is_some() || app.contexts.is_some() {
         (app.help, app.detail, app.picker, app.contexts) = (false, false, None, None);
-    } else if app.tab == Tab::Pods {
+    } else if app.tab == Tab::Pods
+        || (app.tab == Tab::Resources && !app.resources.row_filter.is_empty())
+    {
         set_filter(app, String::clear);
-    } else if app.tab == Tab::Resources {
-        resources_esc(app);
     }
 }
 
-// The text the `/` prompt edits: the focused pane's on Resources, the Pods filter elsewhere.
+// The text the `/` prompt edits: the object names of Resources, the Pods filter elsewhere.
 fn filter_mut(app: &mut App) -> &mut String {
-    match (app.tab, app.resources.focus) {
-        (Tab::Resources, Pane::Kinds) => &mut app.resources.kind_filter,
-        (Tab::Resources, Pane::Table) => &mut app.resources.row_filter,
+    match app.tab {
+        Tab::Resources => &mut app.resources.row_filter,
         _ => &mut app.filter,
     }
 }
 
-fn on_kind_list(app: &App) -> bool {
-    app.tab == Tab::Resources && app.resources.focus == Pane::Kinds
-}
-
 fn set_filter(app: &mut App, change: impl FnOnce(&mut String)) {
     change(filter_mut(app));
-    if on_kind_list(app) {
-        settle_kind(app);
-    } else {
-        app.selected = 0;
-    }
+    app.selected = 0;
 }
 
 fn step_filtered(app: &mut App, by: isize) {
-    if on_kind_list(app) {
-        step_kind(app, by);
-        return;
-    }
     let len = match app.tab {
         Tab::Resources => visible_rows(&app.resources).len(),
         _ => visible_pods(app).len(),
@@ -679,7 +666,7 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, KindId, KindLoaded, bounded};
+    use crate::k8s::{ApiFailure, KINDS, KindId, KindLoaded, bounded};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -842,7 +829,6 @@ mod tests {
     fn d_and_y_open_nothing_on_a_resources_table_without_a_row() {
         let mut a = app();
         a.tab = Tab::Resources;
-        a.resources.focus = Pane::Table;
         for listed in [false, true] {
             a.resources.listed = listed;
             press(&mut a, KeyCode::Char('d'));
@@ -885,6 +871,7 @@ mod tests {
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
         assert!(a.resources.rows.is_empty() && !a.resources.listed);
         assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
+        assert!(a.resources.last_kinds.is_empty());
         assert!(a.kind_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -924,6 +911,7 @@ mod tests {
         a.resources.listed = true;
         a.resources.row_filter = "w".into();
         a.resources.id = 7;
+        a.resources.last_kinds = vec![KindId::Service];
         (a.log_ids, a.describe_ids, a.yaml_ids) = (4, 5, 6);
         a.timer_pending = true;
         a.kind_request = Some(KindRequest {
@@ -1588,7 +1576,6 @@ mod tests {
         resources::select_kind(a, KindId::Event);
         let id = a.resources.id;
         apply_kind(a, id, KindUpdate::Listed(event_rows(n)));
-        a.resources.focus = Pane::Table;
     }
 
     #[test]
@@ -1652,47 +1639,119 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_a_kind_moves_to_its_table_and_a_kind_change_drops_the_rows() {
+    fn arrows_step_through_every_kind_and_stop_at_both_ends() {
         let mut a = resources();
-        assert_eq!(
-            (a.resources.focus, a.resources.kind),
-            (Pane::Kinds, KindId::Deployment)
-        );
         a.selected = 2;
-        press(&mut a, KeyCode::Char('j'));
-        assert_eq!(a.resources.kind, KindId::StatefulSet);
-        assert_eq!((a.resources.rows.len(), a.selected), (0, 0));
-        press(&mut a, KeyCode::Char('G'));
+        for want in KINDS.iter().skip(1) {
+            press(&mut a, KeyCode::Right);
+            assert_eq!(a.resources.kind, want.id);
+            assert_eq!((a.resources.rows.len(), a.selected), (0, 0));
+        }
+        a.kind_request = None;
+        press(&mut a, KeyCode::Right);
         assert_eq!(a.resources.kind, KindId::Event);
-        press(&mut a, KeyCode::Char('j'));
-        assert_eq!(a.resources.kind, KindId::Event, "the last kind stays");
-        press(&mut a, KeyCode::Char('g'));
+        assert!(a.kind_request.is_none(), "the last kind is not read again");
+        for want in KINDS.iter().rev().skip(1) {
+            press(&mut a, KeyCode::Left);
+            assert_eq!(a.resources.kind, want.id);
+        }
+        a.kind_request = None;
+        press(&mut a, KeyCode::Left);
         assert_eq!(a.resources.kind, KindId::Deployment);
-        press(&mut a, KeyCode::Char('k'));
-        assert_eq!(a.resources.kind, KindId::Deployment, "the first kind stays");
-        press(&mut a, KeyCode::Enter);
-        assert_eq!(a.resources.focus, Pane::Table);
-        assert!(!a.detail);
+        assert!(a.kind_request.is_none());
+    }
+
+    fn shift(a: &mut App, code: KeyCode) {
+        handle_key(a, KeyEvent::new(code, KeyModifiers::SHIFT));
     }
 
     #[test]
-    fn a_kind_change_drops_the_row_filter_of_the_previous_kind() {
+    fn shift_arrows_step_through_the_groups_and_reopen_the_kind_last_seen_there() {
         let mut a = resources();
-        a.resources.focus = Pane::Table;
-        a.resources.row_filter = "web".into();
-        press(&mut a, KeyCode::Char('b'));
-        press(&mut a, KeyCode::Char('b'));
-        assert_eq!(a.resources.focus, Pane::Kinds);
-        assert_eq!(a.resources.row_filter, "web");
-        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Right);
         assert_eq!(a.resources.kind, KindId::StatefulSet);
-        assert_eq!(a.resources.row_filter, "");
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Service, "never seen: its first");
+        press(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Right);
+        shift(&mut a, KeyCode::Left);
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::IngressClass);
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Pvc);
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Event);
+        a.kind_request = None;
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Event);
+        assert!(a.kind_request.is_none(), "the last group is not read again");
+    }
+
+    #[test]
+    fn shift_left_in_the_first_group_keeps_the_kind() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Right);
+        a.kind_request = None;
+        shift(&mut a, KeyCode::Left);
+        assert_eq!(a.resources.kind, KindId::StatefulSet);
+        assert!(a.kind_request.is_none());
+    }
+
+    #[test]
+    fn a_context_switch_forgets_the_kind_and_the_last_kind_of_each_group() {
+        let mut a = resources();
+        press(&mut a, KeyCode::Right);
+        shift(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Right);
+        reset_for_context(&mut a, "other".into());
+        assert_eq!(a.resources.kind, KindId::Deployment);
+        assert!(a.resources.last_kinds.is_empty());
+        shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Service);
+    }
+
+    #[test]
+    fn the_arrows_do_nothing_under_a_view_the_prompt_or_the_picker_and_on_other_tabs() {
+        let opens = [KeyCode::Char('d'), KeyCode::Char('y')];
+        for open in opens.into_iter().chain("/n?x".chars().map(KeyCode::Char)) {
+            let mut a = connected(resources());
+            press(&mut a, open);
+            press(&mut a, KeyCode::Right);
+            shift(&mut a, KeyCode::Right);
+            assert_eq!(a.resources.kind, KindId::Deployment, "{open:?}");
+        }
+        let mut a = connected(resources());
+        a.tab = Tab::Pods;
+        press(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::Deployment);
+    }
+
+    #[test]
+    fn g_and_shift_g_move_in_the_table_and_b_does_nothing() {
+        let mut a = resources();
+        shift(&mut a, KeyCode::Char('G'));
+        assert_eq!(a.selected, 2);
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!((a.selected, a.resources.kind), (2, KindId::Deployment));
+        press(&mut a, KeyCode::Char('g'));
+        assert_eq!(a.selected, 0);
+    }
+
+    #[test]
+    fn a_kind_or_group_change_drops_the_row_filter_of_the_previous_kind() {
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            let mut a = resources();
+            a.resources.row_filter = "web".into();
+            handle_key(&mut a, KeyEvent::new(KeyCode::Right, modifiers));
+            assert_ne!(a.resources.kind, KindId::Deployment);
+            assert_eq!(a.resources.row_filter, "");
+        }
     }
 
     #[test]
     fn the_table_moves_over_the_visible_rows_only() {
         let mut a = resources();
-        a.resources.focus = Pane::Table;
         a.resources.row_filter = "web".into();
         press(&mut a, KeyCode::Char('G'));
         assert_eq!(a.selected, 1);
@@ -1702,75 +1761,36 @@ mod tests {
     }
 
     #[test]
-    fn b_hides_the_list_and_moves_focus_to_the_table_and_shows_it_back_to_the_list() {
-        let mut a = resources();
-        press(&mut a, KeyCode::Char('b'));
-        assert_eq!((a.resources.hidden, a.resources.focus), (true, Pane::Table));
-        press(&mut a, KeyCode::Char('b'));
-        assert_eq!(
-            (a.resources.hidden, a.resources.focus),
-            (false, Pane::Kinds)
-        );
-        a.resources.focus = Pane::Table;
-        press(&mut a, KeyCode::Char('b'));
-        assert_eq!((a.resources.hidden, a.resources.focus), (true, Pane::Table));
-    }
-
-    #[test]
-    fn slash_filters_the_focused_pane_and_a_kind_filter_moves_to_its_first_match() {
+    fn slash_filters_the_object_names_and_esc_clears_them() {
         let mut a = resources();
         press(&mut a, KeyCode::Char('/'));
         assert!(a.typing);
-        type_text(&mut a, "Stateful");
-        assert_eq!(a.resources.kind_filter, "Stateful");
-        assert_eq!(a.resources.kind, KindId::StatefulSet);
-        assert_eq!(a.filter, "");
-        press(&mut a, KeyCode::Enter);
-        assert!(!a.typing);
-        press(&mut a, KeyCode::Enter);
-        a.resources.rows = vec![table_row("lab", "api"), table_row("lab", "web")];
-        press(&mut a, KeyCode::Char('/'));
         type_text(&mut a, "we");
-        assert_eq!(a.resources.row_filter, "we");
-        assert_eq!(a.resources.kind_filter, "Stateful");
-        assert_eq!(visible_rows(&a.resources).len(), 1);
+        assert_eq!(
+            (a.resources.row_filter.as_str(), a.filter.as_str()),
+            ("we", "")
+        );
+        assert_eq!(visible_rows(&a.resources).len(), 2);
+        press(&mut a, KeyCode::Down);
+        assert_eq!(a.selected, 1);
         press(&mut a, KeyCode::Esc);
         assert_eq!((a.typing, a.resources.row_filter.as_str()), (false, ""));
     }
 
     #[test]
-    fn esc_in_the_table_clears_a_filter_first_then_goes_back_to_the_list() {
+    fn esc_clears_a_kept_filter_and_without_one_changes_nothing() {
         let mut a = resources();
-        a.resources.focus = Pane::Table;
         a.resources.row_filter = "web".into();
         press(&mut a, KeyCode::Esc);
-        assert_eq!(
-            (a.resources.row_filter.as_str(), a.resources.focus),
-            ("", Pane::Table)
-        );
+        assert_eq!(a.resources.row_filter, "");
+        a.selected = 2;
         press(&mut a, KeyCode::Esc);
-        assert_eq!(a.resources.focus, Pane::Kinds);
+        assert_eq!((a.selected, a.resources.kind), (2, KindId::Deployment));
     }
 
     #[test]
-    fn with_the_list_hidden_esc_only_clears_the_filter() {
+    fn n_opens_the_namespace_picker_for_a_namespaced_kind() {
         let mut a = resources();
-        press(&mut a, KeyCode::Char('b'));
-        a.resources.row_filter = "web".into();
-        press(&mut a, KeyCode::Esc);
-        press(&mut a, KeyCode::Esc);
-        assert_eq!(
-            (a.resources.row_filter.as_str(), a.resources.focus),
-            ("", Pane::Table)
-        );
-    }
-
-    #[test]
-    fn n_opens_the_namespace_picker_in_the_table_of_a_namespaced_kind() {
-        let mut a = resources();
-        press(&mut a, KeyCode::Char('n'));
-        assert_eq!(at(&a), None);
-        a.resources.focus = Pane::Table;
         press(&mut a, KeyCode::Char('n'));
         assert_eq!(at(&a), Some(0));
     }
@@ -1830,10 +1850,7 @@ mod tests {
         a.resources.listed = true;
         a.resources.error = Some(denied());
         a.resources.row_filter = "web".into();
-        a.resources.hidden = true;
-        a.resources.kind_filter = "state".into();
-        a.resources.focus = Pane::Kinds;
-        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Right);
         let r = &a.resources;
         assert_eq!(r.kind, KindId::StatefulSet);
         assert_eq!(
@@ -1841,7 +1858,6 @@ mod tests {
             (0, false, true)
         );
         assert_eq!(r.row_filter, "");
-        assert_eq!((r.hidden, r.kind_filter.as_str()), (true, "state"));
         let request = a.kind_request.take().unwrap();
         assert_eq!((request.id, request.kind), (5, KindId::StatefulSet));
     }
@@ -1856,7 +1872,6 @@ mod tests {
         go_to(&mut a, Tab::Resources);
         let request = a.kind_request.take().unwrap();
         assert_eq!((request.id, request.namespace.as_deref()), (2, Some("lab")));
-        a.resources.focus = Pane::Table;
         a.pods.push(pod("lab", "a"));
         press(&mut a, KeyCode::Char('n'));
         press(&mut a, KeyCode::Char('k'));
@@ -1942,25 +1957,23 @@ mod tests {
     }
 
     #[test]
-    fn r_asks_again_on_every_failure_in_both_panes_and_on_nothing_else() {
-        for focus in [Pane::Kinds, Pane::Table] {
-            for kind in FAILURES {
-                let mut a = connected(resources());
-                (a.resources.id, a.resources.focus) = (4, focus);
-                a.resources.error = Some(failure(kind()));
-                press(&mut a, KeyCode::Char('r'));
-                let request = a.kind_request.take();
-                assert_eq!(request.map(|r| r.id), Some(5), "{:?}", kind());
-                assert!(a.resources.error.is_none() && !a.resources.retry_pending);
-            }
+    fn r_asks_again_on_every_failure_and_on_nothing_else() {
+        for kind in FAILURES {
             let mut a = connected(resources());
-            (a.resources.focus, a.resources.listed) = (focus, true);
+            a.resources.id = 4;
+            a.resources.error = Some(failure(kind()));
             press(&mut a, KeyCode::Char('r'));
-            assert!(a.kind_request.is_none(), "ready");
-            a.resources.listed = false;
-            press(&mut a, KeyCode::Char('r'));
-            assert!(a.kind_request.is_none(), "loading");
+            let request = a.kind_request.take();
+            assert_eq!(request.map(|r| r.id), Some(5), "{:?}", kind());
+            assert!(a.resources.error.is_none() && !a.resources.retry_pending);
         }
+        let mut a = connected(resources());
+        a.resources.listed = true;
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.kind_request.is_none(), "ready");
+        a.resources.listed = false;
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.kind_request.is_none(), "loading");
     }
 
     #[test]
@@ -2037,7 +2050,7 @@ mod tests {
     fn d_and_enter_open_describe_and_y_opens_yaml_for_the_selected_row() {
         for key in [KeyCode::Char('d'), KeyCode::Enter] {
             let mut a = connected(resources());
-            (a.resources.focus, a.selected) = (Pane::Table, 1);
+            a.selected = 1;
             press(&mut a, key);
             let want = Subject::Kind {
                 kind: KindId::Deployment,
@@ -2052,7 +2065,7 @@ mod tests {
             );
         }
         let mut a = connected(resources());
-        (a.resources.focus, a.selected) = (Pane::Table, 2);
+        a.selected = 2;
         press(&mut a, KeyCode::Char('y'));
         let view = a.yaml.as_ref().unwrap();
         assert_eq!(
@@ -2083,7 +2096,7 @@ mod tests {
         for (kind, noun, api) in kinds {
             let mut a = connected(resources());
             a.resources.kind = kind;
-            (a.resources.focus, a.selected) = (Pane::Table, 1);
+            a.selected = 1;
             press(&mut a, KeyCode::Char('d'));
             let subject = a.describe.as_ref().map(|v| v.subject.clone()).unwrap();
             assert_eq!(
@@ -2131,11 +2144,17 @@ mod tests {
                 ..TableRow::default()
             };
             apply_kind(&mut a, id, KindUpdate::Listed(vec![row]));
-            a.resources.focus = Pane::Table;
-            for key in [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Char('n')] {
+            for key in [KeyCode::Char('d'), KeyCode::Char('n')] {
                 press(&mut a, key);
                 assert!(a.describe.is_none() && !a.detail && a.picker.is_none());
+                assert!(a.yaml.is_none());
             }
+            press(&mut a, KeyCode::Enter);
+            assert!(
+                a.yaml.is_some() && a.describe.is_none(),
+                "no describe: YAML"
+            );
+            press(&mut a, KeyCode::Esc);
             press(&mut a, KeyCode::Char('y'));
             let subject = a.yaml.as_ref().map(|v| v.subject.clone()).unwrap();
             assert_eq!(subject.title(), title);
@@ -2149,7 +2168,7 @@ mod tests {
     #[test]
     fn a_namespaced_row_without_a_namespace_opens_nothing() {
         let mut a = connected(resources());
-        (a.resources.focus, a.selected) = (Pane::Table, 0);
+        a.selected = 0;
         a.resources.rows[0].namespace = None;
         press(&mut a, KeyCode::Char('d'));
         press(&mut a, KeyCode::Char('y'));
@@ -2174,7 +2193,7 @@ mod tests {
     #[test]
     fn a_row_without_a_name_opens_nothing_and_events_of_a_recreated_object_are_dropped() {
         let mut a = connected(resources());
-        (a.resources.focus, a.selected) = (Pane::Table, 0);
+        a.selected = 0;
         a.resources.rows[0].name.clear();
         press(&mut a, KeyCode::Char('d'));
         assert!(a.describe.is_none());
@@ -2204,15 +2223,9 @@ mod tests {
     }
 
     #[test]
-    fn nothing_opens_from_the_kind_list_or_an_empty_table() {
-        let mut a = connected(resources());
-        a.resources.focus = Pane::Kinds;
-        press(&mut a, KeyCode::Char('d'));
-        press(&mut a, KeyCode::Char('y'));
-        assert!(a.describe.is_none() && a.yaml.is_none());
+    fn nothing_opens_from_an_empty_table() {
         let mut a = connected(resources());
         a.resources.rows.clear();
-        a.resources.focus = Pane::Table;
         for key in [KeyCode::Char('d'), KeyCode::Char('y'), KeyCode::Enter] {
             press(&mut a, key);
         }
@@ -2222,7 +2235,7 @@ mod tests {
     #[test]
     fn esc_closes_the_view_and_the_same_row_stays_selected_under_a_filter() {
         let mut a = connected(resources());
-        (a.resources.focus, a.resources.row_filter, a.selected) = (Pane::Table, "web".into(), 1);
+        (a.resources.row_filter, a.selected) = ("web".into(), 1);
         press(&mut a, KeyCode::Char('d'));
         assert_eq!(
             subject_of(&a).map(|s| s.title()),
@@ -2230,14 +2243,7 @@ mod tests {
         );
         press(&mut a, KeyCode::Esc);
         assert!(a.describe.is_none());
-        assert_eq!(
-            (
-                a.selected,
-                a.resources.row_filter.as_str(),
-                a.resources.focus
-            ),
-            (1, "web", Pane::Table)
-        );
+        assert_eq!((a.selected, a.resources.row_filter.as_str()), (1, "web"));
     }
 
     #[test]
