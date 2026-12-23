@@ -1,3 +1,5 @@
+use std::iter;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
@@ -11,7 +13,7 @@ use super::{
     selectable_table, tab_row, titled_block,
 };
 use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, visible_rows};
-use crate::k8s::{KindEntry, KindId, KindLoaded, TableRow, columns, has_describe};
+use crate::k8s::{KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -20,6 +22,8 @@ pub(super) const GROUP_HINT: &str = "⇧←/→ group";
 const TAB_SIDES: usize = 2;
 const TAB_GAP: usize = 1;
 const SPACING: usize = 1;
+// The mark and the space after it.
+const MARK_WIDTH: usize = 2;
 const NAME_MIN: usize = 10;
 const BORDERS: usize = 2;
 // Corners, the `─ ` before the title and the space after it.
@@ -70,7 +74,7 @@ fn full_cells(columns: &[&str], row: &TableRow, now: Timestamp) -> Vec<String> {
         .iter()
         .map(|&c| match c {
             "NAMESPACE" => row.namespace.clone().unwrap_or_default(),
-            "NAME" => format!("{}{}", row.name, row.mark),
+            "NAME" => format!("{}{}", row.name, row.suffix),
             "AGE" => row
                 .created
                 .map_or_else(|| UNKNOWN.into(), |created| format_age(created, now)),
@@ -101,40 +105,30 @@ fn natural_widths(columns: &[&str], rows: &[Vec<String>]) -> Vec<usize> {
         .collect()
 }
 
-fn short_of_ready(text: &str) -> bool {
-    text.split_once('/').is_some_and(|(ready, desired)| {
-        matches!((ready.parse::<u32>(), desired.parse::<u32>()), (Ok(r), Ok(d)) if r < d)
-    })
-}
-
-// `READY` is `ready/desired` for most kinds; DaemonSets print a plain number beside `DESIRED`.
-fn ready_is_short(columns: &[&str], cells: &[String], at: usize) -> bool {
-    if columns.get(at) != Some(&"READY") {
-        return false;
-    }
-    let Some(ready) = cells.get(at) else {
-        return false;
-    };
-    match columns.iter().position(|&c| c == "DESIRED") {
-        Some(d) => matches!(
-            (ready.parse::<u32>(), cells.get(d).map(|c| c.parse::<u32>())),
-            (Ok(ready), Some(Ok(desired))) if ready < desired
-        ),
-        None => short_of_ready(ready),
+fn mark_symbol(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Ok => "✓",
+        Mark::Warn => "◷",
+        Mark::Error => "×",
+        Mark::None => "·",
     }
 }
 
-// A Failed Job or volume and a Lost claim are errors; a suspended CronJob, a claim or volume that is
-// not in use yet or any more, or a Deployment short of its replicas, a warning. A Terminating Job stays plain.
-fn cell_style(t: &Theme, heads: &[&str], cells: &[String], at: usize) -> Style {
-    match (heads[at], cells[at].as_str()) {
-        ("STATUS", "Failed" | "Lost") => t.error,
-        ("STATUS", "Pending" | "Released" | "Terminating") if heads.contains(&"STORAGECLASS") => {
-            t.warn
-        }
+fn mark_style(t: &Theme, mark: Mark) -> Style {
+    match mark {
+        Mark::Ok => t.ok,
+        Mark::Warn => t.warn,
+        Mark::Error => t.error,
+        Mark::None => t.muted,
+    }
+}
+
+// `READY` and `STATUS` say what the mark says, so they share its colour.
+fn cell_style(t: &Theme, head: &str, cell: &str, mark: Mark) -> Style {
+    match (head, cell) {
+        ("READY" | "STATUS", _) => mark_style(t, mark),
         ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
         ("TARGETS", cell) if cell.contains("<unknown>") => t.warn,
-        _ if ready_is_short(heads, cells, at) => t.warn,
         _ => t.text,
     }
 }
@@ -447,15 +441,19 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
         .map(|row| full_cells(heads, row, app.now))
         .collect();
     let natural = natural_widths(heads, &all);
-    let avail = usize::from(inner.width).saturating_sub(MARKER_WIDTH);
-    let (shown, widths) = fit_columns(heads, &natural, avail);
-    let header = Row::new(shown.iter().map(|&i| heads[i])).style(t.muted);
+    let avail = usize::from(inner.width).saturating_sub(MARKER_WIDTH + MARK_WIDTH);
+    let (shown, mut widths) = fit_columns(heads, &natural, avail);
+    let header = Row::new(iter::once("").chain(shown.iter().map(|&i| heads[i]))).style(t.muted);
     let body = rows.iter().map(|row| {
         let cells = full_cells(heads, row, app.now);
-        Row::new(shown.iter().zip(&widths).map(|(&i, &w)| {
-            Cell::from(fit_text(&cells[i], w)).style(cell_style(t, heads, &cells, i))
-        }))
+        let mark = Cell::from(mark_symbol(row.mark)).style(mark_style(t, row.mark));
+        let cells = shown.iter().zip(&widths).map(|(&i, &w)| {
+            Cell::from(fit_text(&cells[i], w)).style(cell_style(t, heads[i], &cells[i], row.mark))
+        });
+        Row::new(iter::once(mark).chain(cells).collect::<Vec<_>>())
     });
+    let body: Vec<Row> = body.collect();
+    widths.insert(0, MARK_WIDTH - SPACING);
     let table = selectable_table(body, Some(header), &widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     let note_row = u16::from(shown.len() < heads.len());
@@ -542,7 +540,10 @@ fn hidden_note_for(heads: &[&str], shown: &[usize], natural: &[usize]) -> String
         .filter(|i| !shown.contains(i))
         .map(|i| heads[i])
         .collect();
-    let full = width_of(&(0..heads.len()).collect::<Vec<_>>(), natural) + MARKER_WIDTH + BORDERS;
+    let full = width_of(&(0..heads.len()).collect::<Vec<_>>(), natural)
+        + MARKER_WIDTH
+        + MARK_WIDTH
+        + BORDERS;
     hidden_note(&hidden, full)
 }
 
@@ -722,10 +723,32 @@ mod tests {
     }
 
     #[test]
-    fn ready_is_short_only_when_fewer_than_desired() {
-        assert!(short_of_ready("0/1"));
-        assert!(!short_of_ready("2/2"));
-        assert!(!short_of_ready("<none>"));
+    fn every_mark_has_its_own_symbol_in_the_first_column_and_its_colour() {
+        let t = theme(Flavour::Mocha, true);
+        for (mark, symbol, style) in [
+            (Mark::Ok, "✓", t.ok),
+            (Mark::Warn, "◷", t.warn),
+            (Mark::Error, "×", t.error),
+            (Mark::None, "·", t.muted),
+        ] {
+            let marked = TableRow {
+                mark,
+                ..row("lab", "web", &["1/2", "1", "1"])
+            };
+            // The second row: the first is selected and has the selection's style.
+            let a = loaded(vec![row("lab", "a", &["1/1", "1", "1"]), marked]);
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|f| draw_resources(f, f.area(), &a)).unwrap();
+            let buf = terminal.backend().buffer();
+            assert_eq!(
+                (buf[(2, 5)].symbol(), Some(buf[(2, 5)].fg)),
+                (symbol, style.fg)
+            );
+            let line = &screen(80, 24, &a);
+            assert!(line[3].starts_with("│   NAMESPACE NAME READY"));
+            assert!(line[4].starts_with("│▶· lab"));
+            assert!(line[5].starts_with(&format!("│ {symbol} lab")));
+        }
     }
 
     #[test]
@@ -733,7 +756,7 @@ mod tests {
         let lines = screen(80, 24, &loaded(vec![row("lab", "web", &["1/1", "1", "1"])]));
         assert!(lines[2].starts_with("╭─ Deployments · deploy · all namespaces · 1 ─"));
         assert!(lines[2].ends_with('╮'));
-        assert!(contains(&lines, "▶lab"));
+        assert!(contains(&lines, "▶· lab"));
         assert!(contains(
             &lines,
             "NAMESPACE NAME READY UP-TO-DATE AVAILABLE AGE"
@@ -761,12 +784,12 @@ mod tests {
         let lines = screen(80, 24, &a);
         assert!(contains(
             &lines,
-            "→ UP-TO-DATE, AVAILABLE: a wider terminal shows them (≥ 97 columns)"
+            "→ UP-TO-DATE, AVAILABLE: a wider terminal shows them (≥ 99 columns)"
         ));
         assert!(contains(&lines, "NAMESPACE   NAME"));
-        assert!(contains(&screen(96, 24, &a), "→ AVAILABLE"));
+        assert!(contains(&screen(98, 24, &a), "→ AVAILABLE"));
         assert!(
-            !contains(&screen(97, 24, &a), "→"),
+            !contains(&screen(99, 24, &a), "→"),
             "the named width is enough"
         );
     }
@@ -1148,21 +1171,6 @@ mod tests {
         assert!(!keys(&a).contains("esc"));
     }
 
-    #[test]
-    fn a_daemonset_is_short_when_ready_is_below_desired() {
-        let heads = columns(KindId::DaemonSet);
-        let cells = |ready: &str| {
-            ["lab", "agent", "3", "3", ready, "3", "3", "<none>", "1m"].map(String::from)
-        };
-        let at = heads.iter().position(|&c| c == "READY").unwrap();
-        assert!(ready_is_short(heads, &cells("2"), at));
-        assert!(!ready_is_short(heads, &cells("3"), at));
-        assert!(
-            !ready_is_short(heads, &cells("2"), 0),
-            "only the READY column"
-        );
-    }
-
     fn at(s: i64) -> Timestamp {
         Timestamp::from_second(s).unwrap()
     }
@@ -1181,51 +1189,34 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_status_is_an_error_and_a_suspended_cronjob_a_warning() {
+    fn ready_and_status_take_the_colour_of_the_mark_and_other_cells_keep_their_rule() {
         let t = theme(Flavour::Mocha, true);
-        let jobs = columns(crate::k8s::KindId::Job);
-        let cells = |c: &[&str]| c.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let failed = cells(&["lab", "j", "Failed", "0/1", "1s", "1s"]);
-        assert_eq!(cell_style(&t, jobs, &failed, 2), t.error);
-        let done = cells(&["lab", "j", "Complete", "1/1", "1s", "1s"]);
-        assert_eq!(cell_style(&t, jobs, &done, 2), t.text);
-        let crons = columns(crate::k8s::KindId::CronJob);
-        let held = cells(&[
-            "lab",
-            "c",
-            "* * * * *",
-            "<none>",
-            "True",
-            "0",
-            "<none>",
-            "1s",
-        ]);
-        assert_eq!(cell_style(&t, crons, &held, 4), t.warn);
-        assert_eq!(cell_style(&t, crons, &held, 3), t.text);
-        let hpas = columns(crate::k8s::KindId::Hpa);
-        let target =
-            |text: &str| cells(&["lab", "web", "Deployment/web", text, "1", "10", "2", "1m"]);
-        assert_eq!(
-            cell_style(&t, hpas, &target("cpu: <unknown>/50%"), 3),
-            t.warn
-        );
-        assert_eq!(cell_style(&t, hpas, &target("cpu: 20%/50%"), 3), t.text);
-    }
-
-    #[test]
-    fn a_warning_event_has_its_type_in_the_warn_colour() {
-        let t = theme(Flavour::Mocha, true);
-        let heads = columns(KindId::Event);
-        let cells = |kind: &str| ["lab", "1s", kind, "R", "pod/x", "m"].map(str::to_owned);
-        assert_eq!(cell_style(&t, heads, &cells("Warning"), 2), t.warn);
-        assert_eq!(cell_style(&t, heads, &cells("Normal"), 2), t.text);
+        for (mark, want) in [
+            (Mark::Ok, t.ok),
+            (Mark::Warn, t.warn),
+            (Mark::Error, t.error),
+            (Mark::None, t.muted),
+        ] {
+            assert_eq!(cell_style(&t, "READY", "1/2", mark), want);
+            assert_eq!(cell_style(&t, "STATUS", "Failed", mark), want);
+            assert_eq!(cell_style(&t, "SUSPEND", "True", mark), t.warn);
+            assert_eq!(cell_style(&t, "SUSPEND", "False", mark), t.text);
+            assert_eq!(
+                cell_style(&t, "TARGETS", "cpu: <unknown>/50%", mark),
+                t.warn
+            );
+            assert_eq!(cell_style(&t, "TARGETS", "cpu: 20%/50%", mark), t.text);
+            assert_eq!(cell_style(&t, "TYPE", "Warning", mark), t.warn);
+            assert_eq!(cell_style(&t, "TYPE", "Normal", mark), t.text);
+            assert_eq!(cell_style(&t, "NAME", "Failed", mark), t.text);
+        }
     }
 
     #[test]
     fn a_default_storage_class_is_marked_and_the_key_line_offers_yaml_only() {
         let class = TableRow {
             namespace: None,
-            mark: " (default)",
+            suffix: " (default)",
             ..row(
                 "",
                 "standard",
@@ -1239,35 +1230,12 @@ mod tests {
         assert!(contains(&lines, "StorageClasses · sc · cluster-wide · 1"));
         assert!(contains(
             &lines,
-            "▶standard (default) rancher.io/local-path"
+            "▶· standard (default) rancher.io/local-path"
         ));
         assert_eq!(command(&a), "kubectl get storageclasses");
         assert_eq!(
             keys(&a),
             "←/→ kind | ⇧←/→ group | j/k move | y YAML | / filter | ? help | q quit"
         );
-    }
-
-    #[test]
-    fn a_storage_status_is_coloured_and_a_terminating_job_stays_plain() {
-        let t = theme(Flavour::Mocha, true);
-        let style = |kind, status: &str| {
-            let heads = columns(kind);
-            let cells = vec![status.to_owned(); heads.len()];
-            let at = heads.iter().position(|&h| h == "STATUS").unwrap();
-            cell_style(&t, heads, &cells, at)
-        };
-        for (kind, status, want) in [
-            (KindId::Pvc, "Bound", t.text),
-            (KindId::Pvc, "Pending", t.warn),
-            (KindId::Pvc, "Lost", t.error),
-            (KindId::Pv, "Available", t.text),
-            (KindId::Pv, "Released", t.warn),
-            (KindId::Pv, "Terminating", t.warn),
-            (KindId::Pv, "Failed", t.error),
-            (KindId::Job, "Terminating", t.text),
-        ] {
-            assert_eq!(style(kind, status), want, "{kind:?} {status}");
-        }
     }
 }

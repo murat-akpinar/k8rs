@@ -7,7 +7,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
-use super::kinds::KindRow;
+use super::kinds::{KindRow, Mark};
 use super::workloads::{Identity, identity};
 
 const UNSET: &str = "<unset>";
@@ -58,6 +58,16 @@ fn phase(meta: &ObjectMeta, phase: Option<&String>) -> String {
     match meta.deletion_timestamp {
         Some(_) => TERMINATING.into(),
         None => text(phase),
+    }
+}
+
+// The phases of claims and volumes; an `Available` volume is free, which is neither good nor bad.
+fn phase_mark(status: &str) -> Mark {
+    match status {
+        "Bound" => Mark::Ok,
+        "Pending" | "Released" => Mark::Warn,
+        "Lost" | "Failed" => Mark::Error,
+        _ => Mark::None,
     }
 }
 
@@ -134,6 +144,9 @@ impl KindRow for PvcRow {
             self.volume_attributes_class.clone(),
         ]
     }
+    fn mark(&self) -> Mark {
+        phase_mark(&self.status)
+    }
 }
 // --- END FEATURE: pvc-row ---
 
@@ -207,6 +220,9 @@ impl KindRow for PvRow {
             self.reason.clone(),
         ]
     }
+    fn mark(&self) -> Mark {
+        phase_mark(&self.status)
+    }
 }
 // --- END FEATURE: pv-row ---
 
@@ -263,7 +279,7 @@ impl KindRow for StorageClassRow {
             self.allow_volume_expansion.to_string(),
         ]
     }
-    fn mark(&self) -> &'static str {
+    fn suffix(&self) -> &'static str {
         if self.default { DEFAULT_MARK } else { "" }
     }
 }
@@ -286,7 +302,7 @@ mod tests {
     // Name and cells as kubectl prints them, blank cells left out, AGE dropped.
     fn same_as_kubectl(row: &TableRow, line: &str) {
         let words: Vec<_> = line.split_whitespace().collect();
-        let drawn = format!("{}{} {}", row.name, row.mark, row.cells.join(" "));
+        let drawn = format!("{}{} {}", row.name, row.suffix, row.cells.join(" "));
         let drawn: Vec<_> = drawn.split_whitespace().collect();
         assert_eq!(drawn, words[..words.len() - 1]);
     }
@@ -324,7 +340,7 @@ mod tests {
         let (class, line) = fixture("storageclasses/standard");
         let row = row_of::<StorageClassRow>(&class);
         same_as_kubectl(&row, &line);
-        assert_eq!((row.name.as_str(), row.mark), ("standard", " (default)"));
+        assert_eq!((row.name.as_str(), row.suffix), ("standard", " (default)"));
         assert_eq!(row.namespace, None);
     }
 
@@ -341,9 +357,9 @@ mod tests {
         let ga = "storageclass.kubernetes.io/is-default-class";
         let plain = class(json!({ga: "false"}));
         assert_eq!(plain.cells, ["p", "Delete", "Immediate", "false"]);
-        assert_eq!(plain.mark, "");
+        assert_eq!(plain.suffix, "");
         let beta = class(json!({"storageclass.beta.kubernetes.io/is-default-class": "true"}));
-        assert_eq!(beta.mark, DEFAULT_MARK);
+        assert_eq!(beta.suffix, DEFAULT_MARK);
     }
 
     #[test]

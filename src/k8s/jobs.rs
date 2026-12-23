@@ -3,7 +3,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
-use super::kinds::KindRow;
+use super::kinds::{KindRow, Mark};
 use super::workloads::{Identity, identity};
 use crate::ui::format_age;
 
@@ -129,6 +129,13 @@ impl KindRow for JobRow {
             _ => Vec::new(),
         }
     }
+    fn mark(&self) -> Mark {
+        match self.status {
+            "Complete" => Mark::Ok,
+            "Failed" => Mark::Error,
+            _ => Mark::Warn,
+        }
+    }
 }
 // --- END FEATURE: job-row ---
 
@@ -205,6 +212,13 @@ impl KindRow for CronJobRow {
             .map(|t| ("LAST SCHEDULE", t))
             .into_iter()
             .collect()
+    }
+    fn mark(&self) -> Mark {
+        match (self.suspend, self.last_schedule) {
+            ("True", _) => Mark::Warn,
+            (_, Some(_)) => Mark::Ok,
+            _ => Mark::None,
+        }
     }
 }
 // --- END FEATURE: cronjob-row ---

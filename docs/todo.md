@@ -1241,12 +1241,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: the same popup over the Resources table, in every state that offers `n` (rows, loading, empty, denied)
   - Acceptance: a rendering test on Resources with rows and in the denied state; tui-snapshot at 80×24 of `n` on Services
 
-- [ ] Resources marks and colours
+- [x] Resources marks and colours
   - Uses: `docs/screens.md` "Second layout" → Marks and the per-kind table; `hpa_findings`, `job_findings`, so a mark never disagrees with Problems
   - Produces: `Mark { Ok, Warn, Error, None }` on `TableRow`, from a `KindRow` method; one column before the first header; `READY` and `STATUS` take its colour (replaces `ready_is_short` and the `STATUS` arms of `cell_style`)
   - Services show `·` until the next box matches them with pods.
   - Acceptance: unit tests: every mark in the per-kind table, and an object being deleted
   - Acceptance: against kind with `seed-extra`: `lab/broken-job` `×`, `lab/unbound` `◷`, `lab/web` `✓` (tui-snapshot)
+
+- [ ] HPAs whose target cannot be read or scaled (`AbleToScale=False`) in Problems (found in the marks box)
+  - `hpa_findings` reads only `ScalingActive`. After the target is deleted the old `ScalingActive=True` may stay, so Problems says nothing; `scaling_mark` gives `·` until this box makes it `◷`.
+  - Confirm the conditions first (kube-controller-manager v1.37 source, or kind with a metrics server), then ask the user for the row's wording in `docs/screens.md`.
+  - Acceptance: unit tests for `AbleToScale=False` with each `ScalingActive` status; mark and Problems agree
 
 - [ ] Row summary under the Resources table
   - Uses: `docs/screens.md` "Second layout" → Row summary and the per-kind table; `strip_control`, `bounded`, `selector_text`, `titled_block`

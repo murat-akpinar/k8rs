@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use k8s_openapi::api::core::v1::Event;
 use k8s_openapi::jiff::Timestamp;
 
-use super::kinds::{KindRow, TableRow};
+use super::kinds::{KindRow, Mark, TableRow};
 use super::{bounded, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
@@ -153,6 +153,13 @@ impl KindRow for EventListRow {
             "Count      {count}\nFrom       {from}\n\n{}",
             self.whole
         ))
+    }
+    fn mark(&self) -> Mark {
+        if self.kind == "Warning" {
+            Mark::Warn
+        } else {
+            Mark::None
+        }
     }
 }
 // --- END FEATURE: event-list-row ---

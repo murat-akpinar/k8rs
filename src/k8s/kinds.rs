@@ -3,6 +3,7 @@ use std::fmt::Debug;
 
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
+use kube::Resource;
 
 use super::events::EventListRow;
 use super::hpas::HpaRow;
@@ -13,6 +14,25 @@ use super::services::ServiceRow;
 use super::storage::{PvRow, PvcRow, StorageClassRow};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
+// How an object does, as docs/screens.md (Marks) words it; `None` is "nothing to judge".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    Ok,
+    Warn,
+    Error,
+    #[default]
+    None,
+}
+
+pub(super) fn ready_mark(ready: i32, desired: i32) -> Mark {
+    match (ready, desired) {
+        (_, ..=0) => Mark::None,
+        (..=0, _) => Mark::Error,
+        (r, d) if r < d => Mark::Warn,
+        _ => Mark::Ok,
+    }
+}
+
 // --- START FEATURE: kind-rows ---
 // The one input of the Resources table: every kind becomes `TableRow`s through `KindRow`.
 // When the last header is `AGE`, the cell is drawn from `created` at draw time, so it never goes stale.
@@ -21,7 +41,8 @@ pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
     // Drawn after the name and never part of it: commands and selectors are built from `name`.
-    pub mark: &'static str,
+    pub suffix: &'static str,
+    pub mark: Mark,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
@@ -213,8 +234,12 @@ pub trait KindRow: Sized {
     fn created(&self) -> Option<Timestamp>;
     // Every column except a final `AGE`.
     fn cells(&self) -> Vec<String>;
-    fn mark(&self) -> &'static str {
+    fn suffix(&self) -> &'static str {
         ""
+    }
+    // `row_of` turns it into `Warn` for an object that is being deleted, whatever its kind.
+    fn mark(&self) -> Mark {
+        Mark::None
     }
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
@@ -258,6 +283,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
     TableRow {
         namespace: row.namespace().map(str::to_owned),
         name: row.name().to_owned(),
+        suffix: row.suffix(),
         mark: row.mark(),
         created: row.created(),
         cells: row.cells(),
@@ -268,7 +294,11 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
 }
 
 pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
-    table_row(&R::from_obj(obj))
+    let mut row = table_row(&R::from_obj(obj));
+    if obj.meta().deletion_timestamp.is_some() {
+        row.mark = Mark::Warn;
+    }
+    row
 }
 
 pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
@@ -281,6 +311,7 @@ mod tests {
     use super::*;
     use k8s_openapi::api::core::v1::ConfigMap;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+    use k8s_openapi::serde_json::{Value, from_value, json};
 
     struct ConfigMapRow {
         namespace: String,
@@ -340,6 +371,148 @@ mod tests {
         assert_eq!(row.cells, ["2"]);
         // NAMESPACE and NAME come from the row, AGE from `created`.
         assert_eq!(ConfigMapRow::COLUMNS.len(), row.cells.len() + 3);
+    }
+
+    fn mark<R: KindRow>(object: Value) -> Mark {
+        row_of::<R>(&from_value(object).unwrap()).mark
+    }
+
+    fn replicas(ready: i32, desired: i32) -> Value {
+        json!({"spec": {"replicas": desired, "selector": {}, "template": {}, "serviceName": "x"},
+            "status": {"replicas": desired, "readyReplicas": ready}})
+    }
+
+    #[test]
+    fn a_workload_is_marked_by_how_many_of_its_pods_are_ready() {
+        let nodes = |ready: i32, desired: i32| {
+            json!({"spec": {"selector": {}, "template": {}},
+                "status": {"desiredNumberScheduled": desired, "currentNumberScheduled": desired,
+                    "numberMisscheduled": 0, "numberReady": ready}})
+        };
+        for (ready, desired, want) in [
+            (2, 2, Mark::Ok),
+            (3, 2, Mark::Ok),
+            (1, 2, Mark::Warn),
+            (0, 2, Mark::Error),
+            (0, 0, Mark::None),
+        ] {
+            assert_eq!(mark::<DeploymentRow>(replicas(ready, desired)), want);
+            assert_eq!(mark::<StatefulSetRow>(replicas(ready, desired)), want);
+            assert_eq!(mark::<DaemonSetRow>(nodes(ready, desired)), want);
+        }
+    }
+
+    #[test]
+    fn a_job_and_a_cronjob_are_marked_by_their_state() {
+        let job =
+            |kind: &str| json!({"status": {"conditions": [{"type": kind, "status": "True"}]}});
+        for (kind, want) in [
+            ("Complete", Mark::Ok),
+            ("Failed", Mark::Error),
+            ("Suspended", Mark::Warn),
+            ("FailureTarget", Mark::Warn),
+        ] {
+            assert_eq!(mark::<JobRow>(job(kind)), want, "{kind}");
+            let problems = crate::rules::job_findings(&from_value(job(kind)).unwrap());
+            assert_eq!(want == Mark::Error, !problems.is_empty(), "{kind}");
+        }
+        assert_eq!(mark::<JobRow>(json!({})), Mark::Warn, "running");
+        let cron = |suspend: bool, status: Value| {
+            json!({"spec": {"schedule": "* * * * *", "suspend": suspend, "jobTemplate": {}},
+                "status": status})
+        };
+        let ran = json!({"lastScheduleTime": "2026-12-23T00:00:00Z"});
+        assert_eq!(mark::<CronJobRow>(cron(false, ran.clone())), Mark::Ok);
+        assert_eq!(mark::<CronJobRow>(cron(false, json!({}))), Mark::None);
+        assert_eq!(mark::<CronJobRow>(cron(true, ran)), Mark::Warn);
+    }
+
+    #[test]
+    fn an_hpa_is_a_warning_exactly_when_problems_lists_it() {
+        let hpa = |status: &str, reason: &str| {
+            json!({"spec": {"maxReplicas": 3, "scaleTargetRef": {"kind": "Deployment", "name": "web"}},
+                "status": {"desiredReplicas": 1, "conditions":
+                    [{"type": "ScalingActive", "status": status, "reason": reason}]}})
+        };
+        for (status, reason, want) in [
+            ("True", "ValidMetricFound", Mark::Ok),
+            ("False", "FailedGetResourceMetric", Mark::Warn),
+            ("False", "ScalingDisabled", Mark::None),
+            ("Unknown", "", Mark::None),
+        ] {
+            assert_eq!(
+                mark::<HpaRow>(hpa(status, reason)),
+                want,
+                "{status} {reason}"
+            );
+            let problems = crate::rules::hpa_findings(&from_value(hpa(status, reason)).unwrap());
+            assert_eq!(
+                want == Mark::Warn,
+                !problems.is_empty(),
+                "{status} {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_hpa_that_cannot_reach_its_target_is_not_ok_although_scaling_was_active() {
+        let hpa = |able: &str| {
+            json!({"spec": {"maxReplicas": 3, "scaleTargetRef": {"kind": "Deployment", "name": "web"}},
+                "status": {"desiredReplicas": 1, "conditions": [
+                    {"type": "AbleToScale", "status": able, "reason": "FailedGetScale"},
+                    {"type": "ScalingActive", "status": "True"}]}})
+        };
+        assert_eq!(mark::<HpaRow>(hpa("True")), Mark::Ok);
+        assert_eq!(mark::<HpaRow>(hpa("False")), Mark::None);
+    }
+
+    #[test]
+    fn a_claim_and_a_volume_are_marked_by_their_phase() {
+        let phase = |phase: &str| json!({"status": {"phase": phase}});
+        for (name, want) in [
+            ("Bound", Mark::Ok),
+            ("Pending", Mark::Warn),
+            ("Lost", Mark::Error),
+            ("", Mark::None),
+        ] {
+            assert_eq!(mark::<PvcRow>(phase(name)), want, "{name}");
+        }
+        for (name, want) in [
+            ("Bound", Mark::Ok),
+            ("Available", Mark::None),
+            ("Released", Mark::Warn),
+            ("Failed", Mark::Error),
+        ] {
+            assert_eq!(mark::<PvRow>(phase(name)), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_network_kinds_and_events_have_their_marks() {
+        let address = json!({"status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.5"}]}}});
+        assert_eq!(mark::<IngressRow>(address), Mark::Ok);
+        assert_eq!(mark::<IngressRow>(json!({})), Mark::Warn);
+        assert_eq!(mark::<ServiceRow>(json!({})), Mark::None);
+        assert_eq!(mark::<IngressClassRow>(json!({})), Mark::None);
+        assert_eq!(mark::<NetworkPolicyRow>(json!({})), Mark::None);
+        let class = json!({"provisioner": "x"});
+        assert_eq!(mark::<StorageClassRow>(class), Mark::None);
+        let event = |kind: &str| json!({"metadata": {}, "involvedObject": {}, "type": kind});
+        assert_eq!(mark::<EventListRow>(event("Warning")), Mark::Warn);
+        assert_eq!(mark::<EventListRow>(event("Normal")), Mark::None);
+    }
+
+    #[test]
+    fn an_object_being_deleted_is_a_warning_whatever_its_state() {
+        let deleted = |mut object: Value| {
+            object["metadata"] = json!({"deletionTimestamp": "2026-12-23T00:00:00Z"});
+            object
+        };
+        assert_eq!(mark::<DeploymentRow>(deleted(replicas(2, 2))), Mark::Warn);
+        assert_eq!(mark::<DeploymentRow>(deleted(replicas(0, 2))), Mark::Warn);
+        assert_eq!(mark::<ServiceRow>(deleted(json!({}))), Mark::Warn);
+        let bound = json!({"status": {"phase": "Bound"}});
+        assert_eq!(mark::<PvRow>(deleted(bound)), Mark::Warn);
     }
 
     #[test]

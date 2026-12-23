@@ -6,7 +6,7 @@ use k8s_openapi::api::networking::v1::{
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
-use super::kinds::KindRow;
+use super::kinds::{KindRow, Mark};
 use super::services::NONE;
 use super::storage::{DEFAULT_MARK, annotation, text, text_or};
 use super::workloads::{Identity, identity};
@@ -99,6 +99,13 @@ impl KindRow for IngressRow {
             self.ports.to_owned(),
         ]
     }
+    fn mark(&self) -> Mark {
+        if self.address.is_empty() {
+            Mark::Warn
+        } else {
+            Mark::Ok
+        }
+    }
 }
 // --- END FEATURE: ingress-row ---
 
@@ -147,7 +154,7 @@ impl KindRow for IngressClassRow {
     fn cells(&self) -> Vec<String> {
         vec![self.controller.clone(), self.parameters.clone()]
     }
-    fn mark(&self) -> &'static str {
+    fn suffix(&self) -> &'static str {
         if self.default { DEFAULT_MARK } else { "" }
     }
 }
@@ -225,12 +232,12 @@ mod tests {
                 "parameters": {"apiGroup": "k8s.example.com", "kind": "Params", "name": "p"}}),
         );
         assert_eq!(full.cells, ["example.com/c", "Params.k8s.example.com/p"]);
-        assert_eq!((full.mark, full.namespace), (DEFAULT_MARK, None));
+        assert_eq!((full.suffix, full.namespace), (DEFAULT_MARK, None));
         let core = class(
             "false",
             json!({"parameters": {"kind": "ConfigMap", "name": "p"}}),
         );
-        assert_eq!((core.cells[1].as_str(), core.mark), ("ConfigMap/p", ""));
+        assert_eq!((core.cells[1].as_str(), core.suffix), ("ConfigMap/p", ""));
         assert_eq!(
             row_of::<IngressClassRow>(&IngressClass::default()).cells,
             ["", NONE]

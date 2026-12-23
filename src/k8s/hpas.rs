@@ -6,8 +6,9 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
-use super::kinds::KindRow;
+use super::kinds::{KindRow, Mark};
 use super::workloads::{Identity, identity};
+use crate::rules::hpa_findings;
 
 const UNKNOWN: &str = "<unknown>";
 const MAX_SHOWN: usize = 2;
@@ -82,6 +83,20 @@ pub fn targets_text(hpa: &HorizontalPodAutoscaler) -> String {
     }
 }
 
+// The Problems rule decides what is stuck, so the mark never disagrees with that tab.
+fn scaling_mark(hpa: &HorizontalPodAutoscaler) -> Mark {
+    let conditions = hpa.status.as_ref().and_then(|s| s.conditions.as_deref());
+    let has = |kind: &str, status: &str| {
+        let mut all = conditions.unwrap_or_default().iter();
+        all.any(|c| c.type_ == kind && c.status == status)
+    };
+    match has("ScalingActive", "True") && !has("AbleToScale", "False") {
+        _ if !hpa_findings(hpa).is_empty() => Mark::Warn,
+        true => Mark::Ok,
+        false => Mark::None,
+    }
+}
+
 // --- START FEATURE: hpa-row ---
 #[derive(Debug, PartialEq)]
 pub struct HpaRow {
@@ -91,6 +106,7 @@ pub struct HpaRow {
     pub min_pods: String,
     pub max_pods: i32,
     pub replicas: i32,
+    mark: Mark,
 }
 
 impl KindRow for HpaRow {
@@ -121,6 +137,7 @@ impl KindRow for HpaRow {
                 .status
                 .as_ref()
                 .map_or(0, |s| s.current_replicas.unwrap_or(0)),
+            mark: scaling_mark(obj),
         }
     }
     fn name(&self) -> &str {
@@ -140,6 +157,9 @@ impl KindRow for HpaRow {
             self.max_pods.to_string(),
             self.replicas.to_string(),
         ]
+    }
+    fn mark(&self) -> Mark {
+        self.mark
     }
 }
 // --- END FEATURE: hpa-row ---

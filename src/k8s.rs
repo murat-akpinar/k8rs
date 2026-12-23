@@ -36,7 +36,7 @@ pub use hpas::{HpaRow, metric_texts, slim_hpa};
 pub use ingresses::{IngressClassRow, IngressRow};
 pub use jobs::{CronJobRow, JobRow, slim_job};
 pub use kinds::{
-    KINDS, KindEntry, KindGroup, KindId, KindRow, TableRow, columns, has_describe, row_of,
+    KINDS, KindEntry, KindGroup, KindId, KindRow, Mark, TableRow, columns, has_describe, row_of,
     row_order,
 };
 pub use logs::{

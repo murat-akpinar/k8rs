@@ -3,7 +3,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
-use super::kinds::KindRow;
+use super::kinds::{KindRow, Mark, ready_mark};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Identity {
@@ -22,15 +22,19 @@ pub(super) fn identity(meta: &ObjectMeta) -> Identity {
 }
 
 // kubectl prints `readyReplicas/spec.replicas`; an unset spec means one replica.
-fn ready_of_desired(ready: Option<i32>, desired: Option<i32>) -> String {
-    format!("{}/{}", ready.unwrap_or(0), desired.unwrap_or(1))
+fn ready_of_desired(ready: Option<i32>, desired: Option<i32>) -> (i32, i32) {
+    (ready.unwrap_or(0), desired.unwrap_or(1))
+}
+
+fn ready_text((ready, desired): (i32, i32)) -> String {
+    format!("{ready}/{desired}")
 }
 
 // --- START FEATURE: deployment-row ---
 #[derive(Debug, PartialEq)]
 pub struct DeploymentRow {
     id: Identity,
-    pub ready: String,
+    pub ready: (i32, i32),
     pub up_to_date: i32,
     pub available: i32,
 }
@@ -67,10 +71,13 @@ impl KindRow for DeploymentRow {
     }
     fn cells(&self) -> Vec<String> {
         vec![
-            self.ready.clone(),
+            ready_text(self.ready),
             self.up_to_date.to_string(),
             self.available.to_string(),
         ]
+    }
+    fn mark(&self) -> Mark {
+        ready_mark(self.ready.0, self.ready.1)
     }
 }
 // --- END FEATURE: deployment-row ---
@@ -79,7 +86,7 @@ impl KindRow for DeploymentRow {
 #[derive(Debug, PartialEq)]
 pub struct StatefulSetRow {
     id: Identity,
-    pub ready: String,
+    pub ready: (i32, i32),
 }
 
 impl KindRow for StatefulSetRow {
@@ -104,7 +111,10 @@ impl KindRow for StatefulSetRow {
         self.id.created
     }
     fn cells(&self) -> Vec<String> {
-        vec![self.ready.clone()]
+        vec![ready_text(self.ready)]
+    }
+    fn mark(&self) -> Mark {
+        ready_mark(self.ready.0, self.ready.1)
     }
 }
 // --- END FEATURE: statefulset-row ---
@@ -179,6 +189,10 @@ impl KindRow for DaemonSetRow {
     fn cells(&self) -> Vec<String> {
         let counts = self.counts.iter().map(i32::to_string);
         counts.chain([self.node_selector.clone()]).collect()
+    }
+    fn mark(&self) -> Mark {
+        let [desired, _, ready, ..] = self.counts;
+        ready_mark(ready, desired)
     }
 }
 // --- END FEATURE: daemonset-row ---

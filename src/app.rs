@@ -2140,7 +2140,7 @@ mod tests {
             let id = a.resources.id;
             let row = TableRow {
                 name: "standard".into(),
-                mark: " (default)",
+                suffix: " (default)",
                 ..TableRow::default()
             };
             apply_kind(&mut a, id, KindUpdate::Listed(vec![row]));

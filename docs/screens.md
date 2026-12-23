@@ -953,7 +953,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 ### Second layout: sub-tabs, marks and a row summary
 
-**Approved 2026-12-23 by the user**, after trying a throwaway prototype with sample data. It replaces layout A (the kind list on the left). The sub-tabs are in the app; the mark column and the row summary come with their own boxes in `docs/todo.md`. Sample data is `kind-k8rs` on 2026-12-23.
+**Approved 2026-12-23 by the user**, after trying a throwaway prototype with sample data. It replaces layout A (the kind list on the left). The sub-tabs and the marks are in the app; the row summary comes with its own box in `docs/todo.md`. Sample data is `kind-k8rs` on 2026-12-23.
 
 The screen answers three questions: where am I (sub-tabs), is something wrong (marks), what does this object do (row summary).
 
@@ -1377,7 +1377,7 @@ In-table state **loading**, 80×24:
 | Deployments | `NAMESPACE` `NAME` `READY` `UP-TO-DATE` `AVAILABLE` `AGE` | `kubectl get deployments -A` |
 | StatefulSets | `NAMESPACE` `NAME` `READY` `AGE` | `kubectl get statefulsets -A` |
 
-- `READY` is `ready/desired` (`0/2` when none of two replicas is ready), the text kubectl prints; the number is the signal, so no extra symbol or state is added. A row whose ready count is below the desired count has its `READY` cell in the warn colour.
+- `READY` is `ready/desired` (`0/2` when none of two replicas is ready), the text kubectl prints; its colour is the mark's.
 - `AGE` comes from `creationTimestamp` and is counted at draw time, like Pods. The rows are sorted by namespace, then name.
 - States are the shared In-table states; these kinds add none. Both have `d` and `y`. Narrow terminals hide columns from the right under the Rules above. Deployments is drawn under Second layout.
 
@@ -1390,7 +1390,7 @@ In-table state **loading**, 80×24:
 | DaemonSets | `NAMESPACE` `NAME` `DESIRED` `CURRENT` `READY` `UP-TO-DATE` `AVAILABLE` `NODE SELECTOR` `AGE` | `kubectl get daemonsets -A` |
 | Services | `NAMESPACE` `NAME` `TYPE` `CLUSTER-IP` `EXTERNAL-IP` `PORT(S)` `AGE` | `kubectl get services -A` |
 
-- A DaemonSet's `READY` is the plain number kubectl prints, not a fraction; a row whose `READY` is below `DESIRED` has its `READY` cell in the warn colour. `NODE SELECTOR` is the `key=value` pairs of `spec.template.spec.nodeSelector` joined with `,`, or `<none>`.
+- A DaemonSet's `READY` is the plain number kubectl prints, not a fraction; its colour is the mark's. `NODE SELECTOR` is the `key=value` pairs of `spec.template.spec.nodeSelector` joined with `,`, or `<none>`.
 - A Service's `EXTERNAL-IP` is the load-balancer ingress IPs or hostnames, then `externalIPs`, joined with `,`; `<pending>` for a `LoadBalancer` without one, `<none>` otherwise (an `ExternalName` Service shows its name). `PORT(S)` is `port/protocol` joined with `,` (`80:30080/TCP` for a node port). The `CLUSTER-IP` of a headless Service is `None`.
 - Both have `d` and `y`; the states are the shared In-table states. At 120×36 every column fits; at 80×24 columns are hidden from the right and the `→` line names them.
 
@@ -1403,7 +1403,7 @@ In-table state **loading**, 80×24:
 | Jobs | `NAMESPACE` `NAME` `STATUS` `COMPLETIONS` `DURATION` `AGE` | `kubectl get jobs -A` |
 | CronJobs | `NAMESPACE` `NAME` `SCHEDULE` `TIMEZONE` `SUSPEND` `ACTIVE` `LAST SCHEDULE` `AGE` | `kubectl get cronjobs -A` |
 
-- Job `STATUS` is the first that holds, a condition counting only when its status is `True`: `Complete`, `Failed`, `Terminating` (the object has a deletion timestamp), `Suspended`, `FailureTarget`, `SuccessCriteriaMet`, else `Running`. A `Failed` cell is in the error colour; `Complete` is plain.
+- Job `STATUS` is the first that holds, a condition counting only when its status is `True`: `Complete`, `Failed`, `Terminating` (the object has a deletion timestamp), `Suspended`, `FailureTarget`, `SuccessCriteriaMet`, else `Running`. Its colour is the mark's.
 - `COMPLETIONS` is `succeeded/completions`; with no `completions` set, `succeeded/1`, or `succeeded/1 of N` when `parallelism` is above 1.
 - `DURATION` is empty until the Job has started, then `completionTime − startTime`, or `now − startTime` while there is no completion time. A Failed Job has none, so `lab/broken-job` keeps counting, exactly as kubectl shows it.
 - CronJob `TIMEZONE` is `spec.timeZone` or `<none>`; `SUSPEND` is `True`, `False` or `<unset>`; `ACTIVE` is the number of running Jobs; `LAST SCHEDULE` is the age of `status.lastScheduleTime`, or `<none>`. A suspended CronJob has its `SUSPEND` cell in the warn colour.
@@ -1436,7 +1436,7 @@ In-table state **loading**, 80×24:
 | PersistentVolumes | `NAME` `CAPACITY` `ACCESS MODES` `RECLAIM POLICY` `STATUS` `CLAIM` `STORAGECLASS` `VOLUMEATTRIBUTESCLASS` `REASON` `AGE` | `kubectl get persistentvolumes` |
 | StorageClasses | `NAME` `PROVISIONER` `RECLAIMPOLICY` `VOLUMEBINDINGMODE` `ALLOWVOLUMEEXPANSION` `AGE` | `kubectl get storageclasses` |
 
-- `STATUS` is the phase, or `Terminating` when the object has a deletion timestamp. `Lost` (claim) and `Failed` (volume) are in the error colour; `Pending`, `Released` and `Terminating` in the warn colour.
+- `STATUS` is the phase, or `Terminating` when the object has a deletion timestamp. Its colour is the mark's; a volume still `Pending` is `◷` like a claim.
 - `ACCESS MODES` are the short forms `RWO` `ROX` `RWX` `RWOP`, in that order, without duplicates, joined with `,`. A claim's `CAPACITY` and `ACCESS MODES` come from its status and are empty until it has a volume.
 - `CLAIM` is `namespace/name`, empty without a claim. `STORAGECLASS` is the `volume.beta.kubernetes.io/storage-class` annotation when present, else the spec's class. `VOLUMEATTRIBUTESCLASS` is `<unset>` when missing.
 - A StorageClass annotated as the default has ` (default)` after its name. With more than one annotated, kubectl marks only the newest; k8rs marks each, so a doubled default is visible. Missing fields read as kubectl prints them: `Delete`, `Immediate`, `false`.
