@@ -1236,7 +1236,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: every new key through `handle_key`; a group reopens its last kind; a kind change clears the row filter; a context switch forgets the kinds; every group's row fits 80 columns
   - Acceptance: tui-snapshot at 120×36 and 80×24 of each group matches `docs/screens.md`; `Shift+←/→` works inside tmux
 
-- [ ] Fix: the namespace picker is not drawn on the Resources tab (found in the sub-tabs box)
+- [x] Fix: the namespace picker is not drawn on the Resources tab (found in the sub-tabs box)
   - `n` sets `App.picker` and the key line changes, but only `draw_pods` calls `draw_picker` (`src/ui/pods.rs`), so the popup is invisible and its keys move an unseen selection.
   - Produces: the same popup over the Resources table, in every state that offers `n` (rows, loading, empty, denied)
   - Acceptance: a rendering test on Resources with rows and in the denied state; tui-snapshot at 80×24 of `n` on Services

@@ -375,7 +375,7 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
     frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
 }
 
-fn draw_picker(frame: &mut Frame, inner: Rect, app: &App, p: &Picker) {
+pub(super) fn draw_picker(frame: &mut Frame, inner: Rect, app: &App, p: &Picker) {
     let t = &app.theme;
     let width = PICKER_WIDTH.min(inner.width);
     let room = usize::from(width).saturating_sub(PICKER_FRAME_COLUMNS);

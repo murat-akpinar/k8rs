@@ -113,6 +113,7 @@
 - Name describe and YAML on the Resources key line only when a row exists
 - List the context names sorted, as kubectl prints them
 - Cut a Resources table title with an ellipsis inside its frame
+- Draw the namespace picker on the Resources tab
 
 ### Maintenance
 

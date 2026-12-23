@@ -1,10 +1,11 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState, Wrap};
 
 use super::failure::retrying;
+use super::pods::draw_picker;
 use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
     selectable_table, tab_row, titled_block,
@@ -576,6 +577,9 @@ pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
     {
         draw_event_popup(frame, body, row, app);
     }
+    if let Some(p) = &app.picker {
+        draw_picker(frame, table.inner(Margin::new(1, 1)), app, p);
+    }
 }
 
 #[cfg(test)]
@@ -946,6 +950,20 @@ mod tests {
         a.resources.kind = KindId::Service;
         a.detail = true;
         assert!(!contains(&screen(120, 36, &a), "Event ·"));
+    }
+
+    #[test]
+    fn the_namespace_picker_is_drawn_over_the_rows_and_every_state_that_offers_it() {
+        let row = loaded(vec![row("lab", "web", &["1/1", "1", "1"])]);
+        for mut a in [row, app(), loaded(vec![]), failed(ApiFailure::Denied, "x")] {
+            assert!(hints(&a).contains(&"n namespace"));
+            a.picker = Some(crate::app::Picker { at: 0, name: None });
+            let lines = screen(80, 18, &a);
+            assert!(contains(&lines, "╭─ Namespace ─"));
+            assert!(contains(&lines, "▶ all namespaces"));
+            a.picker = None;
+            assert!(!contains(&screen(80, 18, &a), "─ Namespace ─"));
+        }
     }
 
     #[test]
