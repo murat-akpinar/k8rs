@@ -29,6 +29,8 @@
 - Add the flapping readiness probe box to phase 3b
 - Trim duplicated rules in CLAUDE.md
 - Match the Deployment describe mockups to the running app
+- Add guard, cause line, detached-process and recurring-kinds rules to CLAUDE.md
+- Mark the HorizontalPodAutoscalers box done
 
 ### Features
 

@@ -1116,7 +1116,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] HorizontalPodAutoscalers
+- [x] HorizontalPodAutoscalers
   - Uses: as in the Jobs box
   - `docs/screens.md` first: the HPA columns, states and `$` lines
   - Produces:
