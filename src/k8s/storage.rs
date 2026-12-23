@@ -17,7 +17,7 @@ const DEFAULT_CLASS: [&str; 2] = [
     "storageclass.kubernetes.io/is-default-class",
     "storageclass.beta.kubernetes.io/is-default-class",
 ];
-const DEFAULT_MARK: &str = " (default)";
+pub(super) const DEFAULT_MARK: &str = " (default)";
 const ACCESS_MODES: [(&str, &str); 4] = [
     ("ReadWriteOnce", "RWO"),
     ("ReadOnlyMany", "ROX"),
@@ -25,15 +25,15 @@ const ACCESS_MODES: [(&str, &str); 4] = [
     ("ReadWriteOncePod", "RWOP"),
 ];
 
-fn text(field: Option<&String>) -> String {
+pub(super) fn text(field: Option<&String>) -> String {
     bounded(field.map_or("", String::as_str))
 }
 
-fn text_or(field: Option<&String>, missing: &str) -> String {
+pub(super) fn text_or(field: Option<&String>, missing: &str) -> String {
     bounded(field.map_or(missing, String::as_str))
 }
 
-fn annotation<'a>(meta: &'a ObjectMeta, key: &str) -> Option<&'a String> {
+pub(super) fn annotation<'a>(meta: &'a ObjectMeta, key: &str) -> Option<&'a String> {
     meta.annotations.as_ref()?.get(key)
 }
 

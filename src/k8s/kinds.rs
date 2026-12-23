@@ -6,6 +6,7 @@ use k8s_openapi::serde::de::DeserializeOwned;
 
 use super::events::EventListRow;
 use super::hpas::HpaRow;
+use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
 use super::services::ServiceRow;
 use super::storage::{PvRow, PvcRow, StorageClassRow};
@@ -52,6 +53,8 @@ pub enum KindId {
     CronJob,
     Hpa,
     Service,
+    Ingress,
+    IngressClass,
     Pvc,
     Pv,
     StorageClass,
@@ -134,6 +137,24 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::Ingress,
+        group: KindGroup::Network,
+        title: "Ingresses",
+        short: Some("ing"),
+        kubectl: "ingresses",
+        api_group: "networking.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::IngressClass,
+        group: KindGroup::Network,
+        title: "IngressClasses",
+        short: None,
+        kubectl: "ingressclasses",
+        api_group: "networking.k8s.io",
+        namespaced: false,
+    },
+    KindEntry {
         id: KindId::Pvc,
         group: KindGroup::Storage,
         title: "PersistentVolumeClaims",
@@ -204,6 +225,8 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::CronJob => CronJobRow::COLUMNS,
         KindId::Hpa => HpaRow::COLUMNS,
         KindId::Service => ServiceRow::COLUMNS,
+        KindId::Ingress => IngressRow::COLUMNS,
+        KindId::IngressClass => IngressClassRow::COLUMNS,
         KindId::Pvc => PvcRow::COLUMNS,
         KindId::Pv => PvRow::COLUMNS,
         KindId::StorageClass => StorageClassRow::COLUMNS,
@@ -211,9 +234,12 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
     }
 }
 
-// PersistentVolumes and StorageClasses have a YAML view only; an event's popup is its describe.
+// The cluster-wide kinds here have a YAML view only; an event's popup is its describe.
 pub fn has_describe(id: KindId) -> bool {
-    !matches!(id, KindId::Pv | KindId::StorageClass | KindId::Event)
+    !matches!(
+        id,
+        KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event
+    )
 }
 
 pub fn table_row<R: KindRow>(row: &R) -> TableRow {

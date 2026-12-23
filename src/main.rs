@@ -23,6 +23,7 @@ use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     Event as CoreEvent, Node, PersistentVolume, PersistentVolumeClaim, Pod, Service,
 };
+use k8s_openapi::api::networking::v1::{Ingress, IngressClass};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
@@ -47,10 +48,11 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow, JobRow,
-    KindId, KindRow, KindUpdate, Loaded, LogBuffer, PvRow, PvcRow, ServiceRow, SetupError, Signal,
-    StatefulSetRow, StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api,
-    slim, slim_event, slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
+    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow,
+    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, PvRow,
+    PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, connect,
+    list_contexts, load, row_of, scoped_api, slim, slim_event, slim_hpa, slim_job, slim_node,
+    stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -326,11 +328,15 @@ fn watch_object(
             let api = scoped_api::<Service>(client, namespace);
             watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
         }
+        KindId::Ingress => {
+            let api = scoped_api::<Ingress>(client, namespace);
+            watch_kind(api, config, |o| Object::Ingress(Box::new(whole(o))), tx)
+        }
         KindId::Pvc => {
             let api = scoped_api::<PersistentVolumeClaim>(client, namespace);
             watch_kind(api, config, |o| Object::Pvc(Box::new(whole(o))), tx)
         }
-        KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
+        KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
     }
 }
 
@@ -406,6 +412,8 @@ fn watch_kind_yaml(
             watch,
         ),
         KindId::Service => watch_yaml(scoped_api::<Service>(client, namespace), watch),
+        KindId::Ingress => watch_yaml(scoped_api::<Ingress>(client, namespace), watch),
+        KindId::IngressClass => watch_yaml(Api::<IngressClass>::all(client.clone()), watch),
         KindId::Pvc => watch_yaml(
             scoped_api::<PersistentVolumeClaim>(client, namespace),
             watch,
@@ -455,6 +463,8 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::CronJob => watch_rows::<CronJobRow>(scoped_api(&client, ns), tx),
         KindId::Hpa => watch_rows::<HpaRow>(scoped_api(&client, ns), tx),
         KindId::Service => watch_rows::<ServiceRow>(scoped_api(&client, ns), tx),
+        KindId::Ingress => watch_rows::<IngressRow>(scoped_api(&client, ns), tx),
+        KindId::IngressClass => watch_rows::<IngressClassRow>(Api::all(client), tx),
         KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
         KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
         KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),

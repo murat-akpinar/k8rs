@@ -625,3 +625,53 @@ fn a_resize_waiting_for_a_pod_restart_shows_what_to_do() {
         "{all}"
     );
 }
+
+#[test]
+fn an_ingress_describe_lists_every_backend_and_no_missing_section() {
+    let path = format!(
+        "{}/tests/fixtures/ingresses/dead-end.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ing = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let view = describe_ingress(&ing, &[], now());
+    assert_eq!(view.title, "Ingress · lab/dead-end");
+    let titles: Vec<_> = view.sections.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(titles, ["", "Rules"]);
+    let lines: Vec<_> = view.sections[1].1.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(
+        lines,
+        ["  */missing → nothing-here:80", "  */orphan → orphan:80"]
+    );
+    for key in ["Class", "Address", "Backend"] {
+        let value = view.sections[0].1.iter().find(|r| r.0 == key);
+        assert_eq!(value.map(|r| r.1.as_str()), Some("none"), "{key}");
+    }
+}
+
+#[test]
+fn an_ingress_describe_names_hosts_tls_and_each_backend_form() {
+    let ing = from_value(json!({
+        "metadata": {"name": "i", "namespace": "lab"},
+        "spec": {
+            "ingressClassName": "nginx",
+            "defaultBackend": {"service": {"name": "fallback", "port": {"name": "http"}}},
+            "tls": [{"secretName": "cert", "hosts": ["a.example", "b.example"]}, {}],
+            "rules": [
+                {"host": "a.example", "http": {"paths": [
+                    {"pathType": "Prefix", "backend": {"resource": {"kind": "Bucket", "name": "b\u{1b}[2J"}}}]}},
+                {"host": "b.example"}]},
+        "status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.1"}]}}
+    }))
+    .unwrap();
+    let all = text_of(&describe_ingress(&ing, &[], now()));
+    for want in [
+        "nginx",
+        "10.0.0.1",
+        "fallback:http",
+        "  a.example → Bucket/b[2J",
+        "  cert → a.example, b.example",
+        "  none → *",
+    ] {
+        assert!(all.contains(want), "{want}: {all}");
+    }
+}

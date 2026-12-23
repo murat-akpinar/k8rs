@@ -1,0 +1,52 @@
+{
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "Ingress",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"annotations\":{},\"name\":\"dead-end\",\"namespace\":\"lab\"},\"spec\":{\"rules\":[{\"http\":{\"paths\":[{\"backend\":{\"service\":{\"name\":\"nothing-here\",\"port\":{\"number\":80}}},\"path\":\"/missing\",\"pathType\":\"Prefix\"},{\"backend\":{\"service\":{\"name\":\"orphan\",\"port\":{\"number\":80}}},\"path\":\"/orphan\",\"pathType\":\"Prefix\"}]}}]}}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:49Z",
+        "generation": 1,
+        "name": "dead-end",
+        "namespace": "lab",
+        "resourceVersion": "206269",
+        "uid": "efd0478d-6454-4bfd-a381-77646745680e"
+    },
+    "spec": {
+        "rules": [
+            {
+                "http": {
+                    "paths": [
+                        {
+                            "backend": {
+                                "service": {
+                                    "name": "nothing-here",
+                                    "port": {
+                                        "number": 80
+                                    }
+                                }
+                            },
+                            "path": "/missing",
+                            "pathType": "Prefix"
+                        },
+                        {
+                            "backend": {
+                                "service": {
+                                    "name": "orphan",
+                                    "port": {
+                                        "number": 80
+                                    }
+                                }
+                            },
+                            "path": "/orphan",
+                            "pathType": "Prefix"
+                        }
+                    ]
+                }
+            }
+        ]
+    },
+    "status": {
+        "loadBalancer": {}
+    }
+}

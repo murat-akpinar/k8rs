@@ -1188,7 +1188,7 @@ In-table state **loading**, 80×24:
 │                        ││                                                    │
 ╰────────────────────────╯╰────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl get ingress -A                                         kubectl parity
+ $ kubectl get ingresses -A                                       kubectl parity
   1-6 tabs  j/k move  / filter  n namespace  esc kinds  ? help  q quit
 ```
 
@@ -1536,6 +1536,53 @@ PersistentVolumeClaims, kind list hidden, 120×36 (sample rows; the empty rows a
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
  $ kubectl get persistentvolumeclaims -A                                                                 kubectl parity
   1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   b show kinds   ? help   q quit
+```
+
+### Network: Ingresses and IngressClasses
+
+**Approved 2026-12-23:** the user approved the text, with `ADDRESS` shown whole and `Backend` as the describe label. Headers and sample data read from `kubectl --context kind-k8rs get ingress -A` and `get ingressclass` on 2026-12-23; the cell rules from kubectl v1.37.0 `pkg/printers/internalversion/printers.go` (`formatHosts` line 1492, `formatPorts` line 1514, `printIngress` line 1521, `printIngressClass` line 1569).
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| Ingresses | `NAMESPACE` `NAME` `CLASS` `HOSTS` `ADDRESS` `PORTS` `AGE` | `kubectl get ingresses -A` |
+| IngressClasses | `NAME` `CONTROLLER` `PARAMETERS` `AGE` | `kubectl get ingressclasses` |
+
+- `CLASS` is `spec.ingressClassName`, or `<none>`. `HOSTS` is the first three rule hosts joined with `,`, then ` + N more...` as kubectl counts it, or `*` when no rule names a host. `PORTS` is `80`, or `80, 443` when the Ingress has a TLS entry; kubectl does not look further, and neither does k8rs.
+- `ADDRESS` is the load balancer's IPs or hostnames, sorted, without duplicates, joined with `,`; it stays empty until a controller sets it, as on kind. kubectl cuts it at 16 characters; k8rs shows it whole, as it does a Service's `EXTERNAL-IP`.
+- `PARAMETERS` is `Kind.group/name` (`Kind/name` without a group), or `<none>`. An IngressClass annotated as the default has ` (default)` after its name, every one of them when there is more than one, as with StorageClasses.
+- Ingresses have `d` and `y`; IngressClasses are cluster-wide and have `y` only, so `d` and `Enter` do nothing there. kind has no IngressClass, so its table shows the empty state: `No ingressclasses in this cluster.`
+- Describe rows for an Ingress: `Class`, `Address`, `Backend` (the default backend), each `none` when missing; sections `Rules` (one line per host and path, `host/path → service:port`, `*` for no host; a resource backend reads `Kind/name`), `TLS` (`secret name → hosts`, only when set) and Events. Only the Secret's name is shown; no Secret is read. kubectl also looks up each Service and prints `not found`; k8rs leaves that to the Waste report (Phase 5).
+- Columns that do not fit are hidden from the right, never `AGE`, and the `→` line names them.
+
+Ingresses, 120×36, the kind list filtered with `/ ingresses` (the empty rows are left out):
+
+```text
+╭─ Kinds ─────── / filter ─╮╭─ Network › Ingresses · ing · all namespaces · 1 ─────────────────────────────────────────╮
+│ ▾ Network                ││ NAMESPACE NAME     CLASS  HOSTS ADDRESS PORTS AGE                                        │
+│▷   Ingresses             ││▶lab       dead-end <none> *             80    3d10h                                      │
+╰──────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl get ingresses -A                                                                              kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
+Describe of `lab/dead-end`:
+
+```text
+╭─ Ingress · lab/dead-end · describe ──────────────────────────────────────────────────────────────────────────────────╮
+│  Name          dead-end                                                                                              │
+│  Namespace     lab                                                                                                   │
+│  Created       2026-12-20 09:37 UTC (3d10h ago)                                                                      │
+│  Class         none                                                                                                  │
+│  Address       none                                                                                                  │
+│  Backend       none                                                                                                  │
+│                                                                                                                      │
+│  Rules                                                                                                               │
+│    */missing → nothing-here:80                                                                                       │
+│    */orphan → orphan:80                                                                                              │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe ingress dead-end -n lab                                                              kubectl parity
 ```
 
 ### Events: the full list

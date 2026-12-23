@@ -1186,7 +1186,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Split `start_watchers` (`src/main.rs`, 59 lines) to the size limit (from the Storage box's `security-reviewer`)
   - Acceptance: the function is ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
-- [ ] Ingresses and IngressClasses
+- [x] Ingresses and IngressClasses
   - Uses: as in the Jobs box
   - `docs/screens.md` first: the columns, states and `$` lines. On kind ADDRESS stays empty, and the empty IngressClass list is its empty state.
   - Produces:

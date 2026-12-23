@@ -2063,10 +2063,11 @@ mod tests {
     }
 
     #[test]
-    fn d_and_y_on_a_job_cronjob_hpa_and_claim_name_kubectl_describe_and_get() {
+    fn d_and_y_on_a_job_cronjob_hpa_ingress_and_claim_name_kubectl_describe_and_get() {
         let kinds = [
             (KindId::Job, "job", "Job"),
             (KindId::CronJob, "cronjob", "CronJob"),
+            (KindId::Ingress, "ingress", "Ingress"),
             (
                 KindId::Hpa,
                 "horizontalpodautoscaler",
@@ -2102,6 +2103,11 @@ mod tests {
     #[test]
     fn a_cluster_wide_kind_has_yaml_only_and_ignores_the_namespace_pick() {
         for (kind, noun, title) in [
+            (
+                KindId::IngressClass,
+                "ingressclass",
+                "IngressClass · standard",
+            ),
             (
                 KindId::Pv,
                 "persistentvolume",

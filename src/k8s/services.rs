@@ -4,7 +4,7 @@ use k8s_openapi::jiff::Timestamp;
 use super::bounded;
 use super::kinds::KindRow;
 
-const NONE: &str = "<none>";
+pub(super) const NONE: &str = "<none>";
 
 // --- START FEATURE: service-row ---
 // The cells are what `kubectl get svc` prints; each free-text field passes `bounded`.

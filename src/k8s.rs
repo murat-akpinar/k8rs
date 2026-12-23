@@ -17,6 +17,7 @@ use crate::rules::{Severity, pod_findings};
 mod events;
 mod failure;
 mod hpas;
+mod ingresses;
 mod jobs;
 mod kinds;
 mod logs;
@@ -31,6 +32,7 @@ pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_eve
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
 pub use hpas::{HpaRow, metric_texts, slim_hpa};
+pub use ingresses::{IngressClassRow, IngressRow};
 pub use jobs::{CronJobRow, JobRow, slim_job};
 pub use kinds::{
     KINDS, KindEntry, KindGroup, KindId, KindRow, TableRow, columns, has_describe, row_of,

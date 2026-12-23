@@ -2,6 +2,7 @@ use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulS
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
 use k8s_openapi::api::core::v1::{Event, PersistentVolumeClaim, Pod, PodTemplateSpec, Service};
+use k8s_openapi::api::networking::v1::{Ingress, IngressBackend, IngressRule, IngressTLS};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
@@ -9,7 +10,7 @@ use super::{
     Describe, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after, mask_env,
     meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
-use crate::k8s::{KindRow, PvcRow, external_ip_text};
+use crate::k8s::{IngressRow, KindRow, PvcRow, external_ip_text};
 use crate::yaml::Shown;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 
@@ -493,6 +494,64 @@ pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestam
         events,
         now,
     )
+}
+
+fn backend_text(backend: &IngressBackend) -> String {
+    if let Some(service) = &backend.service {
+        let port = service.port.as_ref();
+        let number = port.and_then(|p| p.number).filter(|&n| n != 0);
+        let port = number
+            .map(|n| n.to_string())
+            .or_else(|| port.and_then(|p| p.name.clone()));
+        let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+        return format!("{}{port}", service.name);
+    }
+    let resource = backend.resource.as_ref();
+    resource.map_or_else(|| NONE.into(), |r| format!("{}/{}", r.kind, r.name))
+}
+
+fn rule_lines(rule: &IngressRule) -> Vec<Row> {
+    let host = rule.host.as_deref().filter(|h| !h.is_empty());
+    let host = host.unwrap_or("*");
+    let paths = rule.http.iter().flat_map(|http| &http.paths);
+    paths
+        .map(|p| {
+            let path = p.path.as_deref().unwrap_or_default();
+            row(
+                "",
+                &format!("  {host}{path} → {}", backend_text(&p.backend)),
+            )
+        })
+        .collect()
+}
+
+// The Secret is only named; it is never read.
+fn tls_line(tls: &IngressTLS) -> Row {
+    let secret = tls.secret_name.as_deref().unwrap_or(NONE);
+    let hosts = tls.hosts.as_deref().unwrap_or_default().join(", ");
+    let hosts = if hosts.is_empty() { "*" } else { &hosts };
+    row("", &format!("  {secret} → {hosts}"))
+}
+
+pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Describe {
+    let cells = IngressRow::from_obj(ing);
+    let spec = ing.spec.clone().unwrap_or_default();
+    let address = Some(cells.address.as_str()).filter(|a| !a.is_empty());
+    let backend = spec.default_backend.as_ref().map(backend_text);
+    let facts = vec![
+        row("Class", spec.ingress_class_name.as_deref().unwrap_or(NONE)),
+        row("Address", address.unwrap_or(NONE)),
+        row("Backend", backend.as_deref().unwrap_or(NONE)),
+    ];
+    let rules: Vec<Row> = spec.rules.iter().flatten().flat_map(rule_lines).collect();
+    let tls: Vec<Row> = spec.tls.iter().flatten().map(tls_line).collect();
+    let section = |name: &str, rows: Vec<Row>| (!rows.is_empty()).then(|| (name.to_owned(), rows));
+    let sections = vec![
+        Some(head(&ing.metadata, facts, now)),
+        section("Rules", rules),
+        section("TLS", tls),
+    ];
+    finish("Ingress", &ing.metadata, sections, events, now)
 }
 
 fn port_line(p: &k8s_openapi::api::core::v1::ServicePort) -> String {
