@@ -1202,7 +1202,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] NetworkPolicies: the list
+- [x] NetworkPolicies: the list
   - Uses: as in the Jobs box; `selector_text` (Phase 4 "Describe with events")
   - `docs/screens.md` first: the columns, states and `$` lines
   - Produces:
@@ -1218,6 +1218,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for the row and for `describe_networkpolicy` on the fixture
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
+
+- [ ] Split `apply_msg` (`src/main.rs`, 55 lines) and `describe_cronjob` (`src/describe/workloads.rs`, 54 lines) to the size limit (measured in the NetworkPolicies box)
+  - Acceptance: both are ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
 - [ ] ConfigMaps: keys and sizes, values hidden
   - Uses: as in the Jobs box; `Shown`, `shown` (which already drops the last-applied annotation unless revealed), `mask_env`

@@ -2063,11 +2063,12 @@ mod tests {
     }
 
     #[test]
-    fn d_and_y_on_a_job_cronjob_hpa_ingress_and_claim_name_kubectl_describe_and_get() {
+    fn d_and_y_on_a_job_cronjob_hpa_ingress_policy_and_claim_name_kubectl_describe_and_get() {
         let kinds = [
             (KindId::Job, "job", "Job"),
             (KindId::CronJob, "cronjob", "CronJob"),
             (KindId::Ingress, "ingress", "Ingress"),
+            (KindId::NetworkPolicy, "networkpolicy", "NetworkPolicy"),
             (
                 KindId::Hpa,
                 "horizontalpodautoscaler",

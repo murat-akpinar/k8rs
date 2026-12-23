@@ -280,7 +280,7 @@ fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 // ponytail: counts chars, not display width; wide (CJK) names may still overflow by a cell.
-fn fit_text(s: &str, width: usize) -> String {
+pub(crate) fn fit_text(s: &str, width: usize) -> String {
     if s.chars().count() <= width {
         return s.to_owned();
     }
@@ -2053,6 +2053,41 @@ mod tests {
         assert!(all.contains("Warning BackOff"));
         assert!(all.contains("(x3)"));
         assert!(rows[35].starts_with("  j/k scroll   g/G top / bottom   esc close"));
+    }
+
+    #[test]
+    fn a_long_policy_rule_shows_its_ports_at_80_by_24() {
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = describing(24);
+        let policy = k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+            "metadata": {"name": "p", "namespace": "lab"},
+            "spec": {"policyTypes": ["Egress"], "egress": [{
+                "to": [{
+                    "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+                    "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}
+                }],
+                "ports": [{"port": 53, "protocol": "UDP"}, {"port": 53}]
+            }, {"to": [{"ipBlock": {"cidr": "n".repeat(300)}}]}]}
+        }))
+        .unwrap();
+        let object = crate::app::Object::NetworkPolicy(Box::new(policy));
+        let event = crate::app::DescribeEvent::Object(Box::new(Listed(vec![object])));
+        feed_describe(&mut app, event);
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("│    to pods k8s-app=kube-dns in namespaces  "));
+        assert!(all.contains("│      kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP "));
+        // Lines filled to the last column are drawn whole.
+        let drawn = |rows: &str| rows.matches('n').count();
+        press(&mut app, 'G');
+        let end = screen(80, 24, &app).join("\n");
+        let full = |s: &str| s.lines().filter(|l| drawn(l) > 60).count();
+        assert!(full(&end) >= 4, "{end}");
+        assert!(
+            end.lines()
+                .filter(|l| drawn(l) > 60)
+                .all(|l| !l.contains('…')),
+            "{end}"
+        );
     }
 
     #[test]

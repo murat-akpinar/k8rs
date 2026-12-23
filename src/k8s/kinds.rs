@@ -8,6 +8,7 @@ use super::events::EventListRow;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
+use super::network_policies::NetworkPolicyRow;
 use super::services::ServiceRow;
 use super::storage::{PvRow, PvcRow, StorageClassRow};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
@@ -55,6 +56,7 @@ pub enum KindId {
     Service,
     Ingress,
     IngressClass,
+    NetworkPolicy,
     Pvc,
     Pv,
     StorageClass,
@@ -155,6 +157,15 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: false,
     },
     KindEntry {
+        id: KindId::NetworkPolicy,
+        group: KindGroup::Network,
+        title: "NetworkPolicies",
+        short: Some("netpol"),
+        kubectl: "networkpolicies",
+        api_group: "networking.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Pvc,
         group: KindGroup::Storage,
         title: "PersistentVolumeClaims",
@@ -227,6 +238,7 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Service => ServiceRow::COLUMNS,
         KindId::Ingress => IngressRow::COLUMNS,
         KindId::IngressClass => IngressClassRow::COLUMNS,
+        KindId::NetworkPolicy => NetworkPolicyRow::COLUMNS,
         KindId::Pvc => PvcRow::COLUMNS,
         KindId::Pv => PvRow::COLUMNS,
         KindId::StorageClass => StorageClassRow::COLUMNS,

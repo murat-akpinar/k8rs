@@ -39,7 +39,7 @@ impl<R> KindUpdate<R> {
 pub fn watch_kind<K, R: Send + 'static>(
     api: Api<K>,
     config: watcher::Config,
-    to_row: fn(&K) -> R,
+    to_row: impl Fn(&K) -> R + Send + Sync + 'static,
     tx: Sender<KindUpdate<R>>,
 ) -> JoinHandle<()>
 where
@@ -50,7 +50,7 @@ where
         let mut events = pin!(events);
         let mut listing = Vec::new();
         while let Some(event) = events.next().await {
-            let Some((update, stop)) = step(event, &mut listing, to_row) else {
+            let Some((update, stop)) = step(event, &mut listing, &to_row) else {
                 continue;
             };
             if tx.send(update).await.is_err() || stop {
@@ -65,7 +65,7 @@ where
 fn step<K: Resource, R>(
     event: Result<Event<K>, watcher::Error>,
     listing: &mut Vec<R>,
-    to_row: fn(&K) -> R,
+    to_row: impl Fn(&K) -> R,
 ) -> Option<(KindUpdate<R>, bool)> {
     let event = match event {
         Ok(event) => event.modify(|obj| obj.meta_mut().managed_fields = None),

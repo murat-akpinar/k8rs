@@ -21,6 +21,7 @@ mod ingresses;
 mod jobs;
 mod kinds;
 mod logs;
+mod network_policies;
 mod nodes;
 mod pods;
 mod services;
@@ -42,6 +43,7 @@ pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,
 };
+pub use network_policies::NetworkPolicyRow;
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use services::{ServiceRow, external_ip_text};

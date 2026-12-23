@@ -4,7 +4,7 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
-use k8s_openapi::serde_json::{self, from_value, json};
+use k8s_openapi::serde_json::{self, Value, from_value, json};
 
 fn fixture(name: &str) -> Pod {
     let path = format!(
@@ -674,4 +674,178 @@ fn an_ingress_describe_names_hosts_tls_and_each_backend_form() {
     ] {
         assert!(all.contains(want), "{want}: {all}");
     }
+}
+
+fn policy_sections(spec: Value) -> Vec<(String, Vec<String>)> {
+    let np = from_value(json!({"metadata": {"name": "p", "namespace": "lab"}, "spec": spec}));
+    let view = describe_network_policy(&np.unwrap(), &[], now());
+    let text = |(k, v): &Row| format!("{k}{v}").trim().to_owned();
+    let sections = view.sections.iter();
+    sections
+        .map(|(title, rows)| (title.clone(), rows.iter().map(text).collect()))
+        .collect()
+}
+
+#[test]
+fn the_captured_policy_allows_every_source_in_and_leaves_egress_alone() {
+    let path = format!(
+        "{}/tests/fixtures/networkpolicies/web-allow-all.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let np = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let view = describe_network_policy(&np, &[], now());
+    assert_eq!(view.title, "NetworkPolicy · lab/web-allow-all");
+    let facts = &view.sections[0].1;
+    for (key, want) in [("Applies to", "pods app=web"), ("Policy types", "Ingress")] {
+        let value = facts.iter().find(|r| r.0 == key);
+        assert_eq!(value.map(|r| r.1.as_str()), Some(want), "{key}");
+    }
+    let section = |title: &str, line: &str| (title.to_owned(), vec![row("", line)]);
+    assert_eq!(
+        view.sections[1..],
+        [
+            section("Ingress (incoming)", "  from anywhere · all ports"),
+            section("Egress (outgoing)", "  not affected by this policy"),
+        ]
+    );
+}
+
+#[test]
+fn every_peer_and_port_form_of_a_policy_reads_in_words() {
+    let team = json!({"matchLabels": {"team": "data"}});
+    let db = json!({"matchLabels": {"app": "db"}});
+    let peers = json!([
+        {"podSelector": db}, {"podSelector": {}},
+        {"namespaceSelector": team}, {"namespaceSelector": {}},
+        {"podSelector": db, "namespaceSelector": team},
+        {"podSelector": db, "namespaceSelector": {}},
+        {"podSelector": {"matchExpressions": [{"key": "tier", "operator": "Exists"}]}},
+        {"ipBlock": {"cidr": "10.0.0.0/8", "except": ["10.1.0.0/16", "10.2.0.0/16"]}},
+        {"ipBlock": {"cidr": "::/0"}}, {}
+    ]);
+    let all = policy_sections(json!({
+        "policyTypes": ["Egress"],
+        "egress": [
+            {"to": peers},
+            {"to": [], "ports": [
+                {"port": 5432}, {"port": 53, "protocol": "UDP"}, {"port": "http"},
+                {"port": 8000, "endPort": 8100}, {"protocol": "SCTP"}, {}]}]
+    }));
+    assert_eq!(all[1].1, ["not affected by this policy"]);
+    assert_eq!(
+        all[2].1,
+        [
+            "to pods app=db in the namespace · all ports",
+            "to all pods in the namespace · all ports",
+            "to all pods in namespaces team=data · all ports",
+            "to all pods in all namespaces · all ports",
+            "to pods app=db in namespaces team=data · all ports",
+            "to pods app=db in all namespaces · all ports",
+            "to pods tier in the namespace · all ports",
+            "to 10.0.0.0/8 except 10.1.0.0/16, 10.2.0.0/16 · all ports",
+            "to ::/0 · all ports",
+            "to none · all ports",
+            "to anywhere · 5432/TCP, 53/UDP, http/TCP, 8000-8100/TCP, all SCTP ports,",
+            "all TCP ports",
+        ]
+    );
+}
+
+#[test]
+fn a_policy_without_types_gets_the_api_default_and_no_rule_allows_nothing() {
+    let nothing = "this policy allows nothing";
+    let apart = "not affected by this policy";
+    let open = "to anywhere · all ports";
+    for (spec, types, ingress, egress) in [
+        (json!({}), "Ingress", nothing, apart),
+        (
+            json!({"policyTypes": [], "egress": []}),
+            "Ingress",
+            nothing,
+            apart,
+        ),
+        (json!({"egress": [{}]}), "Ingress, Egress", nothing, open),
+        (
+            json!({"policyTypes": ["Ingress", "Egress"], "ingress": []}),
+            "Ingress, Egress",
+            nothing,
+            nothing,
+        ),
+        (
+            json!({"policyTypes": ["Egress"], "ingress": [{}], "egress": [{}]}),
+            "Egress",
+            apart,
+            open,
+        ),
+    ] {
+        let all = policy_sections(spec);
+        assert!(
+            all[0]
+                .1
+                .contains(&"Applies toall pods in the namespace".to_owned())
+        );
+        assert!(all[0].1.contains(&format!("Policy types{types}")));
+        assert_eq!(
+            (&all[1].1[..], &all[2].1[..]),
+            (&[ingress.to_owned()][..], &[egress.to_owned()][..])
+        );
+    }
+}
+
+#[test]
+fn a_policy_line_that_is_cut_says_so_and_drops_control_characters() {
+    let bad = format!("x\x1b[2J{}", "n".repeat(10_000));
+    let selector = json!({"matchLabels": {"app": bad}});
+    let all = policy_sections(json!({
+        "podSelector": selector,
+        "policyTypes": ["Ingress", bad],
+        "ingress": [
+            {"from": [{"podSelector": selector, "namespaceSelector": selector},
+                {"ipBlock": {"cidr": bad, "except": [bad]}}]},
+            {"ports": [{"port": bad, "protocol": bad}]}]
+    }));
+    let lines: Vec<&String> = all.iter().flat_map(|s| &s.1).collect();
+    assert!(
+        lines
+            .iter()
+            .all(|l| !l.contains('\x1b') && l.chars().count() < 1000)
+    );
+    let applies = lines.iter().find(|l| l.starts_with("Applies to")).unwrap();
+    assert!(applies.ends_with('…'));
+    let cut = all[1].1.iter().filter(|l| l.ends_with('…'));
+    assert_eq!(cut.count(), 3, "{:?}", all[1]);
+}
+
+#[test]
+fn a_rule_with_many_ports_is_cut_before_it_is_repeated_for_each_peer() {
+    let port = from_value(json!({"port": 65_535})).unwrap();
+    let text = workloads::ports_text(&vec![port; 5_000]);
+    assert_eq!(text.chars().count(), crate::k8s::MAX_ERROR_CHARS);
+    assert!(text.ends_with('…'));
+}
+
+#[test]
+fn a_selector_that_is_cut_says_so() {
+    let labels = json!({"matchLabels": {"app": "n".repeat(10_000)}});
+    assert!(selector_text(&from_value(labels).unwrap()).ends_with('…'));
+}
+
+#[test]
+fn a_rule_wider_than_80_columns_goes_on_in_a_deeper_line_and_loses_nothing() {
+    let rule = "to pods k8s-app=kube-dns in namespaces \
+        kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP";
+    assert_eq!(
+        workloads::wrap_rule(rule),
+        [
+            "  to pods k8s-app=kube-dns in namespaces",
+            "    kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP",
+        ]
+    );
+    let fits = "n".repeat(73);
+    assert_eq!(workloads::wrap_rule(&fits), [format!("  {fits}")]);
+    let long = format!("to {} · all ports", "n".repeat(300));
+    let lines = workloads::wrap_rule(&long);
+    assert!(lines.iter().all(|l| l.chars().count() <= 75), "{lines:?}");
+    let bare = |s: &str| s.replace(' ', "");
+    assert_eq!(bare(&lines.concat()), bare(&long));
 }

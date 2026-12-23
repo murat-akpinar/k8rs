@@ -2,7 +2,10 @@ use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulS
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
 use k8s_openapi::api::core::v1::{Event, PersistentVolumeClaim, Pod, PodTemplateSpec, Service};
-use k8s_openapi::api::networking::v1::{Ingress, IngressBackend, IngressRule, IngressTLS};
+use k8s_openapi::api::networking::v1::{
+    IPBlock, Ingress, IngressBackend, IngressRule, IngressTLS, NetworkPolicy, NetworkPolicyPeer,
+    NetworkPolicyPort, NetworkPolicySpec,
+};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
@@ -10,7 +13,8 @@ use super::{
     Describe, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after, mask_env,
     meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
-use crate::k8s::{IngressRow, KindRow, PvcRow, external_ip_text};
+use crate::k8s::{IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, external_ip_text, strip_control};
+use crate::ui::fit_text;
 use crate::yaml::Shown;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 
@@ -552,6 +556,171 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
         section("TLS", tls),
     ];
     finish("Ingress", &ing.metadata, sections, events, now)
+}
+
+fn selects_all(selector: &LabelSelector) -> bool {
+    let labels = selector.match_labels.as_ref();
+    let expressions = selector.match_expressions.as_ref();
+    labels.is_none_or(|l| l.is_empty()) && expressions.is_none_or(|e| e.is_empty())
+}
+
+// `all pods`, or `pods <selector>`; the same for namespaces.
+fn chosen(noun: &str, selector: &LabelSelector) -> String {
+    if selects_all(selector) {
+        format!("all {noun}")
+    } else {
+        format!("{noun} {}", selector_text(selector))
+    }
+}
+
+fn peer_text(peer: &NetworkPolicyPeer) -> String {
+    if let Some(IPBlock { cidr, except }) = &peer.ip_block {
+        let except = except.as_deref().unwrap_or_default();
+        return if except.is_empty() {
+            cidr.clone()
+        } else {
+            format!("{cidr} except {}", except.join(", "))
+        };
+    }
+    match (&peer.pod_selector, &peer.namespace_selector) {
+        (Some(pods), None) => format!("{} in the namespace", chosen("pods", pods)),
+        (pods, Some(namespaces)) => {
+            let pods = pods.clone().unwrap_or_default();
+            format!(
+                "{} in {}",
+                chosen("pods", &pods),
+                chosen("namespaces", namespaces)
+            )
+        }
+        (None, None) => NONE.to_owned(),
+    }
+}
+
+fn policy_port_text(port: &NetworkPolicyPort) -> String {
+    let protocol = port.protocol.as_deref().unwrap_or("TCP");
+    match (&port.port, port.end_port) {
+        (None, _) => format!("all {protocol} ports"),
+        (Some(IntOrString::Int(from)), Some(to)) => format!("{from}-{to}/{protocol}"),
+        (Some(IntOrString::Int(n)), None) => format!("{n}/{protocol}"),
+        (Some(IntOrString::String(name)), _) => format!("{name}/{protocol}"),
+    }
+}
+
+// A line that is cut ends in `…`, so a shortened permission never reads as the whole one.
+fn rule_text(text: &str) -> String {
+    fit_text(&strip_control(text), MAX_ERROR_CHARS)
+}
+
+// What an 80-column terminal draws of a row: borders, scrollbar column and indent take five.
+const RULE_WIDTH: usize = 75;
+
+// A rule goes on in deeper lines instead of losing its end, where the ports are. It breaks at
+// spaces, or inside a word that is longer than a line.
+pub(super) fn wrap_rule(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::from("  ");
+    let mut empty = true;
+    for word in text.split(' ') {
+        let mut rest: Vec<char> = word.chars().collect();
+        let used = line.chars().count() + usize::from(!empty);
+        if !empty && used + rest.len() > RULE_WIDTH {
+            lines.push(std::mem::replace(&mut line, "    ".into()));
+        } else if !empty {
+            line.push(' ');
+        }
+        while line.chars().count() + rest.len() > RULE_WIDTH {
+            let room = RULE_WIDTH - line.chars().count();
+            line.extend(rest.drain(..room));
+            lines.push(std::mem::replace(&mut line, "    ".into()));
+        }
+        line.extend(rest);
+        empty = false;
+    }
+    lines.push(line);
+    lines
+}
+
+// Cut here, before the per-peer loop: the work must not grow as peers × ports.
+pub(super) fn ports_text(ports: &[NetworkPolicyPort]) -> String {
+    if ports.is_empty() {
+        return "all ports".to_owned();
+    }
+    let all: Vec<String> = ports.iter().map(policy_port_text).collect();
+    rule_text(&all.join(", "))
+}
+
+// One line per peer; a rule without peers allows every one, and without ports every port.
+fn policy_lines(
+    word: &str,
+    peers: Option<&[NetworkPolicyPeer]>,
+    ports: Option<&[NetworkPolicyPort]>,
+) -> Vec<Row> {
+    let ports = ports_text(ports.unwrap_or_default());
+    let mut peers: Vec<String> = peers.unwrap_or_default().iter().map(peer_text).collect();
+    if peers.is_empty() {
+        peers.push("anywhere".into());
+    }
+    let line = |peer: &String| rule_text(&format!("{word} {peer} · {ports}"));
+    let lines = peers.iter().flat_map(|p| wrap_rule(&line(p)));
+    lines.map(|l| (String::new(), l)).collect()
+}
+
+// The API server's own default when the policy names no type.
+fn policy_types(spec: &NetworkPolicySpec) -> Vec<String> {
+    let named = spec.policy_types.clone().unwrap_or_default();
+    if !named.is_empty() {
+        return named;
+    }
+    let egress = spec.egress.as_ref().is_some_and(|e| !e.is_empty());
+    let types = if egress {
+        &["Ingress", "Egress"][..]
+    } else {
+        &["Ingress"]
+    };
+    types.iter().map(|t| (*t).to_owned()).collect()
+}
+
+fn direction(title: &str, affected: bool, lines: Vec<Row>) -> Section {
+    let rows = match (affected, lines.is_empty()) {
+        (false, _) => vec![row("", "  not affected by this policy")],
+        (true, true) => vec![row("", "  this policy allows nothing")],
+        (true, false) => lines,
+    };
+    (title.to_owned(), rows)
+}
+
+pub fn describe_network_policy(np: &NetworkPolicy, events: &[Event], now: Timestamp) -> Describe {
+    let spec = np.spec.clone().unwrap_or_default();
+    let types = policy_types(&spec);
+    let affects = |name: &str| types.iter().any(|t| t == name);
+    let pods = spec.pod_selector.clone().unwrap_or_default();
+    let applies = if selects_all(&pods) {
+        "all pods in the namespace".to_owned()
+    } else {
+        rule_text(&chosen("pods", &pods))
+    };
+    let facts = vec![
+        ("Applies to".to_owned(), applies),
+        row("Policy types", &types.join(", ")),
+    ];
+    let ingress = spec.ingress.iter().flatten();
+    let ingress = ingress.flat_map(|r| policy_lines("from", r.from.as_deref(), r.ports.as_deref()));
+    let egress = spec.egress.iter().flatten();
+    let egress = egress.flat_map(|r| policy_lines("to", r.to.as_deref(), r.ports.as_deref()));
+    let sections = vec![
+        Some(head(&np.metadata, facts, now)),
+        Some(direction(
+            "Ingress (incoming)",
+            affects("Ingress"),
+            ingress.collect(),
+        )),
+        Some(direction(
+            "Egress (outgoing)",
+            affects("Egress"),
+            egress.collect(),
+        )),
+    ];
+    finish("NetworkPolicy", &np.metadata, sections, events, now)
 }
 
 fn port_line(p: &k8s_openapi::api::core::v1::ServicePort) -> String {

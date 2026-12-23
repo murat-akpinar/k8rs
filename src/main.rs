@@ -23,11 +23,12 @@ use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     Event as CoreEvent, Node, PersistentVolume, PersistentVolumeClaim, Pod, Service,
 };
-use k8s_openapi::api::networking::v1::{Ingress, IngressClass};
+use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Api;
+use kube::core::NamespaceResourceScope;
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
@@ -49,10 +50,10 @@ use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow,
-    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, PvRow,
-    PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, connect,
-    list_contexts, load, row_of, scoped_api, slim, slim_event, slim_hpa, slim_job, slim_node,
-    stream_logs, watch_kind,
+    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer,
+    NetworkPolicyRow, PvRow, PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow,
+    StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event,
+    slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -292,6 +293,23 @@ fn no_watch() -> JoinHandle<()> {
     tokio::spawn(std::future::ready(()))
 }
 
+// A namespaced object as the describe view keeps it (`whole`).
+fn watch_whole<K>(
+    client: &kube::Client,
+    namespace: Option<&str>,
+    config: watcher::Config,
+    wrap: fn(Box<K>) -> Object,
+    tx: async_mpsc::Sender<KindUpdate<Object>>,
+) -> JoinHandle<()>
+where
+    K: Shown + kube::Resource<Scope = NamespaceResourceScope> + DeserializeOwned,
+    K: Debug + Send + 'static,
+    K::DynamicType: Default + Eq + Hash + Clone,
+{
+    let api = scoped_api::<K>(client, namespace);
+    watch_kind(api, config, move |o| wrap(Box::new(whole(o))), tx)
+}
+
 fn watch_object(
     client: &kube::Client,
     kind: KindId,
@@ -300,42 +318,16 @@ fn watch_object(
     tx: async_mpsc::Sender<KindUpdate<Object>>,
 ) -> JoinHandle<()> {
     match kind {
-        KindId::Deployment => {
-            let api = scoped_api::<Deployment>(client, namespace);
-            watch_kind(api, config, |o| Object::Deployment(Box::new(whole(o))), tx)
-        }
-        KindId::StatefulSet => {
-            let api = scoped_api::<StatefulSet>(client, namespace);
-            watch_kind(api, config, |o| Object::StatefulSet(Box::new(whole(o))), tx)
-        }
-        KindId::DaemonSet => {
-            let api = scoped_api::<DaemonSet>(client, namespace);
-            watch_kind(api, config, |o| Object::DaemonSet(Box::new(whole(o))), tx)
-        }
-        KindId::Job => {
-            let api = scoped_api::<Job>(client, namespace);
-            watch_kind(api, config, |o| Object::Job(Box::new(whole(o))), tx)
-        }
-        KindId::CronJob => {
-            let api = scoped_api::<CronJob>(client, namespace);
-            watch_kind(api, config, |o| Object::CronJob(Box::new(whole(o))), tx)
-        }
-        KindId::Hpa => {
-            let api = scoped_api::<HorizontalPodAutoscaler>(client, namespace);
-            watch_kind(api, config, |o| Object::Hpa(Box::new(whole(o))), tx)
-        }
-        KindId::Service => {
-            let api = scoped_api::<Service>(client, namespace);
-            watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
-        }
-        KindId::Ingress => {
-            let api = scoped_api::<Ingress>(client, namespace);
-            watch_kind(api, config, |o| Object::Ingress(Box::new(whole(o))), tx)
-        }
-        KindId::Pvc => {
-            let api = scoped_api::<PersistentVolumeClaim>(client, namespace);
-            watch_kind(api, config, |o| Object::Pvc(Box::new(whole(o))), tx)
-        }
+        KindId::Deployment => watch_whole(client, namespace, config, Object::Deployment, tx),
+        KindId::StatefulSet => watch_whole(client, namespace, config, Object::StatefulSet, tx),
+        KindId::DaemonSet => watch_whole(client, namespace, config, Object::DaemonSet, tx),
+        KindId::Job => watch_whole(client, namespace, config, Object::Job, tx),
+        KindId::CronJob => watch_whole(client, namespace, config, Object::CronJob, tx),
+        KindId::Hpa => watch_whole(client, namespace, config, Object::Hpa, tx),
+        KindId::Service => watch_whole(client, namespace, config, Object::Service, tx),
+        KindId::Ingress => watch_whole(client, namespace, config, Object::Ingress, tx),
+        KindId::NetworkPolicy => watch_whole(client, namespace, config, Object::NetworkPolicy, tx),
+        KindId::Pvc => watch_whole(client, namespace, config, Object::Pvc, tx),
         KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
     }
 }
@@ -414,6 +406,7 @@ fn watch_kind_yaml(
         KindId::Service => watch_yaml(scoped_api::<Service>(client, namespace), watch),
         KindId::Ingress => watch_yaml(scoped_api::<Ingress>(client, namespace), watch),
         KindId::IngressClass => watch_yaml(Api::<IngressClass>::all(client.clone()), watch),
+        KindId::NetworkPolicy => watch_yaml(scoped_api::<NetworkPolicy>(client, namespace), watch),
         KindId::Pvc => watch_yaml(
             scoped_api::<PersistentVolumeClaim>(client, namespace),
             watch,
@@ -435,7 +428,7 @@ fn sync_yaml(app: &App, session: &Session) {
     sync_task(&session.yaml_task, wanted, |t| t.0, || stop_yaml(session));
 }
 
-fn watch_rows<R: KindRow>(
+fn watch_rows<R: KindRow + 'static>(
     api: Api<R::Obj>,
     tx: async_mpsc::Sender<KindUpdate<TableRow>>,
 ) -> JoinHandle<()> {
@@ -465,6 +458,7 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::Service => watch_rows::<ServiceRow>(scoped_api(&client, ns), tx),
         KindId::Ingress => watch_rows::<IngressRow>(scoped_api(&client, ns), tx),
         KindId::IngressClass => watch_rows::<IngressClassRow>(Api::all(client), tx),
+        KindId::NetworkPolicy => watch_rows::<NetworkPolicyRow>(scoped_api(&client, ns), tx),
         KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
         KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
         KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),

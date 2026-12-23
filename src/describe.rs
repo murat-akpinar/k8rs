@@ -8,9 +8,9 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{NodeRow, PodRow, bounded, event_time};
+use crate::k8s::{MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, strip_control};
 use crate::rules::pod_findings;
-use crate::ui::format_age;
+use crate::ui::{fit_text, format_age};
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 const NONE: &str = "none";
@@ -118,7 +118,7 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     }
     parts.sort();
     let texts: Vec<String> = parts.into_iter().map(|(_, t)| t).collect();
-    bounded(&texts.join(","))
+    fit_text(&strip_control(&texts.join(",")), MAX_ERROR_CHARS)
 }
 
 // What a describe view keeps of an object's metadata: the last-applied annotation repeats
@@ -456,7 +456,8 @@ pub fn describe_node(
 mod workloads;
 pub use workloads::{
     describe_cronjob, describe_daemonset, describe_deployment, describe_hpa, describe_ingress,
-    describe_job, describe_pvc, describe_service, describe_statefulset, whole,
+    describe_job, describe_network_policy, describe_pvc, describe_service, describe_statefulset,
+    whole,
 };
 
 #[cfg(test)]

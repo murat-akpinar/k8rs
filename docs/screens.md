@@ -1585,6 +1585,85 @@ Describe of `lab/dead-end`:
  $ kubectl describe ingress dead-end -n lab                                                              kubectl parity
 ```
 
+### Network: NetworkPolicies
+
+**Approved 2026-12-23:** the user approved the text as drafted. Header and sample row read from `kubectl --context kind-k8rs get networkpolicy -A` on 2026-12-23; the cell rule from kubectl v1.37.0 `pkg/printers/internalversion/printers.go` (`printNetworkPolicy` line 2695), the describe facts from `kubectl/pkg/describe/describe.go` (`describeNetworkPolicySpec` line 4401).
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| NetworkPolicies | `NAMESPACE` `NAME` `POD-SELECTOR` `AGE` | `kubectl get networkpolicies -A` |
+
+- `POD-SELECTOR` is the selector as kubectl prints it. An empty selector prints `<none>`, although it selects every pod in the namespace; the describe view says so in words.
+- NetworkPolicies have `d` and `y`; the states are the shared In-table states (`No networkpolicies in any namespace.`).
+- Describe rows: `Applies to` (`pods <selector>`, or `all pods in the namespace`) and `Policy types`. A policy without `policyTypes` gets the API's default: Ingress, plus Egress when it has egress rules.
+- Two sections, always both: `Ingress (incoming)` and `Egress (outgoing)`. A direction that is not in the policy types reads `not affected by this policy`; one that is, but has no rule, reads `this policy allows nothing`. The text never says "blocked", because another policy may allow the same traffic.
+- One line per source or destination, `from <peer> · <ports>` or `to <peer> · <ports>`; lines are alternatives. A line that does not fit 80 columns goes on in a deeper line, at any terminal width, so its ports are not cut off; past 400 characters it ends in `…` and `y` shows the whole rule. A peer is `anywhere`, `pods <selector> in the namespace`, `all pods in namespaces <selector>`, `pods <selector> in namespaces <selector>` (both must match; an empty selector reads `all pods` / `all namespaces`), or `<cidr>` with `except <cidr>, …`.
+- Ports are `port/protocol`, `from-to/protocol` for a range, the name for a named port, `all TCP ports` for a protocol without a port, and `all ports` when the rule names none. The protocol is TCP when missing.
+
+NetworkPolicies, 120×36, the kind list filtered with `/ networkpol` (the empty rows are left out):
+
+```text
+╭─ Kinds ─────── / filter ─╮╭─ Network › NetworkPolicies · netpol · all namespaces · 1 ────────────────────────────────╮
+│ ▾ Network                ││ NAMESPACE NAME          POD-SELECTOR AGE                                                 │
+│▷   NetworkPolicies       ││▶lab       web-allow-all app=web      3d10h                                               │
+╰──────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl get networkpolicies -A                                                                       kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   esc kinds   b hide kinds   ? help   q quit
+```
+
+Describe of `lab/web-allow-all`:
+
+```text
+╭─ NetworkPolicy · lab/web-allow-all · describe ───────────────────────────────────────────────────────────────────────╮
+│  Name          web-allow-all                                                                                         │
+│  Namespace     lab                                                                                                   │
+│  Created       2026-12-20 09:37 UTC (3d10h ago)                                                                      │
+│  Applies to    pods app=web                                                                                          │
+│  Policy types  Ingress                                                                                               │
+│                                                                                                                      │
+│  Ingress (incoming)                                                                                                  │
+│    from anywhere · all ports                                                                                         │
+│                                                                                                                      │
+│  Egress (outgoing)                                                                                                   │
+│    not affected by this policy                                                                                       │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe networkpolicy web-allow-all -n lab                                                  kubectl parity
+```
+
+Describe of a policy with the other line forms (made-up sample):
+
+```text
+╭─ NetworkPolicy · shop/api · describe ────────────────────────────────────────────────────────────────────────────────╮
+│  Name          api                                                                                                   │
+│  Namespace     shop                                                                                                  │
+│  Created       2026-12-20 09:37 UTC (3d10h ago)                                                                      │
+│  Applies to    all pods in the namespace                                                                             │
+│  Policy types  Ingress, Egress                                                                                       │
+│                                                                                                                      │
+│  Ingress (incoming)                                                                                                  │
+│    this policy allows nothing                                                                                        │
+│                                                                                                                      │
+│  Egress (outgoing)                                                                                                   │
+│    to pods app=db in the namespace · 5432/TCP                                                                        │
+│    to all pods in namespaces team=data · 8000-8100/TCP, http/TCP                                                     │
+│    to pods k8s-app=kube-dns in all namespaces · 53/UDP, 53/TCP                                                       │
+│    to 10.0.0.0/8 except 10.1.0.0/16, 10.2.0.0/16 · all TCP ports                                                     │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe networkpolicy api -n shop                                                           kubectl parity
+```
+
+A rule wider than 80 columns (80×24, made-up sample):
+
+```text
+│  Egress (outgoing)                                                           │
+│    to pods k8s-app=kube-dns in namespaces                                    │
+│      kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP                │
+```
+
 ### Events: the full list
 
 **Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.

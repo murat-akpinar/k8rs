@@ -76,6 +76,7 @@
 - Add HPAs that cannot scale to the Problems tab
 - Add PersistentVolumeClaims, PersistentVolumes and StorageClasses to the Resources tab
 - Add Ingresses and IngressClasses to the Resources tab
+- Add NetworkPolicies to the Resources tab
 
 ### Fixes
 
@@ -117,6 +118,7 @@
 - Stop tracking core dumps and ignore core files
 - Seed one object of each extra kind in seed-extra
 - Seed Gateway API kinds in seed-extra and unseed-extra
+- Ignore the night runner script and its log
 
 ### Refactoring
 

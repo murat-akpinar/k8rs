@@ -468,6 +468,7 @@ capture() {
   capture_object cronjobs cronjob tick lab
   capture_object hpas hpa web lab
   capture_object ingresses ingress dead-end lab
+  capture_object networkpolicies networkpolicy web-allow-all lab
   capture_object pvcs pvc data lab
   capture_object pvcs pvc unbound lab
   capture_storage

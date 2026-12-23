@@ -5,7 +5,7 @@ use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     Node, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec, Service,
 };
-use k8s_openapi::api::networking::v1::{Ingress, IngressClass};
+use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::serde::Serialize;
@@ -37,6 +37,7 @@ impl Shown for Service {}
 impl Shown for HorizontalPodAutoscaler {}
 impl Shown for Ingress {}
 impl Shown for IngressClass {}
+impl Shown for NetworkPolicy {}
 impl Shown for PersistentVolumeClaim {}
 impl Shown for PersistentVolume {}
 impl Shown for StorageClass {}

@@ -1,0 +1,28 @@
+{
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"NetworkPolicy\",\"metadata\":{\"annotations\":{},\"name\":\"web-allow-all\",\"namespace\":\"lab\"},\"spec\":{\"ingress\":[{}],\"podSelector\":{\"matchLabels\":{\"app\":\"web\"}},\"policyTypes\":[\"Ingress\"]}}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:49Z",
+        "generation": 1,
+        "name": "web-allow-all",
+        "namespace": "lab",
+        "resourceVersion": "206273",
+        "uid": "aeb72298-e2c7-450e-b17a-039bbb1b7ee5"
+    },
+    "spec": {
+        "ingress": [
+            {}
+        ],
+        "podSelector": {
+            "matchLabels": {
+                "app": "web"
+            }
+        },
+        "policyTypes": [
+            "Ingress"
+        ]
+    }
+}
