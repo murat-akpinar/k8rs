@@ -27,6 +27,7 @@ mod pods;
 mod services;
 mod setup;
 mod storage;
+mod summary;
 mod watch;
 mod workloads;
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
@@ -49,6 +50,7 @@ pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use services::{ServiceRow, external_ip_text};
 pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
+pub use summary::Fact;
 pub use watch::{KindUpdate, apply_update, watch_kind};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 

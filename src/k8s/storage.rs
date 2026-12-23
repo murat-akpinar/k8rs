@@ -8,6 +8,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::{KindRow, Mark};
+use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 
 const UNSET: &str = "<unset>";
@@ -49,7 +50,7 @@ fn access_modes(modes: Option<&Vec<String>>) -> String {
 }
 
 // kubectl prints a missing quantity as `0`.
-fn storage(capacity: Option<&BTreeMap<String, Quantity>>) -> String {
+pub(super) fn storage(capacity: Option<&BTreeMap<String, Quantity>>) -> String {
     let size = capacity.and_then(|c| c.get("storage"));
     size.map_or_else(|| "0".into(), |q| bounded(&q.0))
 }
@@ -147,6 +148,9 @@ impl KindRow for PvcRow {
     fn mark(&self) -> Mark {
         phase_mark(&self.status)
     }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::claim(obj, self)
+    }
 }
 // --- END FEATURE: pvc-row ---
 
@@ -223,6 +227,9 @@ impl KindRow for PvRow {
     fn mark(&self) -> Mark {
         phase_mark(&self.status)
     }
+    fn summary(&self, _: &Self::Obj) -> Summary {
+        summary::volume(self)
+    }
 }
 // --- END FEATURE: pv-row ---
 
@@ -281,6 +288,9 @@ impl KindRow for StorageClassRow {
     }
     fn suffix(&self) -> &'static str {
         if self.default { DEFAULT_MARK } else { "" }
+    }
+    fn summary(&self, _: &Self::Obj) -> Summary {
+        summary::storage_class(self)
     }
 }
 // --- END FEATURE: storage-class-row ---

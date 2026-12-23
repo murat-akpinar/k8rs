@@ -80,6 +80,7 @@
 - Add NetworkPolicies to the Resources tab
 - Replace the Resources kind list with group and kind sub-tabs
 - Mark every Resources row as ok, waiting, failing or neutral
+- Summarise the selected Resources row under the table
 
 ### Fixes
 

@@ -3,8 +3,10 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::KindRow;
+use super::summary::{self, Summary};
 
 pub(super) const NONE: &str = "<none>";
+pub(super) const PENDING: &str = "<pending>";
 
 // --- START FEATURE: service-row ---
 // The cells are what `kubectl get svc` prints; each free-text field passes `bounded`.
@@ -41,7 +43,7 @@ fn external_ip(spec: &ServiceSpec, load_balancer: Vec<String>) -> String {
     match spec.type_.as_deref().unwrap_or("ClusterIP") {
         "ExternalName" => or_none(spec.external_name.clone().unwrap_or_default()),
         "LoadBalancer" => match [load_balancer, own].concat() {
-            all if all.is_empty() => "<pending>".into(),
+            all if all.is_empty() => PENDING.into(),
             all => all.join(","),
         },
         _ => or_none(own.join(",")),
@@ -106,6 +108,9 @@ impl KindRow for ServiceRow {
             self.external_ip.clone(),
             self.ports.clone(),
         ]
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::service(obj, self)
     }
 }
 // --- END FEATURE: service-row ---

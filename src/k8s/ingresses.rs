@@ -9,6 +9,7 @@ use super::bounded;
 use super::kinds::{KindRow, Mark};
 use super::services::NONE;
 use super::storage::{DEFAULT_MARK, annotation, text, text_or};
+use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 
 const DEFAULT_CLASS: &str = "ingressclass.kubernetes.io/is-default-class";
@@ -106,6 +107,9 @@ impl KindRow for IngressRow {
             Mark::Ok
         }
     }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::ingress(obj, self)
+    }
 }
 // --- END FEATURE: ingress-row ---
 
@@ -156,6 +160,9 @@ impl KindRow for IngressClassRow {
     }
     fn suffix(&self) -> &'static str {
         if self.default { DEFAULT_MARK } else { "" }
+    }
+    fn summary(&self, _: &Self::Obj) -> Summary {
+        summary::ingress_class(self)
     }
 }
 // --- END FEATURE: ingress-class-row ---

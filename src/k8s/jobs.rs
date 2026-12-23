@@ -4,6 +4,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::{KindRow, Mark};
+use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 use crate::ui::format_age;
 
@@ -136,6 +137,9 @@ impl KindRow for JobRow {
             _ => Mark::Warn,
         }
     }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::job(obj, self)
+    }
 }
 // --- END FEATURE: job-row ---
 
@@ -219,6 +223,9 @@ impl KindRow for CronJobRow {
             (_, Some(_)) => Mark::Ok,
             _ => Mark::None,
         }
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::cronjob(obj, self)
     }
 }
 // --- END FEATURE: cronjob-row ---

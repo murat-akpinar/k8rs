@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState, Wrap};
+use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap};
 
 use super::failure::retrying;
 use super::pods::draw_picker;
@@ -13,7 +13,7 @@ use super::{
     selectable_table, tab_row, titled_block,
 };
 use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, visible_rows};
-use crate::k8s::{KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe};
+use crate::k8s::{Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -25,6 +25,13 @@ const SPACING: usize = 1;
 // The mark and the space after it.
 const MARK_WIDTH: usize = 2;
 const NAME_MIN: usize = 10;
+// The table and the summary share the body: with this many rows the summary has its facts.
+const SUMMARY_FROM: u16 = 24;
+const SUMMARY_FULL: u16 = 8;
+const SUMMARY_SHORT: u16 = 3;
+const FACT_LABEL_MIN: usize = 10;
+const FACT_GAP: usize = 2;
+const GAUGE_WIDTH: u16 = 24;
 const BORDERS: usize = 2;
 // Corners, the `─ ` before the title and the space after it.
 const TITLE_FRAME: usize = 5;
@@ -560,6 +567,66 @@ fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, ap
     }
 }
 
+// The box of the selected row: the mark and a sentence, then the facts when it is high enough.
+fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
+    let t = &app.theme;
+    let title = match &row.namespace {
+        Some(ns) => format!("{ns}/{}", row.name),
+        None => row.name.clone(),
+    };
+    let room = usize::from(area.width).saturating_sub(TITLE_FRAME);
+    let block = titled_block(fit_text(&title, room), t);
+    let inner = block.inner(area).inner(Margin::new(SIDE_GAP, 0));
+    frame.render_widget(block, area);
+    let summary = &row.summary;
+    let room = usize::from(inner.width).saturating_sub(MARK_WIDTH);
+    let line = Line::from(vec![
+        Span::styled(mark_symbol(row.mark), mark_style(t, row.mark)),
+        Span::raw(" "),
+        Span::styled(fit_text(&summary.sentence.text(app.now), room), t.text),
+    ]);
+    frame.render_widget(line, inner);
+    let labels = summary.facts.iter().map(|f| f.label.len());
+    let label = labels.fold(FACT_LABEL_MIN, usize::max) + FACT_GAP;
+    let lines = inner.rows().skip(2);
+    for (fact, area) in summary.facts.iter().zip(lines) {
+        let label = Constraint::Length(u16::try_from(label).unwrap_or(0));
+        let [name, value] = Layout::horizontal([label, Constraint::Min(0)]).areas(area);
+        frame.render_widget(Span::styled(fact.label, t.muted), name);
+        draw_fact(frame, value, fact, row.mark, app);
+    }
+}
+
+fn draw_fact(frame: &mut Frame, area: Rect, fact: &Fact, mark: Mark, app: &App) {
+    let t = &app.theme;
+    let bar = if fact.gauge.is_some() {
+        GAUGE_WIDTH + 2
+    } else {
+        0
+    };
+    let [gauge, value] =
+        Layout::horizontal([Constraint::Length(bar), Constraint::Min(0)]).areas(area);
+    if let Some((part, whole)) = fact.gauge {
+        // `LineGauge` leaves one column for its label, so it starts one to the left.
+        let gauge = Rect {
+            x: gauge.x.saturating_sub(1),
+            width: GAUGE_WIDTH + 1,
+            ..gauge
+        };
+        let ratio = f64::from(part.max(0)) / f64::from(whole.max(1));
+        let bar = LineGauge::default()
+            .ratio(ratio.min(1.0))
+            .label("")
+            .filled_symbol("█")
+            .unfilled_symbol("░")
+            .filled_style(mark_style(t, mark))
+            .unfilled_style(t.border);
+        frame.render_widget(bar, gauge);
+    }
+    let text = fit_text(&fact.value.text(app.now), usize::from(value.width));
+    frame.render_widget(Span::styled(text, t.text), value);
+}
+
 pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
     let [groups, kinds, table] = Layout::vertical([
         Constraint::Length(1),
@@ -568,18 +635,31 @@ pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
     ])
     .areas(body);
     draw_sub_tabs(frame, groups, kinds, app);
-    draw_table_pane(frame, table, app);
     let r = &app.resources;
     let listed = matches!(kind_state(r), Some(KindLoaded::Ready(_)));
-    if app.detail
-        && listed
-        && r.kind == KindId::Event
-        && let Some(row) = visible_rows(r).get(app.selected)
-    {
+    let rows = visible_rows(r);
+    let Some(row) = rows.get(app.selected).filter(|_| listed) else {
+        draw_table_pane(frame, table, app);
+        return draw_namespace_picker(frame, table, app);
+    };
+    let height = if table.height >= SUMMARY_FROM {
+        SUMMARY_FULL
+    } else {
+        SUMMARY_SHORT
+    };
+    let [table, summary] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(table);
+    draw_table_pane(frame, table, app);
+    draw_summary(frame, summary, row, app);
+    if app.detail && r.kind == KindId::Event {
         draw_event_popup(frame, body, row, app);
     }
+    draw_namespace_picker(frame, body, app);
+}
+
+fn draw_namespace_picker(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(p) = &app.picker {
-        draw_picker(frame, table.inner(Margin::new(1, 1)), app, p);
+        draw_picker(frame, area.inner(Margin::new(1, 1)), app, p);
     }
 }
 
@@ -986,6 +1066,53 @@ mod tests {
             assert!(contains(&lines, "▶ all namespaces"));
             a.picker = None;
             assert!(!contains(&screen(80, 18, &a), "─ Namespace ─"));
+        }
+    }
+
+    fn summarised() -> App {
+        let object = k8s_openapi::serde_json::json!({
+            "metadata": {"namespace": "lab", "name": "web"},
+            "spec": {"replicas": 2, "selector": {"matchLabels": {"app": "web"}}, "template": {}},
+            "status": {"readyReplicas": 1}});
+        let object = k8s_openapi::serde_json::from_value(object).unwrap();
+        let web = crate::k8s::row_of::<crate::k8s::DeploymentRow>(&object);
+        loaded(vec![row("lab", "api", &["1/1", "1", "1"]), web])
+    }
+
+    #[test]
+    fn the_summary_follows_the_selected_row_and_has_its_facts_when_there_is_room() {
+        let mut a = summarised();
+        assert!(contains(&screen(120, 26, &a), "╭─ lab/api ─"));
+        a.selected = 1;
+        let full = screen(120, 26, &a);
+        assert!(full[18].starts_with("╭─ lab/web ─"), "8 rows");
+        assert!(full[19].starts_with("│  ◷ 1 of 2 pods is ready. "));
+        let bar = format!(
+            "│  Ready       {}{}  1 / 2 ",
+            "█".repeat(12),
+            "░".repeat(12)
+        );
+        assert!(full[21].starts_with(&bar), "{}", full[21]);
+        assert!(full[24].starts_with("│  Selector    app=web "));
+        let short = screen(80, 25, &a);
+        assert!(short[22].starts_with("╭─ lab/web ─"), "3 rows");
+        assert!(short[23].starts_with("│  ◷ 1 of 2 pods is ready. "));
+        assert!(!contains(&short, "Selector"));
+    }
+
+    #[test]
+    fn without_a_selected_row_there_is_no_summary() {
+        let mut filtered = summarised();
+        filtered.resources.row_filter = "zzz".into();
+        for a in [
+            app(),
+            loaded(vec![]),
+            filtered,
+            failed(ApiFailure::Denied, "x"),
+        ] {
+            let lines = screen(120, 30, &a);
+            assert_eq!(lines.iter().filter(|l| l.starts_with('╭')).count(), 1);
+            assert!(lines[29].starts_with('╰'), "the table takes the room");
         }
     }
 

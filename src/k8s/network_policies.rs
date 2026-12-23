@@ -2,6 +2,7 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::jiff::Timestamp;
 
 use super::kinds::KindRow;
+use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 use crate::describe::selector_text;
 
@@ -34,6 +35,9 @@ impl KindRow for NetworkPolicyRow {
     }
     fn cells(&self) -> Vec<String> {
         vec![self.pod_selector.clone()]
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::network_policy(obj)
     }
 }
 // --- END FEATURE: network-policy-row ---

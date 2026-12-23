@@ -12,6 +12,7 @@ use super::jobs::{CronJobRow, JobRow};
 use super::network_policies::NetworkPolicyRow;
 use super::services::ServiceRow;
 use super::storage::{PvRow, PvcRow, StorageClassRow};
+use super::summary::{Summary, being_deleted};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 // How an object does, as docs/screens.md (Marks) words it; `None` is "nothing to judge".
@@ -43,6 +44,7 @@ pub struct TableRow {
     // Drawn after the name and never part of it: commands and selectors are built from `name`.
     pub suffix: &'static str,
     pub mark: Mark,
+    pub summary: Summary,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
@@ -241,6 +243,9 @@ pub trait KindRow: Sized {
     fn mark(&self) -> Mark {
         Mark::None
     }
+    fn summary(&self, _: &Self::Obj) -> Summary {
+        Summary::default()
+    }
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
     }
@@ -285,6 +290,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         name: row.name().to_owned(),
         suffix: row.suffix(),
         mark: row.mark(),
+        summary: Summary::default(),
         created: row.created(),
         cells: row.cells(),
         ages: row.ages(),
@@ -294,9 +300,12 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
 }
 
 pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
-    let mut row = table_row(&R::from_obj(obj));
+    let typed = R::from_obj(obj);
+    let mut row = table_row(&typed);
+    row.summary = typed.summary(obj);
     if obj.meta().deletion_timestamp.is_some() {
         row.mark = Mark::Warn;
+        row.summary.sentence = being_deleted();
     }
     row
 }

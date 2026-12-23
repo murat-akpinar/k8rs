@@ -4,6 +4,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::{KindRow, Mark, ready_mark};
+use super::summary::{self, Summary};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Identity {
@@ -79,6 +80,9 @@ impl KindRow for DeploymentRow {
     fn mark(&self) -> Mark {
         ready_mark(self.ready.0, self.ready.1)
     }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::deployment(obj, self.mark(), self.ready)
+    }
 }
 // --- END FEATURE: deployment-row ---
 
@@ -115,6 +119,9 @@ impl KindRow for StatefulSetRow {
     }
     fn mark(&self) -> Mark {
         ready_mark(self.ready.0, self.ready.1)
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::statefulset(obj, self.mark(), self.ready)
     }
 }
 // --- END FEATURE: statefulset-row ---
@@ -193,6 +200,10 @@ impl KindRow for DaemonSetRow {
     fn mark(&self) -> Mark {
         let [desired, _, ready, ..] = self.counts;
         ready_mark(ready, desired)
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        let [desired, _, ready, ..] = self.counts;
+        summary::daemonset(obj, self.mark(), (ready, desired), &self.node_selector)
     }
 }
 // --- END FEATURE: daemonset-row ---

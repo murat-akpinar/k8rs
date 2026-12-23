@@ -454,6 +454,7 @@ pub fn describe_node(
 // --- END FEATURE: describe-node ---
 
 mod workloads;
+pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
 pub use workloads::{
     describe_cronjob, describe_daemonset, describe_deployment, describe_hpa, describe_ingress,
     describe_job, describe_network_policy, describe_pvc, describe_service, describe_statefulset,

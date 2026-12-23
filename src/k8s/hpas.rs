@@ -7,6 +7,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::{KindRow, Mark};
+use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 use crate::rules::hpa_findings;
 
@@ -160,6 +161,9 @@ impl KindRow for HpaRow {
     }
     fn mark(&self) -> Mark {
         self.mark
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::hpa(obj, self)
     }
 }
 // --- END FEATURE: hpa-row ---

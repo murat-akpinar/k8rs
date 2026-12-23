@@ -953,7 +953,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 ### Second layout: sub-tabs, marks and a row summary
 
-**Approved 2026-12-23 by the user**, after trying a throwaway prototype with sample data. It replaces layout A (the kind list on the left). The sub-tabs and the marks are in the app; the row summary comes with its own box in `docs/todo.md`. Sample data is `kind-k8rs` on 2026-12-23.
+**Approved 2026-12-23 by the user**, after trying a throwaway prototype with sample data. It replaces layout A (the kind list on the left). The sub-tabs, the marks and the row summary are in the app; the marks and pod counts of Services come with their own box in `docs/todo.md`. Sample data is `kind-k8rs` on 2026-12-23.
 
 The screen answers three questions: where am I (sub-tabs), is something wrong (marks), what does this object do (row summary).
 
@@ -1146,21 +1146,23 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 - When the table and the box share at least 24 rows, the box is 8 rows high. Below that it is 3 rows: the sentence alone.
 - No selected row (loading, empty, no filter match, denied, failed) means no box; the table takes the room.
 - Each line is one row and is cut with `…`. All text goes through `strip_control` and `bounded`. No env value, ConfigMap value or annotation is ever shown here.
+- The sentences for states the first table did not name were approved by the user on 2026-12-24. Until the Services box lands, a Service with a selector reads `·` Sends traffic to the pods with app=nothing. and has no `Pods` fact.
+- A Service's `Type` is `ClusterIP · reachable only inside the cluster`, `NodePort · reachable on a port of every node`, `LoadBalancer · reachable through a load balancer` or, without an address, `LoadBalancer · no address yet` (user, 2026-12-24).
 - It is built from the object the watch already delivers. Only Services need more: the pod store.
 
 | Kind | Mark and sentence | Facts |
 |---|---|---|
-| Deployments, StatefulSets | `✓` All 2 pods are ready. (one pod: The one pod is ready.) · `◷` 1 of 2 pods is ready. · `×` None of the 2 pods is ready. · `·` Scaled to zero: it runs no pods. | Ready (gauge), Image, Strategy, Selector; StatefulSets have Service instead of Strategy |
-| DaemonSets | `✓` Ready on all 3 nodes it should run on. (one node: Ready on the one node it should run on.) · `◷` Ready on 1 of 3 nodes. · `×` Ready on none of the 3 nodes. · `·` No node matches it. | Ready (gauge), Image, Node selector, Strategy |
-| Jobs | `✓` Finished in 17s. · `◷` Running: 0 of 1 done. · `◷` Suspended: it starts no pods. · `×` Failed; it will not run again. | Done (gauge), Image, Started, Retries allowed |
+| Deployments, StatefulSets | `✓` All 2 pods are ready. (one pod: The one pod is ready.) · `◷` 1 of 2 pods is ready. (2 of 3 pods are ready.) · `×` None of the 2 pods is ready. (one pod: The one pod is not ready.) · `·` Scaled to zero: it runs no pods. | Ready (gauge), Image, Strategy, Selector; StatefulSets have Service instead of Strategy |
+| DaemonSets | `✓` Ready on all 3 nodes it should run on. (one node: Ready on the one node it should run on.) · `◷` Ready on 1 of 3 nodes. · `×` Ready on none of the 3 nodes. (one node: Not ready on the one node it should run on.) · `·` No node matches it. | Ready (gauge), Image, Node selector, Strategy |
+| Jobs | `✓` Finished in 17s. · `◷` Running: 0 of 1 done. (a work queue, `parallelism` without `completions`: Running: 2 done so far., and `Done` has no gauge) · `◷` Suspended: it starts no pods. · `◷` Finishing: its pods are being stopped. · `◷` Failing: its pods are being stopped. · `×` Failed; it will not run again. | Done (gauge), Image, Started, Retries allowed |
 | CronJobs | `✓` Last started a Job 5m ago. · `·` It has not started a Job yet. · `◷` Suspended: it starts no new Jobs. | Schedule, Time zone, Running now, Image |
-| HorizontalPodAutoscalers | `✓` Scaling works: 2 pods now, between 1 and 10. · `◷` the `why` text its Problems row has · `·` Scaling is off: its target is scaled to zero. | Target, Metrics, Pods |
+| HorizontalPodAutoscalers | `✓` Scaling works: 2 pods now, between 1 and 10. · `◷` the `why` text its Problems row has · `·` Scaling is off: its target is scaled to zero. · `·` Cannot tell whether scaling works; d shows its conditions. | Target, Metrics, Pods |
 | Services | `✓` 2 ready pods answer for it. · `◷` 1 of 2 matching pods is ready. · `×` 2 pods match, but none is ready. · `×` No pod matches this Service, so traffic sent to it goes nowhere. · `·` It has no selector: something else decides where its traffic goes. · `·` Another name for db.example.com. (ExternalName) · `·` Cannot tell which pods answer: k8rs has no pod list for this namespace. | Selector, Pods, Ports, Type |
 | Ingresses | `✓` Reachable at 10.0.0.5. · `◷` No address yet: no controller has taken it. | Class, Hosts, Sends to, TLS |
 | IngressClasses | `·` Ingresses of this class are handled by k8s.io/ingress-nginx. | Controller, Parameters, Default |
 | NetworkPolicies | `·` Applies to pods with app=web. · `·` Applies to every pod in its namespace. | Incoming, Outgoing (each: not limited / nothing allowed / 1 rule) |
-| PersistentVolumeClaims | `✓` It has a disk. · `◷` Waiting for a disk; d shows the events that say why. · `×` Its disk is gone. | Size, Access, Class, Volume |
-| PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. | Size, Access, Class, When released |
+| PersistentVolumeClaims | `✓` It has a disk. · `◷` Waiting for a disk; d shows the events that say why. · `×` Its disk is gone. · `·` It has no state yet. | Size, Access, Class, Volume |
+| PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. · `◷` Not ready to use yet. (`Pending`) · `·` It has no state yet. | Size, Access, Class, When released |
 | StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 

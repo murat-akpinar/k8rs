@@ -4,6 +4,7 @@ use k8s_openapi::api::core::v1::Event;
 use k8s_openapi::jiff::Timestamp;
 
 use super::kinds::{KindRow, Mark, TableRow};
+use super::summary::{self, Summary};
 use super::{bounded, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
@@ -160,6 +161,9 @@ impl KindRow for EventListRow {
         } else {
             Mark::None
         }
+    }
+    fn summary(&self, _: &Self::Obj) -> Summary {
+        summary::event(self, self.count, &self.from)
     }
 }
 // --- END FEATURE: event-list-row ---

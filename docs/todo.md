@@ -1253,7 +1253,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Confirm the conditions first (kube-controller-manager v1.37 source, or kind with a metrics server), then ask the user for the row's wording in `docs/screens.md`.
   - Acceptance: unit tests for `AbleToScale=False` with each `ScalingActive` status; mark and Problems agree
 
-- [ ] Row summary under the Resources table
+- [x] Row summary under the Resources table
   - Uses: `docs/screens.md` "Second layout" → Row summary and the per-kind table; `strip_control`, `bounded`, `selector_text`, `titled_block`
   - Produces: `KindRow::summary` → one sentence and up to four facts, kept on `TableRow`; the box under the table, 8 rows or 3, absent without a selected row
   - Acceptance: unit tests: the sentence of every state in the per-kind table; control characters and a 5000-character image are cut; no env value or annotation in any summary

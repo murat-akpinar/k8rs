@@ -22,7 +22,7 @@ fn count(n: Option<i32>) -> i32 {
     n.unwrap_or(0)
 }
 
-fn limit_text(limit: Option<&IntOrString>) -> String {
+pub(crate) fn limit_text(limit: Option<&IntOrString>) -> String {
     match limit {
         Some(IntOrString::Int(n)) => n.to_string(),
         Some(IntOrString::String(s)) => s.clone(),
@@ -506,7 +506,7 @@ pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestam
     )
 }
 
-fn backend_text(backend: &IngressBackend) -> String {
+pub(crate) fn backend_text(backend: &IngressBackend) -> String {
     if let Some(service) = &backend.service {
         let port = service.port.as_ref();
         let number = port.and_then(|p| p.number).filter(|&n| n != 0);
@@ -564,7 +564,7 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
     finish("Ingress", &ing.metadata, sections, events, now)
 }
 
-fn selects_all(selector: &LabelSelector) -> bool {
+pub(crate) fn selects_all(selector: &LabelSelector) -> bool {
     let labels = selector.match_labels.as_ref();
     let expressions = selector.match_expressions.as_ref();
     labels.is_none_or(|l| l.is_empty()) && expressions.is_none_or(|e| e.is_empty())
@@ -672,7 +672,7 @@ fn policy_lines(
 }
 
 // The API server's own default when the policy names no type.
-fn policy_types(spec: &NetworkPolicySpec) -> Vec<String> {
+pub(crate) fn policy_types(spec: &NetworkPolicySpec) -> Vec<String> {
     let named = spec.policy_types.clone().unwrap_or_default();
     if !named.is_empty() {
         return named;
