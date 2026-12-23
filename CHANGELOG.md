@@ -32,6 +32,7 @@
 - Add guard, cause line, detached-process and recurring-kinds rules to CLAUDE.md
 - Mark the HorizontalPodAutoscalers box done
 - Approve the Storage screens and note what the box needs
+- Design sub-tabs, marks and a row summary for the Resources tab
 
 ### Features
 

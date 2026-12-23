@@ -950,6 +950,222 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 **Approved 2026-12-17:** the user left the choice to Claude, who approved it, and chose to keep `AGE` and hide the other columns from the right. One tab holds the extra kinds (layout A, user, 2026-12-13): a kind list on the left, the selected kind's table on the right. Sample data is `kind-k8rs` seeded by `scripts/cluster.sh seed` on 2026-12-17.
 
+### Second layout: sub-tabs, marks and a row summary
+
+**Approved 2026-12-23 by the user**, after trying a throwaway prototype with sample data. It replaces layout A (the kind list on the left). Until its boxes land, the running app and the rest of this section show layout A; the sub-tabs box redraws those mockups. Sample data is `kind-k8rs` on 2026-12-23.
+
+The screen answers three questions: where am I (sub-tabs), is something wrong (marks), what does this object do (row summary).
+
+Services, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Workloads  [Network]  Storage   Events
+ ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+╭─ Services · svc · all namespaces · 3 ─────────────────────────────────────────────────────── / filter · n namespace ─╮
+│   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP PORT(S)                AGE                                │
+│ · default     kubernetes ClusterIP 10.96.0.1   <none>      443/TCP                6d22h                              │
+│ ✓ kube-system kube-dns   ClusterIP 10.96.0.10  <none>      53/UDP,53/TCP,9153/TCP 6d22h                              │
+│▶× lab         orphan     ClusterIP 10.96.231.7 <none>      80/TCP                 3d11h                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/orphan ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  × No pod matches this Service, so traffic sent to it goes nowhere.                                                  │
+│                                                                                                                      │
+│  Selector    app=nothing                                                                                             │
+│  Pods        0 match                                                                                                 │
+│  Ports       80/TCP → pod port 80                                                                                    │
+│  Type        ClusterIP · reachable only inside the cluster                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                                                               kubectl parity
+  ←/→ kind   ⇧←/→ group   j/k move   d describe   y YAML   / filter   n namespace   ? help   q quit
+```
+
+Deployments, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   HorizontalPodAutoscalers
+╭─ Deployments · deploy · all namespaces · 4 ───────────────────────────────────────────────── / filter · n namespace ─╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE                                           │
+│ ✓ demo               web                    2/2   2          2         6d22h                                         │
+│ ✓ kube-system        coredns                2/2   2          2         6d22h                                         │
+│▶✓ lab                web                    2/2   2          2         3d11h                                         │
+│ ✓ local-path-storage local-path-provisioner 1/1   1          1         6d22h                                         │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                                                             │
+│                                                                                                                      │
+│  Ready       ████████████████████████  2 / 2                                                                         │
+│  Image       busybox:1.36.1                                                                                          │
+│  Strategy    RollingUpdate · max surge 25% · max unavailable 25%                                                     │
+│  Selector    app=web                                                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get deployments -A                                                                            kubectl parity
+  ←/→ kind   ⇧←/→ group   j/k move   d describe   y YAML   / filter   n namespace   ? help   q quit
+```
+
+Services, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+  Workloads  [Network]  Storage   Events
+ ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+╭─ Services · svc · all namespaces · 3 ────────────────────────────────────────╮
+│   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP AGE               │
+│ · default     kubernetes ClusterIP 10.96.0.1   <none>      6d22h             │
+│ ✓ kube-system kube-dns   ClusterIP 10.96.0.10  <none>      6d22h             │
+│▶× lab         orphan     ClusterIP 10.96.231.7 <none>      3d11h             │
+│                                                                              │
+│ → PORT(S): a wider terminal shows them (≥ 90 columns)                        │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/orphan ─────────────────────────────────────────────────────────────────╮
+│  × No pod matches this Service, so traffic sent to it goes nowhere.          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A                                       kubectl parity
+  ←/→ kind  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit
+```
+
+Deployments, 80×24. The longest kind name gives way to its short one:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
+╭─ Deployments · deploy · all namespaces · 4 ──────────────────────────────────╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE   │
+│ ✓ demo               web                    2/2   2          2         6d22h │
+│ ✓ kube-system        coredns                2/2   2          2         6d22h │
+│▶✓ lab                web                    2/2   2          2         3d11h │
+│ ✓ local-path-storage local-path-provisioner 1/1   1          1         6d22h │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get deployments -A                                    kubectl parity
+  ←/→ kind  j/k move  d describe  y YAML  / filter  n namespace  ? help  q quit
+```
+
+An empty kind, 80×24. No row, so no summary:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+  Workloads  [Network]  Storage   Events
+  Services   Ingresses  ‹IngressClasses›  NetworkPolicies
+╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                      No ingressclasses in this cluster.                      │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get ingressclasses                                    kubectl parity
+  ←/→ kind  ⇧←/→ group  / filter  ? help  q quit
+```
+
+#### Sub-tabs
+
+- The first row is the groups, the second the kinds of the chosen group. The chosen group is drawn like the chosen main tab (reversed accent, `[ ]` in the mockups). The chosen kind is accent text between real `‹ ›` characters, so it is told apart without colour.
+- `←` `→` step through the kinds in registry order and go on into the next group at the end of one; they stop at the first and last kind. `Shift+←` `Shift+→` go to the previous / next group and open the kind last seen there, or its first. The last kind of each group is forgotten on a context switch.
+- `j` `k` `g` `G` always move in the table. `Tab` and `1`–`6` stay with the main tabs.
+- A kind row that is too wide swaps names for short names, longest first, until it fits. A kind without a short name keeps its full one.
+- Gone with the kind list: `b`, the `▷` marker, the `/` filter over kind names, and `Esc` back to the list. `/` filters object names; `Esc` clears that filter.
+- The table title drops the group: `Services · svc · all namespaces · 3`.
+
+#### Marks
+
+One column before the first header, in the colours of the Problems tab: `✓` ok, `◷` warn, `×` error, `·` muted for "nothing to judge". The `READY` and `STATUS` cells take the colour of the mark; every other cell keeps its present colour rule. An object that is being deleted has `◷` and the sentence "Being deleted.", whatever its kind.
+
+#### Row summary
+
+- A box under the table for the selected row, titled `namespace/name`. Its first line is the mark and one plain sentence, then a blank line and up to four facts. It follows `j` / `k`.
+- When the table and the box share at least 24 rows, the box is 8 rows high. Below that it is 3 rows: the sentence alone.
+- No selected row (loading, empty, no filter match, denied, failed) means no box; the table takes the room.
+- Each line is one row and is cut with `…`. All text goes through `strip_control` and `bounded`. No env value, ConfigMap value or annotation is ever shown here.
+- It is built from the object the watch already delivers. Only Services need more: the pod store.
+
+| Kind | Mark and sentence | Facts |
+|---|---|---|
+| Deployments, StatefulSets | `✓` All 2 pods are ready. (one pod: The one pod is ready.) · `◷` 1 of 2 pods is ready. · `×` None of the 2 pods is ready. · `·` Scaled to zero: it runs no pods. | Ready (gauge), Image, Strategy, Selector; StatefulSets have Service instead of Strategy |
+| DaemonSets | `✓` Ready on all 3 nodes it should run on. (one node: Ready on the one node it should run on.) · `◷` Ready on 1 of 3 nodes. · `×` Ready on none of the 3 nodes. · `·` No node matches it. | Ready (gauge), Image, Node selector, Strategy |
+| Jobs | `✓` Finished in 17s. · `◷` Running: 0 of 1 done. · `◷` Suspended: it starts no pods. · `×` Failed; it will not run again. | Done (gauge), Image, Started, Retries allowed |
+| CronJobs | `✓` Last started a Job 5m ago. · `·` It has not started a Job yet. · `◷` Suspended: it starts no new Jobs. | Schedule, Time zone, Running now, Image |
+| HorizontalPodAutoscalers | `✓` Scaling works: 2 pods now, between 1 and 10. · `◷` the `why` text its Problems row has · `·` Scaling is off: its target is scaled to zero. | Target, Metrics, Pods |
+| Services | `✓` 2 ready pods answer for it. · `◷` 1 of 2 matching pods is ready. · `×` 2 pods match, but none is ready. · `×` No pod matches this Service, so traffic sent to it goes nowhere. · `·` It has no selector: something else decides where its traffic goes. · `·` Another name for db.example.com. (ExternalName) · `·` Cannot tell which pods answer: k8rs has no pod list for this namespace. | Selector, Pods, Ports, Type |
+| Ingresses | `✓` Reachable at 10.0.0.5. · `◷` No address yet: no controller has taken it. | Class, Hosts, Sends to, TLS |
+| IngressClasses | `·` Ingresses of this class are handled by k8s.io/ingress-nginx. | Controller, Parameters, Default |
+| NetworkPolicies | `·` Applies to pods with app=web. · `·` Applies to every pod in its namespace. | Incoming, Outgoing (each: not limited / nothing allowed / 1 rule) |
+| PersistentVolumeClaims | `✓` It has a disk. · `◷` Waiting for a disk; d shows the events that say why. · `×` Its disk is gone. | Size, Access, Class, Volume |
+| PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. | Size, Access, Class, When released |
+| StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
+| Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
+
+#### Keys and help
+
+The Keys table and the help popup lose `b` and the kind-list row of `Enter`, and gain `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group), Resources only. `Enter` opens describe, else YAML, else nothing, as now; on Events it opens the full message.
+
 ### Kinds
 
 A kind is in the list only once its box has landed; there are no "coming soon" rows. `kubectl` short names were read from `kubectl api-resources` on `kind-k8rs`; the three Gateway API kinds are not on that cluster until `seed-extra`, so their short names are left out until their box checks them.

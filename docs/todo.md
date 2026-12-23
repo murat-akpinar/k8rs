@@ -1219,10 +1219,48 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
+- [x] Screen design: Resources sub-tabs, marks and row summary (user, 2026-12-23; replaces the kind list of layout A)
+  - `docs/screens.md`, "Second layout": 120×36 and 80×24 mockups, the sub-tab rules, the mark and sentence of every kind, the keys
+  - Acceptance (manual): the user approved the mockups and the wording; the DRAFT note is replaced by the approval
+
 - [ ] Split `apply_msg` (`src/main.rs`, 55 lines) and `describe_cronjob` (`src/describe/workloads.rs`, 54 lines) to the size limit (measured in the NetworkPolicies box)
   - Acceptance: both are ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
+- [ ] Resources sub-tabs instead of the kind list
+  - Uses: `KINDS`, `select_kind`, `fit_hints`; `docs/screens.md` "Second layout" → Sub-tabs, Keys and help
+  - Produces:
+    - a group row and a kind row over a full-width table; a kind row that is too wide takes short names, longest first (pure function)
+    - `←` `→` over the kinds, `Shift+←` `Shift+→` over the groups; the last kind of each group is remembered and forgotten in `reset_for_context`. `resources_key` takes only a `KeyCode` today, so the modifier has to reach it.
+    - removed: `Pane`, `hidden`, `kind_filter`, `KindLine`, `b`, `▷`, `draw_kinds`, and their tests; `/` always filters rows
+    - Keys table, help popup and key line; the layout A mockups and rules in "Resources (tab 6)" are redrawn or removed
+  - Acceptance: unit tests: every new key through `handle_key`; a group reopens its last kind; a kind change clears the row filter; a context switch forgets the kinds; every group's row fits 80 columns
+  - Acceptance: tui-snapshot at 120×36 and 80×24 of each group matches `docs/screens.md`; `Shift+←/→` works inside tmux
+
+- [ ] Resources marks and colours
+  - Uses: `docs/screens.md` "Second layout" → Marks and the per-kind table; `hpa_findings`, `job_findings`, so a mark never disagrees with Problems
+  - Produces: `Mark { Ok, Warn, Error, None }` on `TableRow`, from a `KindRow` method; one column before the first header; `READY` and `STATUS` take its colour (replaces `ready_is_short` and the `STATUS` arms of `cell_style`)
+  - Services show `·` until the next box matches them with pods.
+  - Acceptance: unit tests: every mark in the per-kind table, and an object being deleted
+  - Acceptance: against kind with `seed-extra`: `lab/broken-job` `×`, `lab/unbound` `◷`, `lab/web` `✓` (tui-snapshot)
+
+- [ ] Row summary under the Resources table
+  - Uses: `docs/screens.md` "Second layout" → Row summary and the per-kind table; `strip_control`, `bounded`, `selector_text`, `titled_block`
+  - Produces: `KindRow::summary` → one sentence and up to four facts, kept on `TableRow`; the box under the table, 8 rows or 3, absent without a selected row
+  - Acceptance: unit tests: the sentence of every state in the per-kind table; control characters and a 5000-character image are cut; no env value or annotation in any summary
+  - Acceptance: tui-snapshot at 120×36 and 80×24 of one kind per group matches `docs/screens.md`
+  - security-reviewer (API text on screen)
+
+- [ ] Services: mark and summary from the pods behind them
+  - Uses: the pod store (`App.pod_objs`), the two boxes above
+  - `slim` (`src/k8s/pods.rs`) drops pod labels today; it has to keep them. Measure what that costs in memory and write the number here.
+  - Produces: pure `service_pods(selector, namespace, pods)` → matching and ready counts, worked out at draw time so a pod change shows without a Service change
+  - The pod store may be denied, still loading, or hold one namespace only: then the mark is `·` and the sentence says it cannot tell, never "No pod matches".
+  - Acceptance: unit tests: no match, none ready, some ready, all ready, another namespace, no selector, ExternalName, pods denied, pods still loading
+  - Acceptance: against kind: `lab/orphan` `×`, `kube-system/kube-dns` `✓` with 2 pods, `default/kubernetes` `·` (tui-snapshot)
+  - security-reviewer (API text on screen)
+
 - [ ] ConfigMaps: keys and sizes, values hidden
+  - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: as in the Jobs box; `Shown`, `shown` (which already drops the last-applied annotation unless revealed), `mask_env`
   - `docs/screens.md` first: the columns, the describe Data section (key and size, never the value), and the YAML reveal
   - Ask the user: should `.claude/rules/security.md:26` name ConfigMap values? Proposed wording: "Environment variable values, ConfigMap values and Secret data are never displayed without an explicit reveal." Change the rule only after the user agrees.
@@ -1248,6 +1286,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (ConfigMap values on screen)
 
 - [ ] Access: ServiceAccounts (list only)
+  - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`, `Loaded`
   - `docs/screens.md` first: the table, with no `d`/`y` hint
   - Produces:
@@ -1263,6 +1302,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
 
 - [ ] Access: Roles and RoleBindings (list only)
+  - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: as in the ServiceAccounts box
   - `docs/screens.md` first: the two tables, with no `d`/`y` hint
   - Produces:
@@ -1277,6 +1317,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
 
 - [ ] Access: ClusterRoles and ClusterRoleBindings (list only)
+  - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: as in the ServiceAccounts box
   - `docs/screens.md` first: the two cluster-wide tables, with no `d`/`y` hint
   - Produces:
@@ -1290,6 +1331,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
 
 - [ ] Gateway API: GatewayClasses, Gateways, HTTPRoutes
+  - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: `Loaded`, `loaded_from`; `KindId`, `KINDS`, `TableRow`, `api_resource`; `watch_kind` (Typed) or `list_table` (Table); `Shown`, `shown`, `to_yaml`, `Describe`, `meta_section`; the object-events watch
   - k8s-openapi 0.29.0 has no Gateway API types, so this is `DynamicObject` only and never goes through `KindRow`.
     - Each kind gets a hand-built `ApiResource` arm in `api_resource` for `gateway.networking.k8s.io/v1`: no discovery call and no new crate, as cert-manager does in Phase 5.
@@ -1315,7 +1357,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - against kind with `seed` + `seed-extra`, paste a `tui-snapshot` at 120×36 and 80×24 of:
-      - each kind group, expanded, with one kind selected
+      - each kind group, with one kind selected and its row summary
       - Events
       - the ConfigMap YAML, masked and revealed
       - Problems with the `broken-job` and HPA rows
