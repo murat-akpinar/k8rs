@@ -866,6 +866,17 @@ fn apply_log_msg(app: &mut App, session: &Session, msg: Msg) {
     }
 }
 
+fn apply_store_msg(app: &mut App, msg: Msg) {
+    match msg {
+        Msg::Nodes(_, update) => apply_nodes(app, *update),
+        Msg::Pods(_, update) => apply_pods(app, *update),
+        Msg::Events(_, update) => apply_events(app, *update),
+        Msg::Jobs(_, update) => apply_jobs(app, *update),
+        Msg::Hpas(_, update) => apply_hpas(app, *update),
+        _ => {}
+    }
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
@@ -880,24 +891,8 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         | Msg::Connected(epoch, _)
         | Msg::Retry(epoch)
             if epoch != session.epoch.get() => {}
-        Msg::Nodes(_, update) => {
-            apply_nodes(app, *update);
-            return true;
-        }
-        Msg::Pods(_, update) => {
-            apply_pods(app, *update);
-            return true;
-        }
-        Msg::Events(_, update) => {
-            apply_events(app, *update);
-            return true;
-        }
-        Msg::Jobs(_, update) => {
-            apply_jobs(app, *update);
-            return true;
-        }
-        Msg::Hpas(_, update) => {
-            apply_hpas(app, *update);
+        Msg::Nodes(..) | Msg::Pods(..) | Msg::Events(..) | Msg::Jobs(..) | Msg::Hpas(..) => {
+            apply_store_msg(app, msg);
             return true;
         }
         Msg::Loaded(_, result) => on_loaded(app, session, *result),

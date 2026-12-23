@@ -353,7 +353,7 @@ pub fn describe_job(job: &Job, pods: &[Pod], events: &[Event], now: Timestamp) -
     finish("Job", &job.metadata, sections, events, now)
 }
 
-pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Describe {
+fn cronjob_facts(cj: &CronJob, now: Timestamp) -> Vec<Row> {
     let spec = &cj.spec;
     let status = cj.status.clone().unwrap_or_default();
     let active: Vec<&str> = status
@@ -399,7 +399,13 @@ pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Descr
         row("Last schedule", &last),
         row("History kept", &kept),
     ]);
-    let template = spec
+    facts
+}
+
+pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Describe {
+    let facts = cronjob_facts(cj, now);
+    let template = cj
+        .spec
         .job_template
         .spec
         .as_ref()

@@ -1223,7 +1223,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `docs/screens.md`, "Second layout": 120×36 and 80×24 mockups, the sub-tab rules, the mark and sentence of every kind, the keys
   - Acceptance (manual): the user approved the mockups and the wording; the DRAFT note is replaced by the approval
 
-- [ ] Split `apply_msg` (`src/main.rs`, 55 lines) and `describe_cronjob` (`src/describe/workloads.rs`, 54 lines) to the size limit (measured in the NetworkPolicies box)
+- [x] Split `apply_msg` (`src/main.rs`, 55 lines) and `describe_cronjob` (`src/describe/workloads.rs`, 54 lines) to the size limit (measured in the NetworkPolicies box)
   - Acceptance: both are ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
 - [ ] Resources sub-tabs instead of the kind list
