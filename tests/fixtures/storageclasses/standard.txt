@@ -1,0 +1,1 @@
+standard (default)   rancher.io/local-path   Delete   WaitForFirstConsumer   false   6d22h

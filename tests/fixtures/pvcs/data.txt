@@ -1,0 +1,1 @@
+data   Bound   pvc-0a3d2d09-a232-4f67-bd62-1fa83fe5b114   100Mi   RWO   standard   <unset>   3d10h

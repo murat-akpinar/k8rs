@@ -1506,6 +1506,38 @@ Jobs, 120×36 (sample rows, as `kubectl get jobs -A` prints them today):
 - Describe rows: `Reference`, `Metrics` (current / target), `Min replicas`, `Max replicas`, `Replicas` (current · desired); sections `Conditions` (`ScalingActive=False` is `×`, `AbleToScale=True` is `✓`) and Events.
 - With the kind list shown at 120×36 every column fits. At 80×24 columns are hidden from the right, starting with `AGE`, and the `→` line names them.
 
+### Storage: PersistentVolumeClaims, PersistentVolumes, StorageClasses
+
+**Approved 2026-12-23:** the user approved the text, with every annotated default StorageClass marked and `Used By` left out. Headers and sample data read from `kubectl --context kind-k8rs get pvc -A`, `get pv` and `get storageclass` on 2026-12-23; the cell rules from kubectl v1.37.0 `pkg/printers/internalversion/printers.go` (`printPersistentVolume` line 2130, `printPersistentVolumeClaim` line 2180, `printStorageClassInternal` line 2719).
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| PersistentVolumeClaims | `NAMESPACE` `NAME` `STATUS` `VOLUME` `CAPACITY` `ACCESS MODES` `STORAGECLASS` `VOLUMEATTRIBUTESCLASS` `AGE` | `kubectl get persistentvolumeclaims -A` |
+| PersistentVolumes | `NAME` `CAPACITY` `ACCESS MODES` `RECLAIM POLICY` `STATUS` `CLAIM` `STORAGECLASS` `VOLUMEATTRIBUTESCLASS` `REASON` `AGE` | `kubectl get persistentvolumes` |
+| StorageClasses | `NAME` `PROVISIONER` `RECLAIMPOLICY` `VOLUMEBINDINGMODE` `ALLOWVOLUMEEXPANSION` `AGE` | `kubectl get storageclasses` |
+
+- `STATUS` is the phase, or `Terminating` when the object has a deletion timestamp. `Lost` (claim) and `Failed` (volume) are in the error colour; `Pending`, `Released` and `Terminating` in the warn colour.
+- `ACCESS MODES` are the short forms `RWO` `ROX` `RWX` `RWOP`, in that order, without duplicates, joined with `,`. A claim's `CAPACITY` and `ACCESS MODES` come from its status and are empty until it has a volume.
+- `CLAIM` is `namespace/name`, empty without a claim. `STORAGECLASS` is the `volume.beta.kubernetes.io/storage-class` annotation when present, else the spec's class. `VOLUMEATTRIBUTESCLASS` is `<unset>` when missing.
+- A StorageClass annotated as the default has ` (default)` after its name. With more than one annotated, kubectl marks only the newest; k8rs marks each, so a doubled default is visible. Missing fields read as kubectl prints them: `Delete`, `Immediate`, `false`.
+- PersistentVolumeClaims have `d` and `y`; PersistentVolumes and StorageClasses are cluster-wide and have `y` only, so `d` and `Enter` do nothing in their tables and the key line leaves `d` out.
+- Describe rows for a claim: `StorageClass`, `Status`, `Volume`, `Capacity`, `Access modes`, `Volume mode`; sections `Conditions` and Events. kubectl's `Used By` (the pods that mount it) is left out.
+- Columns that do not fit are hidden from the right, never `AGE`, and the `→` line names them.
+
+PersistentVolumeClaims, kind list hidden, 120×36 (sample rows; the empty rows are left out):
+
+```text
+╭─ Storage › PersistentVolumeClaims · pvc · all namespaces · 2 ────────────────────────────────────────────────────────╮
+│ NAMESPACE NAME    STATUS  VOLUME                                   CAPACITY ACCESS MODES STORAGECLASS AGE            │
+│▶lab       data    Bound   pvc-0a3d2d09-a232-4f67-bd62-1fa83fe5b114 100Mi    RWO          standard     3d10h          │
+│ lab       unbound Pending                                                                none-such    3d10h          │
+│                                                                                                                      │
+│ → VOLUMEATTRIBUTESCLASS                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl get persistentvolumeclaims -A                                                                 kubectl parity
+  1-6 tabs   j/k move   d describe   y YAML   / filter   n namespace   b show kinds   ? help   q quit
+```
+
 ### Events: the full list
 
 **Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.

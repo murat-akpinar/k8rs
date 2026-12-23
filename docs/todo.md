@@ -1159,6 +1159,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
 
 - [ ] Storage: PersistentVolumeClaims, PersistentVolumes, StorageClasses
+  - Ready (2026-12-23): the `docs/screens.md` text is approved, and the four fixtures are captured with their `.txt` kubectl lines. Still to do: their `capture` lines in `scripts/cluster.sh`.
+  - Notes from reading the code:
+    - ` (default)` never goes into `TableRow.name`: that name also builds the `kubectl` commands and the `metadata.name=` selector. It is added only when the cell is drawn. `kubectl get sc standard` prints no ` (default)`, so `standard.txt` comes from the list (`kubectl get storageclass --no-headers`), and `capture` must do the same.
+    - `Subject::Kind.namespace` is a `String` and `kind_subject` gives no subject without one, so `y` would not open on a PV or StorageClass. Make it an `Option`; the commands then leave out `-n`. `scoped_api` takes namespaced kinds only, so these two use `Api::all`.
+    - The PVC condition `Unused=False` (`PodUsingPVC`) is the good state: describe turns its mark round with `invert_if_bad`, as for the HPA's `ScalingLimited`.
   - Uses: as in the Jobs box
   - `docs/screens.md` first: the columns, states and `$` lines of the three kinds. PersistentVolumes and StorageClasses are cluster-wide.
   - Produces:

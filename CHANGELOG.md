@@ -31,6 +31,7 @@
 - Match the Deployment describe mockups to the running app
 - Add guard, cause line, detached-process and recurring-kinds rules to CLAUDE.md
 - Mark the HorizontalPodAutoscalers box done
+- Approve the Storage screens and note what the box needs
 
 ### Features
 
