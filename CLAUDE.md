@@ -33,6 +33,7 @@ A file or module is created only when the project needs it, not up front.
 - Format + lint: `cargo fmt --all -- --check` · `cargo clippy --locked --all-targets -- -D warnings`
 - Test cluster: kind on this machine, one node (`kind create cluster --name k8rs`).
 - Run git and cargo commands with the Bash tool; they are written for bash.
+- The TUI, a watcher or `logs -f` never runs in the foreground of a Bash call: the call doesn't return and the box stalls. Start it detached (tmux, `run_in_background`) and read its output.
 
 ## Code style
 - Write functionally: small, pure functions. Side effects (terminal, API calls, files) are gathered at the edges.
@@ -76,12 +77,12 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
 - `security-reviewer`: after changing kubeconfig/credential handling, cluster writes, or code that puts API text on screen or into a file path, before the commit; and once at phase closure over the whole phase. Pass it the changed and new files (`git status --porcelain`).
 
 ## Workflow (for every box)
-1. Take one box and do only that. If you notice an out-of-scope need, don't do it; list it as "suggested" in the summary.
-2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. Run `code-review` over the box's diff, reproduce each finding with a test before changing code, fix the real ones, then `touch .claude/.reviewed` (the `check-review.sh` hook blocks a `feat`/`fix`/`refactor`/`perf` commit with newer sources). If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me.
+1. Take one box and do only that. Before calling it done, sort every suggestion and every unverified item into one of three: quality of this box's own diff, needing no decision (fix it now, re-run the checks); needing my decision, such as screen text or behaviour (ask me before the commit); another box's work (write it into `docs/todo.md` as a box). Nothing is left as a loose list. An unverified item that can be tried (live, with `limited-kubeconfig`, etc.) is tried first.
+2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. Run `code-review` over the box's diff, reproduce each finding with a test before changing code, fix the real ones, then run `touch .claude/.reviewed` as its own Bash call, never in the same command as the commit (the `check-review.sh` hook runs before the command and blocks a `feat`/`fix`/`refactor`/`perf` commit with newer sources). A lint config change or a new suppression (`#[allow(`) needs my approval, which `guard-checks.sh` asks for; fix the code instead. If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me.
 3. Mark the box `[x]`, update `docs/MAP.md`. Check:
    `grep -rn "START FEATURE:" --exclude-dir=.git --exclude-dir=.claude --exclude-dir=tmp --exclude-dir=target --exclude-dir=docs --exclude=CLAUDE.md --exclude=CHANGELOG.md .`
    every name in the output must appear in MAP.
-4. Commit and push:
+4. Commit and push. A `fix` commit gets a one-line body with the cause (`-m "fix: …" -m "Cause: …"`), so the history says why, not only what:
    ```
    git add -A
    git cliff --with-commit "feat: short description" -o CHANGELOG.md
@@ -96,7 +97,8 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
    **Done:** ...
    **Changed files:** ...
    **Verification:** <command> → <result>
-   **Suggested (out of scope):** ...
+   **Handled:** suggestions fixed now or turned into `docs/todo.md` boxes
+   **Asked:** decisions put to me before the commit, with my answer
    **Next box:** ...
 
    ✅ Box done — commit, push, git-cliff done. You can /clear.
@@ -110,6 +112,7 @@ The closure commit title is `chore: close phase N`; the next closure's scans sta
 The closure also re-checks the phase's work, not only the gates:
 - `code-review` over the phase diff (`git diff <last closure commit>..HEAD -- src`); real findings are fixed or turned into boxes before the closure commit.
 - Every screen the phase drew is compared with `docs/screens.md` on the running app (`tui-snapshot`); each difference is either a bug (fix it) or a stale mockup (update `docs/screens.md` in the same commit). None is left unexplained.
+- Recurring kinds: group the phase's findings and `fix` commits (`git log <last closure commit>..HEAD --grep='^fix' --format='%s%n%b'`) by kind. A kind seen twice gets a mechanism proposal, not another rule line: a lint setting, a type that makes the wrong value unrepresentable, a shared test helper or a hook. I decide; don't add it yourself.
 - The summary lists what was checked this way and what was not.
 
 No release at a phase closure: no tag, no `chore: release` commit, no `cargo publish`, and no question about one. The only release is **v2.0.0**, when I ask for it once the application is finished. Then:
