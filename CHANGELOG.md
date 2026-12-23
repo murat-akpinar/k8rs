@@ -74,6 +74,7 @@
 - Add the full Events list to the Resources tab
 - Add HorizontalPodAutoscalers to the Resources tab
 - Add HPAs that cannot scale to the Problems tab
+- Add PersistentVolumeClaims, PersistentVolumes and StorageClasses to the Resources tab
 
 ### Fixes
 

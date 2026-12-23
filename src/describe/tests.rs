@@ -2,7 +2,7 @@ use super::*;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::Service;
+use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Service};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
 use k8s_openapi::serde_json::{self, from_value, json};
 
@@ -568,4 +568,60 @@ fn an_hpa_describe_lists_every_metric_and_marks_scaling_limited_as_a_problem() {
     let all = text_of(&describe_hpa(&hpa, &[], now()));
     assert!(all.contains("ephemeral-storage: <unknown>/50%"), "{all}");
     assert!(all.contains("× ScalingLimited"), "{all}");
+}
+
+fn claim(file: &str) -> PersistentVolumeClaim {
+    let path = format!(
+        "{}/tests/fixtures/pvcs/{file}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    k8s_openapi::serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_claim_describe_lists_its_volume_and_marks_a_used_claim_as_fine() {
+    let view = describe_pvc(&claim("data"), &[], now());
+    assert_eq!(view.title, "PersistentVolumeClaim · lab/data");
+    let rows = &view.sections[0].1;
+    let value = |key: &str| rows.iter().find(|r| r.0 == key).map(|r| r.1.as_str());
+    for (key, want) in [
+        ("StorageClass", "standard"),
+        ("Status", "Bound"),
+        ("Volume", "pvc-0a3d2d09-a232-4f67-bd62-1fa83fe5b114"),
+        ("Capacity", "100Mi"),
+        ("Access modes", "RWO"),
+        ("Volume mode", "Filesystem"),
+    ] {
+        assert_eq!(value(key), Some(want), "{key}");
+    }
+    assert!(text_of(&view).contains("✓ Unused  PodUsingPVC"));
+}
+
+#[test]
+fn a_pending_claim_has_no_volume_and_a_failed_resize_is_a_problem() {
+    let mut pvc = claim("unbound");
+    pvc.status = from_value(json!({"phase": "Pending", "conditions": [
+        {"type": "ControllerResizeError", "status": "True", "message": "quota\u{1b}[2J"},
+        {"type": "Unused", "status": "True", "reason": "NoPodsUsingPVC"}]}))
+    .unwrap();
+    let view = describe_pvc(&pvc, &[], now());
+    let volume = view.sections[0].1.iter().find(|r| r.0 == "Volume");
+    assert_eq!(volume.map(|r| r.1.as_str()), Some("none"));
+    let all = text_of(&view);
+    assert!(all.contains("× ControllerResizeError  quota[2J"), "{all}");
+    assert!(all.contains("× Unused"), "{all}");
+}
+
+#[test]
+fn a_resize_waiting_for_a_pod_restart_shows_what_to_do() {
+    let mut pvc = claim("data");
+    let message = "Waiting for user to (re-)start a pod to finish file system resize";
+    pvc.status = from_value(json!({"phase": "Bound", "conditions": [
+        {"type": "FileSystemResizePending", "status": "True", "message": message}]}))
+    .unwrap();
+    let all = text_of(&describe_pvc(&pvc, &[], now()));
+    assert!(
+        all.contains(&format!("× FileSystemResizePending  {message}")),
+        "{all}"
+    );
 }

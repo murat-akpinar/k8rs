@@ -6,7 +6,7 @@ use super::{
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
-    loaded_failure, row_order, trim_event_rows,
+    has_describe, loaded_failure, row_order, trim_event_rows,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,7 +207,11 @@ pub fn resources_key(app: &mut App, code: KeyCode) {
         (Pane::Table, KeyCode::Enter) if app.resources.kind == KindId::Event => {
             table_key(app, code, visible_rows(&app.resources).len());
         }
-        (Pane::Table, KeyCode::Enter | KeyCode::Char('d')) => open_describe(app),
+        (Pane::Table, KeyCode::Enter | KeyCode::Char('d')) => {
+            if has_describe(app.resources.kind) {
+                open_describe(app);
+            }
+        }
         (Pane::Table, KeyCode::Char('y')) => open_yaml(app),
         (Pane::Table, KeyCode::Char('n')) if entry(app.resources.kind).namespaced => {
             open_picker(app);

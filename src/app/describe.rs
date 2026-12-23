@@ -1,15 +1,17 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{Event, Node, Pod, Service};
+use k8s_openapi::api::core::v1::{Event, Node, PersistentVolumeClaim, Pod, Service};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
 use super::logs::selected_pod;
-use super::{App, Tab, log_rows, pod_object, visible_rows};
+use super::{App, Tab, entry, log_rows, pod_object, visible_rows};
 use crate::describe::{
     Describe, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
-    describe_job, describe_node, describe_pod, describe_service, describe_statefulset,
+    describe_job, describe_node, describe_pod, describe_pvc, describe_service,
+    describe_statefulset,
 };
 use crate::k8s::{Failure, KindId, KindUpdate, apply_update, trim_events};
 use crate::rules::Kind;
@@ -24,9 +26,10 @@ pub enum Subject {
         name: String,
     },
     // A Resources row: its objects are found by kind and name, not by uid.
+    // A cluster-wide kind has no namespace.
     Kind {
         kind: KindId,
-        namespace: String,
+        namespace: Option<String>,
         name: String,
     },
 }
@@ -41,6 +44,9 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::CronJob => "CronJob",
         KindId::Hpa => "HorizontalPodAutoscaler",
         KindId::Service => "Service",
+        KindId::Pvc => "PersistentVolumeClaim",
+        KindId::Pv => "PersistentVolume",
+        KindId::StorageClass => "StorageClass",
         KindId::Event => "Event",
     }
 }
@@ -60,7 +66,10 @@ impl Subject {
                 kind,
                 namespace,
                 name,
-            } => format!("{} · {namespace}/{name}", api_kind(*kind)),
+            } => {
+                let prefix = namespace.as_ref().map(|ns| format!("{ns}/"));
+                format!("{} · {}{name}", api_kind(*kind), prefix.unwrap_or_default())
+            }
         }
     }
 
@@ -87,12 +96,19 @@ impl Subject {
         }
     }
 
-    // Node events are written in `default`.
+    // Events of a cluster-wide object are written in `default`.
     pub fn event_namespace(&self) -> &str {
         match self {
-            Self::Pod { namespace, .. } | Self::Kind { namespace, .. } => namespace,
+            Self::Pod { namespace, .. } => namespace,
+            Self::Kind { namespace, .. } => namespace.as_deref().unwrap_or("default"),
             Self::Node { .. } => "default",
         }
+    }
+
+    fn kind_command(&self, verb: &str, name: &str, namespace: Option<&String>) -> String {
+        let scope = namespace.map(|ns| format!(" -n {ns}")).unwrap_or_default();
+        let noun = self.noun().unwrap_or_default();
+        format!("kubectl {verb} {noun} {name}{scope}")
     }
 
     pub fn yaml_command(&self) -> String {
@@ -103,10 +119,10 @@ impl Subject {
             Self::Node { name } => format!("kubectl get node {name} -o yaml"),
             Self::Kind {
                 namespace, name, ..
-            } => format!(
-                "kubectl get {} {name} -n {namespace} -o yaml",
-                self.noun().unwrap_or_default()
-            ),
+            } => {
+                let base = self.kind_command("get", name, namespace.as_ref());
+                format!("{base} -o yaml")
+            }
         }
     }
 
@@ -116,10 +132,7 @@ impl Subject {
             Self::Node { name } => format!("kubectl describe node {name}"),
             Self::Kind {
                 namespace, name, ..
-            } => format!(
-                "kubectl describe {} {name} -n {namespace}",
-                self.noun().unwrap_or_default()
-            ),
+            } => self.kind_command("describe", name, namespace.as_ref()),
         }
     }
 }
@@ -134,6 +147,7 @@ pub enum Object {
     CronJob(Box<CronJob>),
     Hpa(Box<HorizontalPodAutoscaler>),
     Service(Box<Service>),
+    Pvc(Box<PersistentVolumeClaim>),
 }
 
 pub enum EventsState {
@@ -176,6 +190,7 @@ pub(super) fn own_events(events: &[Event], uid: Option<&String>) -> Vec<Event> {
 
 // What the view shows now; pure, so keys and drawing agree on its length.
 pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Describe> {
+    let own = |meta: &ObjectMeta| own_events(&view.events, meta.uid.as_ref());
     match (&view.object, &view.subject) {
         (Some(Object::Pod(pod)), _) => Some(describe_pod(pod, &view.events, now)),
         (Some(Object::Node(node)), Subject::Node { name }) => {
@@ -187,34 +202,14 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
                 .then(|| app.pod_objs.iter().filter(on).count());
             Some(describe_node(node, count, &view.events, now))
         }
-        (Some(Object::Deployment(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_deployment(o, &events, now))
-        }
-        (Some(Object::StatefulSet(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_statefulset(o, &events, now))
-        }
-        (Some(Object::DaemonSet(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_daemonset(o, &events, now))
-        }
-        (Some(Object::Job(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_job(o, &app.pod_objs, &events, now))
-        }
-        (Some(Object::CronJob(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_cronjob(o, &events, now))
-        }
-        (Some(Object::Hpa(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_hpa(o, &events, now))
-        }
-        (Some(Object::Service(o)), _) => {
-            let events = own_events(&view.events, o.metadata.uid.as_ref());
-            Some(describe_service(o, &events, now))
-        }
+        (Some(Object::Deployment(o)), _) => Some(describe_deployment(o, &own(&o.metadata), now)),
+        (Some(Object::StatefulSet(o)), _) => Some(describe_statefulset(o, &own(&o.metadata), now)),
+        (Some(Object::DaemonSet(o)), _) => Some(describe_daemonset(o, &own(&o.metadata), now)),
+        (Some(Object::Job(o)), _) => Some(describe_job(o, &app.pod_objs, &own(&o.metadata), now)),
+        (Some(Object::CronJob(o)), _) => Some(describe_cronjob(o, &own(&o.metadata), now)),
+        (Some(Object::Hpa(o)), _) => Some(describe_hpa(o, &own(&o.metadata), now)),
+        (Some(Object::Service(o)), _) => Some(describe_service(o, &own(&o.metadata), now)),
+        (Some(Object::Pvc(o)), _) => Some(describe_pvc(o, &own(&o.metadata), now)),
         _ => None,
     }
 }
@@ -260,9 +255,13 @@ fn kind_subject(app: &App) -> Option<Subject> {
     if row.name.is_empty() {
         return None;
     }
+    // Without its namespace, a namespaced object would be looked up in all of them.
+    if entry(app.resources.kind).namespaced && row.namespace.is_none() {
+        return None;
+    }
     Some(Subject::Kind {
         kind: app.resources.kind,
-        namespace: row.namespace.clone()?,
+        namespace: row.namespace.clone(),
         name: row.name.clone(),
     })
 }

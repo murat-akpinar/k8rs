@@ -8,6 +8,7 @@ use super::events::EventListRow;
 use super::hpas::HpaRow;
 use super::jobs::{CronJobRow, JobRow};
 use super::services::ServiceRow;
+use super::storage::{PvRow, PvcRow, StorageClassRow};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 // --- START FEATURE: kind-rows ---
@@ -17,6 +18,8 @@ use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
+    // Drawn after the name and never part of it: commands and selectors are built from `name`.
+    pub mark: &'static str,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
@@ -27,7 +30,7 @@ pub struct TableRow {
     pub detail: Option<String>,
 }
 
-// TODO: drop the allow when the kind boxes use Storage, Config and Access.
+// TODO: drop the allow when the kind boxes use Config and Access.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
@@ -49,6 +52,9 @@ pub enum KindId {
     CronJob,
     Hpa,
     Service,
+    Pvc,
+    Pv,
+    StorageClass,
     Event,
 }
 
@@ -128,6 +134,33 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::Pvc,
+        group: KindGroup::Storage,
+        title: "PersistentVolumeClaims",
+        short: Some("pvc"),
+        kubectl: "persistentvolumeclaims",
+        api_group: "",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::Pv,
+        group: KindGroup::Storage,
+        title: "PersistentVolumes",
+        short: Some("pv"),
+        kubectl: "persistentvolumes",
+        api_group: "",
+        namespaced: false,
+    },
+    KindEntry {
+        id: KindId::StorageClass,
+        group: KindGroup::Storage,
+        title: "StorageClasses",
+        short: Some("sc"),
+        kubectl: "storageclasses",
+        api_group: "storage.k8s.io",
+        namespaced: false,
+    },
+    KindEntry {
         id: KindId::Event,
         group: KindGroup::Events,
         title: "Events",
@@ -148,6 +181,9 @@ pub trait KindRow: Sized {
     fn created(&self) -> Option<Timestamp>;
     // Every column except a final `AGE`.
     fn cells(&self) -> Vec<String>;
+    fn mark(&self) -> &'static str {
+        ""
+    }
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
     }
@@ -168,14 +204,23 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::CronJob => CronJobRow::COLUMNS,
         KindId::Hpa => HpaRow::COLUMNS,
         KindId::Service => ServiceRow::COLUMNS,
+        KindId::Pvc => PvcRow::COLUMNS,
+        KindId::Pv => PvRow::COLUMNS,
+        KindId::StorageClass => StorageClassRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }
+}
+
+// PersistentVolumes and StorageClasses have a YAML view only; an event's popup is its describe.
+pub fn has_describe(id: KindId) -> bool {
+    !matches!(id, KindId::Pv | KindId::StorageClass | KindId::Event)
 }
 
 pub fn table_row<R: KindRow>(row: &R) -> TableRow {
     TableRow {
         namespace: row.namespace().map(str::to_owned),
         name: row.name().to_owned(),
+        mark: row.mark(),
         created: row.created(),
         cells: row.cells(),
         ages: row.ages(),

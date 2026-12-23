@@ -1158,8 +1158,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Storage: PersistentVolumeClaims, PersistentVolumes, StorageClasses
-  - Ready (2026-12-23): the `docs/screens.md` text is approved, and the four fixtures are captured with their `.txt` kubectl lines. Still to do: their `capture` lines in `scripts/cluster.sh`.
+- [x] Storage: PersistentVolumeClaims, PersistentVolumes, StorageClasses
+  - Ready (2026-12-23): the `docs/screens.md` text is approved, and the four fixtures are captured with their `.txt` kubectl lines. Their `capture` lines are in `scripts/cluster.sh`.
   - Notes from reading the code:
     - ` (default)` never goes into `TableRow.name`: that name also builds the `kubectl` commands and the `metadata.name=` selector. It is added only when the cell is drawn. `kubectl get sc standard` prints no ` (default)`, so `standard.txt` comes from the list (`kubectl get storageclass --no-headers`), and `capture` must do the same.
     - `Subject::Kind.namespace` is a `String` and `kind_subject` gives no subject without one, so `y` would not open on a PV or StorageClass. Make it an `Option`; the commands then leave out `-n`. `scoped_api` takes namespaced kinds only, so these two use `Api::all`.
@@ -1182,6 +1182,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: Pending vs Bound PVC, the default class, the bound PV
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
+
+- [ ] Split `start_watchers` (`src/main.rs`, 59 lines) to the size limit (from the Storage box's `security-reviewer`)
+  - Acceptance: the function is ≤ 50 lines (`security.md`); behaviour unchanged, tests stay green
 
 - [ ] Ingresses and IngressClasses
   - Uses: as in the Jobs box
@@ -1220,6 +1223,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: as in the Jobs box; `Shown`, `shown` (which already drops the last-applied annotation unless revealed), `mask_env`
   - `docs/screens.md` first: the columns, the describe Data section (key and size, never the value), and the YAML reveal
   - Ask the user: should `.claude/rules/security.md:26` name ConfigMap values? Proposed wording: "Environment variable values, ConfigMap values and Secret data are never displayed without an explicit reveal." Change the rule only after the user agrees.
+  - Ask in the same question (from the Storage box's `security-reviewer`): should the YAML view also hide StorageClass `parameters` and a PersistentVolume's `csi.volumeAttributes`, `flexVolume.options` and `mountOptions` until `v`? An admin can put a password there. Today they show as `kubectl get -o yaml` prints them, and `v` on a StorageClass reveals only the last-applied annotation. If yes, `mask_values` covers them.
   - Produces:
     - `KindId::ConfigMap` and its `KINDS` entry under Config
     - depending on the decision, one of:

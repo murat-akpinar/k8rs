@@ -467,6 +467,9 @@ capture() {
   capture_object jobs job migrate shop
   capture_object cronjobs cronjob tick lab
   capture_object hpas hpa web lab
+  capture_object pvcs pvc data lab
+  capture_object pvcs pvc unbound lab
+  capture_storage
   pod=$(kubectl --context "$ctx" -n lab get pod -l batch.kubernetes.io/job-name=broken-job -o jsonpath='{.items[0].metadata.name}')
   [ -n "$pod" ] || { echo "no pod for Job lab/broken-job; run seed-extra first" >&2; return 1; }
   kubectl --context "$ctx" -n lab get pod "$pod" -o json >tests/fixtures/jobs/broken-job-pod.json
@@ -480,6 +483,18 @@ capture_object() {
   mkdir -p "$dir"
   kubectl --context "$ctx" -n "$4" get "$2" "$3" -o json >"$dir/$3.json"
   kubectl --context "$ctx" -n "$4" get "$2" "$3" --no-headers >"$dir/$3.txt"
+}
+
+# The volume's name is generated, and only the StorageClass list prints ` (default)`.
+capture_storage() {
+  local pv
+  pv=$(kubectl --context "$ctx" -n lab get pvc data -o jsonpath='{.spec.volumeName}')
+  [ -n "$pv" ] || { echo "PVC lab/data has no volume; run seed-extra first" >&2; return 1; }
+  mkdir -p tests/fixtures/pvs tests/fixtures/storageclasses
+  kubectl --context "$ctx" get pv "$pv" -o json >tests/fixtures/pvs/data.json
+  kubectl --context "$ctx" get pv "$pv" --no-headers >tests/fixtures/pvs/data.txt
+  kubectl --context "$ctx" get storageclass standard -o json >tests/fixtures/storageclasses/standard.json
+  kubectl --context "$ctx" get storageclass --no-headers | grep '^standard ' >tests/fixtures/storageclasses/standard.txt
 }
 
 exit_pod() {

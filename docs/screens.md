@@ -1095,11 +1095,11 @@ Kind list hidden (`b`), a cluster-scoped kind (no `n`, no namespace in the heade
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Storage › StorageClasses · cluster-wide · 1 ────────────────────────────────╮
+╭─ Storage › StorageClasses · sc · cluster-wide · 1 ───────────────────────────╮
 │ NAME               PROVISIONER           RECLAIMPOLICY AGE                   │
-│▶standard (default) rancher.io/local-path Delete        14m                   │
+│▶standard (default) rancher.io/local-path Delete        6d22h                 │
 │                                                                              │
-│ → VOLUMEBINDINGMODE, ALLOWVOLUMEEXPANSION: Enter, or ≥ 103 columns           │
+│ → VOLUMEBINDINGMODE, ALLOWVOLUMEEXPANSION: a wider terminal shows them (≥ 10…│
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -1114,8 +1114,8 @@ Kind list hidden (`b`), a cluster-scoped kind (no `n`, no namespace in the heade
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl get storageclasses                                     kubectl parity
-  1-6 tabs  j/k move  y YAML  b show kinds  x context  ? help  q quit
+ $ kubectl get storageclasses                                    kubectl parity
+  1-6 tabs  j/k move  y YAML  / filter  b show kinds  ? help  q quit
 ```
 
 
@@ -1521,7 +1521,7 @@ Jobs, 120×36 (sample rows, as `kubectl get jobs -A` prints them today):
 - `CLAIM` is `namespace/name`, empty without a claim. `STORAGECLASS` is the `volume.beta.kubernetes.io/storage-class` annotation when present, else the spec's class. `VOLUMEATTRIBUTESCLASS` is `<unset>` when missing.
 - A StorageClass annotated as the default has ` (default)` after its name. With more than one annotated, kubectl marks only the newest; k8rs marks each, so a doubled default is visible. Missing fields read as kubectl prints them: `Delete`, `Immediate`, `false`.
 - PersistentVolumeClaims have `d` and `y`; PersistentVolumes and StorageClasses are cluster-wide and have `y` only, so `d` and `Enter` do nothing in their tables and the key line leaves `d` out.
-- Describe rows for a claim: `StorageClass`, `Status`, `Volume`, `Capacity`, `Access modes`, `Volume mode`; sections `Conditions` and Events. kubectl's `Used By` (the pods that mount it) is left out.
+- Describe rows for a claim: `StorageClass`, `Status`, `Volume`, `Capacity`, `Access modes`, `Volume mode`; sections `Conditions` and Events. `Unused`, `FileSystemResizePending` (a pod must be restarted), `ControllerResizeError`, `NodeResizeError` and `ModifyVolumeError` are `×` when `True` and `✓` when `False`; every other condition is `✓` when `True`. kubectl's `Used By` (the pods that mount it) is left out.
 - Columns that do not fit are hidden from the right, never `AGE`, and the `→` line names them.
 
 PersistentVolumeClaims, kind list hidden, 120×36 (sample rows; the empty rows are left out):

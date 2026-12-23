@@ -12,7 +12,7 @@ use super::{
     selectable_table, titled_block,
 };
 use crate::app::{App, KindLine, Pane, Resources, entry, kind_lines, kind_state, visible_rows};
-use crate::k8s::{KINDS, KindEntry, KindId, KindLoaded, TableRow, columns};
+use crate::k8s::{KINDS, KindEntry, KindId, KindLoaded, TableRow, columns, has_describe};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -71,7 +71,7 @@ fn full_cells(columns: &[&str], row: &TableRow, now: Timestamp) -> Vec<String> {
         .iter()
         .map(|&c| match c {
             "NAMESPACE" => row.namespace.clone().unwrap_or_default(),
-            "NAME" => row.name.clone(),
+            "NAME" => format!("{}{}", row.name, row.mark),
             "AGE" => row
                 .created
                 .map_or_else(|| UNKNOWN.into(), |created| format_age(created, now)),
@@ -125,10 +125,14 @@ fn ready_is_short(columns: &[&str], cells: &[String], at: usize) -> bool {
     }
 }
 
-// A Failed Job is an error; a suspended CronJob, or a Deployment short of its replicas, a warning.
+// A Failed Job or volume and a Lost claim are errors; a suspended CronJob, a claim or volume that is
+// not in use yet or any more, or a Deployment short of its replicas, a warning. A Terminating Job stays plain.
 fn cell_style(t: &Theme, heads: &[&str], cells: &[String], at: usize) -> Style {
     match (heads[at], cells[at].as_str()) {
-        ("STATUS", "Failed") => t.error,
+        ("STATUS", "Failed" | "Lost") => t.error,
+        ("STATUS", "Pending" | "Released" | "Terminating") if heads.contains(&"STORAGECLASS") => {
+            t.warn
+        }
         ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
         ("TARGETS", cell) if cell.contains("<unknown>") => t.warn,
         _ if ready_is_short(heads, cells, at) => t.warn,
@@ -211,6 +215,18 @@ pub(super) fn command(app: &App) -> String {
     }
 }
 
+// What the selected row can open; nothing without a row.
+fn row_keys(r: &Resources) -> Vec<&'static str> {
+    if visible_rows(r).is_empty() {
+        return Vec::new();
+    }
+    if r.kind == KindId::Event {
+        return vec!["⏎ message"];
+    }
+    let describe = has_describe(r.kind).then_some("d describe");
+    describe.into_iter().chain(["y YAML"]).collect()
+}
+
 // The key line of the Resources tab for the pane and state; only keys that work are named.
 pub(super) fn hints(app: &App) -> Vec<&'static str> {
     if app.detail {
@@ -245,14 +261,9 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
         }
         (Pane::Table, None) => {
             keys.extend(["1-6 tabs", "j/k move"]);
-            if !visible_rows(r).is_empty() && r.kind == KindId::Event {
-                keys.push("⏎ message");
-            } else if !visible_rows(r).is_empty() {
-                keys.extend(["d describe", "y YAML"]);
-            }
+            keys.extend(row_keys(r));
             keys.push("/ filter");
-            keys.extend(namespace);
-            keys.extend(back);
+            keys.extend(namespace.into_iter().chain(back));
             keys.push(list);
         }
         (Pane::Table, Some(again)) => {
@@ -1172,5 +1183,60 @@ mod tests {
         let cells = |kind: &str| ["lab", "1s", kind, "R", "pod/x", "m"].map(str::to_owned);
         assert_eq!(cell_style(&t, heads, &cells("Warning"), 2), t.warn);
         assert_eq!(cell_style(&t, heads, &cells("Normal"), 2), t.text);
+    }
+
+    #[test]
+    fn a_default_storage_class_is_marked_and_the_key_line_offers_yaml_only() {
+        let class = TableRow {
+            namespace: None,
+            mark: " (default)",
+            ..row(
+                "",
+                "standard",
+                &["rancher.io/local-path", "Delete", "Immediate", "false"],
+            )
+        };
+        let mut a = loaded(vec![class]);
+        a.scope = Some("shop".into());
+        a.resources.kind = KindId::StorageClass;
+        a.resources.focus = Pane::Table;
+        a.resources.hidden = true;
+        let lines = screen(120, 24, &a);
+        assert!(contains(
+            &lines,
+            "Storage › StorageClasses · sc · cluster-wide · 1"
+        ));
+        assert!(contains(
+            &lines,
+            "▶standard (default) rancher.io/local-path"
+        ));
+        assert_eq!(command(&a), "kubectl get storageclasses");
+        assert_eq!(
+            keys(&a),
+            "1-6 tabs | j/k move | y YAML | / filter | b show kinds | ? help | q quit"
+        );
+    }
+
+    #[test]
+    fn a_storage_status_is_coloured_and_a_terminating_job_stays_plain() {
+        let t = theme(Flavour::Mocha, true);
+        let style = |kind, status: &str| {
+            let heads = columns(kind);
+            let cells = vec![status.to_owned(); heads.len()];
+            let at = heads.iter().position(|&h| h == "STATUS").unwrap();
+            cell_style(&t, heads, &cells, at)
+        };
+        for (kind, status, want) in [
+            (KindId::Pvc, "Bound", t.text),
+            (KindId::Pvc, "Pending", t.warn),
+            (KindId::Pvc, "Lost", t.error),
+            (KindId::Pv, "Available", t.text),
+            (KindId::Pv, "Released", t.warn),
+            (KindId::Pv, "Terminating", t.warn),
+            (KindId::Pv, "Failed", t.error),
+            (KindId::Job, "Terminating", t.text),
+        ] {
+            assert_eq!(style(kind, status), want, "{kind:?} {status}");
+        }
     }
 }

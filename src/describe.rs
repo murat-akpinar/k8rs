@@ -456,7 +456,7 @@ pub fn describe_node(
 mod workloads;
 pub use workloads::{
     describe_cronjob, describe_daemonset, describe_deployment, describe_hpa, describe_job,
-    describe_service, describe_statefulset, whole,
+    describe_pvc, describe_service, describe_statefulset, whole,
 };
 
 #[cfg(test)]

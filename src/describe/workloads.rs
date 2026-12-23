@@ -1,7 +1,7 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
-use k8s_openapi::api::core::v1::{Event, Pod, PodTemplateSpec, Service};
+use k8s_openapi::api::core::v1::{Event, PersistentVolumeClaim, Pod, PodTemplateSpec, Service};
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
@@ -9,7 +9,7 @@ use super::{
     Describe, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after, mask_env,
     meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
-use crate::k8s::external_ip_text;
+use crate::k8s::{KindRow, PvcRow, external_ip_text};
 use crate::yaml::Shown;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 
@@ -445,6 +445,50 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
     finish(
         "HorizontalPodAutoscaler",
         &hpa.metadata,
+        sections,
+        events,
+        now,
+    )
+}
+
+// `Unused` is True when no pod uses the claim; `FileSystemResizePending` waits for the
+// user to restart a pod, and only a `×` shows its message; the others report a failed resize or change.
+const PVC_BAD_WHEN_TRUE: [&str; 5] = [
+    "Unused",
+    "FileSystemResizePending",
+    "ControllerResizeError",
+    "NodeResizeError",
+    "ModifyVolumeError",
+];
+
+// The facts are the table's own cells, so the two views cannot disagree.
+pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestamp) -> Describe {
+    let cells = PvcRow::from_obj(pvc);
+    let mode = pvc.spec.as_ref().and_then(|s| s.volume_mode.as_deref());
+    let or_none = |key: &str, value: &str| row(key, if value.is_empty() { NONE } else { value });
+    let facts = vec![
+        or_none("StorageClass", &cells.storage_class),
+        or_none("Status", &cells.status),
+        or_none("Volume", &cells.volume),
+        or_none("Capacity", &cells.capacity),
+        or_none("Access modes", &cells.access_modes),
+        or_none("Volume mode", mode.unwrap_or_default()),
+    ];
+    let conditions = pvc
+        .status
+        .iter()
+        .flat_map(|s| s.conditions.iter().flatten());
+    let conditions = conditions.cloned().map(|c| {
+        let status = invert_if_bad(&c.type_, c.status, &PVC_BAD_WHEN_TRUE);
+        cond(Some(c.type_), Some(status), c.reason, c.message)
+    });
+    let sections = vec![
+        Some(head(&pvc.metadata, facts, now)),
+        conditions_section(conditions.collect()),
+    ];
+    finish(
+        "PersistentVolumeClaim",
+        &pvc.metadata,
         sections,
         events,
         now,

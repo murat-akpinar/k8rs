@@ -24,6 +24,7 @@ mod nodes;
 mod pods;
 mod services;
 mod setup;
+mod storage;
 mod watch;
 mod workloads;
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
@@ -31,7 +32,10 @@ pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
 pub use hpas::{HpaRow, metric_texts, slim_hpa};
 pub use jobs::{CronJobRow, JobRow, slim_job};
-pub use kinds::{KINDS, KindEntry, KindGroup, KindId, TableRow, columns, row_of, row_order};
+pub use kinds::{
+    KINDS, KindEntry, KindGroup, KindId, KindRow, TableRow, columns, has_describe, row_of,
+    row_order,
+};
 pub use logs::{
     LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
     log_targets, stream_logs,
@@ -40,6 +44,7 @@ pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
 pub use services::{ServiceRow, external_ip_text};
 pub use setup::SetupError;
+pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub use watch::{KindUpdate, apply_update, watch_kind};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 

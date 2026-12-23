@@ -2041,7 +2041,7 @@ mod tests {
             press(&mut a, key);
             let want = Subject::Kind {
                 kind: KindId::Deployment,
-                namespace: "lab".into(),
+                namespace: Some("lab".into()),
                 name: "web".into(),
             };
             assert_eq!(subject_of(&a), Some(want));
@@ -2063,7 +2063,7 @@ mod tests {
     }
 
     #[test]
-    fn d_and_y_on_a_job_cronjob_and_hpa_name_kubectl_describe_and_get() {
+    fn d_and_y_on_a_job_cronjob_hpa_and_claim_name_kubectl_describe_and_get() {
         let kinds = [
             (KindId::Job, "job", "Job"),
             (KindId::CronJob, "cronjob", "CronJob"),
@@ -2071,6 +2071,11 @@ mod tests {
                 KindId::Hpa,
                 "horizontalpodautoscaler",
                 "HorizontalPodAutoscaler",
+            ),
+            (
+                KindId::Pvc,
+                "persistentvolumeclaim",
+                "PersistentVolumeClaim",
             ),
         ];
         for (kind, noun, api) in kinds {
@@ -2095,10 +2100,60 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_wide_kind_has_yaml_only_and_ignores_the_namespace_pick() {
+        for (kind, noun, title) in [
+            (
+                KindId::Pv,
+                "persistentvolume",
+                "PersistentVolume · standard",
+            ),
+            (
+                KindId::StorageClass,
+                "storageclass",
+                "StorageClass · standard",
+            ),
+        ] {
+            let mut a = connected(resources());
+            a.scope = Some("shop".into());
+            resources::select_kind(&mut a, kind);
+            assert_eq!(a.kind_request.take().map(|r| r.namespace), Some(None));
+            let id = a.resources.id;
+            let row = TableRow {
+                name: "standard".into(),
+                mark: " (default)",
+                ..TableRow::default()
+            };
+            apply_kind(&mut a, id, KindUpdate::Listed(vec![row]));
+            a.resources.focus = Pane::Table;
+            for key in [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Char('n')] {
+                press(&mut a, key);
+                assert!(a.describe.is_none() && !a.detail && a.picker.is_none());
+            }
+            press(&mut a, KeyCode::Char('y'));
+            let subject = a.yaml.as_ref().map(|v| v.subject.clone()).unwrap();
+            assert_eq!(subject.title(), title);
+            assert_eq!(
+                subject.yaml_command(),
+                format!("kubectl get {noun} standard -o yaml")
+            );
+        }
+    }
+
+    #[test]
+    fn a_namespaced_row_without_a_namespace_opens_nothing() {
+        let mut a = connected(resources());
+        (a.resources.focus, a.selected) = (Pane::Table, 0);
+        a.resources.rows[0].namespace = None;
+        press(&mut a, KeyCode::Char('d'));
+        press(&mut a, KeyCode::Char('y'));
+        assert!(a.describe.is_none() && a.yaml.is_none());
+    }
+
+    #[test]
     fn the_events_of_a_row_are_found_by_kind_and_name_in_its_namespace() {
         let subject = Subject::Kind {
             kind: KindId::StatefulSet,
-            namespace: "lab".into(),
+            namespace: Some("lab".into()),
             name: "db".into(),
         };
         assert_eq!(

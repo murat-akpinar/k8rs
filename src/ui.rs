@@ -19,7 +19,7 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab, number};
+use crate::app::{App, TABS, Tab, entry, number};
 use crate::k8s::Overview;
 use crate::theme::Theme;
 use contexts::draw_contexts;
@@ -247,7 +247,8 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Some(o) => cluster_spans(o, wide, t),
         None => target_spans(app, wide, t),
     });
-    if let Some(ns) = &app.scope {
+    let scoped = app.tab != Tab::Resources || entry(app.resources.kind).namespaced;
+    if let Some(ns) = app.scope.as_ref().filter(|_| scoped) {
         let label = if app.fallback.is_some() {
             "  scope: ns "
         } else {
@@ -1333,6 +1334,21 @@ mod tests {
         app.filter = "zzz".into();
         let all = screen(80, 24, &app).join("\n");
         assert!(all.contains("No pod name contains \"zzz\"."));
+    }
+
+    #[test]
+    fn the_header_drops_the_namespace_only_while_a_cluster_wide_kind_is_shown() {
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.scope = Some("shop".into());
+        let named = |app: &App| screen(80, 24, app)[0].contains("ns shop");
+        app.resources.kind = crate::k8s::KindId::Pv;
+        assert!(!named(&app));
+        app.resources.kind = crate::k8s::KindId::Pvc;
+        assert!(named(&app));
+        app.resources.kind = crate::k8s::KindId::Pv;
+        app.tab = Tab::Pods;
+        assert!(named(&app));
     }
 
     #[test]

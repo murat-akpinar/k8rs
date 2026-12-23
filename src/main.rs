@@ -20,7 +20,10 @@ use std::time::Duration;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{Event as CoreEvent, Node, Pod, Service};
+use k8s_openapi::api::core::v1::{
+    Event as CoreEvent, Node, PersistentVolume, PersistentVolumeClaim, Pod, Service,
+};
+use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Api;
@@ -45,9 +48,9 @@ use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow, JobRow,
-    KindId, KindUpdate, Loaded, LogBuffer, ServiceRow, SetupError, Signal, StatefulSetRow,
-    TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event, slim_hpa,
-    slim_job, slim_node, stream_logs, watch_kind,
+    KindId, KindRow, KindUpdate, Loaded, LogBuffer, PvRow, PvcRow, ServiceRow, SetupError, Signal,
+    StatefulSetRow, StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api,
+    slim, slim_event, slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -256,7 +259,7 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
         }
         Subject::Kind {
             kind, namespace, ..
-        } => watch_object(&client, *kind, namespace, by_name, object_tx),
+        } => watch_object(&client, *kind, namespace.as_deref(), by_name, object_tx),
     };
     let api = Api::<CoreEvent>::namespaced(client, subject.event_namespace());
     let selector = watcher::Config::default().fields(&subject.event_selector(&uid));
@@ -282,7 +285,7 @@ fn whole_pod(pod: &Pod) -> Object {
     Object::Pod(Box::new(pod))
 }
 
-// Events have no describe or YAML view (`kind_subject` gives them no subject), so no task is asked for.
+// A kind without the view (`has_describe`; Events have neither) opens none, so no task is asked for.
 fn no_watch() -> JoinHandle<()> {
     tokio::spawn(std::future::ready(()))
 }
@@ -290,41 +293,44 @@ fn no_watch() -> JoinHandle<()> {
 fn watch_object(
     client: &kube::Client,
     kind: KindId,
-    namespace: &str,
+    namespace: Option<&str>,
     config: watcher::Config,
     tx: async_mpsc::Sender<KindUpdate<Object>>,
 ) -> JoinHandle<()> {
-    let ns = Some(namespace);
     match kind {
         KindId::Deployment => {
-            let api = scoped_api::<Deployment>(client, ns);
+            let api = scoped_api::<Deployment>(client, namespace);
             watch_kind(api, config, |o| Object::Deployment(Box::new(whole(o))), tx)
         }
         KindId::StatefulSet => {
-            let api = scoped_api::<StatefulSet>(client, ns);
+            let api = scoped_api::<StatefulSet>(client, namespace);
             watch_kind(api, config, |o| Object::StatefulSet(Box::new(whole(o))), tx)
         }
         KindId::DaemonSet => {
-            let api = scoped_api::<DaemonSet>(client, ns);
+            let api = scoped_api::<DaemonSet>(client, namespace);
             watch_kind(api, config, |o| Object::DaemonSet(Box::new(whole(o))), tx)
         }
         KindId::Job => {
-            let api = scoped_api::<Job>(client, ns);
+            let api = scoped_api::<Job>(client, namespace);
             watch_kind(api, config, |o| Object::Job(Box::new(whole(o))), tx)
         }
         KindId::CronJob => {
-            let api = scoped_api::<CronJob>(client, ns);
+            let api = scoped_api::<CronJob>(client, namespace);
             watch_kind(api, config, |o| Object::CronJob(Box::new(whole(o))), tx)
         }
         KindId::Hpa => {
-            let api = scoped_api::<HorizontalPodAutoscaler>(client, ns);
+            let api = scoped_api::<HorizontalPodAutoscaler>(client, namespace);
             watch_kind(api, config, |o| Object::Hpa(Box::new(whole(o))), tx)
         }
         KindId::Service => {
-            let api = scoped_api::<Service>(client, ns);
+            let api = scoped_api::<Service>(client, namespace);
             watch_kind(api, config, |o| Object::Service(Box::new(whole(o))), tx)
         }
-        KindId::Event => no_watch(),
+        KindId::Pvc => {
+            let api = scoped_api::<PersistentVolumeClaim>(client, namespace);
+            watch_kind(api, config, |o| Object::Pvc(Box::new(whole(o))), tx)
+        }
+        KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
     }
 }
 
@@ -355,7 +361,7 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
         Subject::Node { .. } => watch_yaml(Api::<Node>::all(client), watch),
         Subject::Kind {
             kind, namespace, ..
-        } => watch_kind_yaml(&client, *kind, namespace, watch),
+        } => watch_kind_yaml(&client, *kind, namespace.as_deref(), watch),
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Yaml(id, Box::new(u))
@@ -386,18 +392,26 @@ where
 fn watch_kind_yaml(
     client: &kube::Client,
     kind: KindId,
-    namespace: &str,
+    namespace: Option<&str>,
     watch: YamlWatch,
 ) -> JoinHandle<()> {
-    let ns = Some(namespace);
     match kind {
-        KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, ns), watch),
-        KindId::StatefulSet => watch_yaml(scoped_api::<StatefulSet>(client, ns), watch),
-        KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, ns), watch),
-        KindId::Job => watch_yaml(scoped_api::<Job>(client, ns), watch),
-        KindId::CronJob => watch_yaml(scoped_api::<CronJob>(client, ns), watch),
-        KindId::Hpa => watch_yaml(scoped_api::<HorizontalPodAutoscaler>(client, ns), watch),
-        KindId::Service => watch_yaml(scoped_api::<Service>(client, ns), watch),
+        KindId::Deployment => watch_yaml(scoped_api::<Deployment>(client, namespace), watch),
+        KindId::StatefulSet => watch_yaml(scoped_api::<StatefulSet>(client, namespace), watch),
+        KindId::DaemonSet => watch_yaml(scoped_api::<DaemonSet>(client, namespace), watch),
+        KindId::Job => watch_yaml(scoped_api::<Job>(client, namespace), watch),
+        KindId::CronJob => watch_yaml(scoped_api::<CronJob>(client, namespace), watch),
+        KindId::Hpa => watch_yaml(
+            scoped_api::<HorizontalPodAutoscaler>(client, namespace),
+            watch,
+        ),
+        KindId::Service => watch_yaml(scoped_api::<Service>(client, namespace), watch),
+        KindId::Pvc => watch_yaml(
+            scoped_api::<PersistentVolumeClaim>(client, namespace),
+            watch,
+        ),
+        KindId::Pv => watch_yaml(Api::<PersistentVolume>::all(client.clone()), watch),
+        KindId::StorageClass => watch_yaml(Api::<StorageClass>::all(client.clone()), watch),
         KindId::Event => no_watch(),
     }
 }
@@ -413,6 +427,13 @@ fn sync_yaml(app: &App, session: &Session) {
     sync_task(&session.yaml_task, wanted, |t| t.0, || stop_yaml(session));
 }
 
+fn watch_rows<R: KindRow>(
+    api: Api<R::Obj>,
+    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
+) -> JoinHandle<()> {
+    watch_kind(api, watcher::Config::default(), row_of::<R>, tx)
+}
+
 // The one watch of the Resources tab's kind; a new kind or namespace replaces it.
 fn begin_kind(session: &Session, request: KindRequest) {
     stop_kind(session);
@@ -425,53 +446,20 @@ fn begin_kind(session: &Session, request: KindRequest) {
     let _guard = runtime.enter();
     let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    let all = watcher::Config::default();
     let ns = namespace.as_deref();
     let handle = match kind {
-        KindId::Deployment => watch_kind(
-            scoped_api::<Deployment>(&client, ns),
-            all,
-            row_of::<DeploymentRow>,
-            tx,
-        ),
-        KindId::StatefulSet => watch_kind(
-            scoped_api::<StatefulSet>(&client, ns),
-            all,
-            row_of::<StatefulSetRow>,
-            tx,
-        ),
-        KindId::DaemonSet => watch_kind(
-            scoped_api::<DaemonSet>(&client, ns),
-            all,
-            row_of::<DaemonSetRow>,
-            tx,
-        ),
-        KindId::Job => watch_kind(scoped_api::<Job>(&client, ns), all, row_of::<JobRow>, tx),
-        KindId::CronJob => watch_kind(
-            scoped_api::<CronJob>(&client, ns),
-            all,
-            row_of::<CronJobRow>,
-            tx,
-        ),
-        KindId::Hpa => watch_kind(
-            scoped_api::<HorizontalPodAutoscaler>(&client, ns),
-            all,
-            row_of::<HpaRow>,
-            tx,
-        ),
-        KindId::Service => watch_kind(
-            scoped_api::<Service>(&client, ns),
-            all,
-            row_of::<ServiceRow>,
-            tx,
-        ),
+        KindId::Deployment => watch_rows::<DeploymentRow>(scoped_api(&client, ns), tx),
+        KindId::StatefulSet => watch_rows::<StatefulSetRow>(scoped_api(&client, ns), tx),
+        KindId::DaemonSet => watch_rows::<DaemonSetRow>(scoped_api(&client, ns), tx),
+        KindId::Job => watch_rows::<JobRow>(scoped_api(&client, ns), tx),
+        KindId::CronJob => watch_rows::<CronJobRow>(scoped_api(&client, ns), tx),
+        KindId::Hpa => watch_rows::<HpaRow>(scoped_api(&client, ns), tx),
+        KindId::Service => watch_rows::<ServiceRow>(scoped_api(&client, ns), tx),
+        KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
+        KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
+        KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
-        KindId::Event => watch_kind(
-            scoped_api::<CoreEvent>(&client, ns),
-            all,
-            row_of::<EventListRow>,
-            tx,
-        ),
+        KindId::Event => watch_rows::<EventListRow>(scoped_api(&client, ns), tx),
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Kind(id, Box::new(u))
