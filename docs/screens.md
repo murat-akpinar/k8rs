@@ -8,6 +8,8 @@
 
 **Logs, describe and YAML views (Phase 4) approved 2026-12-17 by the user**, as drawn (section "Logs, describe and YAML").
 
+**Analysis tab (Phase 5) drawn 2026-12-25 by recommendation; the user has not reviewed it yet** (section "Analysis (tab 5)").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -123,7 +125,9 @@ One table for every read key. A key listed under a state works only there, and a
 | `j` `k` · `↑` `↓` | move the selection; scroll in a view | tables, lists, pickers, log / describe / YAML views |
 | `g` `G` | first / last row; top / bottom of a view | same |
 | `Enter` | open the detail popup | Nodes, Pods, Problems |
+| `Enter` | open the pods of the selected node | Analysis, Drain safety |
 | `←` `→` | previous / next kind | Resources |
+| `←` `→` | previous / next report | Analysis |
 | `Shift+←` `Shift+→` | previous / next group, at the kind last seen there | Resources |
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
@@ -138,7 +142,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
-| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind |
+| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed |
 | `?` | help popup, `?` again closes it | everywhere |
 | `q` | quit | everywhere; inside the filter prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
@@ -887,6 +891,8 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | Overview | no own group |
 | `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
 | `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them |
+| `On Analysis` | `← →` previous / next report · `Enter` open the pods of the node (Drain safety) |
+| `In a node's pods` | `Esc` back to the nodes |
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
@@ -959,6 +965,627 @@ Shown over Pods, which has the most keys of the screens that exist today:
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
   ? close help   q quit
+```
+
+## Analysis (tab 5)
+
+**Drawn 2026-12-25 by recommendation, in an unattended run; the user has not reviewed it yet.** The choices behind it are listed under this box in `docs/todo.md`. Sample data is `kind-k8rs` with `seed` + `seed-extra` on 2026-12-25; certificate dates are examples, as on Overview.
+
+Five reports about the whole cluster, one at a time, on a row of sub-tabs like the kinds of Resources: Drain safety, Capacity, Waste, Versions, Certificates. A report has its sub-tab only once its box has landed; the mockups show the final row.
+
+### Rules
+
+- **Watched, not fetched.** The reports read the pod and node stores that are always on, plus lists of their own: PodDisruptionBudgets, Services, PersistentVolumeClaims, Ingresses, CertificateSigningRequests and cert-manager Certificates. Those are watched while the Analysis tab is open and dropped when it is left or the context changes, so moving between reports is instant and a report never compares a fresh list with an old one. There is no "as of" time and no refresh key.
+- **Scope.** Reports are cluster-wide, like Problems: `n` and `/` are not offered, and a namespace chosen on Pods changes nothing here. The lists have the scope of the pod store: when pods are denied cluster-wide and k8rs fell back to one namespace, Waste says `namespace shop` in its title and judges only that namespace.
+- **Table and box.** One table per report; every row names its object, and the `$` line follows the selected row with the command that shows the same object. Under it is the row summary box of Resources, with the same heights: a mark, one sentence, and up to four facts when there is room.
+- **Marks and order.** The marks of Resources (`✓` `◷` `×` `·`). Rows are sorted `×`, `◷`, `✓`, `·`, then by namespace and name.
+- **Columns that do not fit** are hidden from the right and named on a `→` line, as in Resources. A WHY column takes the spare width and is cut with `…`; the box has the sentence.
+- **Text from the API** goes through `strip_control` and `bounded`. No Secret is ever read.
+
+| Report | Mark and sentence | `$` line |
+|---|---|---|
+| Drain safety, a node | `×` Not safe to drain now: 16 of its 31 pods block it. · `✓` Safe to drain: nothing on it blocks. · `·` Cannot tell: budgets could not be checked. (budgets not readable, and nothing else blocks) | `kubectl drain <node> --ignore-daemonsets --dry-run=client` |
+| Drain safety, a pod of the node | in WHY: `blocked` no controller: nothing starts it again · `blocked` budget lab/web allows no eviction right now · `blocked` its emptyDir data would be lost · `can move` its controller starts a new one · `not known` budgets could not be checked · `stays` run by a DaemonSet: the drain leaves it · `stays` static pod: the node itself runs it · `stays` finished: it runs nothing any more | `kubectl describe pdb <budget> -n <ns>` when a budget blocks, else `kubectl describe pod <pod> -n <ns>` |
+| Capacity | `✓` Room left: 11050m CPU, 22.8Gi of memory and 82 pods. · `◷` Almost full: 94% of its CPU is requested. (from 90% of CPU, memory or pods; the fullest one is named) · `·` Cannot tell: the node reports no capacity. | `kubectl describe node <node>` |
+| Waste | `×` a Service that matches no pod, an Ingress path to a Service that does not exist or matches no pod · `◷` a claim that is not bound, a namespace with 5 or more evicted pods (`7 evicted pods are still listed`) | `kubectl describe service/pvc/ingress <name> -n <ns>`; evicted pods: `kubectl get pods -n <ns> --field-selector=status.phase=Failed` |
+| Versions | `✓` Same version as the API server. · `✓` 1 minor version older than the API server, which is supported. · `×` 4 minor versions older than the API server, which is not supported. · `×` Newer than the API server, which is not supported. · `·` Cannot compare these versions. | `kubectl version && kubectl get nodes` |
+| Certificates | CSR: `◷` Waiting for approval: … · `◷` Approved, but no certificate was issued yet. · `✓` Approved, and the certificate was issued. · `×` Denied. · kubeconfig and cert-manager: `✓` `◷` `×` by the days left, with the limits of Overview; a cert-manager certificate that is not ready is `×` | `kubectl describe csr <name>` · `kubectl config view --minify` · `kubectl describe certificate <name> -n <ns>` |
+
+- **Drain safety.** The first table has one row per node. `Enter` opens the pods of that node, one row per pod; `Esc` goes back to the node. PODS is BLOCKED + CAN MOVE + STAY. A pod with more than one reason to block shows the budget first. `kubectl drain --dry-run=client` does not check budgets (tried on `kind-k8rs`: it "evicts" both `lab/web` pods, whose budget allows none), so this report can say `×` where that command passes.
+- **Capacity** counts the pods and requests `kubectl describe node` counts, so finished pods are left out. Limits are `n/a` when a container on the node has none: kubectl adds up only the limits that are set, so its sum is lower than what the pods may use.
+- **Certificates.** STATE is kubectl's CONDITION for a CSR and the days left for a certificate. For a signer other than `kubernetes.io/kube-apiserver-client` the sentence reads `Waiting for approval: <requester> asks <signer> for a certificate.` The kubeconfig rows have no kubectl command that prints their dates; `kubectl config view --minify` shows which entries they come from, with the certificate data left out. `--raw` is never suggested, because it prints the private key. The two lines about kubeadm are fixed text; their final wording belongs to the Certificates box.
+
+### Keys
+
+`←` `→` go to the previous / next report and stop at the first and last. `j` `k` `g` `G` move in the table. `Enter` opens the pods of a node, in Drain safety only; there `←` `→` and `1`–`6` do nothing, as in any view, and `Esc` goes back. `r` checks a denied, failed or not-installed list again, and is in the key line only while there is a denied or failed one.
+
+### States
+
+- **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Other reports that have their lists are shown.
+- **Denied (403)** on one of the report lists: a `Note` line at the top of the reports that need it, and what depends on it is `–` or `·`, never `✓`. Nothing else changes and the header stays `● connected`. No retry on its own.
+- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away when the watch recovers.
+- **Notes**, one per list: `PDBs …, so budgets are not checked.` · `Services …, so Services and Ingresses are not checked.` · `Claims …, so they are not checked.` · `Ingresses …, so they are not checked.` · `CSRs …, so requests are not shown.` · `cert-manager Certificates …` (each `are denied (403: list + watch)` or `could not be read (<reason>)`). With Services unreadable, no Ingress path is called dead.
+- **cert-manager not installed** is the normal muted line `· cert-manager is not installed`, not a Note and not an error. A user who may not list its certificates gets a 403 whether it is installed or not (tried on `kind-k8rs`), so then the denied Note is shown instead.
+- **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. Versions needs only the nodes. Certificates needs neither.
+- **Unreachable and login expired** replace the body, as on every tab.
+
+### Mockups
+
+Drain safety, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · 1 node ──────────────────────────────────────────────────────────────────────────────────────────────╮
+│   NODE               PODS BLOCKED CAN MOVE STAY                                                                      │
+│▶× k8rs-control-plane 31   16      6        9                                                                         │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  × Not safe to drain now: 16 of its 31 pods block it.                                                                │
+│                                                                                                                      │
+│  Budgets      lab/web allows no eviction right now (2 pods)                                                          │
+│  On their own 14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more          │
+│  Local data   none                                                                                                   │
+│  Stay         2 from DaemonSets · 4 static · 3 finished                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client                                 kubectl parity
+  ←/→ report   j/k move   ⏎ pods   ? help   q quit
+```
+
+Drain safety, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · 1 node ──────────────────────────────────────────────────────╮
+│   NODE               PODS BLOCKED CAN MOVE STAY                              │
+│▶× k8rs-control-plane 31   16      6        9                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────╮
+│  × Not safe to drain now: 16 of its 31 pods block it.                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client
+  ←/→ report  j/k move  ⏎ pods  ? help  q quit
+```
+
+The pods of a node (`Enter`), 120×36. The selected row is a pod that a budget holds:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · k8rs-control-plane · 16 blocked · 6 can move · 9 stay ───────────────────────────────────────────────╮
+│   NAMESPACE          NAME                                       DRAIN    WHY                                         ▲
+│ × demo               api                                        blocked  no controller: nothing starts it again      █
+│ × lab                bad-config                                 blocked  no controller: nothing starts it again      █
+│ × lab                bad-image                                  blocked  no controller: nothing starts it again      █
+│ × lab                bad-name                                   blocked  no controller: nothing starts it again      █
+│ × lab                chatty                                     blocked  no controller: nothing starts it again      █
+│ × lab                clean-exit                                 blocked  no controller: nothing starts it again      █
+│ × lab                crash                                      blocked  no controller: nothing starts it again      █
+│ × lab                http                                       blocked  no controller: nothing starts it again      █
+│ × lab                init-crash                                 blocked  no controller: nothing starts it again      █
+│ × lab                killed                                     blocked  no controller: nothing starts it again      █
+│ × lab                oom                                        blocked  no controller: nothing starts it again      █
+│ × lab                stopped                                    blocked  no controller: nothing starts it again      █
+│ × lab                unhealthy                                  blocked  no controller: nothing starts it again      █
+│▶× lab                web-55ff88695f-l9gft                       blocked  budget lab/web allows no eviction right now █
+│ × lab                web-55ff88695f-xdqzr                       blocked  budget lab/web allows no eviction right now █
+│ × lab                with-volume                                blocked  no controller: nothing starts it again      █
+│ ✓ demo               web-b695798d4-25xqp                        can move its controller starts a new one             █
+│ ✓ demo               web-b695798d4-scmv5                        can move its controller starts a new one             █
+│ ✓ kube-system        coredns-559f6c778d-5rd7p                   can move its controller starts a new one             █
+│ ✓ kube-system        coredns-559f6c778d-m6j58                   can move its controller starts a new one             █
+│ ✓ lab                db-0                                       can move its controller starts a new one             █
+│ ✓ local-path-storage local-path-provisioner-75f7fc7dc5-nhzbc    can move its controller starts a new one             █
+│ · kube-system        etcd-k8rs-control-plane                    stays    static pod: the node itself runs it         ║
+│ · kube-system        kindnet-447qh                              stays    run by a DaemonSet: the drain leaves it     ║
+│ · kube-system        kube-apiserver-k8rs-control-plane          stays    static pod: the node itself runs it         ║
+│ · kube-system        kube-controller-manager-k8rs-control-plane stays    static pod: the node itself runs it         ▼
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────── esc back ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pdb web -n lab                                                                       kubectl parity
+  j/k move   g/G first / last   esc back   ? help   q quit
+```
+
+The pods of a node (`Enter`), 80×24. The selected row is a pod that a budget holds:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · k8rs-control-plane · 16 blocked ─────────────────────────────╮
+│   NAMESPACE          NAME                     DRAIN    WHY                   ▲
+│ × demo               api                      blocked  no controller: nothin…█
+│ × lab                bad-config               blocked  no controller: nothin…█
+│ × lab                bad-image                blocked  no controller: nothin…█
+│ × lab                bad-name                 blocked  no controller: nothin…█
+│ × lab                chatty                   blocked  no controller: nothin…█
+│ × lab                clean-exit               blocked  no controller: nothin…█
+│ × lab                crash                    blocked  no controller: nothin…█
+│ × lab                http                     blocked  no controller: nothin…║
+│ × lab                init-crash               blocked  no controller: nothin…║
+│ × lab                killed                   blocked  no controller: nothin…║
+│ × lab                oom                      blocked  no controller: nothin…║
+│ × lab                stopped                  blocked  no controller: nothin…║
+│ × lab                unhealthy                blocked  no controller: nothin…║
+│▶× lab                web-55ff88695f-l9gft     blocked  budget lab/web allows…▼
+╰─────────────────────────────────────────────────────────────────── esc back ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pdb web -n lab                               kubectl parity
+  j/k move  g/G first / last  esc back  ? help  q quit
+```
+
+Capacity, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Drain safety  ‹Capacity›  Waste   Versions   Certificates
+╭─ Capacity · requested / allocatable · 1 node ────────────────────────────────────────────────────────────────────────╮
+│   NODE               CPU     CPU% MEMORY       MEM% PODS   CPU LIMITS MEMORY LIMITS                                  │
+│▶✓ k8rs-control-plane 950m/12 7%   322Mi/23.2Gi 1%   28/110 n/a        n/a                                            │
+│                                                                                                                      │
+│   Requested is what pods reserve, not what they use.                                                                 │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ Room left: 11050m CPU, 22.8Gi of memory and 82 pods.                                                              │
+│                                                                                                                      │
+│  CPU         ██░░░░░░░░░░░░░░░░░░░░░░  950m / 12 · 7%                                                                │
+│  Memory      ░░░░░░░░░░░░░░░░░░░░░░░░  322Mi / 23.2Gi · 1%                                                           │
+│  Pods        ██████░░░░░░░░░░░░░░░░░░  28 / 110 · 25%                                                                │
+│  Limits      n/a: some containers have no limit, so a sum would say too little                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe node k8rs-control-plane                                                              kubectl parity
+  ←/→ report   j/k move   ? help   q quit
+```
+
+Capacity, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety  ‹Capacity›  Waste   Versions   Certificates
+╭─ Capacity · requested / allocatable · 1 node ────────────────────────────────╮
+│   NODE               CPU     CPU% MEMORY       MEM% PODS                     │
+│▶✓ k8rs-control-plane 950m/12 7%   322Mi/23.2Gi 1%   28/110                   │
+│  → CPU LIMITS, MEMORY LIMITS: a wider terminal shows them                    │
+│                                                                              │
+│   Requested is what pods reserve, not what they use.                         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────╮
+│  ✓ Room left: 11050m CPU, 22.8Gi of memory and 82 pods.                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe node k8rs-control-plane                      kubectl parity
+  ←/→ report  j/k move  ? help  q quit
+```
+
+Waste, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity  ‹Waste›  Versions   Certificates
+╭─ Waste · all namespaces · 4 ─────────────────────────────────────────────────────────────────────────────────────────╮
+│   KIND    NAMESPACE NAME     WHY                                                                                     │
+│ × Ingress lab       dead-end /missing sends traffic to Service nothing-here, which does not exist                    │
+│ × Ingress lab       dead-end /orphan sends traffic to Service orphan, which matches no pod                           │
+│▶× Service lab       orphan   no pod matches it, so traffic sent to it goes nowhere                                   │
+│ ◷ PVC     lab       unbound  no disk yet (Pending)                                                                   │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Service · lab/orphan ───────────────────────────────────────────────────────────────────────────────────────────────╮
+│  × No pod matches it, so traffic sent to it goes nowhere.                                                            │
+│                                                                                                                      │
+│  What to do  Correct its selector, or remove the Service if nothing uses it.                                         │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe service orphan -n lab                                                                kubectl parity
+  ←/→ report   j/k move   ? help   q quit
+```
+
+Waste, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity  ‹Waste›  Versions   Certificates
+╭─ Waste · all namespaces · 4 ─────────────────────────────────────────────────╮
+│   KIND    NAMESPACE NAME     WHY                                             │
+│ × Ingress lab       dead-end /missing sends traffic to Service nothing-here,…│
+│ × Ingress lab       dead-end /orphan sends traffic to Service orphan, which …│
+│▶× Service lab       orphan   no pod matches it, so traffic sent to it goes n…│
+│ ◷ PVC     lab       unbound  no disk yet (Pending)                           │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ Service · lab/orphan ───────────────────────────────────────────────────────╮
+│  × No pod matches it, so traffic sent to it goes nowhere.                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe service orphan -n lab                        kubectl parity
+  ←/→ report  j/k move  ? help  q quit
+```
+
+Versions, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity   Waste  ‹Versions›  Certificates
+╭─ Versions · API server v1.37.0 · 1 node ─────────────────────────────────────────────────────────────────────────────╮
+│   NODE               KUBELET COMPARED SUPPORTED                                                                      │
+│▶✓ k8rs-control-plane v1.37.0 same     yes                                                                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ Same version as the API server.                                                                                   │
+│                                                                                                                      │
+│  API server  v1.37.0                                                                                                 │
+│  Kubelet     v1.37.0                                                                                                 │
+│  Rule        a kubelet may be up to 3 minor versions older than the API server, never newer                          │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl version && kubectl get nodes                                                                  kubectl parity
+  ←/→ report   j/k move   ? help   q quit
+```
+
+Versions, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity   Waste  ‹Versions›  Certificates
+╭─ Versions · API server v1.37.0 · 1 node ─────────────────────────────────────╮
+│   NODE               KUBELET COMPARED SUPPORTED                              │
+│▶✓ k8rs-control-plane v1.37.0 same     yes                                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────╮
+│  ✓ Same version as the API server.                                           │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl version && kubectl get nodes                          kubectl parity
+  ←/→ report  j/k move  ? help  q quit
+```
+
+Certificates, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity   Waste   Versions  ‹Certificates›
+╭─ Certificates · 3 ───────────────────────────────────────────────────────────────────────────────────────────────────╮
+│   SOURCE     NAME               STATE          EXPIRES    AGE                                                        │
+│▶◷ CSR        k8rs-pending       Pending        –          5h38m                                                      │
+│ ✓ kubeconfig client certificate 352 days left  2027-12-13 –                                                          │
+│ ✓ kubeconfig cluster CA         3638 days left 2036-12-11 –                                                          │
+│ · cert-manager is not installed                                                                                      │
+│                                                                                                                      │
+│   Control-plane certificates (kubeadm) are files on the control-plane node, not reachable over the API.              │
+│   Check them with kubeadm certs check-expiration and renew them with kubeadm certs renew all, on that node.          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ CSR · k8rs-pending ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ◷ Waiting for approval: kubernetes-admin asks for a client certificate.                                             │
+│                                                                                                                      │
+│  Requester   kubernetes-admin                                                                                        │
+│  Signer      kubernetes.io/kube-apiserver-client                                                                     │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe csr k8rs-pending                                                                     kubectl parity
+  ←/→ report   j/k move   ? help   q quit
+```
+
+Certificates, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity   Waste   Versions  ‹Certificates›
+╭─ Certificates · 3 ───────────────────────────────────────────────────────────╮
+│   SOURCE     NAME               STATE          EXPIRES    AGE                │
+│▶◷ CSR        k8rs-pending       Pending        –          5h38m              │
+│ ✓ kubeconfig client certificate 352 days left  2027-12-13 –                  │
+│ ✓ kubeconfig cluster CA         3638 days left 2036-12-11 –                  │
+│ · cert-manager is not installed                                              │
+│                                                                              │
+│   Control-plane certificates (kubeadm) are files on the control-plane node,  │
+│   not reachable over the API. Check them with                                │
+│   kubeadm certs check-expiration and renew them with                         │
+│   kubeadm certs renew all, on that node.                                     │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ CSR · k8rs-pending ─────────────────────────────────────────────────────────╮
+│  ◷ Waiting for approval: kubernetes-admin asks for a client certificate.     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe csr k8rs-pending                             kubectl parity
+  ←/→ report  j/k move  ? help  q quit
+```
+
+Denied (403) on one list, 120×36. The report keeps what it can still say, and the other reports are untouched:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · 1 node ──────────────────────────────────────────────────────────────────────────────────────────────╮
+│  Note  PDBs are denied (403: list + watch), so budgets are not checked.                                              │
+│   NODE               PODS BLOCKED CAN MOVE STAY                                                                      │
+│▶× k8rs-control-plane 31   14      –        9                                                                         │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  × Not safe to drain now: at least 14 of its 31 pods block it.                                                       │
+│                                                                                                                      │
+│  Budgets      not checked: you may not list poddisruptionbudgets                                                     │
+│  On their own 14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more          │
+│  Local data   none                                                                                                   │
+│  Stay         2 from DaemonSets · 4 static · 3 finished                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client                                 kubectl parity
+  ←/→ report   j/k move   ⏎ pods   r try again   ? help   q quit
+```
+
+Denied (403) on one list, 80×24. The report keeps what it can still say, and the other reports are untouched:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+ ‹Drain safety›  Capacity   Waste   Versions   Certificates
+╭─ Drain safety · 1 node ──────────────────────────────────────────────────────╮
+│  Note  PDBs are denied (403: list + watch), so budgets are not checked.      │
+│   NODE               PODS BLOCKED CAN MOVE STAY                              │
+│▶× k8rs-control-plane 31   14      –        9                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ k8rs-control-plane ─────────────────────────────────────────────────────────╮
+│  × Not safe to drain now: at least 14 of its 31 pods block it.               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client
+  ←/→ report  j/k move  ⏎ pods  r try again  ? help  q quit
+```
+
+Certificates with both lists denied, 80×24. k8rs does not say "not installed" here, because a 403 hides whether it is:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity   Waste   Versions  ‹Certificates›
+╭─ Certificates · 2 ───────────────────────────────────────────────────────────╮
+│  Note  cert-manager Certificates are denied (403: list + watch).             │
+│  Note  CSRs are denied (403: list + watch), so requests are not shown.       │
+│   SOURCE     NAME               STATE          EXPIRES    AGE                │
+│▶✓ kubeconfig client certificate 352 days left  2027-12-13 –                  │
+│ ✓ kubeconfig cluster CA         3638 days left 2036-12-11 –                  │
+│                                                                              │
+│   Control-plane certificates (kubeadm) are files on the control-plane node,  │
+│   not reachable over the API. Check them with                                │
+│   kubeadm certs check-expiration and renew them with                         │
+│   kubeadm certs renew all, on that node.                                     │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ kubeconfig · client certificate ────────────────────────────────────────────╮
+│  ✓ 352 days left; it expires on 2027-12-13.                                  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config view --minify                                  kubectl parity
+  ←/→ report  j/k move  r try again  ? help  q quit
+```
+
+Loading, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity  ‹Waste›  Versions   Certificates
+╭─ Waste ──────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                Reading services, claims, ingresses and pods…                 │
+│                                                                              │
+│      Nothing is wasted until this finishes; the list is not empty yet.       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services,pvc,ingress,pods -A                      kubectl parity
+  ←/→ report  ? help  q quit
+```
+
+Empty, 80×24. Only Waste can be empty in a healthy cluster:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Drain safety   Capacity  ‹Waste›  Versions   Certificates
+╭─ Waste · all namespaces · 0 ─────────────────────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                            ✓ Nothing looks wasted                            │
+│                                                                              │
+│                 2 Services, 1 claim and 0 Ingresses checked.                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services,pvc,ingress,pods -A                      kubectl parity
+  ←/→ report  ? help  q quit
 ```
 
 ## Resources (tab 6)

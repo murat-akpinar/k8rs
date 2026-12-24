@@ -35,6 +35,7 @@
 - Design sub-tabs, marks and a row summary for the Resources tab
 - Plan the management ideas as the first step of phase 6
 - Add the logo to the READMEs
+- Design the Analysis tab and how its reports load
 
 ### Features
 

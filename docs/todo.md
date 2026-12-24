@@ -1595,7 +1595,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The metric's name is not shown. Options: (a) only `50m/100m`, as kubectl; (b) add the name in describe, which has room. Taken: (a), the YAML view shows the name.
     - The old test that expected `<unknown type>` for a `Pods` metric now checks a type that this version does not know; the `Pods` text has its own test.
 
-- [ ] Screen design: Analysis tab, and how reports load
+- [x] Screen design: Analysis tab, and how reports load
   - Ask first: are reports computed when opened (a refresh key, and "as of HH:MM" in the title), or watched like the other tabs? `.claude/rules/kubernetes.md` says lists that stay on screen are watched. If the user picks "on open", write `docs/decisions/NNN-report-cadence.md` as an exception to that rule and add it to the PROJECT.md Decisions list.
   - `docs/screens.md`:
     - an Analysis tab (`5 Analysis`, with the number and keys from the Phase 4 key table) with a report list: Drain safety, Capacity, Waste, Versions, Certificates
@@ -1603,21 +1603,36 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - a 403 degrades only that report
     - "cert-manager is not installed" is a normal line, not an error
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24, and the cadence decision if one was written
+  - Not met yet: the user has not seen the mockups. They are drawn in `docs/screens.md`, "Analysis (tab 5)"; the box was closed under the advance permission of an unattended run (2026-12-25).
+  - Found on `kind-k8rs`: `kubectl drain --dry-run=client` does not check budgets (with `--pod-selector app=web` it "evicts" both `lab/web` pods and exits 0, while the budget allows none). `lab/limited` gets a 403 for cert-manager Certificates although cert-manager is not installed, so "not installed" can be said only after a 404.
+  - Decided by recommendation (unattended run), user to review:
+    - How reports load. Options: (a) watched while the Analysis tab is open; (b) computed on open, with a refresh key and "as of HH:MM"; (c) watched from the start, like pods and nodes. Taken: (a). Pods and nodes are watched already, so with (b) a fresh pod list would be compared with an old Service list and Waste could name a Service that is fine. It follows `kubernetes.md`, so there is no decision file. The cost: six LISTs each time the tab is opened.
+    - Which lists are watched. Options: (a) all six while the tab is open; (b) only those of the open report. Taken: (a), changing the report is instant and there is one place to start and stop. The cost: lists that the open report does not need.
+    - The report list. Options: (a) a row of sub-tabs, `←` `→`; (b) a list on the left. Taken: (a), the user replaced such a list with sub-tabs in Resources on 2026-12-23.
+    - The kubectl command of a row. Options: (a) the `$` line follows the selected row, as in Problems; (b) a COMMAND column. Taken: (a), a column would push WHY off an 80-column screen. The cost: one command is visible at a time.
+    - The row summary box of Resources under each table. Options: (a) reuse it; (b) the table alone. Taken: (a), the sentence is cut in the table at 80 columns.
+    - Drain safety. Options: (a) one row per node, `Enter` opens its pods, one row per pod; (b) one flat list of blockers of all nodes. Taken: (a), the question is asked for one node, and the drain command names one. A pod that a budget holds is `blocked` and names the budget.
+    - Capacity's warning. Options: (a) `◷` from 90% requested of CPU, memory or pods; (b) no judgement. Taken: (a); the 90 is a guess, not a Kubernetes number.
+    - A 403 on one list. Options: (a) a `Note` line, the report shows what is left and never `✓` for what it could not check; (b) the whole report is replaced. Taken: (a), as in Problems. Drain safety and Capacity are replaced only when nodes, or pods outside one namespace, are denied.
+    - The `$` line of the kubeconfig rows. Options: (a) `kubectl config view --minify`, which does not print the dates; (b) a `--raw` pipe into openssl, which does. Taken: (a), `--raw` prints the private key.
+    - Namespace. Options: (a) reports ignore `n`, like Problems; (b) they follow it. Taken: (a), a drain or a node's capacity has no namespace.
+    - All sentences, column names and the `r` key on a denied list are as drawn in `docs/screens.md`.
 
 - [ ] Report data: PDBs, Services, PVCs, CSRs, cert-manager Certificates
+  - Cadence (decided by recommendation 2026-12-25, user to review): watched while the Analysis tab is open. The "On open" variant below is not built. The watches stop, and `ReportData` goes back to loading, when the tab is left or the context changes (tests for both, `state.md`). They have the scope of the pod store, like Jobs and HPAs. Each store keeps only the fields a report reads; a CSR's `spec.request` is dropped.
   - Uses: the cadence decision; `connect`; `watch_kind` (if watched); `Loaded<T>` and `loaded_from(result, verb, resource)` from Phase 4. Its Service and PVC lists are its own typed fetch, a second one next to the Resources views, which watch only the selected kind.
   - Produces:
     - `ReportData { pdbs: Loaded<Vec<PodDisruptionBudget>>, services: Loaded<Vec<Service>>, pvcs: Loaded<Vec<PersistentVolumeClaim>>, csrs: Loaded<Vec<CertificateSigningRequest>>, certificates: Loaded<Vec<DynamicObject>> }`
   - Loading depends on the cadence:
     - **On open:** `fetch_report_data(&Client, ns: Option<&str>) -> ReportData`. Each list has a `REPORT_TIMEOUT` (= 10 s); one failure never blocks the others.
-    - **Watched:** five watches built like the Phase 2 ones, which fill the same `ReportData`.
+    - **Watched:** five watches (six with Ingresses, from the Waste backends box) built like the Phase 2 ones, which fill the same `ReportData`.
   - cert-manager is listed through an `ApiResource` for `cert-manager.io/v1` `Certificate`, built by hand with no discovery call.
-  - Acceptance: against kind with `seed` + `seed-extra`, all five load; `certificates` is `NotInstalled`. With `limited-kubeconfig`, `pdbs`, `services`, `pvcs` and `csrs` are `Denied` and nothing crashes. Checked by `cargo test --locked -- --ignored report_data`, which refuses to run unless the context is `kind-k8rs` and asserts each `Loaded` variant (all `Ready` with the seeds, `certificates == NotInstalled`, the four `Denied` under `limited-kubeconfig`). Then `rm` the kubeconfig.
+  - Acceptance: against kind with `seed` + `seed-extra`, all five load; `certificates` is `NotInstalled`. With `limited-kubeconfig` all five are `Denied` and nothing crashes (`certificates` too: the API server answers 403 before 404, tried 2026-12-25). Checked by `cargo test --locked -- --ignored report_data`, which refuses to run unless the context is `kind-k8rs` and asserts each `Loaded` variant (all `Ready` with the seeds, `certificates == NotInstalled`, all five `Denied` under `limited-kubeconfig`). Then `rm` the kubeconfig.
 
 - [ ] Drain safety: the pure part
   - Produces:
     - `labels_match(selector: &LabelSelector, labels: &BTreeMap<String, String>) -> bool`: matchLabels plus `In`, `NotIn`, `Exists`, `DoesNotExist`. It is a shared helper and goes in MAP.
-    - `drain_report(node: &Node, pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport`, with `DrainReport { evicted: Vec<PodRef>, skipped: Vec<(PodRef, SkipReason)>, blockers: Vec<Blocker> }`, `PodRef { namespace: String, name: String, uid: String }`, `SkipReason { DaemonSet, Static, Finished }` and `Blocker { Pdb { namespace, name }, NoController(PodRef), EmptyDir(PodRef) }`
+    - `drain_report(node: &Node, pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport`, with `DrainReport { evicted: Vec<PodRef>, skipped: Vec<(PodRef, SkipReason)>, blockers: Vec<Blocker> }`, `PodRef { namespace: String, name: String, uid: String }`, `SkipReason { DaemonSet, Static, Finished }` and `Blocker { Pdb { namespace, name, pods: Vec<PodRef> }, NoController(PodRef), EmptyDir(PodRef) }`; `pods` are the budget's pods on this node, because the screen marks each of them (`docs/screens.md`, Analysis)
   - A PDB blocks when it matches a pod and its `status.disruptionsAllowed == 0`. That value is read from the PDB, never recomputed.
   - Acceptance: unit tests for every `labels_match` operator, and for `drain_report` on hand-built inputs (each skip reason and each blocker)
 
@@ -1635,7 +1650,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
 
 - [ ] Analysis tab and the Drain safety report
-  - Uses: `drain_report`, `ReportData`, the screens box
+  - Uses: `drain_report`, `ReportData`, the screens box (`docs/screens.md`, "Analysis (tab 5)"; ask the user to review it first if they have not)
+  - One row per node; `Enter` opens the pods of that node, `Esc` goes back. `5` and `Tab` reach the new tab, and the tab bar and its text in `docs/screens.md` lose their "until Phase 5" notes.
   - Produces: the Analysis tab and its report list, with Drain safety as the first report. The `$` line is `kubectl drain <node> --ignore-daemonsets --dry-run=client`, which is display only.
   - Acceptance: against kind with `seed` + `seed-extra`, the report for `k8rs-control-plane`:
     - names the `lab/web` PDB, which shows ALLOWED DISRUPTIONS 0 in `kubectl --context kind-k8rs get pdb -A`
@@ -1652,6 +1668,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `pod_limits(spec: &PodSpec) -> Option<Requests>`: `None` when any container has no limit
     - `CapacityRow { node, cpu_requested, cpu_allocatable, memory_requested, memory_allocatable, pods_used, pods_allocatable, cpu_limits: Option<u64>, memory_limits: Option<u64> }`
     - `capacity_report(nodes: &[Node], pods: &[Pod]) -> Vec<CapacityRow>`
+  - The mark: `◷` from `CAPACITY_WARN` (= 90%) of CPU, memory or pods requested, else `✓` (`docs/screens.md`, Analysis; by recommendation, user to review).
   - An incomplete limits sum prints `n/a`, never a ratio. Usage figures (metrics-server) are out of scope.
   - Acceptance: requests, limits and percentages match "Allocated resources" in `kubectl --context kind-k8rs describe node k8rs-control-plane`
   - Acceptance: unit tests: a quantity table (invalid → `None`), the sidecar formula, the `n/a` case
@@ -1698,7 +1715,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Certificates report
   - Uses: `CertInfo` from Phase 2 for the kubeconfig rows, and its days-left colour thresholds (> 30 ok, 7–30 warn, < 7 or expired error). If Phase 2 kept them inline, this box extracts them as `cert_level(days_left: i64) -> Level` and lists it in MAP. Also uses `ReportData`.
   - Produces:
-    - `CsrState { Pending, Approved, Denied, Issued }`
+    - `CsrState { Pending, Approved, Denied, Issued }`, plus the `Failed` condition, which kubectl prints as `Approved,Failed`; its sentence is not in `docs/screens.md` yet
     - `CsrRow { name: String, requester: String, signer: String, age: String, state: CsrState }`
     - `csr_rows(csrs: &[CertificateSigningRequest], now: Timestamp) -> Vec<CsrRow>`, with stripped text
     - `CertManagerRow { namespace: String, name: String, not_after: Option<Timestamp>, days_left: Option<i64>, ready: Option<bool> }`
