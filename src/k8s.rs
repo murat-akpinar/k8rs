@@ -1088,18 +1088,23 @@ mod tests {
 
     // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
     // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
+    // The sizes take turns, so a busy moment slows both, and a noisy result gets more rounds.
     pub(super) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
-        let fastest = |size| {
-            let object = build(size);
-            let runs = (0..3).map(|_| {
-                let start = std::time::Instant::now();
-                run(&object);
-                start.elapsed()
-            });
-            runs.min().unwrap()
+        let time = |object| {
+            let start = std::time::Instant::now();
+            run(object);
+            start.elapsed()
         };
-        let (small, large) = (fastest(2_500), fastest(10_000));
-        assert!(large < small * 8, "{small:?} grew to {large:?}");
+        let objects = (build(2_500), build(10_000));
+        let (mut small, mut large) = (time(&objects.0), time(&objects.1));
+        for round in 2..=10 {
+            small = small.min(time(&objects.0));
+            large = large.min(time(&objects.1));
+            if round >= 3 && large < small * 8 {
+                return;
+            }
+        }
+        panic!("{small:?} grew to {large:?}");
     }
 
     #[test]

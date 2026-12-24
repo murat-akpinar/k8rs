@@ -1574,10 +1574,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A Gateway's `spec.infrastructure.annotations`. Options: (a) the same filter; (b) hide every value. Taken: (a), as for all other annotations.
   - Still missed, accepted: a copy of an object without a `spec` (a ConfigMap) by a kopf operator with its own key name; a copy written as YAML; and `podCertificate.userAnnotations` of a projected volume, a plain map that holds settings for the signer.
 
-- [ ] Fix: the huge-message test can still fail on a busy machine
+- [x] Fix: the huge-message test can still fail on a busy machine
   - Found while closing the box above: `hide_in_message_reads_a_huge_message_once` (`src/k8s.rs`) failed once in a full test run beside clippy (41 ms grew to 344 ms, the limit is 8 times); alone, the full run passed 3 of 3 times.
   - Uses: `assert_linear` (`src/k8s.rs`), which takes the fastest of three runs per size. More runs, or measuring both sizes in turns, are the likely fixes; ask before the test is changed.
   - Acceptance: the full test run passes 10 of 10 times beside clippy and a build, and the test fails when a quadratic step is put back
+  - Cause: the three runs of the large size came one after another, so one busy moment slowed all three while the small size had been timed in a quiet one.
+  - Measured beside a clean build and a clean clippy, old and new test binary in turns: the old one failed 2 of 10 full runs (this test's helper in the ingress and the role test), the new one passed 10 of 10. With a scan of the whole rest put back into the loop of `hide_in_message`, the test failed 3 of 3 times under the same load, and alone.
+  - Decided by recommendation (unattended run), user to review:
+    - How `assert_linear` measures. Options: (a) more runs per size, still one size after the other; (b) the two sizes in turns, always 10 rounds; (c) in turns, at least 3 rounds, and up to 10 while the limit is exceeded. Taken: (c). (a) keeps the cause; (b) takes the three tests from 5 to 17 seconds on a quiet machine, (c) leaves them at 5. The cost of (c): code just over the limit gets more chances to pass; a quadratic step stayed over it in all 10 rounds.
+    - The limit (8 times) and the sizes. Options: (a) keep; (b) raise the limit. Taken: (a), (b) would weaken the test.
 
 - [ ] HPA metrics: Pods, Object and External in `TARGETS`
   - From the TODO in `src/k8s/hpas.rs` (`metric_text`): these three print `<unknown type>`; kubectl prints their current and target values (`formatHPAMetrics` in `pkg/printers/internalversion/printers.go`).
