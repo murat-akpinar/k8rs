@@ -15,7 +15,7 @@ use k8s_openapi::serde::Serialize;
 use kube::Resource;
 
 use crate::describe::{is_object_copy, mask_env_with};
-use crate::k8s::cut_line;
+use crate::k8s::{LOG_LINE_MAX, cut_line, strip_control};
 
 const TAB: &str = "    ";
 pub const HIDDEN: &str = "<hidden · v reveals>";
@@ -171,19 +171,34 @@ pub fn to_yaml<K: Serialize>(obj: &K) -> Result<String> {
 // watch delivers the object, so a hidden view never holds a value it hides.
 // No Debug: revealed, the lines hold the values.
 pub struct YamlDoc {
-    pub lines: Vec<String>,
+    pub lines: Vec<YamlLine>,
     pub hidden: bool,
+}
+
+pub struct YamlLine {
+    pub text: String,
+    // The whole line's size in bytes, when `text` is only its start.
+    pub cut_from: Option<usize>,
+}
+
+impl YamlLine {
+    fn of(raw: &str) -> Self {
+        // A tab is a control character that would be dropped, and a config file's words would run together.
+        let whole = strip_control(&raw.replace('\t', TAB));
+        let mut text = cut_line(&whole);
+        let cut_from = (whole.len() > LOG_LINE_MAX).then_some(whole.len());
+        if cut_from.is_some() {
+            text.pop();
+        }
+        Self { text, cut_from }
+    }
 }
 
 pub fn yaml_doc<K: Shown, const REVEAL: bool>(obj: &K) -> YamlDoc {
     let hidden = shown(obj, false) != shown(obj, true);
     let text = to_yaml(&shown(obj, REVEAL)).unwrap_or_else(|e| format!("× {e}"));
     YamlDoc {
-        // A tab is a control character `cut_line` drops, and a config file's words would run together.
-        lines: text
-            .lines()
-            .map(|l| cut_line(&l.replace('\t', TAB)))
-            .collect(),
+        lines: text.lines().map(YamlLine::of).collect(),
         hidden,
     }
 }

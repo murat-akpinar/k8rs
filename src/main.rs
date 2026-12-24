@@ -943,7 +943,8 @@ fn run(
     spawn_terminal_reader(session.tx.clone());
     while !app.quit {
         app.now = Timestamp::now();
-        app.height = terminal.size()?.height;
+        let size = terminal.size()?;
+        (app.width, app.height) = (size.width, size.height);
         terminal.draw(|frame| ui::draw(frame, &app))?;
         #[cfg(debug_assertions)]
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {

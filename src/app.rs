@@ -27,6 +27,7 @@ pub use describe::{
 use describe::{close_describe, describe_key, open_describe};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
+    stale_failure,
 };
 use logs::{close_log, log_key, open_log};
 pub use resources::{
@@ -34,7 +35,10 @@ pub use resources::{
     retry_kind, visible_rows,
 };
 use resources::{request_kind, resources_key};
-pub use yaml::{YamlRequest, YamlView, apply_yaml};
+pub use yaml::{
+    CONTINUED, YamlRequest, YamlView, apply_yaml, hard_wrap, row_count, yaml_indent, yaml_max_top,
+    yaml_rows, yaml_top, yaml_width,
+};
 use yaml::{close_yaml, open_yaml, yaml_key};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,7 +137,8 @@ pub struct App {
     // Set by a key; the event loop starts the object watch and clears it.
     pub yaml_request: Option<YamlRequest>,
     pub yaml_ids: u64,
-    // Set by the event loop before every draw; the log window's height comes from it.
+    // Set by the event loop before every draw; the size of a view's window comes from them.
+    pub width: u16,
     pub height: u16,
 }
 
@@ -188,6 +193,7 @@ impl App {
             yaml: None,
             yaml_request: None,
             yaml_ids: 0,
+            width: 0,
             height: 0,
         }
     }
@@ -875,7 +881,7 @@ mod tests {
         assert!(a.kind_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
-        assert_eq!((a.tab, a.height), (Tab::Resources, 30));
+        assert_eq!((a.tab, a.width, a.height), (Tab::Resources, 90, 30));
         assert!(!a.timer_pending && !a.contexts_loading);
         assert!(a.quit);
     }
@@ -919,7 +925,7 @@ mod tests {
             kind: KindId::Service,
             namespace: None,
         });
-        a.height = 30;
+        (a.width, a.height) = (90, 30);
         a.quit = true;
         a.contexts_loading = true;
         a

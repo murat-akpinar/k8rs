@@ -43,8 +43,8 @@ pub use kinds::{
     row_order,
 };
 pub use logs::{
-    LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line, default_container,
-    log_targets, stream_logs,
+    LOG_LINE_MAX, LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line,
+    default_container, log_targets, stream_logs,
 };
 pub use network_policies::NetworkPolicyRow;
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};

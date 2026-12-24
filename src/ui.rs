@@ -1696,7 +1696,7 @@ mod tests {
     fn on_logs(names: &[&str], height: u16) -> App {
         let mut app = connected();
         app.tab = Tab::Pods;
-        app.height = height;
+        (app.width, app.height) = (120, height);
         for name in names {
             let pod = fixture_pod(name);
             app.pods.push(PodRow::from(&pod));
@@ -2287,6 +2287,126 @@ mod tests {
                 .join("\n")
                 .contains("dummy-value-k8rs")
         );
+    }
+
+    // The view on a ConfigMap whose one value is `value`, revealed.
+    fn on_config(value: String, width: u16, height: u16) -> App {
+        let mut app = on_logs(&["crash"], height);
+        app.width = width;
+        press(&mut app, 'y');
+        app.yaml.as_mut().unwrap().doc = Some(config_doc(value));
+        app
+    }
+
+    fn config_doc(value: String) -> crate::yaml::YamlDoc {
+        let cm = k8s_openapi::api::core::v1::ConfigMap {
+            data: Some([("app.json".to_owned(), value)].into()),
+            ..Default::default()
+        };
+        crate::yaml::yaml_doc::<_, true>(&cm)
+    }
+
+    #[test]
+    fn a_long_yaml_line_is_read_to_its_end_at_80_by_24() {
+        for value in [
+            format!("{{{}END}}", "x".repeat(2_000)),
+            format!("{}END\r\n", "a: b\r\n".repeat(400)),
+            format!("{}END", "日本".repeat(500)),
+        ] {
+            let mut app = on_config(value, 80, 24);
+            let doc = app.yaml.as_ref().unwrap().doc.as_ref().unwrap();
+            assert!(doc.lines.iter().any(|l| l.text.len() > 2_000));
+            let top = screen(80, 24, &app).join("\n");
+            assert!(top.contains("↪ ") && !top.contains("END"), "{top}");
+            press(&mut app, 'G');
+            let end = screen(80, 24, &app).join("\n");
+            assert!(end.contains("END"), "{end}");
+            press(&mut app, 'k');
+            press(&mut app, 'j');
+            assert_eq!(screen(80, 24, &app).join("\n"), end);
+            app.width = 120;
+            assert!(screen(120, 24, &app).join("\n").contains("END"));
+        }
+    }
+
+    #[test]
+    fn no_character_of_a_wrapped_line_is_lost() {
+        let value: String = (0..400).map(|i| format!("<{i}>")).collect();
+        let mut app = on_config(value.clone(), 80, 60);
+        press(&mut app, 'g');
+        let rows = screen(80, 60, &app);
+        let inside = |r: &String| r.chars().skip(2).take(76).collect::<String>();
+        let read: String = rows
+            .iter()
+            .map(inside)
+            .map(|r| r.trim().trim_start_matches("↪ ").to_owned())
+            .collect();
+        assert!(read.contains(&value), "{read}");
+    }
+
+    #[test]
+    fn an_emoji_drawn_two_cells_wide_pushes_no_text_off_the_row() {
+        for wide in ["⚠\u{fe0f}", "ｶ\u{ff9e}"] {
+            let app = on_config(format!("{}Ω", format!("{wide}x").repeat(300)), 80, 60);
+            let all = screen(80, 60, &app).join("\n");
+            assert_eq!(all.matches('x').count(), 300, "{all}");
+            assert!(all.contains('Ω'), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_resize_keeps_the_line_at_the_top_of_the_yaml() {
+        let mut app = on_config("x".repeat(4_000), 80, 24);
+        let doc = app.yaml.as_mut().unwrap().doc.as_mut().unwrap();
+        doc.lines.extend((0..60).map(|i| crate::yaml::YamlLine {
+            text: format!("line-{i}"),
+            cut_from: None,
+        }));
+        while !screen(80, 24, &app)[4].contains("line-3 ") {
+            press(&mut app, 'j');
+        }
+        for width in [160, 100, 80] {
+            app.width = width;
+            let first = &screen(width, 24, &app)[4];
+            assert!(first.contains("line-3 "), "{width}: {first}");
+        }
+    }
+
+    #[test]
+    fn the_last_line_is_reached_under_the_stale_notice() {
+        let mut app = on_config("x\n".repeat(60), 80, 24);
+        app.pods_error = Some(crate::k8s::Failure {
+            kind: ApiFailure::Denied,
+            text: "list pods".into(),
+        });
+        let doc = app.yaml.as_mut().unwrap().doc.as_mut().unwrap();
+        doc.lines.last_mut().unwrap().text = "END".into();
+        press(&mut app, 'G');
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains("403 Forbidden") && all.contains("END"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_cut_yaml_line_says_how_much_is_shown() {
+        let mut app = on_config("x".repeat(37 * 1024 - 100), 80, 24);
+        press(&mut app, 'G');
+        let end = screen(80, 24, &app).join("\n");
+        assert!(end.contains("↪ … cut here: 4 KiB of 37 KiB shown"), "{end}");
+        let short = on_config("x".repeat(2_000), 80, 60);
+        assert!(!screen(80, 60, &short).join("\n").contains("cut here"));
+    }
+
+    #[test]
+    fn a_shorter_yaml_pulls_the_scroll_position_back() {
+        let mut app = on_config("x".repeat(4_000), 80, 24);
+        press(&mut app, 'G');
+        app.yaml.as_mut().unwrap().doc = Some(config_doc("short".into()));
+        assert!(screen(80, 24, &app).join("\n").contains("app.json: short"));
+        press(&mut app, 'j');
+        assert_eq!(app.yaml.as_ref().unwrap().at, (0, 0));
     }
 
     #[test]

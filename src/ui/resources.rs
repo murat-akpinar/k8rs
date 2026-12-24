@@ -13,7 +13,9 @@ use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
     selectable_table, tab_row, titled_block,
 };
-use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, pods_behind, visible_rows};
+use crate::app::{
+    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
+};
 use crate::k8s::{
     Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe, pods_mark,
     with_pods,
@@ -488,15 +490,6 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     }
 }
 
-// Cuts a line into rows of at most `width` characters; an empty line is one empty row.
-fn hard_wrap(line: &str, width: usize) -> Vec<String> {
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return vec![String::new()];
-    }
-    chars.chunks(width).map(|c| c.iter().collect()).collect()
-}
-
 // The popup of an Events row: its columns by name, then `detail` (count, source, whole message).
 // Drawn over the sub-tabs too, so a long message has room at 80×24.
 fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
@@ -514,12 +507,12 @@ fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
         .iter()
         .map(String::as_str)
         .chain(row.detail.iter().flat_map(|d| d.lines()))
-        .flat_map(|l| hard_wrap(l, text_width));
-    let mut rows: Vec<String> = rows.collect();
+        .flat_map(|l| hard_wrap(l, text_width, text_width));
+    let mut rows: Vec<&str> = rows.collect();
     let room = usize::from(body.height.saturating_sub(2));
     if rows.len() > room {
         rows.truncate(room.saturating_sub(1));
-        rows.push("…".into());
+        rows.push("…");
     }
     let height = u16::try_from(rows.len() + 2).unwrap_or(u16::MAX);
     let area = Rect {
@@ -1025,8 +1018,8 @@ mod tests {
 
     #[test]
     fn a_long_message_wraps_exactly_and_a_short_terminal_ends_it_with_an_ellipsis() {
-        assert_eq!(hard_wrap("abcde", 2), ["ab", "cd", "e"]);
-        assert_eq!(hard_wrap("", 2), [""]);
+        assert_eq!(hard_wrap("abcde", 2, 2), ["ab", "cd", "e"]);
+        assert_eq!(hard_wrap("", 2, 2), [""]);
         let mut a = events_app();
         let long = format!("{} END", "word ".repeat(600));
         a.resources.rows[1].detail = Some(format!("Count      1\nFrom       x\n\n{long}"));

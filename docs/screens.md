@@ -42,7 +42,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 - The selected table row starts with `▶` and has the `selected` background. Colour is never the only signal (see Palette).
 - A popup is drawn over the tab after `Clear`, centred, with `esc close` in its bottom border. The `$` line follows the popup (for example `kubectl describe pod …`).
 - A table shows a `Scrollbar` on its right border only when its rows don't fit. The sample cluster's 14 pods fit at both sizes, so no mockup shows one.
-- Long text is cut with `…`, never wrapped into the next column.
+- Long text is cut with `…`, never wrapped into the next column. Only the YAML view wraps a long line (section "YAML").
 
 ### Tab bar
 
@@ -1792,7 +1792,7 @@ The pod log, describe and YAML views, and describe and YAML for nodes. They use 
 
 At 80 columns the Pods line leaves out `j/k move`, because a hint that does not fit whole is dropped from the right.
 
-- **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and a line is kept up to 4 KiB; the rest is cut with `…`.
+- **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and a line is kept up to 4 KiB; the rest is cut with `…`, and the YAML view says how much was cut.
 - **Deleted objects.** If the pod or node is deleted while its view is open, the view keeps its last content and the title ends with `· deleted`. A log view also ends its stream (see "Stream ended").
 
 ### Logs (`l`)
@@ -2360,6 +2360,8 @@ The object as `kubectl get … -o yaml` prints it (without `managedFields`, as k
 - **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to every value of a ConfigMap; a binary value reads `hidden+v+reveals`, because YAML holds it as base64. A StorageClass's `parameters` and `mountOptions` and a PersistentVolume's `csi.volumeAttributes`, `flexVolume.options` and `mountOptions` are hidden too (user, 2026-12-24): an admin can put a password there. Their keys stay visible. Other annotations that repeat the object are left out the same way, here until `v` and in describe always: kapp's `kapp.k14s.io/original`, `original-diff` and `original-diff-full`, Rancher's `objectset.rio.cattle.io/applied`, and any whose value is JSON with an `apiVersion`. A tab is drawn as four spaces.
 - **Reveal.** `v` shows the values and `v` again hides them. The top border says `values hidden` or `values shown`, and the hint reads `v reveal values` or `v hide values`. Closing the view hides them again: a reopened view always starts hidden.
 - **When `v` is offered.** Only for an object that has something hidden; a node's YAML has no `v`.
+- **Long lines** (user, 2026-12-24). A line wider than the view goes on in the rows below, so `j` and `G` reach its end. Each of those rows starts at the line's own indentation (at most half the width) with a muted `↪`, so it is not taken for a new YAML line. The scrollbar counts screen rows.
+- **Cut lines.** A line over 4 KiB ends there, and a muted row under it says how much is shown: `↪ … cut here: 4 KiB of 37 KiB shown`, the total rounded up. The `$` line prints the whole value.
 - Secrets are not listed by k8rs at all, so their data never reaches this view.
 
 YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is left out:
@@ -2528,6 +2530,35 @@ After `v`, at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod kindnet-447qh -n kube-system -o yaml           kubectl parity
+  v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the same with longer rows):
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ ConfigMap · lab/long-cut · YAML ───────────────────────────── values shown ─╮
+│   ↪ 567890123456789012345678901234567890123456789012345678901234567890123456 ▲
+│   ↪ 789012345678901234567890123456789012345678901234567890123456789012345678 ║
+│   ↪ 901234567890123456789012345678901234567890123456789012345678901234567890 ║
+│   ↪ 123456789012345678901234567890123456789012345678901234567890123456789012 ║
+│   ↪ 345678901234567890123456789012345678901234567890123456789012345678901234 ║
+│   ↪ 567890123456789012345678901234567890123456789012345678901234567890123456 ║
+│   ↪ 789012345678901234567890123456789012345678901234567890123456789012345678 ║
+│   ↪ 901234567890123456789012345678901234567890123456789012345678901234567890 ║
+│   ↪ 123456789012345678901234567890123456789012345678901234567890             ║
+│   ↪ … cut here: 4 KiB of 37 KiB shown                                        ║
+│ metadata:                                                                    ║
+│   creationTimestamp: "2026-12-24T06:49:46Z"                                  ║
+│   name: long-cut                                                             █
+│   namespace: lab                                                             █
+│   resourceVersion: "314725"                                                  █
+│   uid: 9f68d1ad-f373-431e-8a27-026b3dc33fd1                                  ▼
+╰────────────────────────────────────────────────────────────────── esc close ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get configmap long-cut -n lab -o yaml                  kubectl parity
   v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 

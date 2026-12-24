@@ -1295,11 +1295,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines and answered the security.md question
   - security-reviewer (ConfigMap values on screen)
 
-- [ ] Read a long YAML line to its end (found in the ConfigMaps box)
+- [x] Read a long YAML line to its end (found in the ConfigMaps box)
   - The YAML view cuts a line at the screen width with `…` and scrolls only up and down. A ConfigMap file with Windows line endings, or a one-line JSON config, is one line, so `v` shows only its start.
-  - Ask the user first: wrap long lines, or scroll sideways with a key; the wording and the key go into `docs/screens.md`.
+  - Decided (user, 2026-12-24): long lines wrap, with a muted `↪` on the rows that go on; no new key. The 4 KiB cap stays and the cut is named on screen.
   - `cut_line` also ends every line at 4096 bytes; say on screen when a value was cut there.
   - Acceptance: a TestBackend test reaches the end of a 2,000-character line at 80×24; tui-snapshot at both sizes
+
+- [ ] Emoji text leaves stale cells when a view scrolls (found in the long YAML line box)
+  - Seen live in tmux at 80×24: a YAML value full of `⚠️` (U+26A0 U+FE0F), then `G`: old letters stay between the new ones until a full redraw (a resize) clears them. No text is lost. Likely cause, not confirmed: the terminal draws the pair one cell wide and ratatui counts two, so its incremental redraw misses cells. Logs, events and describe draw API text the same way.
+  - First: reproduce outside tmux too. Then ask the user: drop U+FE0F in `strip_control` (one place, every view), or leave it.
+  - Acceptance: the same ConfigMap scrolled with `G` and `g` shows no stale cell at both sizes
 
 - [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
   - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).

@@ -5,7 +5,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
-use crate::app::{App, RETRY_SECONDS, Tab, kind_state};
+use crate::app::{App, RETRY_SECONDS, Tab, kind_state, stale_failure};
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
 use crate::theme::Theme;
 
@@ -135,15 +135,9 @@ fn retry_line(failure: &Failure) -> String {
     }
 }
 
-// A watch the server refused after the first load worked: the rows stay, but are no longer live.
+// The rows of a refused watch stay, but are no longer live.
 pub(super) fn stale_notice(app: &App) -> Option<String> {
-    let failure = match app.tab {
-        Tab::Nodes => app.nodes_error.as_ref(),
-        Tab::Pods => app.pods_error.as_ref(),
-        Tab::Problems => app.pods_error.as_ref().or(app.nodes_error.as_ref()),
-        Tab::Overview | Tab::Resources => None,
-    }?;
-    (failure.kind == ApiFailure::Denied).then(|| {
+    stale_failure(app).map(|failure| {
         format!(
             "Kubernetes answered 403 Forbidden: {} · live updates stopped, rows may be stale",
             failure.text

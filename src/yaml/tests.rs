@@ -3,8 +3,7 @@ use crate::describe::LAST_APPLIED;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::serde_json::{self, from_value, json};
 
-// The line cap of `cut_line` (4096 bytes) plus its one-char `…` marker.
-const LINE_CAP: usize = 4096 + '…'.len_utf8();
+const LINE_CAP: usize = 4096;
 const SECRET: &str = "dummy-value-k8rs";
 
 fn pod() -> Pod {
@@ -23,7 +22,8 @@ fn pod() -> Pod {
 }
 
 fn text(doc: &YamlDoc) -> String {
-    doc.lines.join("\n")
+    let lines: Vec<&str> = doc.lines.iter().map(|l| l.text.as_str()).collect();
+    lines.join("\n")
 }
 
 #[test]
@@ -73,8 +73,10 @@ fn a_long_line_is_cut_and_control_characters_are_gone() {
     assert!(
         doc.lines
             .iter()
-            .all(|l| l.len() <= LINE_CAP && !l.contains('\u{1b}'))
+            .all(|l| l.text.len() <= LINE_CAP && !l.text.contains('\u{1b}'))
     );
+    let cut: Vec<usize> = doc.lines.iter().filter_map(|l| l.cut_from).collect();
+    assert_eq!(cut, [r#"    k: "\e[31m""#.len() + 10_000]);
 }
 
 fn template_env(kind: &str, spec_extra: serde_json::Value) -> serde_json::Value {

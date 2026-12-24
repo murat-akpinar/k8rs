@@ -170,8 +170,20 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
     })
 }
 
+// A watch the server refused after the first load worked. Its notice takes a row above the tab's body.
+pub fn stale_failure(app: &App) -> Option<&Failure> {
+    let failure = match app.tab {
+        Tab::Nodes => app.nodes_error.as_ref(),
+        Tab::Pods => app.pods_error.as_ref(),
+        Tab::Problems => app.pods_error.as_ref().or(app.nodes_error.as_ref()),
+        Tab::Overview | Tab::Resources => None,
+    };
+    failure.filter(|f| f.kind == ApiFailure::Denied)
+}
+
 pub fn log_rows(app: &App) -> usize {
-    usize::from(app.height.saturating_sub(LOG_CHROME_ROWS))
+    let notice = u16::from(stale_failure(app).is_some());
+    usize::from(app.height.saturating_sub(LOG_CHROME_ROWS + notice))
 }
 
 pub(super) fn selected_pod(app: &App) -> Option<(String, String)> {
