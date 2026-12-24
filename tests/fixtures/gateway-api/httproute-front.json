@@ -1,0 +1,45 @@
+{
+    "apiVersion": "gateway.networking.k8s.io/v1",
+    "kind": "HTTPRoute",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"gateway.networking.k8s.io/v1\",\"kind\":\"HTTPRoute\",\"metadata\":{\"annotations\":{},\"name\":\"front\",\"namespace\":\"lab\"},\"spec\":{\"parentRefs\":[{\"name\":\"front\"}],\"rules\":[{\"backendRefs\":[{\"name\":\"orphan\",\"port\":80}]}]}}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:54Z",
+        "generation": 1,
+        "name": "front",
+        "namespace": "lab",
+        "resourceVersion": "206410",
+        "uid": "f33a046e-0fc7-4434-aaed-aa4c6ee57179"
+    },
+    "spec": {
+        "parentRefs": [
+            {
+                "group": "gateway.networking.k8s.io",
+                "kind": "Gateway",
+                "name": "front"
+            }
+        ],
+        "rules": [
+            {
+                "backendRefs": [
+                    {
+                        "group": "",
+                        "kind": "Service",
+                        "name": "orphan",
+                        "port": 80,
+                        "weight": 1
+                    }
+                ],
+                "matches": [
+                    {
+                        "path": {
+                            "type": "PathPrefix",
+                            "value": "/"
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+}

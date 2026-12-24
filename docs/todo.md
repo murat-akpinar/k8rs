@@ -1405,29 +1405,36 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Gateway API: GatewayClasses, Gateways, HTTPRoutes
+- [x] Gateway API: GatewayClasses, Gateways, HTTPRoutes
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: `Loaded`, `loaded_from`; `KindId`, `KINDS`, `TableRow`, `api_resource`; `watch_kind` (Typed) or `list_table` (Table); `Shown`, `shown`, `to_yaml`, `Describe`, `meta_section`; the object-events watch
   - k8s-openapi 0.29.0 has no Gateway API types, so this is `DynamicObject` only and never goes through `KindRow`.
     - Each kind gets a hand-built `ApiResource` arm in `api_resource` for `gateway.networking.k8s.io/v1`: no discovery call and no new crate, as cert-manager does in Phase 5.
     - Under Typed, the list is `watch_kind::<DynamicObject>` on an `Api` built from that `ApiResource`. The box confirms the bounds allow it in kube 5.3.0; if not, it writes `watch_dynamic` with the same `KindUpdate` messages.
     - Under Table, the list is `list_table` with the same `ApiResource`.
-  - `docs/screens.md` first: the three tables, their `$` lines, and the not-installed state ("Gateway API is not installed", with the teaching line `kubectl get crd gateways.gateway.networking.k8s.io`)
+  - `docs/screens.md` first: the three tables, their `$` lines, and the not-installed state, which is the shared block approved 2026-12-19 ("GatewayClasses is not served by this cluster")
   - Produces:
     - `KindId::{GatewayClass, Gateway, HttpRoute}` and their `KINDS` entries under Network
-    - under Typed, pure `gateway_rows(objs: &[DynamicObject], id: KindId) -> Vec<TableRow>`
+    - under Typed, pure `gateway_row(kind: GatewayKind, obj: &DynamicObject) -> TableRow`, one object at a time, because that is what `watch_kind` takes (`watch_kind::<DynamicObject>` compiles as it is; no `watch_dynamic`)
       - the columns come from the CRDs' printer columns, read on kind: GatewayClass NAME, CONTROLLER, ACCEPTED, AGE; Gateway NAME, CLASS, ADDRESS, PROGRAMMED, AGE; HTTPRoute NAME, HOSTNAMES, AGE
       - a missing field gives an empty cell or `Unknown`, never a panic
-    - `Shown` for `DynamicObject` (default `None`); the box checks that `shown` and `to_yaml` never call `K::kind(&())`
-    - `describe_gateway_api(obj: &DynamicObject, events: &[Event]) -> Describe`: conditions, Gateway listeners, HTTPRoute parentRefs and backendRefs
+    - `Shown` for `DynamicObject` that hides the header and query values of an HTTPRoute (user, 2026-12-24); the box checks that `shown` and `to_yaml` never call `K::kind(&())`
+    - `describe_gateway_api(kind, obj: &DynamicObject, events: &[Event], now) -> Describe`: conditions, Gateway listeners, HTTPRoute parentRefs and backendRefs
   - A 404 on the type → `NotInstalled`. It is checked again only on `r`, when the kind is selected again, or when the context switches, never on a timer.
-  - There is no controller, so Accepted and Programmed never become True or False. The box records what kind shows. The True/False fixtures are hand-built from the captured ones, and the box says so.
+  - There is no controller, so Accepted and Programmed never become True or False. The box records what kind shows. kind shows `Unknown` with the message "Waiting for controller" on GatewayClass and Gateway, and no status on HTTPRoute. The True and False inputs of the unit tests are hand-built JSON; the live check patched the status of a temporary Gateway and HTTPRoute.
   - `capture` gains `tests/fixtures/gateway-api/{gatewayclass-k8rs-none,gateway-front,httproute-front}.json`.
   - Acceptance: against kind with `seed-extra`, rows match `kubectl --context kind-k8rs get gatewayclass`, `get gateway -A` and `get httproute -A`, and `y` on `lab/front` matches `get gateway front -n lab -o yaml` (except `managedFields` and the last-applied annotation) (tui-snapshot)
-  - Acceptance: after `scripts/cluster.sh unseed-extra`, all three views show "Gateway API is not installed" (tui-snapshot), and idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
-  - Acceptance: unit tests for `gateway_rows` (Typed) and `describe_gateway_api` on captured and hand-built fixtures (Accepted/Programmed True, False and missing)
+  - Acceptance: after `scripts/cluster.sh unseed-extra`, all three views show "… is not served by this cluster" (tui-snapshot), and idle CPU ≈ 0% → `top -b -n 3 -p $(pgrep k8rs)`
+  - Acceptance: unit tests for `gateway_row` and `describe_gateway_api` on captured and hand-built fixtures (Accepted/Programmed True, False and missing)
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
+
+- [ ] Long condition messages in the describe views
+  - From the Gateway API code review: every describe view draws a condition as one row and cuts its message at the terminal width, so at 80×24 the end of a controller's message (often the name that is missing) is only in the YAML view. Rules and listeners already go on in a deeper line (`wrap_rule`, `src/describe/workloads.rs`).
+  - `docs/screens.md` first: how a wrapped message and a long `Hostnames` or `Address` row look, and that the `×` or `◷` colour holds on the lines that go on
+  - Uses: `wrap_rule`; `conditions_section`, `condition_rows`, `node_conditions`
+  - Acceptance (manual): the user approved the screens.md lines
+  - Acceptance: a unit test per helper with a 150-character message, and a tui-snapshot at 80×24
 
 - [ ] Bound the memory of a first LIST in the Resources tab
   - From the ServiceAccounts security review: `watch_rows` (`src/main.rs`) uses the watcher's default page size, so a page of whole objects, annotations included, is decoded before it becomes bounded rows. Only ConfigMaps set a smaller page (`CONFIG_MAP_PAGE`).

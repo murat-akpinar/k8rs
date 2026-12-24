@@ -38,6 +38,7 @@ fn title(view: &DescribeView, d: Option<&Describe>) -> String {
 fn value_style(text: &str, t: &Theme) -> Style {
     match text.trim_start().chars().next() {
         Some('×') => t.error,
+        Some('◷') => t.warn,
         _ => t.text,
     }
 }

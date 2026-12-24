@@ -965,7 +965,7 @@ Services, 120×36:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
- ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+ ‹Services›  Ingresses   IngressClasses   NetworkPolicies   GatewayClasses   Gateways   HTTPRoutes
 ╭─ Services · svc · all namespaces · 3 ─────────────────────────────────────────────────────── / filter · n namespace ─╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP PORT(S)                AGE                                │
 │ · default     kubernetes ClusterIP 10.96.0.1   <none>      443/TCP                6d22h                              │
@@ -1047,7 +1047,7 @@ Services, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
- ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
 ╭─ Services · svc · all namespaces · 3 ────────────────────────────────────────╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP AGE               │
 │ · default     kubernetes ClusterIP 10.96.0.1   <none>      6d22h             │
@@ -1105,7 +1105,7 @@ An empty kind, 80×24. No row, so no summary:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
-  Services   Ingresses  ‹IngressClasses›  NetworkPolicies
+  Services   Ingresses  ‹IngressClasses›  netpol   gc   Gateways   HTTPRoutes
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1162,6 +1162,9 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | Ingresses | `✓` Reachable at 10.0.0.5. · `◷` No address yet: no controller has taken it. | Class, Hosts, Sends to, TLS |
 | IngressClasses | `·` Ingresses of this class are handled by k8s.io/ingress-nginx. | Controller, Parameters, Default |
 | NetworkPolicies | `·` Applies to pods with app=web. · `·` Applies to every pod in its namespace. | Incoming, Outgoing (each: not limited / nothing allowed / 1 rule) |
+| GatewayClasses | `✓` Gateways of this class are handled by example.com/gateway. · `◷` No controller has taken it yet, so its Gateways do nothing. · `×` Its controller refused it: <message>. · `◷` Changed since its controller last answered. (all three kinds) | Controller, Parameters, Description (`none` when missing) |
+| Gateways | `✓` Takes traffic at 10.0.0.5. (without an address: Ready for traffic.) · `◷` Takes traffic at 10.0.0.5, but 1 of its 2 listeners has a problem. (one listener: but its only listener has a problem.) · `◷` Something it points to does not work: <message>. · `◷` No controller has taken it yet. · `◷` Accepted, but not set up yet. · `◷` Waiting for an address: <message>. · `×` Its controller refused it: <message>. · `×` Not ready for traffic: <message>. | Class, Address, Listeners (`http · HTTP on port 80`) |
+| HTTPRoutes | `✓` Accepted by Gateway lab/front. (several: Accepted by Gateway lab/front and 1 more.) · `◷` Gateway lab/front has not taken it yet. · `×` Gateway lab/front refused it: <message>. · `×` Something it points to does not work: <message>. · `◷` Part of it is not valid: <message>. · `·` It names no Gateway, so it gets no traffic. | Hostnames (`any` when none), Attached to, Sends to |
 | PersistentVolumeClaims | `✓` It has a disk. · `◷` Waiting for a disk; d shows the events that say why. · `×` Its disk is gone. · `·` It has no state yet. | Size, Access, Class, Volume |
 | PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. · `◷` Not ready to use yet. (`Pending`) · `·` It has no state yet. | Size, Access, Class, When released |
 | StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
@@ -1179,7 +1182,7 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 
 ### Kinds
 
-A kind has its sub-tab only once its box has landed; there are no "coming soon" rows. `kubectl` short names were read from `kubectl api-resources` on `kind-k8rs`; the three Gateway API kinds are not on that cluster until `seed-extra`, so their short names are left out until their box checks them.
+A kind has its sub-tab only once its box has landed; there are no "coming soon" rows. `kubectl` short names were read from `kubectl api-resources` on `kind-k8rs`, the three Gateway API kinds after `seed-extra`.
 
 | Group | Kind | Short | Scope | Keys |
 |---|---|---|---|---|
@@ -1193,9 +1196,9 @@ A kind has its sub-tab only once its box has landed; there are no "coming soon" 
 | Network | Ingresses | `ing` | namespaced | `d` `y` |
 | Network | IngressClasses | – | cluster-wide | `y` |
 | Network | NetworkPolicies | `netpol` | namespaced | `d` `y` |
-| Network | GatewayClasses | (box checks) | cluster-wide | `d` `y` |
-| Network | Gateways | (box checks) | namespaced | `d` `y` |
-| Network | HTTPRoutes | (box checks) | namespaced | `d` `y` |
+| Network | GatewayClasses | `gc` | cluster-wide | `d` `y` |
+| Network | Gateways | `gtw` | namespaced | `d` `y` |
+| Network | HTTPRoutes | – | namespaced | `d` `y` |
 | Storage | PersistentVolumeClaims | `pvc` | namespaced | `d` `y` |
 | Storage | PersistentVolumes | `pv` | cluster-wide | `y` |
 | Storage | StorageClasses | `sc` | cluster-wide | `y` |
@@ -1237,7 +1240,7 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
- ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
 ╭─ Services · svc · all namespaces ────────────────────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1268,7 +1271,7 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
-  Services  ‹Ingresses›  IngressClasses   NetworkPolicies
+  Services  ‹Ingresses›  IngressClasses   netpol   gc   Gateways   HTTPRoutes
 ╭─ You may not list ingresses in all namespaces ───────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1297,7 +1300,7 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
- ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
 ╭─ Your login has expired ─────────────────────────────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1326,7 +1329,7 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
-  Services   Ingresses   IngressClasses   NetworkPolicies  ‹GatewayClasses›
+  Services   Ingresses   IngressClasses   netpol  ‹gc›  Gateways   HTTPRoutes
 ╭─ GatewayClasses is not served by this cluster ───────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1355,7 +1358,7 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
- ‹Services›  Ingresses   IngressClasses   NetworkPolicies
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
 ╭─ Services could not be read ─────────────────────────────────────────────────╮
 │                                                                              │
 │                                                                              │
@@ -1555,6 +1558,93 @@ A rule wider than 80 columns (80×24, made-up sample):
 │  Egress (outgoing)                                                           │
 │    to pods k8s-app=kube-dns in namespaces                                    │
 │      kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP                │
+```
+
+### Network: GatewayClasses, Gateways and HTTPRoutes
+
+**Approved 2026-12-24:** the user approved the text. Columns read from the CRDs' printer columns (Gateway API v1.7.1) and from `kubectl --context kind-k8rs get gatewayclass`, `get gateway -A` and `get httproute -A` on 2026-12-24, with filled cells from a temporary Gateway and HTTPRoute.
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| GatewayClasses | `NAME` `CONTROLLER` `ACCEPTED` `AGE` | `kubectl get gatewayclasses` |
+| Gateways | `NAMESPACE` `NAME` `CLASS` `ADDRESS` `PROGRAMMED` `AGE` | `kubectl get gateways -A` |
+| HTTPRoutes | `NAMESPACE` `NAME` `HOSTNAMES` `AGE` | `kubectl get httproutes -A` |
+
+- `ACCEPTED` and `PROGRAMMED` are `True`, `False` or `Unknown`, in the colour of the mark, and empty when the object has no such condition. A new object is `Unknown` until a controller answers; `kind-k8rs` has no controller, so it stays so there.
+- `HOSTNAMES` is the list as kubectl prints it, `["shop.example.com","www.example.com"]`, and empty without one. `ADDRESS` has every address joined with `,`; kubectl shows only the first.
+- At 80 columns the Network sub-tabs read `Services Ingresses IngressClasses netpol gc Gateways HTTPRoutes`; the table title still has the full name.
+- A cluster without Gateway API shows the shared "Not installed" block.
+- `Waiting for an address` is `Programmed=False` with the reason `AddressNotAssigned`; any other `False` is `×`. A message is the controller's own text, else the reason. An HTTPRoute takes the worst answer of the Gateways it names. One that has more than one parent is named by the first and `and 1 more`.
+- The user left the choice of these to Claude (2026-12-24): what still works in part is `◷`, not `✓`. An answer whose `observedGeneration` is older than the object's `generation` is "Changed since its controller last answered."; its line in the describe view ends in `(before the last change)`, and the table cell stays as kubectl prints it. `PartiallyInvalid` is "Part of it is not valid", because a controller either drops some rules or goes on with the last good version.
+- `useDefaultGateways` (experimental channel only) is not read: a route that relies on it reads as naming no Gateway.
+- All three have `d` and `y`. In Conditions, `Unknown` is `◷`, not `×`. A listener's own conditions are shown under it only when something is wrong.
+- A certificate is shown by its Secret's name; no Secret is read. k8rs does not check that the Gateway or Service a route names exists.
+- An HTTPRoute can hold header values, a token among them. The describe view names only the header or the query parameter, never its value. The YAML view hides the values matched on and the values that filters set or add, until `v`. So does what follows the `?` of a path that a redirect or rewrite sets, and the values of a listener's TLS options.
+- An HTTPRoute rule is one line per match: method, path (`/api and below`, `exactly /login`, `matching <regex>`), headers and query parameters, then `→` and where it goes; a weight is shown when there is more than one target, or when it is 0 (then the target gets no traffic and is not under `Sends to`); filters are named after `·`. A Service in another namespace is written `shop/web:80`.
+
+Describe of the GatewayClass `k8rs-none`:
+
+```text
+╭─ GatewayClass · k8rs-none · describe ────────────────────────────────────────────────────────────────────────────────╮
+│  Name          k8rs-none                                                                                             │
+│  Created       2026-12-20 09:37 UTC (4d2h ago)                                                                       │
+│  Controller    k8rs.test/no-controller                                                                               │
+│  Parameters    none                                                                                                  │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ◷ Accepted  Waiting for controller                                                                                │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe gatewayclass k8rs-none                                                                kubectl parity
+```
+
+Describe of the Gateway `lab/front`:
+
+```text
+╭─ Gateway · lab/front · describe ─────────────────────────────────────────────────────────────────────────────────────╮
+│  Name          front                                                                                                 │
+│  Namespace     lab                                                                                                   │
+│  Created       2026-12-20 09:37 UTC (4d2h ago)                                                                       │
+│  Class         k8rs-none                                                                                             │
+│  Address       none                                                                                                  │
+│                                                                                                                      │
+│  Listeners                                                                                                           │
+│    http · HTTP on port 80 · any host · routes from its own namespace                                                 │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ◷ Accepted    Waiting for controller                                                                              │
+│    ◷ Programmed  Waiting for controller                                                                              │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe gateway front -n lab                                                                  kubectl parity
+```
+
+Describe of an HTTPRoute with the other line forms (made-up sample; `lab/front` has one rule, `/ and below → orphan:80`, and `no answer yet` under Attached to):
+
+```text
+╭─ HTTPRoute · shop/web · describe ────────────────────────────────────────────────────────────────────────────────────╮
+│  Name          web                                                                                                   │
+│  Namespace     shop                                                                                                  │
+│  Created       2026-12-20 09:37 UTC (4d2h ago)                                                                       │
+│  Hostnames     shop.example.com, www.example.com                                                                     │
+│                                                                                                                      │
+│  Attached to                                                                                                         │
+│    Gateway infra/public · listener https                                                                             │
+│      ✓ Accepted                                                                                                      │
+│      × ResolvedRefs  backend Service web-v2 not found                                                                │
+│    Gateway infra/internal                                                                                            │
+│      ◷ no answer yet                                                                                                 │
+│                                                                                                                      │
+│  Rules                                                                                                               │
+│    GET exactly /login · header x-env → login:80                                                                      │
+│    /api and below → web:80 (weight 9), web-v2:80 (weight 1)                                                          │
+│    /old and below → no target · RequestRedirect                                                                      │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe httproute web -n shop                                                                 kubectl parity
 ```
 
 ### Config: ConfigMaps
@@ -1762,7 +1852,7 @@ Context picker (`x`) over Resources, 120×36:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
-  Services   Ingresses  ‹IngressClasses›  NetworkPolicies
+  Services   Ingresses  ‹IngressClasses›  NetworkPolicies   GatewayClasses   Gateways   HTTPRoutes
 ╭─ IngressClasses · cluster-wide · 0 ─────────────────────────────────────────────────────────────────────── / filter ─╮
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1803,7 +1893,7 @@ Context picker (`x`) over Resources, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
-  Services   Ingresses  ‹IngressClasses›  NetworkPolicies
+  Services   Ingresses  ‹IngressClasses›  netpol   gc   Gateways   HTTPRoutes
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │
 │                                                                              │

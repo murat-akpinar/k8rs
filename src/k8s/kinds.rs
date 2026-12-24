@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::fmt::Debug;
 
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
@@ -10,6 +11,7 @@ use super::access::{
 };
 use super::config_maps::ConfigMapRow;
 use super::events::EventListRow;
+use super::gateway::GatewayKind;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
@@ -84,6 +86,9 @@ pub enum KindId {
     Ingress,
     IngressClass,
     NetworkPolicy,
+    GatewayClass,
+    Gateway,
+    HttpRoute,
     Pvc,
     Pv,
     StorageClass,
@@ -199,6 +204,33 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::GatewayClass,
+        group: KindGroup::Network,
+        title: "GatewayClasses",
+        short: Some("gc"),
+        kubectl: "gatewayclasses",
+        api_group: "gateway.networking.k8s.io",
+        namespaced: false,
+    },
+    KindEntry {
+        id: KindId::Gateway,
+        group: KindGroup::Network,
+        title: "Gateways",
+        short: Some("gtw"),
+        kubectl: "gateways",
+        api_group: "gateway.networking.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::HttpRoute,
+        group: KindGroup::Network,
+        title: "HTTPRoutes",
+        short: None,
+        kubectl: "httproutes",
+        api_group: "gateway.networking.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Pvc,
         group: KindGroup::Storage,
         title: "PersistentVolumeClaims",
@@ -303,7 +335,7 @@ pub trait KindRow: Sized {
     fn suffix(&self) -> &'static str {
         ""
     }
-    // `row_of` turns it into `Warn` for an object that is being deleted, whatever its kind.
+    // `mark_deleted` turns it into `Warn` for an object that is being deleted, whatever its kind.
     fn mark(&self) -> Mark {
         Mark::None
     }
@@ -336,6 +368,9 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Ingress => IngressRow::COLUMNS,
         KindId::IngressClass => IngressClassRow::COLUMNS,
         KindId::NetworkPolicy => NetworkPolicyRow::COLUMNS,
+        KindId::GatewayClass => GatewayKind::Class.columns(),
+        KindId::Gateway => GatewayKind::Gateway.columns(),
+        KindId::HttpRoute => GatewayKind::Route.columns(),
         KindId::Pvc => PvcRow::COLUMNS,
         KindId::Pv => PvRow::COLUMNS,
         KindId::StorageClass => StorageClassRow::COLUMNS,
@@ -386,12 +421,16 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let typed = R::from_obj(obj);
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
-    if obj.meta().deletion_timestamp.is_some() {
+    mark_deleted(&mut row, obj.meta());
+    row
+}
+
+pub(super) fn mark_deleted(row: &mut TableRow, meta: &ObjectMeta) {
+    if meta.deletion_timestamp.is_some() {
         row.mark = Mark::Warn;
         row.summary.sentence = being_deleted();
         row.selector = None;
     }
-    row
 }
 
 pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
@@ -403,7 +442,7 @@ pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
 mod tests {
     use super::*;
     use k8s_openapi::api::core::v1::ConfigMap;
-    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
     use k8s_openapi::serde_json::{Value, from_value, json};
 
     fn config_map(ns: &str, name: &str, keys: &[&str]) -> ConfigMap {

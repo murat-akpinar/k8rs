@@ -407,3 +407,73 @@ fn a_tab_in_a_revealed_value_becomes_spaces_instead_of_vanishing() {
     let all = text(&yaml_doc::<ConfigMap, true>(&cm));
     assert!(all.contains("127.0.0.1    localhost"), "{all}");
 }
+
+#[test]
+fn a_routes_header_and_query_values_are_hidden_until_revealed_in_every_place() {
+    let pair = |name: &str| json!([{"name": name, "value": SECRET}]);
+    let filters = json!([
+        {"type": "RequestHeaderModifier", "requestHeaderModifier": {"set": pair("n1"), "add": pair("n2")}},
+        {"type": "ResponseHeaderModifier", "responseHeaderModifier": {"set": pair("n3"), "add": pair("n4")}}]);
+    // Without `apiVersion` and `kind`: the values are found by path.
+    let route: DynamicObject = from_value(json!({
+        "metadata": {"name": "web", "annotations": {LAST_APPLIED: SECRET}},
+        "spec": {"rules": [{
+            "matches": [{"path": {"value": "/api"}, "headers": pair("n5"), "queryParams": pair("n6")}],
+            "filters": filters,
+            "backendRefs": [{"name": "web", "filters": filters}]}]}}))
+    .unwrap();
+    let doc = yaml_doc::<DynamicObject, false>(&route);
+    let all = text(&doc);
+    assert!(doc.hidden && !all.contains(SECRET), "{all}");
+    assert_eq!(all.matches(HIDDEN).count(), 10, "{all}");
+    assert!(
+        all.contains("name: n6") && all.contains("value: /api"),
+        "{all}"
+    );
+    let open = text(&yaml_doc::<DynamicObject, true>(&route));
+    assert_eq!(open.matches(SECRET).count(), 11, "{open}");
+}
+
+#[test]
+fn a_gateway_keeps_its_kind_in_yaml_and_an_odd_spec_does_not_panic() {
+    let gateway: DynamicObject = from_value(json!({
+        "apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+        "metadata": {"name": "front"}, "spec": {"gatewayClassName": "c"}}))
+    .unwrap();
+    let doc = yaml_doc::<DynamicObject, false>(&gateway);
+    assert!(!doc.hidden);
+    let all = text(&doc);
+    assert!(
+        all.contains("kind: Gateway") && all.contains("gatewayClassName: c"),
+        "{all}"
+    );
+    for spec in [
+        json!(null),
+        json!([1]),
+        json!({"rules": [1, {"matches": "x", "filters": {}}]}),
+    ] {
+        let odd: DynamicObject = from_value(json!({"metadata": {}, "spec": spec})).unwrap();
+        assert!(!yaml_doc::<DynamicObject, false>(&odd).hidden);
+    }
+}
+
+#[test]
+fn a_listeners_tls_options_and_the_query_of_a_new_path_are_hidden_until_revealed() {
+    let filters = json!([
+        {"requestRedirect": {"path": {"replaceFullPath": format!("/cb?t={SECRET}")}}},
+        {"urlRewrite": {"path": {"replacePrefixMatch": format!("/new?t={SECRET}")}}},
+        {"urlRewrite": {"path": {"replacePrefixMatch": "/plain"}}}]);
+    let object: DynamicObject = from_value(json!({"metadata": {}, "spec": {
+        "listeners": [{"tls": {"options": {"example.com/key": SECRET}}}],
+        "rules": [{"filters": filters, "backendRefs": [{"filters": filters}]}]}}))
+    .unwrap();
+    let doc = yaml_doc::<DynamicObject, false>(&object);
+    let all = text(&doc);
+    assert!(doc.hidden && !all.contains(SECRET), "{all}");
+    assert_eq!(all.matches(HIDDEN).count(), 5, "{all}");
+    for kept in ["example.com/key", "/cb?", "/new?", "/plain"] {
+        assert!(all.contains(kept), "{kept}: {all}");
+    }
+    let open = text(&yaml_doc::<DynamicObject, true>(&object));
+    assert_eq!(open.matches(SECRET).count(), 5);
+}

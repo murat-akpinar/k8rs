@@ -500,7 +500,9 @@ pub fn describe_node(
 }
 // --- END FEATURE: describe-node ---
 
+mod gateway;
 mod workloads;
+pub use gateway::describe_gateway_api;
 pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,

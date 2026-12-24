@@ -92,6 +92,13 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+pub(super) fn plain(text: &str, facts: &[(&'static str, String)]) -> Summary {
+    Summary {
+        sentence: sentence(text),
+        facts: facts.iter().map(|(l, v)| fact(l, v)).collect(),
+    }
+}
+
 pub(super) fn being_deleted() -> Live {
     sentence("Being deleted.")
 }
@@ -566,7 +573,7 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
 }
 
 // Stops at `LIST_MAX` and says so with `…`, so a huge list costs no more than its shown part.
-fn list(items: impl Iterator<Item = String>) -> String {
+pub(super) fn list(items: impl Iterator<Item = String>) -> String {
     let mut out = String::new();
     for item in items {
         let item = fit_text(&bounded(&item), LIST_MAX);

@@ -1,0 +1,48 @@
+{
+    "apiVersion": "gateway.networking.k8s.io/v1",
+    "kind": "Gateway",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"gateway.networking.k8s.io/v1\",\"kind\":\"Gateway\",\"metadata\":{\"annotations\":{},\"name\":\"front\",\"namespace\":\"lab\"},\"spec\":{\"gatewayClassName\":\"k8rs-none\",\"listeners\":[{\"name\":\"http\",\"port\":80,\"protocol\":\"HTTP\"}]}}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:54Z",
+        "generation": 1,
+        "name": "front",
+        "namespace": "lab",
+        "resourceVersion": "206409",
+        "uid": "f6b9d8cf-c602-4fe3-9190-76ec7c9beac4"
+    },
+    "spec": {
+        "gatewayClassName": "k8rs-none",
+        "listeners": [
+            {
+                "allowedRoutes": {
+                    "namespaces": {
+                        "from": "Same"
+                    }
+                },
+                "name": "http",
+                "port": 80,
+                "protocol": "HTTP"
+            }
+        ]
+    },
+    "status": {
+        "conditions": [
+            {
+                "lastTransitionTime": "1970-01-01T00:00:00Z",
+                "message": "Waiting for controller",
+                "reason": "Pending",
+                "status": "Unknown",
+                "type": "Accepted"
+            },
+            {
+                "lastTransitionTime": "1970-01-01T00:00:00Z",
+                "message": "Waiting for controller",
+                "reason": "Pending",
+                "status": "Unknown",
+                "type": "Programmed"
+            }
+        ]
+    }
+}

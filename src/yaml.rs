@@ -13,7 +13,9 @@ use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::serde::Serialize;
+use k8s_openapi::serde_json::Value;
 use kube::Resource;
+use kube::core::DynamicObject;
 
 use crate::describe::{is_object_copy, mask_env_with};
 use crate::k8s::{LOG_LINE_MAX, cut_line, hide_queries, strip_control};
@@ -119,6 +121,69 @@ impl Shown for Ingress {}
 impl Shown for IngressClass {}
 impl Shown for NetworkPolicy {}
 impl Shown for PersistentVolumeClaim {}
+
+// --- START FEATURE: hide-route-values ---
+// An HTTPRoute's header values, matched on or set by a filter, can be a token (security.md), so
+// they, the query values and a listener's free-form TLS options stay hidden until `v`. Found by
+// path, whatever the object says it is.
+fn each<'a>(holder: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    let found = holder.get_mut(key).and_then(Value::as_array_mut);
+    found.into_iter().flatten()
+}
+
+fn hide_named_values(holder: &mut Value, keys: [&str; 2]) {
+    for key in keys {
+        for value in each(holder, key).filter_map(|pair| pair.get_mut("value")) {
+            *value = HIDDEN.into();
+        }
+    }
+}
+
+fn hide_new_path_query(path: &mut Value) {
+    for key in ["replaceFullPath", "replacePrefixMatch"] {
+        if let Some(value) = path.get_mut(key) {
+            let start = value.as_str().and_then(|p| p.split_once('?'));
+            if let Some((start, _)) = start {
+                *value = format!("{start}?{HIDDEN}").into();
+            }
+        }
+    }
+}
+
+fn hide_filter_values(holder: &mut Value) {
+    for filter in each(holder, "filters") {
+        for key in ["requestHeaderModifier", "responseHeaderModifier"] {
+            if let Some(headers) = filter.get_mut(key) {
+                hide_named_values(headers, ["set", "add"]);
+            }
+        }
+        for key in ["requestRedirect", "urlRewrite"] {
+            if let Some(path) = filter.get_mut(key).and_then(|f| f.get_mut("path")) {
+                hide_new_path_query(path);
+            }
+        }
+    }
+}
+
+impl Shown for DynamicObject {
+    fn mask_values(&mut self) {
+        let Some(spec) = self.data.get_mut("spec") else {
+            return;
+        };
+        for listener in each(spec, "listeners") {
+            let options = listener.pointer_mut("/tls/options");
+            let options = options.and_then(Value::as_object_mut);
+            let values = options.into_iter().flat_map(|o| o.values_mut());
+            values.for_each(|v| *v = HIDDEN.into());
+        }
+        for rule in each(spec, "rules") {
+            each(rule, "matches").for_each(|m| hide_named_values(m, ["headers", "queryParams"]));
+            hide_filter_values(rule);
+            each(rule, "backendRefs").for_each(hide_filter_values);
+        }
+    }
+}
+// --- END FEATURE: hide-route-values ---
 
 // --- START FEATURE: hide-config-values ---
 // A ConfigMap's values, and the free-form volume settings an admin can put a password in, stay

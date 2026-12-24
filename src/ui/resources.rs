@@ -136,10 +136,10 @@ fn mark_style(t: &Theme, mark: Mark) -> Style {
     }
 }
 
-// `READY` and `STATUS` say what the mark says, so they share its colour.
+// These say what the mark says, so they share its colour.
 fn cell_style(t: &Theme, head: &str, cell: &str, mark: Mark) -> Style {
     match (head, cell) {
-        ("READY" | "STATUS", _) => mark_style(t, mark),
+        ("READY" | "STATUS" | "ACCEPTED" | "PROGRAMMED", _) => mark_style(t, mark),
         ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
         ("TARGETS", cell) if cell.contains("<unknown>") => t.warn,
         _ => t.text,
@@ -767,6 +767,14 @@ mod tests {
     }
 
     #[test]
+    fn the_seven_network_kinds_fit_80_columns_with_two_short_names() {
+        let kinds: Vec<&KindEntry> = kinds_of(KindGroup::Network).collect();
+        let want = "Services Ingresses IngressClasses netpol gc Gateways HTTPRoutes";
+        assert_eq!(tab_names(&kinds, 78).join(" "), want);
+        assert!(tab_names(&kinds, 118).contains(&"NetworkPolicies"));
+    }
+
+    #[test]
     fn the_group_and_kind_rows_of_every_kind_fit_80_columns() {
         for want in KINDS {
             let mut a = app();
@@ -798,7 +806,7 @@ mod tests {
         let line = |y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>();
         assert_eq!(
             line(1).trim_end(),
-            "  Services  ‹Ingresses›  IngressClasses   NetworkPolicies"
+            "  Services  ‹Ingresses›  IngressClasses   netpol   gc   Gateways   HTTPRoutes"
         );
         assert_eq!(buf[(14, 0)].symbol(), "N");
         assert_eq!(buf[(14, 0)].modifier, a.theme.tab_selected.add_modifier);
@@ -1480,6 +1488,8 @@ mod tests {
         ] {
             assert_eq!(cell_style(&t, "READY", "1/2", mark), want);
             assert_eq!(cell_style(&t, "STATUS", "Failed", mark), want);
+            assert_eq!(cell_style(&t, "ACCEPTED", "True", mark), want);
+            assert_eq!(cell_style(&t, "PROGRAMMED", "False", mark), want);
             assert_eq!(cell_style(&t, "SUSPEND", "True", mark), t.warn);
             assert_eq!(cell_style(&t, "SUSPEND", "False", mark), t.text);
             assert_eq!(

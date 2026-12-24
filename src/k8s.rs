@@ -20,6 +20,7 @@ mod access;
 mod config_maps;
 mod events;
 mod failure;
+mod gateway;
 mod hpas;
 mod ingresses;
 mod jobs;
@@ -41,6 +42,11 @@ pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};
+pub(crate) use gateway::{
+    Condition, Health as ConditionHealth, MAX_LISTENERS, addresses, conditions, hostnames, items,
+    listener_text, parameters, parents, target_text, target_weight, text_at,
+};
+pub use gateway::{GatewayKind, gateway_api, gateway_row};
 pub use hpas::{HpaRow, metric_texts, slim_hpa};
 pub use ingresses::{IngressClassRow, IngressRow};
 pub use jobs::{CronJobRow, JobRow, slim_job};

@@ -28,7 +28,7 @@ use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Api;
-use kube::core::NamespaceResourceScope;
+use kube::core::{DynamicObject, NamespaceResourceScope};
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as async_mpsc;
@@ -50,11 +50,12 @@ use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow, CronJobRow,
-    DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow, IngressClassRow, IngressRow,
-    JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, NetworkPolicyRow, PvRow, PvcRow,
-    RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow,
-    StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event,
-    slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
+    DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow, IngressClassRow,
+    IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, NetworkPolicyRow, PvRow,
+    PvcRow, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError, Signal,
+    StatefulSetRow, StorageClassRow, TableRow, connect, gateway_api, gateway_row, list_contexts,
+    load, row_of, scoped_api, slim, slim_event, slim_hpa, slim_job, slim_node, stream_logs,
+    watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -312,6 +313,22 @@ where
     watch_kind(api, config, move |o| wrap(Box::new(whole(o))), tx)
 }
 
+// Header values are blanked before the object is kept (security.md).
+fn watch_gateway(
+    client: &kube::Client,
+    kind: GatewayKind,
+    namespace: Option<&str>,
+    config: watcher::Config,
+    tx: async_mpsc::Sender<KindUpdate<Object>>,
+) -> JoinHandle<()> {
+    let keep = move |obj: &DynamicObject| {
+        let mut obj = whole(obj);
+        obj.mask_values();
+        Object::GatewayApi(kind, Box::new(obj))
+    };
+    watch_kind(gateway_api(client, kind, namespace), config, keep, tx)
+}
+
 fn watch_object(
     client: &kube::Client,
     kind: KindId,
@@ -329,6 +346,9 @@ fn watch_object(
         KindId::Service => watch_whole(client, namespace, config, Object::Service, tx),
         KindId::Ingress => watch_whole(client, namespace, config, Object::Ingress, tx),
         KindId::NetworkPolicy => watch_whole(client, namespace, config, Object::NetworkPolicy, tx),
+        KindId::GatewayClass => watch_gateway(client, GatewayKind::Class, namespace, config, tx),
+        KindId::Gateway => watch_gateway(client, GatewayKind::Gateway, namespace, config, tx),
+        KindId::HttpRoute => watch_gateway(client, GatewayKind::Route, namespace, config, tx),
         KindId::Pvc => watch_whole(client, namespace, config, Object::Pvc, tx),
         KindId::ConfigMap => {
             let keys = |cm: &ConfigMap| Object::ConfigMap(Box::new(ConfigMapKeys::of(cm)));
@@ -391,7 +411,6 @@ struct YamlWatch {
 fn watch_yaml<K>(api: Api<K>, watch: YamlWatch) -> JoinHandle<()>
 where
     K: Shown + DeserializeOwned + Debug + Send + 'static,
-    K::DynamicType: Default + Eq + Hash + Clone,
 {
     let YamlWatch { config, reveal, tx } = watch;
     if reveal {
@@ -421,6 +440,11 @@ fn watch_kind_yaml(
         KindId::Ingress => watch_yaml(scoped_api::<Ingress>(client, namespace), watch),
         KindId::IngressClass => watch_yaml(Api::<IngressClass>::all(client.clone()), watch),
         KindId::NetworkPolicy => watch_yaml(scoped_api::<NetworkPolicy>(client, namespace), watch),
+        KindId::GatewayClass => {
+            watch_yaml(gateway_api(client, GatewayKind::Class, namespace), watch)
+        }
+        KindId::Gateway => watch_yaml(gateway_api(client, GatewayKind::Gateway, namespace), watch),
+        KindId::HttpRoute => watch_yaml(gateway_api(client, GatewayKind::Route, namespace), watch),
         KindId::Pvc => watch_yaml(
             scoped_api::<PersistentVolumeClaim>(client, namespace),
             watch,
@@ -453,6 +477,17 @@ fn watch_rows<R: KindRow + 'static>(
     tx: async_mpsc::Sender<KindUpdate<TableRow>>,
 ) -> JoinHandle<()> {
     watch_kind(api, watcher::Config::default(), row_of::<R>, tx)
+}
+
+fn watch_gateway_rows(
+    client: &kube::Client,
+    kind: GatewayKind,
+    namespace: Option<&str>,
+    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
+) -> JoinHandle<()> {
+    let api = gateway_api(client, kind, namespace);
+    let row = move |obj: &DynamicObject| gateway_row(kind, obj);
+    watch_kind(api, watcher::Config::default(), row, tx)
 }
 
 // A ConfigMap can be 1 MiB, and a page is decoded whole before its rows drop the values.
@@ -488,6 +523,9 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::Ingress => watch_rows::<IngressRow>(scoped_api(&client, ns), tx),
         KindId::IngressClass => watch_rows::<IngressClassRow>(Api::all(client), tx),
         KindId::NetworkPolicy => watch_rows::<NetworkPolicyRow>(scoped_api(&client, ns), tx),
+        KindId::GatewayClass => watch_gateway_rows(&client, GatewayKind::Class, ns, tx),
+        KindId::Gateway => watch_gateway_rows(&client, GatewayKind::Gateway, ns, tx),
+        KindId::HttpRoute => watch_gateway_rows(&client, GatewayKind::Route, ns, tx),
         KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
         KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
         KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),

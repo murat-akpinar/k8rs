@@ -37,13 +37,13 @@ pub(crate) fn limit_text(limit: Option<&IntOrString>) -> String {
 }
 
 fn title(kind: &str, meta: &ObjectMeta) -> String {
-    let namespace = meta.namespace.as_deref().unwrap_or_default();
+    let namespace = meta.namespace.as_ref().map(|ns| format!("{ns}/"));
     let name = meta.name.as_deref().unwrap_or_default();
-    bounded(&format!("{kind} · {namespace}/{name}"))
+    bounded(&format!("{kind} · {}{name}", namespace.unwrap_or_default()))
 }
 
 // Name, namespace, created and labels, then `facts` after them.
-fn head(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Section {
+pub(super) fn head(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Section {
     let (_, mut rows) = meta_section(meta, now);
     insert_after(&mut rows, &["Created", "Labels"], facts);
     (String::new(), rows)
@@ -109,7 +109,7 @@ fn selector(selector: &LabelSelector) -> Row {
     row("Selector", &selector_text(selector))
 }
 
-fn finish(
+pub(super) fn finish(
     kind: &str,
     meta: &ObjectMeta,
     sections: Vec<Option<Section>>,
@@ -645,7 +645,7 @@ fn policy_port_text(port: &NetworkPolicyPort) -> String {
 }
 
 // A line that is cut ends in `…`, so a shortened permission never reads as the whole one.
-fn rule_text(text: &str) -> String {
+pub(super) fn rule_text(text: &str) -> String {
     fit_text(&strip_control(text), MAX_ERROR_CHARS)
 }
 

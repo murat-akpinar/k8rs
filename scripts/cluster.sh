@@ -473,6 +473,10 @@ capture() {
   capture_object pvcs pvc unbound lab
   capture_object configmaps cm app-settings lab
   capture_storage
+  mkdir -p tests/fixtures/gateway-api
+  kubectl --context "$ctx" get gatewayclass k8rs-none -o json >tests/fixtures/gateway-api/gatewayclass-k8rs-none.json
+  kubectl --context "$ctx" -n lab get gateway front -o json >tests/fixtures/gateway-api/gateway-front.json
+  kubectl --context "$ctx" -n lab get httproute front -o json >tests/fixtures/gateway-api/httproute-front.json
   mkdir -p tests/fixtures/rbac
   kubectl --context "$ctx" -n lab get role pod-reader -o json >tests/fixtures/rbac/role-pod-reader.json
   kubectl --context "$ctx" -n lab get rolebinding pod-reader -o json >tests/fixtures/rbac/rolebinding-pod-reader.json

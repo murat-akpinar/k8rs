@@ -2093,6 +2093,8 @@ mod tests {
             (KindId::Ingress, "ingress", "Ingress"),
             (KindId::NetworkPolicy, "networkpolicy", "NetworkPolicy"),
             (KindId::ConfigMap, "configmap", "ConfigMap"),
+            (KindId::Gateway, "gateway", "Gateway"),
+            (KindId::HttpRoute, "httproute", "HTTPRoute"),
             (
                 KindId::Hpa,
                 "horizontalpodautoscaler",
@@ -2174,6 +2176,36 @@ mod tests {
                 format!("kubectl get {noun} standard -o yaml")
             );
         }
+    }
+
+    #[test]
+    fn a_gateway_class_is_described_without_a_namespace_whatever_is_picked() {
+        let mut a = connected(resources());
+        a.scope = Some("shop".into());
+        resources::select_kind(&mut a, KindId::GatewayClass);
+        assert_eq!(a.kind_request.take().map(|r| r.namespace), Some(None));
+        let row = TableRow {
+            name: "main".into(),
+            ..TableRow::default()
+        };
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(vec![row]));
+        press(&mut a, KeyCode::Char('n'));
+        assert!(a.picker.is_none());
+        for key in [KeyCode::Char('d'), KeyCode::Enter] {
+            press(&mut a, key);
+            let subject = a.describe.as_ref().map(|v| v.subject.clone()).unwrap();
+            assert_eq!(subject.title(), "GatewayClass · main");
+            assert_eq!(subject.command(), "kubectl describe gatewayclass main");
+            assert_eq!(subject.event_namespace(), "default");
+            press(&mut a, KeyCode::Esc);
+        }
+        press(&mut a, KeyCode::Char('y'));
+        let subject = a.yaml.as_ref().map(|v| v.subject.clone()).unwrap();
+        assert_eq!(
+            subject.yaml_command(),
+            "kubectl get gatewayclass main -o yaml"
+        );
     }
 
     #[test]
