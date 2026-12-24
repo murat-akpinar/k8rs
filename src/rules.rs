@@ -8,7 +8,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use crate::k8s::{PRESSURES, bounded, message_text, strip_control};
+use crate::k8s::{PRESSURES, bounded, bounded_message, strip_control};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
@@ -185,13 +185,9 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
     let name = bounded(job.metadata.name.as_deref().unwrap_or_default());
     let namespace = job.metadata.namespace.as_deref().map(bounded);
     let mut why = "the Job failed and will not run again".to_owned();
-    if let Some(m) = condition
-        .message
-        .as_deref()
-        .map(bounded)
-        .filter(|m| !m.is_empty())
-    {
-        why += &format!("; {m}");
+    let message = bounded_message(condition.message.as_deref());
+    if !message.is_empty() {
+        why += &format!("; {message}");
     }
     let flags = namespace
         .as_deref()
@@ -255,10 +251,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
         } else {
             reason
         },
-        why: format!(
-            "{lead}{}",
-            bounded(condition.message.as_deref().unwrap_or_default())
-        ),
+        why: format!("{lead}{}", bounded_message(condition.message.as_deref())),
         commands: vec![format!("kubectl describe hpa {name}{flags}")],
         name,
         container: None,
@@ -320,18 +313,14 @@ fn node_finding(node: &Node, severity: Severity, status: &str, why: String) -> F
 }
 
 fn not_ready_finding(node: &Node, conditions: &[NodeCondition]) -> Finding {
-    let message = conditions
-        .iter()
-        .find(|c| c.type_ == "Ready")
-        .and_then(|c| c.message.as_deref())
-        .map(bounded)
-        .filter(|m| !m.is_empty());
+    let ready = conditions.iter().find(|c| c.type_ == "Ready");
+    let message = bounded_message(ready.and_then(|c| c.message.as_deref()));
     let mut why = format!(
         "the kubelet has not reported it ready for over {} minutes",
         NOT_READY_AFTER.as_mins()
     );
-    if let Some(m) = message {
-        why += &format!("; {m}");
+    if !message.is_empty() {
+        why += &format!("; {message}");
     }
     node_finding(node, Severity::Error, "NotReady", why)
 }
@@ -511,7 +500,7 @@ fn unschedulable_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
             && c.status == "False"
             && c.reason.as_deref() == Some(UNSCHEDULABLE)
     })?;
-    let message = bounded(c.message.as_deref().unwrap_or_default());
+    let message = bounded_message(c.message.as_deref());
     Some(Diagnosis {
         severity: Severity::Warn,
         status: "Pending".to_owned(),
@@ -596,7 +585,7 @@ fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref()?.waiting.as_ref()?;
     let reason = bounded(waiting.reason.as_deref()?);
     let reason = reason.as_str();
-    let message = bounded(&message_text(waiting.message.as_deref()));
+    let message = bounded_message(waiting.message.as_deref());
     let why = if IMAGE_REASONS.contains(&reason) {
         let image = bounded(
             spec_container(pod.spec.as_ref(), &cs.name)
@@ -1745,5 +1734,52 @@ mod tests {
             counts.pods.failing, 2,
             "a Job finding cannot reach the Failing count"
         );
+    }
+
+    // The address crosses the cut in the second one.
+    fn messages_with_a_query() -> [String; 2] {
+        let address = "Get \"http://a/h?token=dummy\": eof";
+        [address.into(), format!("{}{address}", "x".repeat(370))]
+    }
+
+    fn hides_the_query(found: &[Finding]) {
+        assert_eq!(found.len(), 1);
+        let why = &found[0].why;
+        assert!(why.contains("http://a/h?…"), "{why}");
+        assert!(!why.contains("token"), "{why}");
+    }
+
+    #[test]
+    fn a_job_and_an_hpa_hide_the_query_of_an_address_in_their_condition() {
+        for message in messages_with_a_query() {
+            let mut job = job_fixture("broken-job");
+            failed(&mut job).message = Some(message.clone());
+            hides_the_query(&job_findings(&job));
+            hides_the_query(&job_findings(&crate::k8s::slim_job(&job)));
+            let mut hpa = hpa_unable("FailedGetScale", None);
+            let all = hpa.status.as_mut().unwrap().conditions.as_mut().unwrap();
+            let able = all.iter_mut().find(|c| c.type_ == "AbleToScale").unwrap();
+            able.message = Some(message);
+            hides_the_query(&hpa_findings(&hpa));
+            hides_the_query(&hpa_findings(&crate::k8s::slim_hpa(&hpa)));
+        }
+    }
+
+    #[test]
+    fn a_node_and_an_unschedulable_pod_hide_the_query_of_an_address_in_their_condition() {
+        for message in messages_with_a_query() {
+            let node: Node = serde_json::from_value(serde_json::json!({"status": {"conditions": [
+                {"type": "Ready", "status": "False", "message": message,
+                 "lastTransitionTime": "2026-12-14T10:00:00Z"}]}}))
+            .unwrap();
+            let now = "2026-12-14T12:00:00Z".parse().unwrap();
+            hides_the_query(&node_findings(&node, now));
+            let pod: Pod =
+                serde_json::from_value(serde_json::json!({"status": {"phase": "Pending",
+                "conditions": [{"type": "PodScheduled", "status": "False",
+                    "reason": UNSCHEDULABLE, "message": message}]}}))
+                .unwrap();
+            hides_the_query(&pod_findings(&pod, now));
+        }
     }
 }

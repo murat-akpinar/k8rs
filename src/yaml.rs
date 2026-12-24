@@ -6,8 +6,8 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, ContainerState, Node, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec,
-    PodStatus, Service,
+    ConfigMap, ContainerStatus, Node, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec,
+    Service, VolumeHealthCondition,
 };
 use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
@@ -57,26 +57,35 @@ fn hide_pod_spec(spec: &mut PodSpec) {
     hide_volume_settings(spec);
 }
 
-fn hide_status_queries(status: &mut PodStatus) {
-    let all = [
-        &mut status.init_container_statuses,
-        &mut status.container_statuses,
-        &mut status.ephemeral_container_statuses,
-    ];
-    let containers = all.into_iter().flatten().flatten();
-    let states = containers.flat_map(|c| [&mut c.state, &mut c.last_state]);
-    for ContainerState {
-        waiting,
-        terminated,
-        ..
-    } in states.flatten()
-    {
-        let waiting = waiting.as_mut().and_then(|w| w.message.as_mut());
-        let ended = terminated.as_mut().and_then(|t| t.message.as_mut());
-        for message in waiting.into_iter().chain(ended) {
-            *message = hide_queries(message, HIDDEN);
-        }
-    }
+// The messages under `status.conditions` of any typed object.
+macro_rules! condition_messages {
+    ($obj:expr) => {{
+        let conditions = $obj.status.iter_mut().flat_map(|s| &mut s.conditions);
+        conditions.flatten().filter_map(|c| c.message.as_mut())
+    }};
+}
+
+fn container_messages(
+    lists: [&mut Option<Vec<ContainerStatus>>; 3],
+) -> impl Iterator<Item = &mut String> {
+    lists.into_iter().flatten().flatten().flat_map(|c| {
+        let states = [&mut c.state, &mut c.last_state].into_iter().flatten();
+        let states = states.flat_map(|s| {
+            let waiting = s.waiting.as_mut().and_then(|w| w.message.as_mut());
+            let ended = s.terminated.as_mut().and_then(|t| t.message.as_mut());
+            waiting.into_iter().chain(ended)
+        });
+        let devices = c.allocated_resources_status.iter_mut().flatten();
+        let devices = devices.flat_map(|d| d.resources.iter_mut().flatten());
+        states.chain(devices.filter_map(|r| r.message.as_mut()))
+    })
+}
+
+fn health_messages(
+    conditions: &mut Option<Vec<VolumeHealthCondition>>,
+) -> impl Iterator<Item = &mut String> {
+    let all = conditions.iter_mut().flatten();
+    all.filter_map(|c| c.message.as_mut())
 }
 
 fn drop_copies(meta: &mut ObjectMeta) {
@@ -102,25 +111,70 @@ pub trait Shown: Resource + Serialize + Clone + PartialEq {
     fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
         Vec::new()
     }
+    // What controllers and drivers wrote under `status`; an address in it can hold a token. Apart from
+    // `mask_values`, because the describe view keeps an object masked by that and draws `…` itself.
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        Vec::new()
+    }
 }
 
 impl Shown for Pod {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.as_mut()
     }
-    fn mask_values(&mut self) {
-        self.pod_spec_mut().map(hide_pod_spec);
-        self.status.iter_mut().for_each(hide_status_queries);
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        let Some(status) = self.status.as_mut() else {
+            return Vec::new();
+        };
+        let conditions = status.conditions.iter_mut().flatten();
+        let mut all: Vec<_> = conditions.filter_map(|c| c.message.as_mut()).collect();
+        all.extend(status.message.as_mut());
+        all.extend(container_messages([
+            &mut status.init_container_statuses,
+            &mut status.container_statuses,
+            &mut status.ephemeral_container_statuses,
+        ]));
+        let volumes = status.volume_health.iter_mut().flatten();
+        all.extend(volumes.flat_map(|v| health_messages(&mut v.health_conditions)));
+        all
     }
 }
 
-impl Shown for Node {}
-impl Shown for Service {}
-impl Shown for HorizontalPodAutoscaler {}
+impl Shown for Node {
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
+    }
+}
+
+impl Shown for Service {
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        let conditions = self.status.iter_mut().flat_map(|s| &mut s.conditions);
+        conditions.flatten().map(|c| &mut c.message).collect()
+    }
+}
+
+impl Shown for HorizontalPodAutoscaler {
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
+    }
+}
+
+impl Shown for PersistentVolumeClaim {
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        let Some(status) = self.status.as_mut() else {
+            return Vec::new();
+        };
+        let conditions = status.conditions.iter_mut().flatten();
+        let conditions = conditions.filter_map(|c| c.message.as_mut());
+        let health = status.health_status.iter_mut();
+        let health = health.flat_map(|h| health_messages(&mut h.health_conditions));
+        conditions.chain(health).collect()
+    }
+}
+
 impl Shown for Ingress {}
 impl Shown for IngressClass {}
 impl Shown for NetworkPolicy {}
-impl Shown for PersistentVolumeClaim {}
 
 // --- START FEATURE: hide-route-values ---
 // An HTTPRoute's header values, matched on or set by a filter, can be a token (security.md), so
@@ -182,6 +236,24 @@ impl Shown for DynamicObject {
             each(rule, "backendRefs").for_each(hide_filter_values);
         }
     }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        let Some(status) = self.data.get_mut("status").and_then(Value::as_object_mut) else {
+            return Vec::new();
+        };
+        let lists = status.iter_mut().flat_map(|(key, list)| {
+            let list = list.as_array_mut().into_iter().flatten();
+            let nested = key != "conditions";
+            list.flat_map(move |item| match nested {
+                true => each(item, "conditions").collect(),
+                false => vec![item],
+            })
+        });
+        let messages = lists.filter_map(|c| match c.get_mut("message") {
+            Some(Value::String(message)) => Some(message),
+            _ => None,
+        });
+        messages.collect()
+    }
 }
 // --- END FEATURE: hide-route-values ---
 
@@ -212,6 +284,10 @@ impl Shown for PersistentVolume {
         hide(spec.flex_volume.as_mut().and_then(|f| f.options.as_mut()));
         hide_list(spec.mount_options.as_mut());
     }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        let status = self.status.iter_mut();
+        status.filter_map(|s| s.message.as_mut()).collect()
+    }
 }
 // --- END FEATURE: hide-config-values ---
 
@@ -222,6 +298,9 @@ impl Shown for Deployment {
     }
     fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
         self.spec.template.metadata.iter_mut().collect()
+    }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
     }
 }
 
@@ -234,6 +313,9 @@ impl Shown for StatefulSet {
         let template = self.spec.template.metadata.iter_mut();
         template.chain(claims.map(|c| &mut c.metadata)).collect()
     }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
+    }
 }
 
 impl Shown for DaemonSet {
@@ -242,6 +324,9 @@ impl Shown for DaemonSet {
     }
     fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
         self.spec.template.metadata.iter_mut().collect()
+    }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
     }
 }
 
@@ -252,6 +337,9 @@ impl Shown for Job {
     fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
         let spec = self.spec.iter_mut();
         spec.flat_map(|s| s.template.metadata.as_mut()).collect()
+    }
+    fn messages_mut(&mut self) -> Vec<&mut String> {
+        condition_messages!(self).collect()
     }
 }
 
@@ -270,8 +358,9 @@ impl Shown for CronJob {
 }
 
 // --- START FEATURE: yaml-shown ---
-// What the YAML view may show of an object. Unless `reveal`, the values `mask_values`
-// hides and any annotation that repeats the object never reach the text (security.md).
+// What the YAML view may show of an object. Unless `reveal`, the values `mask_values` hides, the
+// address queries in `messages_mut` and any annotation that repeats the object never reach the
+// text (security.md).
 pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
     let mut obj = obj.clone();
     obj.meta_mut().managed_fields = None;
@@ -279,6 +368,9 @@ pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
         drop_copies(obj.meta_mut());
         obj.inner_metas_mut().into_iter().for_each(drop_copies);
         obj.mask_values();
+        for message in obj.messages_mut() {
+            *message = hide_queries(message, HIDDEN);
+        }
     }
     obj
 }

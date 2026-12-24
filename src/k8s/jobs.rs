@@ -2,10 +2,10 @@ use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition, JobStatus};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
 use super::kinds::{KindRow, Mark};
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
+use super::{bounded, bounded_message};
 use crate::ui::format_age;
 
 const NONE: &str = "<none>";
@@ -44,7 +44,7 @@ pub fn slim_job(job: &Job) -> Job {
     let meta = &job.metadata;
     let conditions = job.status.as_ref().and_then(|s| s.conditions.clone());
     let cut = |c: JobCondition| JobCondition {
-        message: c.message.as_deref().map(bounded),
+        message: c.message.as_deref().map(|m| bounded_message(Some(m))),
         reason: c.reason.as_deref().map(bounded),
         ..c
     };

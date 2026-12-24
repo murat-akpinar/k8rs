@@ -1436,7 +1436,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - Acceptance: a unit test per helper with a 150-character message, and a tui-snapshot at 80×24
 
-- [ ] Hide the query of an address in the condition messages of the YAML view, Problems and the Resources table
+- [x] Hide the query of an address in the condition messages of the YAML view, Problems and the Resources table
   - From the security review of the long condition messages: the describe views draw `…` after the `?` of an address in a condition, but the YAML view with hidden values masks only container status messages (`src/yaml.rs`). An HPA's `FailedGetExternalMetric` can repeat an adapter's address with a key in it.
   - The same messages reach Problems and the row summaries through `bounded` alone: `src/rules.rs` (`c.message`, `condition.message`), `src/k8s/hpas.rs`, `src/k8s/jobs.rs`.
   - Uses: `hide_queries`, `Shown::mask_values`

@@ -892,6 +892,23 @@ mod tests {
     }
 
     #[test]
+    fn an_hpa_and_a_job_row_never_show_the_query_of_an_address() {
+        let status = |kind: &str, status: &str| {
+            json!({"conditions": [{"type": kind, "status": status, "reason": "R",
+                "message": "Get \"http://a/h?token=dummy\": eof"}]})
+        };
+        let spec = json!({"maxReplicas": 1, "scaleTargetRef": {"kind": "Deployment", "name": "w"}});
+        let mut active = status("ScalingActive", "False");
+        active["desiredReplicas"] = 1.into();
+        assert_eq!(
+            says::<HpaRow>(json!({"spec": spec, "status": active})),
+            "the HPA is not scaling: Get \"http://a/h?…\": eof"
+        );
+        let job = lines::<JobRow>(json!({"status": status("Failed", "True")}));
+        assert!(!job.join("\n").contains("token"), "{job:?}");
+    }
+
+    #[test]
     fn an_hpa_repeats_its_problems_text() {
         let hpa = |status: &str, reason: &str| {
             json!({"spec": {"maxReplicas": 10, "minReplicas": 1,

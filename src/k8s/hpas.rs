@@ -5,10 +5,10 @@ use k8s_openapi::api::autoscaling::v2::{
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
 use super::kinds::{KindRow, Mark};
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
+use super::{bounded, bounded_message};
 use crate::rules::hpa_findings;
 
 const UNKNOWN: &str = "<unknown>";
@@ -170,7 +170,7 @@ pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
     let meta = &hpa.metadata;
     let conditions = hpa.status.as_ref().and_then(|s| s.conditions.clone());
     let cut = |c: HorizontalPodAutoscalerCondition| HorizontalPodAutoscalerCondition {
-        message: c.message.as_deref().map(bounded),
+        message: c.message.as_deref().map(|m| bounded_message(Some(m))),
         reason: c.reason.as_deref().map(bounded),
         ..c
     };

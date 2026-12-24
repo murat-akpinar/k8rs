@@ -7,7 +7,7 @@ use super::kinds::{Mark, TableRow, mark_deleted};
 use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
-use super::{bounded, message_text};
+use super::{bounded, bounded_message};
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -120,7 +120,7 @@ pub(crate) fn conditions(holder: &Value, path: &str, generation: Option<i64>) ->
             _ => Health::Unknown,
         };
         let seen = c.get("observedGeneration").and_then(Value::as_i64);
-        let message = bounded(&message_text(text_at(c, "/message")));
+        let message = bounded_message(text_at(c, "/message"));
         let why = if message.is_empty() {
             reason.clone()
         } else {

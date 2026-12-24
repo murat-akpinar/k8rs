@@ -280,6 +280,10 @@ pub(crate) fn message_text(message: Option<&str>) -> String {
     hide_queries(message.unwrap_or_default(), "…")
 }
 
+pub(crate) fn bounded_message(message: Option<&str>) -> String {
+    bounded(&message_text(message))
+}
+
 // Go writes the `?` of a path it could not parse as `%3F`.
 fn query_start(address: &str) -> Option<usize> {
     let marks = [("?", 1), ("%3F", 3), ("%3f", 3)];

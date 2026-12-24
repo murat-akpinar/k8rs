@@ -477,3 +477,82 @@ fn a_listeners_tls_options_and_the_query_of_a_new_path_are_hidden_until_revealed
     let open = text(&yaml_doc::<DynamicObject, true>(&object));
     assert_eq!(open.matches(SECRET).count(), 5);
 }
+
+const ADDRESS: &str = "http://a/h?token=dummy";
+
+fn check_messages<K: Shown + k8s_openapi::serde::de::DeserializeOwned>(
+    object: serde_json::Value,
+    messages: usize,
+) {
+    let obj: K = from_value(object).unwrap();
+    let doc = yaml_doc::<K, false>(&obj);
+    let all = text(&doc);
+    assert!(doc.hidden && !all.contains("token=dummy"), "{all}");
+    let masked = format!("http://a/h?{HIDDEN}");
+    assert_eq!(all.matches(&masked).count(), messages, "{all}");
+    assert!(all.contains(" said no"), "{all}");
+    let open = text(&yaml_doc::<K, true>(&obj));
+    assert_eq!(open.matches(ADDRESS).count(), messages, "{open}");
+}
+
+#[test]
+fn the_query_of_an_address_in_a_condition_is_hidden_until_revealed() {
+    let message = format!("{ADDRESS} said no");
+    let conditions = json!([{"type": "T", "status": "False", "reason": "R", "message": message,
+        "lastTransitionTime": "2026-12-24T00:00:00Z"}]);
+    let status = json!({"conditions": conditions});
+    let object = json!({"metadata": {"name": "o"}, "status": status});
+    check_messages::<Node>(object.clone(), 1);
+    check_messages::<Service>(object.clone(), 1);
+    check_messages::<Job>(object.clone(), 1);
+    check_messages::<HorizontalPodAutoscaler>(object, 1);
+    let workload = json!({"spec": {"selector": {}, "template": {}},
+        "status": {"replicas": 1, "currentNumberScheduled": 1, "desiredNumberScheduled": 1,
+            "numberMisscheduled": 0, "numberReady": 0, "conditions": conditions}});
+    check_messages::<Deployment>(workload.clone(), 1);
+    check_messages::<StatefulSet>(workload.clone(), 1);
+    check_messages::<DaemonSet>(workload, 1);
+
+    let health = json!({"healthConditions": [{"reason": "R", "status": "S", "message": message}]});
+    let claim = json!({"status": {"conditions": conditions, "healthStatus": health}});
+    check_messages::<PersistentVolumeClaim>(claim, 2);
+    check_messages::<PersistentVolume>(json!({"status": {"message": message}}), 1);
+    let mut volume = health;
+    volume["name"] = "v".into();
+    let device = json!({"name": "d", "resources": [{"resourceID": "r", "message": message}]});
+    let container = json!({"name": "c", "image": "i", "imageID": "", "ready": false,
+        "restartCount": 0, "allocatedResourcesStatus": [device]});
+    let pod = json!({"status": {"message": message, "conditions": conditions,
+        "volumeHealth": [volume], "containerStatuses": [container]}});
+    check_messages::<Pod>(pod, 4);
+}
+
+#[test]
+fn a_gateway_apis_condition_messages_are_hidden_without_a_spec_too() {
+    let holder =
+        json!({"conditions": [{"message": format!("{ADDRESS} said no")}, {"message": 1}, 2]});
+    let mut status = holder.clone();
+    (status["listeners"], status["parents"]) = (json!([holder]), json!([holder, "odd"]));
+    check_messages::<DynamicObject>(json!({"metadata": {}, "status": status}), 3);
+}
+
+#[test]
+fn a_workload_hides_its_env_and_its_condition_together() {
+    let mut object = template_env("Deployment", json!({}));
+    object["status"] = json!({"conditions": [
+        {"type": "T", "status": "False", "message": ADDRESS}]});
+    let all = text(&yaml_doc::<Deployment, false>(&from_value(object).unwrap()));
+    assert!(!all.contains(SECRET) && !all.contains("dummy"), "{all}");
+    assert_eq!(all.matches(HIDDEN).count(), 2, "{all}");
+}
+
+// The describe view keeps an object whose values are masked: its messages must not hold `HIDDEN`.
+#[test]
+fn masking_values_leaves_the_messages_to_the_describe_view() {
+    let mut route: DynamicObject = from_value(json!({"metadata": {}, "spec": {},
+        "status": {"conditions": [{"message": ADDRESS}]}}))
+    .unwrap();
+    route.mask_values();
+    let kept = route.data.pointer("/status/conditions/0/message").unwrap();
+    assert_eq!(kept, ADDRESS);
+}
