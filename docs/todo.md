@@ -1324,11 +1324,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided: `strip_control` drops every skin tone, so `👆🏽` is drawn as `👆` and `👍🏽` as `👍` (user, 2026-12-24).
   - Acceptance: a ConfigMap full of `👆🏽` scrolled with `G` and `g` shows no stale cell at both sizes
 
-- [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
+- [x] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
   - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).
   - Uses: `Shown::mask_values` (its default reaches every pod spec), `hide` (`src/yaml.rs`)
   - `docs/screens.md` → YAML, "Hidden values": name these fields
+  - Also fixed (found by the review): an annotation that repeats the object is left out on the templates inside a workload too (`inner_metas_mut`), not only on the object.
   - Acceptance: unit tests: both fields hidden and revealed for a `Pod` and a `Deployment`; the keys stay visible; env values stay hidden
+  - security-reviewer (values on screen)
+
+- [ ] Hide the HTTP header values of probes and lifecycle hooks (found by the review of the volume settings box)
+  - `httpGet.httpHeaders[].value` is printed as it is in the YAML view; an `Authorization` header can sit there. It is hidden until `v`, the header names stay visible (user, 2026-12-24).
+  - Ask first: should `volumes[].gitRepo.repository` be hidden until `v` too? The URL can hold `user:token@`; today it is printed as it is.
+  - Where: `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle.postStart` and `lifecycle.preStop` of containers, init containers and ephemeral containers
+  - Uses: the default `Shown::mask_values`, `HIDDEN` (`src/yaml.rs`)
+  - `docs/screens.md` → YAML, "Hidden values": name the field
+  - Acceptance: unit tests: every place above hidden and revealed for a `Pod`, one of them for a `Deployment`; the names stay visible
   - security-reviewer (values on screen)
 
 - [ ] Access: ServiceAccounts (list only)

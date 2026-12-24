@@ -195,6 +195,36 @@ fn volume_settings_are_hidden_until_revealed_and_their_keys_stay() {
 }
 
 #[test]
+fn a_pod_specs_volume_settings_are_hidden_until_revealed_and_their_keys_stay() {
+    let spec = json!({
+        "containers": [{"name": "c", "env": [{"name": "A", "value": SECRET}]}],
+        "volumes": [
+            {"name": "inline", "csi": {"driver": "d", "volumeAttributes": {"attrKey": SECRET}}},
+            {"name": "flex", "flexVolume": {"driver": "d", "options": {"flexKey": SECRET}}},
+            {"name": "bare", "csi": {"driver": "bare-driver"}}
+        ]
+    });
+    let pod: Pod = from_value(json!({"spec": spec.clone()})).unwrap();
+    let deployment: Deployment =
+        from_value(json!({"spec": {"selector": {}, "template": {"spec": spec}}})).unwrap();
+    for (hidden, shown) in [
+        (yaml_doc::<_, false>(&pod), yaml_doc::<_, true>(&pod)),
+        (
+            yaml_doc::<_, false>(&deployment),
+            yaml_doc::<_, true>(&deployment),
+        ),
+    ] {
+        let all = text(&hidden);
+        assert!(!all.contains(SECRET) && hidden.hidden, "{all}");
+        assert_eq!(all.matches(HIDDEN).count(), 3, "{all}");
+        for kept in ["attrKey", "flexKey", "driver: bare-driver"] {
+            assert!(all.contains(kept), "{kept} in {all}");
+        }
+        assert_eq!(text(&shown).matches(SECRET).count(), 3, "{}", text(&shown));
+    }
+}
+
+#[test]
 fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
     let copy = format!("{{\"apiVersion\":\"v1\",\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
     let mut cm = settings();
@@ -225,6 +255,44 @@ fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
         .annotations
         .unwrap();
     assert_eq!(kept.keys().collect::<Vec<_>>(), ["team"]);
+}
+
+#[test]
+fn a_copy_of_the_object_in_an_inner_annotation_is_hidden_until_revealed() {
+    let notes = json!({"annotations": {
+        LAST_APPLIED: SECRET, "example.com/backup": format!("{{\"apiVersion\":\"v1\",\"x\":\"{SECRET}\"}}")
+    }});
+    let claim = json!({"containers": [], "volumes": [
+        {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"metadata": notes.clone(), "spec": {}}}}
+    ]});
+    let pod: Pod = from_value(json!({"spec": claim.clone()})).unwrap();
+    let spec = json!({"selector": {}, "template": {"metadata": notes.clone(), "spec": claim}});
+    let deployment: Deployment = from_value(json!({"spec": spec.clone()})).unwrap();
+    let daemon: DaemonSet = from_value(json!({"spec": spec.clone()})).unwrap();
+    let job: Job = from_value(json!({"spec": spec.clone()})).unwrap();
+    let stateful: StatefulSet = from_value(json!({"spec": {
+        "selector": {}, "serviceName": "db", "template": {"metadata": notes.clone()},
+        "volumeClaimTemplates": [{"metadata": notes.clone()}]
+    }}))
+    .unwrap();
+    let cron: CronJob = from_value(json!({"spec": {
+        "schedule": "* * * * *", "jobTemplate": {"metadata": notes, "spec": spec}
+    }}))
+    .unwrap();
+    fn check<K: Shown>(obj: &K, copies: usize) {
+        let hidden = yaml_doc::<K, false>(obj);
+        let all = text(&hidden);
+        assert!(!all.contains(SECRET) && hidden.hidden, "{all}");
+        assert!(!all.contains("annotations"), "{all}");
+        let shown = text(&yaml_doc::<K, true>(obj));
+        assert_eq!(shown.matches(SECRET).count(), copies, "{shown}");
+    }
+    check(&pod, 2);
+    check(&deployment, 4);
+    check(&daemon, 4);
+    check(&job, 4);
+    check(&stateful, 4);
+    check(&cron, 6);
 }
 
 #[test]

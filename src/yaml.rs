@@ -31,19 +31,44 @@ fn hide(map: Option<&mut BTreeMap<String, String>>) {
     values.for_each(|v| *v = HIDDEN.into());
 }
 
+fn hide_volume_settings(spec: &mut PodSpec) {
+    for volume in spec.volumes.iter_mut().flatten() {
+        let claim = volume.ephemeral.as_mut();
+        let claim = claim.and_then(|e| e.volume_claim_template.as_mut());
+        claim.and_then(|c| c.metadata.as_mut()).map(drop_copies);
+        hide(
+            volume
+                .csi
+                .as_mut()
+                .and_then(|c| c.volume_attributes.as_mut()),
+        );
+        hide(volume.flex_volume.as_mut().and_then(|f| f.options.as_mut()));
+    }
+}
+
+fn drop_copies(meta: &mut ObjectMeta) {
+    if let Some(notes) = meta.annotations.as_mut() {
+        notes.retain(|k, v| !is_object_copy(k, v));
+        if notes.is_empty() {
+            meta.annotations = None;
+        }
+    }
+}
+
 pub trait Shown: Resource + Serialize + Clone + PartialEq {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         None
     }
-    // Replaces every value that needs `v` to be seen; a kind that holds others than env overrides it.
+    // Replaces every value that needs `v` to be seen; a kind that holds others than a pod spec's overrides it.
     fn mask_values(&mut self) {
-        self.pod_spec_mut()
-            .into_iter()
-            .for_each(|spec| mask_env_with(spec, HIDDEN));
+        if let Some(spec) = self.pod_spec_mut() {
+            mask_env_with(spec, HIDDEN);
+            hide_volume_settings(spec);
+        }
     }
-    // The metadata of a workload's pod template, which holds annotations of its own.
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        None
+    // The metadata of the templates inside a workload, which hold annotations of their own.
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        Vec::new()
     }
 }
 
@@ -96,8 +121,8 @@ impl Shown for Deployment {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.template.spec.as_mut()
     }
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        self.spec.template.metadata.as_mut()
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        self.spec.template.metadata.iter_mut().collect()
     }
 }
 
@@ -105,8 +130,10 @@ impl Shown for StatefulSet {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.template.spec.as_mut()
     }
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        self.spec.template.metadata.as_mut()
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        let claims = self.spec.volume_claim_templates.iter_mut().flatten();
+        let template = self.spec.template.metadata.iter_mut();
+        template.chain(claims.map(|c| &mut c.metadata)).collect()
     }
 }
 
@@ -114,8 +141,8 @@ impl Shown for DaemonSet {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.template.spec.as_mut()
     }
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        self.spec.template.metadata.as_mut()
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        self.spec.template.metadata.iter_mut().collect()
     }
 }
 
@@ -123,8 +150,9 @@ impl Shown for Job {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.as_mut()?.template.spec.as_mut()
     }
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        self.spec.as_mut()?.template.metadata.as_mut()
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        let spec = self.spec.iter_mut();
+        spec.flat_map(|s| s.template.metadata.as_mut()).collect()
     }
 }
 
@@ -132,14 +160,13 @@ impl Shown for CronJob {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.job_template.spec.as_mut()?.template.spec.as_mut()
     }
-    fn template_meta_mut(&mut self) -> Option<&mut ObjectMeta> {
-        self.spec
-            .job_template
+    fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
+        let job = &mut self.spec.job_template;
+        let pod = job
             .spec
-            .as_mut()?
-            .template
-            .metadata
-            .as_mut()
+            .iter_mut()
+            .flat_map(|s| s.template.metadata.as_mut());
+        job.metadata.iter_mut().chain(pod).collect()
     }
 }
 
@@ -148,15 +175,10 @@ impl Shown for CronJob {
 // hides and any annotation that repeats the object never reach the text (security.md).
 pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
     let mut obj = obj.clone();
-    let meta = obj.meta_mut();
-    meta.managed_fields = None;
+    obj.meta_mut().managed_fields = None;
     if !reveal {
-        if let Some(notes) = meta.annotations.as_mut() {
-            notes.retain(|k, v| !is_object_copy(k, v));
-            if notes.is_empty() {
-                meta.annotations = None;
-            }
-        }
+        drop_copies(obj.meta_mut());
+        obj.inner_metas_mut().into_iter().for_each(drop_copies);
         obj.mask_values();
     }
     obj

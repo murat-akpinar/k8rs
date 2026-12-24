@@ -129,7 +129,7 @@ pub fn whole<K: Shown>(obj: &K) -> K {
     let mut obj = obj.clone();
     obj.pod_spec_mut().into_iter().for_each(mask_env);
     trim_meta(obj.meta_mut());
-    obj.template_meta_mut().into_iter().for_each(trim_meta);
+    obj.inner_metas_mut().into_iter().for_each(trim_meta);
     obj
 }
 

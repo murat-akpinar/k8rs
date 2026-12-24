@@ -132,6 +132,16 @@ fn trim_meta_drops_last_applied_and_cuts_a_huge_annotation() {
 }
 
 #[test]
+fn mask_env_drops_the_volumes_whose_settings_can_hold_a_password() {
+    let mut spec: PodSpec = from_value(json!({"containers": [], "volumes": [
+        {"name": "v", "csi": {"driver": "d", "volumeAttributes": {"k": "dummy-value-k8rs"}}}
+    ]}))
+    .unwrap();
+    mask_env(&mut spec);
+    assert_eq!(spec.volumes, None);
+}
+
+#[test]
 fn mask_env_also_blanks_ephemeral_containers() {
     let mut spec: PodSpec = from_value(json!({
         "containers": [{"name": "c"}],

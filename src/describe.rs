@@ -149,8 +149,10 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
 // --- START FEATURE: mask-env ---
 // Env values can be secrets: they are blanked as soon as an object is taken, and only names
 // and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
+// The volumes go too: describe draws none, and their driver settings can hold a password.
 pub fn mask_env(spec: &mut PodSpec) {
     mask_env_with(spec, "");
+    spec.volumes = None;
 }
 
 // The YAML view shows `with` where a value was, so a hidden value is told from an empty one.

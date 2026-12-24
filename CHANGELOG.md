@@ -125,6 +125,7 @@
 - Keep rows with half-width kana and joined emoji intact when a view scrolls
 - Keep rows with single emoji intact when a view scrolls
 - Keep rows with skin tone emoji intact when a view scrolls in tmux
+- Hide volume settings written inside a pod or a workload template
 
 ### Maintenance
 
