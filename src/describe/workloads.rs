@@ -127,7 +127,7 @@ pub(super) fn finish(
 }
 
 // What a describe view keeps of a workload: env values blanked before the object is held at
-// all (security.md), the last-applied annotation dropped, annotations bounded (the template's too).
+// all (security.md), the hidden annotations dropped, the others bounded (the template's too).
 pub fn whole<K: Shown>(obj: &K) -> K {
     let mut obj = obj.clone();
     obj.pod_spec_mut().into_iter().for_each(mask_env);

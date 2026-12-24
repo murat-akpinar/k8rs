@@ -93,6 +93,7 @@
 - Wrap long condition messages in the describe views
 - Hide container commands and arguments until v
 - Hide the command that a kubelet message repeats
+- Hide recorded commands and zipped object copies in annotations
 
 ### Fixes
 

@@ -17,7 +17,7 @@ use k8s_openapi::serde_json::Value;
 use kube::Resource;
 use kube::core::DynamicObject;
 
-use crate::describe::{is_object_copy, mask_env_with, mask_list};
+use crate::describe::{is_hidden_annotation, mask_env_with, mask_list};
 use crate::k8s::{LOG_LINE_MAX, cut_line, hide_in_message, strip_control};
 
 const TAB: &str = "    ";
@@ -34,7 +34,9 @@ fn hide_volume_settings(spec: &mut PodSpec) {
     for volume in spec.volumes.iter_mut().flatten() {
         let claim = volume.ephemeral.as_mut();
         let claim = claim.and_then(|e| e.volume_claim_template.as_mut());
-        claim.and_then(|c| c.metadata.as_mut()).map(drop_copies);
+        claim
+            .and_then(|c| c.metadata.as_mut())
+            .map(drop_hidden_annotations);
         hide(
             volume
                 .csi
@@ -84,9 +86,9 @@ fn health_messages(
     all.filter_map(|c| c.message.as_mut())
 }
 
-fn drop_copies(meta: &mut ObjectMeta) {
+fn drop_hidden_annotations(meta: &mut ObjectMeta) {
     if let Some(notes) = meta.annotations.as_mut() {
-        notes.retain(|k, v| !is_object_copy(k, v));
+        notes.retain(|k, v| !is_hidden_annotation(k, v));
         if notes.is_empty() {
             meta.annotations = None;
         }
@@ -355,14 +357,15 @@ impl Shown for CronJob {
 
 // --- START FEATURE: yaml-shown ---
 // What the YAML view may show of an object. Unless `reveal`, the values `mask_values` hides, the
-// address queries and commands in `messages_mut` and any annotation that repeats the object never reach the
-// text (security.md).
+// address queries and commands in `messages_mut` and the hidden annotations never reach the text (security.md).
 pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
     let mut obj = obj.clone();
     obj.meta_mut().managed_fields = None;
     if !reveal {
-        drop_copies(obj.meta_mut());
-        obj.inner_metas_mut().into_iter().for_each(drop_copies);
+        drop_hidden_annotations(obj.meta_mut());
+        obj.inner_metas_mut()
+            .into_iter()
+            .for_each(drop_hidden_annotations);
         obj.mask_values();
         for message in obj.messages_mut() {
             *message = hide_in_message(message, HIDDEN);

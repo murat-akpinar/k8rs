@@ -15,13 +15,16 @@ use crate::rules::pod_findings;
 use crate::ui::{fit_text, format_age};
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
-// Other tools keep such a copy too; Rancher's is compressed, so its content does not give it away.
-const OBJECT_COPIES: [&str; 5] = [
+// Other tools keep such a copy too; Rancher's and Banzai Cloud's are compressed, so their content
+// does not give them away. `kubectl --record` writes its own command line, `set env A=…` included.
+const HIDDEN_ANNOTATIONS: [&str; 7] = [
     LAST_APPLIED,
     "kapp.k14s.io/original",
     "kapp.k14s.io/original-diff",
     "kapp.k14s.io/original-diff-full",
     "objectset.rio.cattle.io/applied",
+    "banzaicloud.com/last-applied",
+    "kubernetes.io/change-cause",
 ];
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
@@ -78,16 +81,16 @@ fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
     )
 }
 
-// An annotation that repeats the object repeats its hidden values: known by its key, or by JSON
-// that names an API version.
-pub fn is_object_copy(key: &str, value: &str) -> bool {
-    OBJECT_COPIES.contains(&key)
+// An annotation that repeats the object or a command repeats hidden values: known by its key, or
+// by JSON that names an API version.
+pub fn is_hidden_annotation(key: &str, value: &str) -> bool {
+    HIDDEN_ANNOTATIONS.contains(&key)
         || (value.trim_start().starts_with(['{', '[']) && value.contains("\"apiVersion\""))
 }
 
 // --- START FEATURE: describe-meta ---
 // Name, namespace, creation time, labels and annotations of any object. An annotation that
-// repeats the object (`is_object_copy`) repeats every value (env included), so it is never shown.
+// can repeat a hidden value (`is_hidden_annotation`) is never shown.
 pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
     let name = meta.name.as_deref().unwrap_or_default();
     let mut rows = vec![row("Name", name)];
@@ -100,7 +103,7 @@ pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
         rows.push(row("Labels", &pairs(labels)));
     }
     let annotations = meta.annotations.iter().flatten();
-    for (key, value) in annotations.filter(|(k, v)| !is_object_copy(k, v)) {
+    for (key, value) in annotations.filter(|(k, v)| !is_hidden_annotation(k, v)) {
         rows.push(row("Annotation", &format!("{key}={value}")));
     }
     (String::new(), rows)
@@ -142,13 +145,13 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     fit_text(&strip_control(&texts.join(",")), MAX_ERROR_CHARS)
 }
 
-// What a describe view keeps of an object's metadata: a copy of the object repeats every value
-// (env included), so it is dropped, and the other annotations are cut to a bounded size.
+// What a describe view keeps of an object's metadata: an annotation that can
+// repeat a hidden value is dropped, and the others are cut to a bounded size.
 pub fn trim_meta(meta: &mut ObjectMeta) {
     let Some(annotations) = meta.annotations.as_mut() else {
         return;
     };
-    annotations.retain(|k, v| !is_object_copy(k, v));
+    annotations.retain(|k, v| !is_hidden_annotation(k, v));
     annotations.values_mut().for_each(|v| *v = bounded(v));
 }
 

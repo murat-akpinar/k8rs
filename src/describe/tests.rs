@@ -227,6 +227,22 @@ fn meta_skips_the_last_applied_annotation_and_lists_the_others() {
     assert_eq!(value(&rows, "Created"), "2026-12-14 19:00 UTC (60m ago)");
 }
 
+#[test]
+fn describe_never_shows_a_recorded_command_or_a_zipped_copy() {
+    let mut meta: ObjectMeta = from_value(json!({"name": "x", "annotations": {
+        "kubernetes.io/change-cause": "kubectl set env deploy/x A=dummy-value-k8rs --record=true",
+        "banzaicloud.com/last-applied": "dummy-value-k8rs",
+        "team": "core"
+    }}))
+    .unwrap();
+    let (_, rows) = meta_section(&meta, now());
+    let notes: Vec<_> = rows.iter().filter(|(k, _)| k == "Annotation").collect();
+    assert_eq!(notes, [&("Annotation".to_owned(), "team=core".to_owned())]);
+    trim_meta(&mut meta);
+    let kept = meta.annotations.unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["team"]);
+}
+
 fn requirement(key: &str, op: &str, values: &[&str]) -> LabelSelectorRequirement {
     LabelSelectorRequirement {
         key: key.into(),

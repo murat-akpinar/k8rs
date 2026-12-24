@@ -1546,11 +1546,23 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `hide_queries` is now `hide_in_message`, because it hides more than queries. The old test row `Exec lifecycle hook ([a?b])`, which expected the text unchanged, is replaced by rows that expect it hidden.
   - Not hidden, on purpose: what the program itself printed (after `exited with 3: ` and in `message: "…"`), as in its log; and the path in runc's `exec /path/prog: exec format error`, which is a file that exists, not an argument.
 
-- [ ] Hide two more annotations that can repeat a command or an env value
+- [x] Hide two more annotations that can repeat a command or an env value
   - From the security review of the commands box; from knowledge of the tools, not checked on a cluster: `kubernetes.io/change-cause` (`kubectl … --record` writes its own command line there) and `banzaicloud.com/last-applied` (a base64 zip of the object).
   - Uses: `OBJECT_COPIES` and `is_object_copy` (`src/describe.rs`); the list in `docs/screens.md` (section "YAML").
   - Check first that both tools write these keys. Ask first: is `change-cause` left out like the others? Then describe never shows it, though it is often a harmless note.
   - Acceptance: a unit test per added key, hidden and revealed
+  - security-reviewer (credentials on screen)
+  - Checked: kubectl v1.37.4 writes its command line into `kubernetes.io/change-cause` with `--record` (deprecated, still there; a server-side dry run on `kind-k8rs`). `banzaicloud.com/last-applied` is `LastAppliedConfig` in `patch/annotation.go` of `banzaicloud/k8s-objectmatcher`, a base64 zip of the object; read in the source, no operator that uses it was run.
+  - Decided by recommendation (unattended run), user to review:
+    - `kubernetes.io/change-cause`. Options: (a) left out like the others, so describe never shows it and the YAML view shows it after `v`; (b) left out only when it starts with `kubectl `; (c) shown in describe, hidden in the YAML view. Taken: (a). `kubectl set env … PASSWORD=x --record` puts the value there; (b) misses a kubectl binary with another name (the text starts with the file's own name), and (c) shows the value without an explicit reveal. The cost: a harmless note is not in describe either.
+    - `is_object_copy` and `OBJECT_COPIES` are now `is_hidden_annotation` and `HIDDEN_ANNOTATIONS`, because a recorded command is not a copy of the object.
+
+- [ ] Hide the copies of the object that `is_hidden_annotation` still misses
+  - From the review of the box above: Banzai Cloud's library lets an operator choose its own key (`NewAnnotator(key)` in `patch/annotation.go`), and `is_hidden_annotation` (`src/describe.rs`) knows such a copy only by the default key. Its content is base64 of a zip, which starts with `UEsDB`.
+  - From the security review of the box above: operators built on kopf write a JSON copy without `apiVersion` and `kind` to `kopf.zalando.org/last-handled-configuration` (`kopf/_cogs/configs/diffbase.py`, read in the source, not seen on a cluster), so neither the key list nor the `"apiVersion"` test finds it. The prefix and the key can be changed by the operator.
+  - Also from that review: a Gateway's `spec.infrastructure.annotations` (`Shown for DynamicObject`, `src/yaml.rs`) is a map outside any `ObjectMeta`, so the YAML view does not filter it. Unlikely to hold a copy.
+  - Ask first: is every annotation whose value starts with `UEsDB` left out, whatever it holds? Is kopf matched by its full key or by the `/last-handled-configuration` ending?
+  - Acceptance: a unit test per form (zip under an unknown key, kopf, Gateway infrastructure), hidden and revealed, and one for a harmless value that stays
   - security-reviewer (credentials on screen)
 
 - [ ] HPA metrics: Pods, Object and External in `TARGETS`

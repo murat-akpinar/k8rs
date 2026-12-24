@@ -366,6 +366,35 @@ fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
     assert_eq!(kept.keys().collect::<Vec<_>>(), ["team"]);
 }
 
+fn check_annotation_hidden_until_revealed(key: &str, value: &str) {
+    let mut cm = settings();
+    cm.data = None;
+    cm.metadata.annotations = Some(
+        [
+            (key.to_owned(), value.to_owned()),
+            ("team".to_owned(), "core".to_owned()),
+        ]
+        .into(),
+    );
+    let hidden = yaml_doc::<ConfigMap, false>(&cm);
+    let all = text(&hidden);
+    assert!(!all.contains(key) && !all.contains(value), "{all}");
+    assert!(all.contains("team: core") && hidden.hidden, "{all}");
+    let shown = text(&yaml_doc::<ConfigMap, true>(&cm));
+    assert!(shown.contains(key) && shown.contains(value), "{shown}");
+}
+
+#[test]
+fn the_command_that_kubectl_record_writes_is_hidden_until_revealed() {
+    let command = format!("kubectl set env deploy/web PASSWORD={SECRET} --record=true");
+    check_annotation_hidden_until_revealed("kubernetes.io/change-cause", &command);
+}
+
+#[test]
+fn the_zipped_copy_of_the_banzai_cloud_operators_is_hidden_until_revealed() {
+    check_annotation_hidden_until_revealed("banzaicloud.com/last-applied", "UEsDBBQACAAIAAAA");
+}
+
 #[test]
 fn a_copy_of_the_object_in_an_inner_annotation_is_hidden_until_revealed() {
     let notes = json!({"annotations": {
