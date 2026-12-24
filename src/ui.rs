@@ -2171,6 +2171,35 @@ mod tests {
     }
 
     #[test]
+    fn a_long_condition_keeps_its_colour_on_the_lines_that_go_on_and_scrolls_to_the_end() {
+        use crate::app::DescribeEvent::Object;
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = describing(24);
+        let mut pod = fixture_pod("crash");
+        let message = format!("{}the end", "a long message ".repeat(12));
+        pod.status.as_mut().unwrap().conditions =
+            k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!([
+            {"type": "Ready", "status": "False", "message": message}]))
+            .unwrap();
+        let object = crate::app::Object::Pod(Box::new(pod));
+        feed_describe(&mut app, Object(Box::new(Listed(vec![object]))));
+        press(&mut app, 'G');
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows = screen(80, 24, &app);
+        assert!(rows.iter().any(|r| r.contains("MESSAGE")), "{rows:#?}");
+        let first = rows.iter().position(|r| r.contains("× Ready")).unwrap();
+        let last = rows.iter().position(|r| r.contains("the end")).unwrap();
+        assert!(last > first);
+        for y in first..=last {
+            let x = rows[y].chars().position(|c| !" │".contains(c)).unwrap();
+            let cell = &buffer[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())];
+            assert_eq!(Some(cell.fg), app.theme.error.fg, "{}", rows[y]);
+        }
+    }
+
+    #[test]
     fn an_object_recreated_under_the_same_name_is_no_longer_called_deleted_in_describe() {
         use crate::app::DescribeEvent::Object;
         use crate::k8s::KindUpdate::{Applied, Deleted};

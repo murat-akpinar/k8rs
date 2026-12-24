@@ -249,7 +249,10 @@ pub fn line_count(d: &Describe, events: &EventsState) -> usize {
         .sections
         .iter()
         .enumerate()
-        .map(|(i, (title, rows))| usize::from(i > 0) + usize::from(!title.is_empty()) + rows.len())
+        .map(|(i, (title, rows))| {
+            let lines: usize = rows.iter().map(|(_, v)| v.split('\n').count()).sum();
+            usize::from(i > 0) + usize::from(!title.is_empty()) + lines
+        })
         .sum();
     let table = match events {
         EventsState::Ready if !d.events.is_empty() => 1 + d.events.len(),

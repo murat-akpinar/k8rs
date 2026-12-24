@@ -34,10 +34,14 @@ const NODE_CONDITIONS: [&str; 5] = [
     "NetworkUnavailable",
 ];
 
+// The column of a key, before its value.
+pub const KEY_WIDTH: usize = 14;
+
 pub type Row = (String, String);
 pub type Section = (String, Vec<Row>);
 
 // An empty key is a free line (indented two columns); a key is padded to one column of values.
+// A value may hold several lines, split by `\n`: only `wrap` puts one in, API text has none.
 // An empty section title is the unlabelled block at the top.
 #[derive(Debug, Default, PartialEq)]
 pub struct Describe {
@@ -308,16 +312,18 @@ fn pod_conditions(conditions: &[PodCondition]) -> Section {
     let ok: Vec<String> = conditions
         .iter()
         .filter(is_ok)
-        .map(|c| format!("✓ {}", c.type_))
+        // The space that does not break keeps a mark and its name on one line.
+        .map(|c| format!("✓\u{a0}{}", c.type_))
         .collect();
     let mut rows = Vec::new();
     if !ok.is_empty() {
-        rows.push(row("", &format!("  {}", ok.join("   "))));
+        let (key, lines) = long_row("  ", &ok.join("   "));
+        rows.push((key, lines.replace('\u{a0}', " ")));
     }
     for c in conditions.iter().filter(|c| !is_ok(c)) {
-        let message = c.message.as_deref().or(c.reason.as_deref());
-        let text = format!("  × {}  {}", c.type_, message.unwrap_or_default());
-        rows.push(row("", text.trim_end()));
+        let message = message_text(c.message.as_deref().or(c.reason.as_deref()));
+        let text = format!("× {}  {message}", c.type_);
+        rows.push(long_row("  ", text.trim_end()));
     }
     ("Conditions".into(), rows)
 }
@@ -337,7 +343,7 @@ fn why_section(pod: &Pod, now: Timestamp) -> Option<Section> {
     }
     let rows = why
         .iter()
-        .map(|w| row("", &format!("  {}", capitalised(w))))
+        .map(|w| long_row("  ", &capitalised(w)))
         .collect();
     Some(("What it means".into(), rows))
 }
@@ -406,7 +412,7 @@ fn condition_state(c: &NodeCondition) -> (bool, String) {
     let ok = (c.status == "True") != bad_when_true;
     let reason = c.reason.as_deref().unwrap_or_default();
     let detail = match (ok, c.message.as_deref()) {
-        (false, Some(m)) if !m.is_empty() => format!("{reason} · {m}"),
+        (false, Some(m)) if !m.is_empty() => format!("{reason} · {}", message_text(Some(m))),
         _ => reason.to_owned(),
     };
     if c.type_ == "Ready" {
@@ -430,8 +436,8 @@ fn node_conditions(conditions: &[NodeCondition]) -> Section {
             let (ok, detail) = condition_state(c);
             let mark = if ok { '✓' } else { '×' };
             let pad = width.unwrap_or(0) - c.type_.chars().count();
-            let text = format!("  {mark} {}{}  {detail}", c.type_, " ".repeat(pad));
-            row("", text.trim_end())
+            let text = format!("{mark} {}{}  {detail}", c.type_, " ".repeat(pad));
+            long_row("  ", text.trim_end())
         })
         .collect();
     ("Conditions".into(), rows)
@@ -503,6 +509,7 @@ pub fn describe_node(
 mod gateway;
 mod workloads;
 pub use gateway::describe_gateway_api;
+use workloads::long_row;
 pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,

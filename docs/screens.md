@@ -42,7 +42,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 - The selected table row starts with `▶` and has the `selected` background. Colour is never the only signal (see Palette).
 - A popup is drawn over the tab after `Clear`, centred, with `esc close` in its bottom border. The `$` line follows the popup (for example `kubectl describe pod …`).
 - A table shows a `Scrollbar` on its right border only when its rows don't fit. The sample cluster's 14 pods fit at both sizes, so no mockup shows one.
-- Long text is cut with `…`, never wrapped into the next column. Only the YAML view wraps a long line (section "YAML").
+- Long text is cut with `…`, never wrapped into the next column. A long line goes on in the next one only in the YAML view (section "YAML") and in some describe rows (section "Detail views").
 
 ### Tab bar
 
@@ -1767,6 +1767,35 @@ What each describe shows, after the name, namespace, created time and labels (**
 | Job | `Selector`, `Completions` (succeeded · wanted), `Parallelism`, `Backoff limit`, `Pods` (active · succeeded · failed), `Suspended` only when true | `Pods` (the names of the Job's pods from the pod watch, found by controller owner uid, or `none`), `Pod template`, `Conditions` (`Failed` and `FailureTarget` are `×` when true), Events |
 | CronJob | `Schedule`, `Time zone` when set, `Suspended`, `Concurrency`, `Active jobs` (names), `Last schedule`, `History kept` (successful · failed) | `Pod template` (the Job template's), `Conditions` when the object has them, Events |
 | Service | `Type`, `Selector`, `Cluster IP`, `External IP`, `Affinity` | `Ports` (`name   port/protocol → target port`, with `node port N` when set), Events |
+
+**Long describe text** (user, 2026-12-24; the two lines marked † were added by Claude). In every describe view, pods and nodes included:
+
+- A condition that does not fit 80 columns goes on in lines that start deeper than the condition's name. So does a pod's "What it means". They break at spaces, at any terminal width, like the rules of a NetworkPolicy.
+- The lines that go on keep the colour of the first: error for `×`, warn for `◷`.
+- `Hostnames` and `Address` (Gateway, HTTPRoute, Ingress) go on under the column of their value.
+- † The `✓` conditions a pod lists side by side go on the same way; a `✓` is never parted from its name.
+- † What follows the `?` of an address in a condition is always `…`, as in the Events table.
+- Past 400 characters the text ends in `…`; `y` shows the whole.
+- Every other row (`Labels`, `Annotation`, …) and the Events table are still cut with `…`.
+
+An HTTPRoute at 80 columns (made-up sample):
+
+```text
+╭─ HTTPRoute · shop/web · describe ────────────────────────────────────────────╮
+│  Name          web                                                           │
+│  Hostnames     shop.example.com, www.example.com, checkout.shop.example.com, │
+│                api.shop.example.com, static.shop.example.com                 │
+│                                                                              │
+│  Attached to                                                                 │
+│    Gateway infra/public · listener https                                     │
+│      ✓ Accepted                                                              │
+│      × ResolvedRefs  Service shop/web-v2 not found: the route sends 1 of 10  │
+│          requests to it, and those are answered with 500 until a Service     │
+│          with that name exists                                               │
+│    Gateway infra/internal                                                    │
+│      ◷ no answer yet                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
 
 The pod template names each container and its image and sizes; env names and values are never read, and the YAML view hides env values like a pod's (`v` reveals).
 

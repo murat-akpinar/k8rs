@@ -90,6 +90,7 @@
 - Add Roles and RoleBindings to the Resources tab
 - Add ClusterRoles and ClusterRoleBindings to the Resources tab
 - Add GatewayClasses, Gateways and HTTPRoutes to the Resources tab
+- Wrap long condition messages in the describe views
 
 ### Fixes
 

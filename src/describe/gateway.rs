@@ -4,7 +4,9 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde_json::{Value, from_value};
 use kube::core::DynamicObject;
 
-use super::workloads::{finish, head, rule_text, selects_all, wrap_rule};
+use super::workloads::{
+    MAX_KEY_COLUMN, finish, head, long_fact, long_row, rule_text, selects_all, wrap_rule,
+};
 use super::{Describe, NONE, Row, Section, row, selector_text};
 use crate::k8s::{
     Condition, ConditionHealth, GatewayKind, MAX_LISTENERS, addresses, conditions, hostnames,
@@ -32,8 +34,8 @@ fn condition_text(c: &Condition, width: usize) -> String {
 
 fn condition_rows<'a>(all: impl Iterator<Item = &'a Condition> + Clone, indent: &str) -> Vec<Row> {
     let width = all.clone().map(|c| c.kind.chars().count()).max();
-    let width = width.unwrap_or(0);
-    all.map(|c| row("", &format!("{indent}{}", condition_text(c, width))))
+    let width = width.unwrap_or(0).min(MAX_KEY_COLUMN);
+    all.map(|c| long_row(indent, &condition_text(c, width)))
         .collect()
 }
 
@@ -113,7 +115,7 @@ fn describe_gateway(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     let class = text_at(data, "/spec/gatewayClassName");
     let facts = vec![
         row("Class", class.unwrap_or(NONE)),
-        row("Address", or_none(&addresses(data).join(", "))),
+        long_fact("Address", or_none(&addresses(data).join(", "))),
     ];
     let statuses = items(data, "/status/listeners");
     let listeners = items(data, "/spec/listeners").iter().take(MAX_LISTENERS);
@@ -209,7 +211,7 @@ fn rule_rows(rule: &Value, namespace: &str) -> Vec<Row> {
 fn describe_route(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     let hosts: Vec<String> = hostnames(&obj.data).collect();
     let hosts = hosts.join(", ");
-    let facts = vec![row(
+    let facts = vec![long_fact(
         "Hostnames",
         if hosts.is_empty() { "any" } else { &hosts },
     )];

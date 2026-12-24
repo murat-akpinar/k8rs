@@ -36,6 +36,12 @@ fn value<'a>(rows: &'a [Row], key: &str) -> &'a str {
     &rows.iter().find(|(k, _)| k == key).unwrap().1
 }
 
+// A row that goes on in deeper lines, read as one line; the wrapping has tests of its own.
+fn flat(value: &str) -> String {
+    let lines: Vec<&str> = value.split('\n').map(str::trim_start).collect();
+    lines.join(" ")
+}
+
 #[test]
 fn a_crash_looping_pod_says_what_happened_and_why() {
     let d = describe_pod(&fixture("crash"), &[], now());
@@ -99,7 +105,7 @@ fn an_event_and_what_it_means_hide_the_query_of_an_address() {
     }});
     let d = describe_pod(&from_value(pod).unwrap(), &[e], now());
     assert_eq!(d.events[0].message, "Get \"http://a/x?…\": eof");
-    let why = &rows(&d, "What it means")[0].1;
+    let why = flat(&rows(&d, "What it means")[0].1);
     assert!(
         why.contains("hook (/x?…) for") && why.ends_with("Get \"http://a/x?…\": eof"),
         "{why}"
@@ -322,7 +328,8 @@ fn free_text_from_the_api_is_cut_to_a_bounded_length() {
             .flat_map(|e| [&e.kind, &e.reason, &e.from, &e.message]);
         let titles = [&d.title];
         for text in sections.chain(events).chain(titles) {
-            assert!(text.chars().count() <= MAX_ERROR_CHARS, "{}", text.len());
+            let shown: usize = text.lines().map(|l| l.trim_start().chars().count()).sum();
+            assert!(shown <= MAX_ERROR_CHARS, "{shown}");
         }
     }
 }
@@ -671,7 +678,7 @@ fn a_resize_waiting_for_a_pod_restart_shows_what_to_do() {
     pvc.status = from_value(json!({"phase": "Bound", "conditions": [
         {"type": "FileSystemResizePending", "status": "True", "message": message}]}))
     .unwrap();
-    let all = text_of(&describe_pvc(&pvc, &[], now()));
+    let all = flat(&text_of(&describe_pvc(&pvc, &[], now())));
     assert!(
         all.contains(&format!("× FileSystemResizePending  {message}")),
         "{all}"
@@ -900,6 +907,136 @@ fn a_rule_wider_than_80_columns_goes_on_in_a_deeper_line_and_loses_nothing() {
     assert!(lines.iter().all(|l| l.chars().count() <= 75), "{lines:?}");
     let bare = |s: &str| s.replace(' ', "");
     assert_eq!(bare(&lines.concat()), bare(&long));
+}
+
+const LONG_MESSAGE: &str = "admission webhook quota.example.com denied the request: the pods of \
+    this object need more memory than is left for the namespace; ask the owner of quota team-memory-limit";
+
+// Every line fits 80 columns, those that go on are deeper than the name, and no word is lost.
+fn assert_goes_on(value: &str, start: &str) {
+    let lines: Vec<&str> = value.split('\n').collect();
+    assert!(lines.len() > 1 && lines[0].starts_with(start), "{value}");
+    assert!(lines.iter().all(|l| l.chars().count() <= 75), "{value}");
+    assert!(
+        lines[1..].iter().all(|l| l.starts_with("      ")),
+        "{value}"
+    );
+    assert!(flat(value).contains(LONG_MESSAGE), "{value}");
+}
+
+#[test]
+fn a_long_condition_message_goes_on_in_every_describe() {
+    assert!(LONG_MESSAGE.len() >= 150);
+    let bad = |kind: &str| json!([{"type": kind, "status": "False", "message": LONG_MESSAGE}]);
+    let status = json!({"conditions": bad("Available")});
+    let deployment = from_value(workload("Deployment", json!({}), status)).unwrap();
+    let d = describe_deployment(&deployment, &[], now());
+    assert_goes_on(&rows(&d, "Conditions")[0].1, "  × Available  admission");
+    let mut pod = fixture("web");
+    pod.status.as_mut().unwrap().conditions = from_value(bad("PodScheduled")).unwrap();
+    let d = describe_pod(&pod, &[], now());
+    assert_goes_on(&rows(&d, "Conditions")[0].1, "  × PodScheduled  admission");
+    let mut node = node();
+    node.status.as_mut().unwrap().conditions = from_value(bad("Ready")).unwrap();
+    let d = describe_node(&node, None, &[], now());
+    assert_goes_on(&rows(&d, "Conditions")[0].1, "  × Ready   · admission");
+}
+
+#[test]
+fn a_condition_hides_the_query_of_an_address_and_forges_no_line() {
+    let message = "Get \"http://a/x?token=dummy\": eof\n  ✓ Fine  really";
+    let bad = |kind: &str| json!([{"type": kind, "status": "False", "message": message}]);
+    let status = json!({"conditions": bad("Available")});
+    let deployment = from_value(workload("Deployment", json!({}), status)).unwrap();
+    let mut pod = fixture("web");
+    pod.status.as_mut().unwrap().conditions = from_value(bad("PodScheduled")).unwrap();
+    let mut node = node();
+    node.status.as_mut().unwrap().conditions = from_value(bad("Ready")).unwrap();
+    for d in [
+        describe_deployment(&deployment, &[], now()),
+        describe_pod(&pod, &[], now()),
+        describe_node(&node, None, &[], now()),
+    ] {
+        let text = &rows(&d, "Conditions")[0].1;
+        assert!(text.contains("http://a/x?…\": eof"), "{text}");
+        assert!(!text.contains("token") && !text.contains('\n'), "{text}");
+    }
+}
+
+#[test]
+fn a_huge_condition_name_does_not_push_the_other_messages_out() {
+    let status = json!({"conditions": [
+        {"type": "T".repeat(300), "status": "False", "message": "one"},
+        {"type": "Available", "status": "False", "message": "two"}]});
+    let deployment = from_value(workload("Deployment", json!({}), status)).unwrap();
+    let d = describe_deployment(&deployment, &[], now());
+    let all = rows(&d, "Conditions");
+    assert!(
+        all[0].1.ends_with("one") && all[1].1.ends_with("two"),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_long_what_it_means_goes_on_in_a_deeper_line() {
+    let mut pod = serde_json::to_value(fixture("bad-image")).unwrap();
+    pod["status"]["containerStatuses"][0]["state"] =
+        json!({"waiting": {"reason": "PostStartHookError", "message": LONG_MESSAGE}});
+    let d = describe_pod(&from_value(pod).unwrap(), &[], now());
+    assert_goes_on(&rows(&d, "What it means")[0].1, "  It cannot start");
+}
+
+#[test]
+fn the_good_conditions_of_a_pod_go_on_without_parting_a_mark_from_its_name() {
+    let names = [
+        "PodReadyToStartContainers",
+        "Initialized",
+        "Ready",
+        "ContainersReady",
+        "PodScheduled",
+    ];
+    let all: Vec<_> = names
+        .iter()
+        .map(|n| json!({"type": n, "status": "True"}))
+        .collect();
+    let mut pod = fixture("web");
+    pod.status.as_mut().unwrap().conditions = from_value(json!(all)).unwrap();
+    let d = describe_pod(&pod, &[], now());
+    let lines: Vec<&str> = rows(&d, "Conditions")[0].1.lines().map(str::trim).collect();
+    assert_eq!(
+        lines,
+        [
+            "✓ PodReadyToStartContainers   ✓ Initialized   ✓ Ready   ✓ ContainersReady",
+            "✓ PodScheduled",
+        ]
+    );
+}
+
+#[test]
+fn a_message_past_the_limit_says_it_was_cut() {
+    let (_, text) = workloads::long_row("  ", &"word ".repeat(200));
+    assert!(text.ends_with('…'), "{text}");
+}
+
+#[test]
+fn a_wide_character_counts_as_the_two_cells_it_takes() {
+    let (_, text) = workloads::long_row("  ", &"日".repeat(100));
+    let wide = |l: &str| l.chars().filter(|c| *c == '日').count();
+    assert_eq!(text.lines().map(wide).collect::<Vec<_>>(), [36, 34, 30]);
+}
+
+#[test]
+fn a_long_ingress_address_breaks_after_a_comma_and_keeps_its_text() {
+    let hosts: Vec<String> = (0..4)
+        .map(|i| format!("lb-{i}.eu-west-1.elb.example.com"))
+        .collect();
+    let ingress: Vec<_> = hosts.iter().map(|h| json!({"hostname": h})).collect();
+    let ing = json!({"metadata": {"name": "a"}, "status": {"loadBalancer": {"ingress": ingress}}});
+    let d = describe_ingress(&from_value(ing).unwrap(), &[], now());
+    let address = value(rows(&d, ""), "Address");
+    let lines: Vec<&str> = address.split('\n').collect();
+    assert!(lines.len() > 1 && lines.iter().all(|l| l.len() <= 61 && !l.contains(' ')));
+    assert_eq!(lines.concat(), hosts.join(","));
 }
 
 #[test]

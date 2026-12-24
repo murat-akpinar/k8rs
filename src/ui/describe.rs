@@ -6,11 +6,10 @@ use ratatui::widgets::Paragraph;
 
 use super::{draw_message, draw_scrollbar, fit_text, titled_block};
 use crate::app::{App, DescribeView, EventsState, describe_of, line_count, log_rows};
-use crate::describe::{Describe, EventRow};
+use crate::describe::{Describe, EventRow, KEY_WIDTH};
 use crate::k8s::ApiFailure;
 use crate::theme::Theme;
 
-const KEY_WIDTH: usize = 14;
 const INDENT: &str = "  ";
 const TYPE_WIDTH: usize = 8;
 const COLUMN_GAP: usize = 2;
@@ -43,13 +42,16 @@ fn value_style(text: &str, t: &Theme) -> Style {
     }
 }
 
-fn row_line<'a>(key: &str, value: &str, width: usize, t: &Theme) -> Line<'a> {
-    let text = if key.is_empty() {
-        format!("{INDENT}{value}")
-    } else {
-        format!("{INDENT}{key:<KEY_WIDTH$}{value}")
+// The lines that go on keep the colour of the row's mark.
+fn row_lines<'a>(key: &str, value: &str, width: usize, t: &Theme) -> Vec<Line<'a>> {
+    let style = value_style(value, t);
+    let pad = if key.is_empty() { 0 } else { KEY_WIDTH };
+    let line = |(i, part): (usize, &str)| {
+        let key = if i == 0 { key } else { "" };
+        let text = format!("{INDENT}{key:<pad$}{part}");
+        Line::styled(fit_text(&text, width), style)
     };
-    Line::styled(fit_text(&text, width), value_style(value, t))
+    value.split('\n').enumerate().map(line).collect()
 }
 
 fn section_lines<'a>(d: &Describe, width: usize, t: &Theme) -> Vec<Line<'a>> {
@@ -61,7 +63,7 @@ fn section_lines<'a>(d: &Describe, width: usize, t: &Theme) -> Vec<Line<'a>> {
         if !title.is_empty() {
             lines.push(Line::styled(format!("{INDENT}{title}"), t.accent));
         }
-        lines.extend(rows.iter().map(|(k, v)| row_line(k, v, width, t)));
+        lines.extend(rows.iter().flat_map(|(k, v)| row_lines(k, v, width, t)));
     }
     lines
 }

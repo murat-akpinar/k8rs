@@ -142,9 +142,13 @@ fn a_missing_or_odd_field_is_none_and_api_text_is_safe() {
     for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
         let d = describe_gateway_api(kind, &object(odd.clone(), conditions.clone()), &[], now());
         let rows = d.sections.iter().flat_map(|s| &s.1);
+        let shown = |text: &str| -> usize {
+            let lines = text.lines().map(|l| l.trim_start().chars().count());
+            lines.sum()
+        };
         assert!(
             rows.clone()
-                .all(|r| !r.1.contains('\u{1b}') && r.1.chars().count() <= 400)
+                .all(|r| !r.1.contains('\u{1b}') && shown(&r.1) <= 400)
         );
         let empty = describe_gateway_api(kind, &object(json!(null), json!(null)), &[], now());
         assert!(
@@ -154,6 +158,30 @@ fn a_missing_or_odd_field_is_none_and_api_text_is_safe() {
                 .any(|r| r.1 == "none" || r.1 == "any")
         );
     }
+}
+
+#[test]
+fn a_long_answer_and_a_long_list_of_hosts_go_on_in_the_next_line() {
+    let hosts: Vec<String> = (0..5).map(|i| format!("shop-{i}.example.com")).collect();
+    let spec = json!({"hostnames": hosts, "parentRefs": [{"name": "public"}]});
+    let message = "Service shop/web-v2 not found: the route sends 1 of 10 requests to it, and \
+        those are answered with 500 until a Service with that name exists in the namespace shop";
+    assert!(message.len() >= 150);
+    let status = json!({"parents": [{"parentRef": {"name": "public"}, "conditions": [
+        {"type": "ResolvedRefs", "status": "False", "message": message}]}]});
+    let d = describe_gateway_api(GatewayKind::Route, &object(spec, status), &[], now());
+    let row = d.sections[0].1.iter().find(|r| r.0 == "Hostnames").unwrap();
+    assert_eq!(
+        row.1,
+        "shop-0.example.com, shop-1.example.com, shop-2.example.com,\n\
+         shop-3.example.com, shop-4.example.com"
+    );
+    assert_eq!(
+        section_of(&d, "Attached to")[1],
+        "    × ResolvedRefs  Service shop/web-v2 not found: the route sends 1 of 10\n\
+         \u{20}       requests to it, and those are answered with 500 until a Service\n\
+         \u{20}       with that name exists in the namespace shop"
+    );
 }
 
 #[test]

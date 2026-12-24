@@ -8,21 +8,23 @@ use k8s_openapi::api::networking::v1::{
 };
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
+use ratatui::text::Span;
 
 use super::{
-    Describe, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after, mask_env,
-    meta_section, pairs, resources_text, row, selector_text, trim_meta,
+    Describe, KEY_WIDTH, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after,
+    mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
+use crate::app::hard_wrap;
 use crate::k8s::{
     ConfigMapKeys, IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, bytes_text, external_ip_text,
-    strip_control,
+    message_text, strip_control,
 };
 use crate::ui::fit_text;
 use crate::yaml::Shown;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 
-// One long ConfigMap key must not push the sizes of the others off an 80-column screen.
-const MAX_KEY_COLUMN: usize = 50;
+// One long ConfigMap key or condition name must not push the text of the others away.
+pub(super) const MAX_KEY_COLUMN: usize = 50;
 
 fn count(n: Option<i32>) -> i32 {
     n.unwrap_or(0)
@@ -80,15 +82,16 @@ fn cond(
     message: Option<String>,
 ) -> Cond {
     (
-        kind.unwrap_or_default(),
+        bounded(&kind.unwrap_or_default()),
         status.unwrap_or_default(),
         reason,
-        message,
+        message.map(|m| message_text(Some(&m))),
     )
 }
 
 fn conditions_section(conditions: Vec<Cond>) -> Option<Section> {
     let width = conditions.iter().map(|c| c.0.chars().count()).max()?;
+    let width = width.min(MAX_KEY_COLUMN);
     let rows = conditions
         .iter()
         .map(|(kind, status, reason, message)| {
@@ -98,8 +101,8 @@ fn conditions_section(conditions: Vec<Cond>) -> Option<Section> {
                 _ => reason.as_deref().unwrap_or_default(),
             };
             let mark = if ok { '✓' } else { '×' };
-            let pad = " ".repeat(width - kind.chars().count());
-            row("", format!("  {mark} {kind}{pad}  {detail}").trim_end())
+            let pad = " ".repeat(width.saturating_sub(kind.chars().count()));
+            long_row("  ", format!("{mark} {kind}{pad}  {detail}").trim_end())
         })
         .collect();
     Some(("Conditions".into(), rows))
@@ -579,10 +582,12 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
     let cells = IngressRow::from_obj(ing);
     let spec = ing.spec.clone().unwrap_or_default();
     let address = Some(cells.address.as_str()).filter(|a| !a.is_empty());
+    // The table's own text, but broken after a comma.
+    let (key, address) = long_fact("Address", &address.unwrap_or(NONE).replace(',', ", "));
     let backend = spec.default_backend.as_ref().map(backend_text);
     let facts = vec![
         row("Class", spec.ingress_class_name.as_deref().unwrap_or(NONE)),
-        row("Address", address.unwrap_or(NONE)),
+        (key, address.replace(", ", ",")),
         row("Backend", backend.as_deref().unwrap_or(NONE)),
     ];
     let rules: Vec<Row> = spec.rules.iter().flatten().flat_map(rule_lines).collect();
@@ -652,30 +657,52 @@ pub(super) fn rule_text(text: &str) -> String {
 // What an 80-column terminal draws of a row: borders, scrollbar column and indent take five.
 const RULE_WIDTH: usize = 75;
 
-// A rule goes on in deeper lines instead of losing its end, where the ports are. It breaks at
-// spaces, or inside a word that is longer than a line.
-pub(super) fn wrap_rule(text: &str) -> Vec<String> {
+fn cells(text: &str) -> usize {
+    Span::raw(text).width()
+}
+
+// Breaks at spaces, or inside a word that is longer than a line; `width` counts cells.
+fn wrap(text: &str, indent: &str, deeper: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut line = String::from("  ");
-    let mut empty = true;
+    let mut line = indent.to_owned();
+    let mut fresh = true;
     for word in text.split(' ') {
-        let mut rest: Vec<char> = word.chars().collect();
-        let used = line.chars().count() + usize::from(!empty);
-        if !empty && used + rest.len() > RULE_WIDTH {
-            lines.push(std::mem::replace(&mut line, "    ".into()));
-        } else if !empty {
+        if !fresh && cells(&line) + 1 + cells(word) > width {
+            lines.push(std::mem::replace(&mut line, deeper.to_owned()));
+            fresh = true;
+        } else if !fresh {
             line.push(' ');
         }
-        while line.chars().count() + rest.len() > RULE_WIDTH {
-            let room = RULE_WIDTH - line.chars().count();
-            line.extend(rest.drain(..room));
-            lines.push(std::mem::replace(&mut line, "    ".into()));
+        let first = width.saturating_sub(cells(&line));
+        let rest = width.saturating_sub(cells(deeper));
+        for (i, part) in hard_wrap(word, first, rest).into_iter().enumerate() {
+            if i > 0 {
+                lines.push(std::mem::replace(&mut line, deeper.to_owned()));
+            }
+            line.push_str(part);
         }
-        line.extend(rest);
-        empty = false;
+        fresh = fresh && word.is_empty();
     }
     lines.push(line);
     lines
+}
+
+// A rule goes on in deeper lines instead of losing its end, where the ports are.
+pub(super) fn wrap_rule(text: &str) -> Vec<String> {
+    wrap(text, "  ", "    ", RULE_WIDTH)
+}
+
+// One free row that goes on in deeper lines; they stay one row, so they keep its mark's colour.
+pub(super) fn long_row(indent: &str, text: &str) -> Row {
+    let deeper = format!("{indent}    ");
+    let lines = wrap(&rule_text(text), indent, &deeper, RULE_WIDTH);
+    (String::new(), lines.join("\n"))
+}
+
+// A list that goes on under its own column.
+pub(super) fn long_fact(key: &str, list: &str) -> Row {
+    let lines = wrap(&rule_text(list), "", "", RULE_WIDTH - KEY_WIDTH);
+    (key.to_owned(), lines.join("\n"))
 }
 
 // Cut here, before the per-peer loop: the work must not grow as peers × ports.
