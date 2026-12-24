@@ -1498,9 +1498,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided (user, 2026-12-24, decision 011): a LIST only when the reconnect fails too.
   - Measured on `kind-k8rs` through a proxy, from the API server's own LIST counters for Jobs, HPAs and Events: open connections cut, no note and 0 LISTs; proxy down for 12 s, the three notes came, were gone within 5 s of it coming back, and cost 1 LIST per kind.
 
-- [ ] Fix: the help popup groups its keys as drawn in `docs/screens.md`
+- [x] Fix: the help popup groups its keys as drawn in `docs/screens.md`
   - Found at the Phase 4b closure: the popup is still one flat list (`HELP_KEYS`, `src/ui.rs`). The approved design ("Help popup (`?`)", 2026-12-17) has an Everywhere group and one named after the screen underneath, lists only keys that work there, and has `d` and `y`, which the popup does not name at all.
   - Acceptance: the popup lists `d · y` on Pods and leaves `l` out on Resources; a unit test per screen; no line is cut; a tui-snapshot over Pods and over Resources at 120×36 and 80×24
+
+- [ ] Fix: `Shift+Tab` goes to the previous tab
+  - Found while grouping the help popup: `docs/screens.md` ("Tab bar", "Keys") names it, but no code handles it (`tab_key`, `src/app.rs`, knows only `Tab`; terminals send `BackTab`).
+  - Acceptance: a unit test through `handle_key`: it wraps from Overview to Resources, and does nothing with a popup, picker or view open
 
 - [ ] Hide container commands and arguments until `v`
   - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.

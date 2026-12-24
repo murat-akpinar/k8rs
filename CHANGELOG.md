@@ -138,6 +138,7 @@
 - Hide the query of an address in every condition message
 - Show repeating events once and explain what the lists cannot say
 - Clear a could-not-be-read note when the watch recovers
+- Group the help popup by where the keys work
 
 ### Maintenance
 

@@ -389,14 +389,19 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
     clamp_selection(app);
 }
 
-fn clamp_selection(app: &mut App) {
-    let len = match app.tab {
+// The rows of the open tab's table, after scope and filter.
+pub fn table_len(app: &App) -> usize {
+    match app.tab {
+        Tab::Overview => 0,
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
         Tab::Resources => visible_rows(&app.resources).len(),
-        Tab::Overview => return,
-    };
+    }
+}
+
+fn clamp_selection(app: &mut App) {
+    let len = table_len(app);
     app.selected = app.selected.min(len.saturating_sub(1));
     app.detail &= len > 0;
 }

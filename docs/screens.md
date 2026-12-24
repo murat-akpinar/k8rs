@@ -880,6 +880,19 @@ Events denied (403):
 
 The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. No write key is listed until write mode exists.
 
+A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x` or `r` there. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
+
+| Underneath | Own keys |
+|---|---|
+| Overview | no own group |
+| `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
+| `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them |
+| `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
+| `In a describe view` | `Esc` close view |
+| `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
+| `In a popup` | `Esc` close popup |
+| `In a picker` | `Enter` pick the highlighted name · `Esc` close popup |
+
 Shown over Pods, which has the most keys of the screens that exist today:
 
 ```text

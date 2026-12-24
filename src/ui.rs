@@ -1,6 +1,7 @@
 mod contexts;
 mod describe;
 mod failure;
+mod help;
 mod logs;
 mod nodes;
 mod overview;
@@ -16,8 +17,8 @@ use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, HighlightSpacing, Paragraph, Row, Scrollbar,
-    ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
+    Block, BorderType, Borders, HighlightSpacing, Paragraph, Row, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Table, Tabs, Wrap,
 };
 
 use crate::app::{App, TABS, Tab, entry, number};
@@ -26,6 +27,7 @@ use crate::theme::Theme;
 use contexts::draw_contexts;
 use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
+use help::draw_help;
 use k8s_openapi::jiff::Timestamp;
 use logs::draw_logs;
 use nodes::draw_nodes;
@@ -38,27 +40,9 @@ use yaml::draw_yaml;
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 120;
-const HELP_WIDTH: u16 = 52;
-const HELP_KEY_COLUMN: usize = 16;
 const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
-
-const HELP_KEYS: [(&str, &str); 13] = [
-    ("1-6 · Tab", "switch tab"),
-    ("j k · ↑ ↓", "move selection"),
-    ("g G", "first / last row"),
-    ("Enter", "open detail"),
-    ("Esc", "close popup / clear filter"),
-    ("/", "filter (Pods, Resources)"),
-    ("n", "namespace (Pods, Resources)"),
-    ("x", "switch context"),
-    ("← →", "prev / next kind (Resources)"),
-    ("Shift+← →", "prev / next group (Resources)"),
-    ("l", "logs of the selected pod"),
-    ("r", "retry now (when disconnected)"),
-    ("? · q", "help · quit"),
-];
 
 fn title(tab: Tab) -> &'static str {
     match tab {
@@ -131,7 +115,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_contexts(frame, body, app, p);
     }
     if app.help {
-        draw_help(frame, body, t);
+        draw_help(frame, body, app);
     }
     draw_command(frame, dollar, &command(app), t);
     draw_key_line(frame, keys, app);
@@ -184,6 +168,7 @@ fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
 fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
     let t = &app.theme;
     match (&app.yaml, &app.describe, &app.log) {
+        _ if app.help => draw_keys(frame, keys, &hints(app), t),
         (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
         (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
         (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
@@ -404,36 +389,8 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     frame.render_widget(text, inner.centered_vertically(Constraint::Length(2)));
 }
 
-fn help_lines(wide: bool, t: &Theme) -> Vec<Line<'static>> {
-    let keys = HELP_KEYS
-        .iter()
-        .map(|(key, what)| Line::styled(format!("  {key:<HELP_KEY_COLUMN$}{what}"), t.text));
-    let note = [
-        "  k8rs only reads. It never changes your cluster.",
-        "  The $ line shows the same view as kubectl.",
-    ]
-    .map(|s| Line::styled(s, t.muted));
-    let mut lines: Vec<Line> = keys.chain([Line::default()]).chain(note).collect();
-    if wide {
-        lines.insert(0, Line::default());
-        lines.push(Line::default());
-    }
-    lines
-}
-
 fn height(lines: &[Line]) -> u16 {
     u16::try_from(lines.len()).unwrap_or(u16::MAX)
-}
-
-fn draw_help(frame: &mut Frame, body: Rect, t: &Theme) {
-    let lines = help_lines(body.width >= WIDE, t);
-    let height = height(&lines).saturating_add(2);
-    let area = body.centered(Constraint::Length(HELP_WIDTH), Constraint::Length(height));
-    frame.render_widget(Clear, area);
-    let popup = Paragraph::new(lines)
-        .style(t.popup)
-        .block(titled_block("Keys", t).style(t.popup));
-    frame.render_widget(popup, area);
 }
 
 fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
@@ -1099,52 +1056,232 @@ mod tests {
         assert!(rows[22].trim_end().ends_with(PARITY));
     }
 
-    #[test]
-    fn help_popup_draws_keys_note_and_footer_at_both_widths() {
-        let mut app = blank();
+    // The rows between the popup's borders, at the size given.
+    fn help_rows(app: &mut App, width: u16, height: u16) -> Vec<String> {
         app.help = true;
-        let narrow = screen(80, 24, &app);
-        let wide = screen(120, 36, &app);
-        for rows in [&narrow, &wide] {
-            assert!(rows.iter().any(|r| r.contains("╭─ Keys")));
-            assert!(rows.iter().any(|r| r.contains("k8rs only reads")));
-        }
-        assert_eq!(narrow[23].trim_end(), "  ? close help  q quit");
-        assert_eq!(wide[35].trim_end(), "  ? close help   q quit");
+        let rows = screen(width, height, app);
+        app.help = false;
+        let top = rows.iter().position(|r| r.contains("╭─ Keys ─")).unwrap();
+        let left = rows[top].split("╭─ Keys ─").next().unwrap().chars().count();
+        let inside = |r: &String| r.chars().skip(left + 1).take(52).collect::<String>();
+        rows[top + 1..]
+            .iter()
+            .take_while(|r| r.chars().nth(left) == Some('│'))
+            .map(|r| inside(r).trim_end().to_owned())
+            .collect()
+    }
+
+    // The own group's title and its keys, after checking that no size cuts a line.
+    fn help_group(app: &mut App) -> (String, Vec<String>) {
+        let narrow = help_rows(app, 80, 24);
+        let wide = help_rows(app, 120, 36);
+        let of_wide: Vec<&String> = wide.iter().filter(|r| !r.is_empty()).collect();
+        assert_eq!(
+            narrow.iter().collect::<Vec<_>>(),
+            of_wide[..of_wide.len() - 2]
+        );
+        assert!(of_wide[of_wide.len() - 1].contains("The $ line shows the same view as kubectl."));
+        let at = narrow.iter().position(|r| r.contains("? · q")).unwrap() + 1;
+        let title = narrow.get(at).map_or("", |r| r.trim()).to_owned();
+        let key = |r: &String| r.trim().split("  ").next().unwrap_or("").to_owned();
+        (title, narrow.iter().skip(at + 1).map(key).collect())
     }
 
     #[test]
-    fn no_help_line_is_wider_than_the_popup() {
-        let t = theme(Flavour::Mocha, true);
-        for wide in [false, true] {
-            for line in help_lines(wide, &t) {
-                assert!(
-                    line.width() <= usize::from(HELP_WIDTH) - 2,
-                    "{}",
-                    line.to_string()
-                );
-            }
+    fn help_over_pods_is_drawn_as_designed_at_80x24() {
+        assert_eq!(
+            help_rows(&mut on_pods(), 80, 24),
+            [
+                "  Everywhere",
+                "  1-6 · Tab         switch tab",
+                "  j k · ↑ ↓ · g G   move · first / last row",
+                "  x                 switch context",
+                "  r                 try again after a failure",
+                "  ? · q             help · quit",
+                "  On Pods",
+                "  Enter             open detail",
+                "  Esc               close popup / clear filter",
+                "  /                 filter by name",
+                "  n                 pick namespace, or all",
+                "  l                 logs of the selected pod",
+                "  d · y             describe · YAML",
+            ]
+        );
+    }
+
+    #[test]
+    fn help_adds_blank_lines_and_the_note_only_where_they_fit() {
+        let wide = help_rows(&mut on_pods(), 120, 36);
+        assert_eq!(wide.iter().filter(|r| r.is_empty()).count(), 4);
+        assert!(wide.iter().any(|r| r.contains("k8rs only reads.")));
+        assert_eq!(
+            help_rows(&mut on_pods(), 120, 24),
+            help_rows(&mut on_pods(), 80, 24)
+        );
+    }
+
+    #[test]
+    fn the_key_line_names_the_help_keys_on_a_tab_and_in_every_view() {
+        let mut app = on_logs(&["crash"], 36);
+        for view in ['?', 'l', 'd', 'y'] {
+            (app.log, app.describe, app.yaml) = (None, None, None);
+            press(&mut app, view);
+            app.help = true;
+            let rows = screen(120, 36, &app);
+            assert_eq!(rows[35].trim_end(), "  ? close help   q quit", "{view}");
+            app.help = false;
         }
     }
 
     #[test]
-    fn help_popup_at_80x24_shows_the_whole_logs_line() {
+    fn help_names_only_the_keys_of_each_tab() {
+        let mut app = on_problems();
+        app.nodes = vec![kind_node("n1")];
+        for (tab, title, keys) in [
+            (Tab::Overview, "", &[][..]),
+            (Tab::Nodes, "On Nodes", &["Enter", "Esc", "d · y"]),
+            (
+                Tab::Problems,
+                "On Problems",
+                &["Enter", "Esc", "l", "d · y"],
+            ),
+        ] {
+            app.tab = tab;
+            let (own, listed) = help_group(&mut app);
+            assert_eq!(
+                (own.as_str(), &listed[..]),
+                (
+                    title,
+                    &keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>()[..]
+                )
+            );
+        }
+        app.tab = Tab::Overview;
+        assert!(
+            !help_rows(&mut app, 80, 24)
+                .iter()
+                .any(|r| r.contains("j k"))
+        );
+    }
+
+    #[test]
+    fn help_before_the_first_load_names_no_key_of_the_tab() {
         let mut app = blank();
-        app.help = true;
-        let all = screen(80, 24, &app).join("\n");
-        let after = all.split("logs of the selected pod").nth(1).unwrap_or("");
-        assert!(after.trim_start_matches(' ').starts_with('│'), "{all}");
+        app.failure = Some(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "refused".into(),
+        });
+        for tab in crate::app::TABS {
+            app.tab = tab;
+            assert_eq!(
+                help_rows(&mut app, 80, 24),
+                [
+                    "  Everywhere",
+                    "  1-6 · Tab         switch tab",
+                    "  x                 switch context",
+                    "  r                 try again after a failure",
+                    "  ? · q             help · quit",
+                ]
+            );
+        }
     }
 
     #[test]
-    fn wide_help_adds_a_blank_first_and_last_line() {
-        let t = theme(Flavour::Mocha, true);
-        let narrow = help_lines(false, &t);
-        let wide = help_lines(true, &t);
-        assert_eq!(wide.len(), narrow.len() + 2);
-        assert_eq!(wide[0].width(), 0);
-        assert_eq!(wide[wide.len() - 1].width(), 0);
-        assert_eq!(wide[1..wide.len() - 1], narrow[..]);
+    fn help_leaves_out_the_row_keys_when_the_table_has_no_row() {
+        let mut app = connected();
+        for (tab, keys) in [
+            (Tab::Nodes, ""),
+            (Tab::Problems, ""),
+            (Tab::Pods, "Esc|/|n"),
+            (Tab::Resources, "← →|Shift+← →|Esc|/|n"),
+        ] {
+            app.tab = tab;
+            assert_eq!(help_group(&mut app).1.join("|"), keys);
+            let all = help_rows(&mut app, 80, 24).join("\n");
+            assert!(!all.contains("j k"), "{all}");
+        }
+        let mut filtered = on_pods();
+        filtered.filter = "no-such-pod".into();
+        assert_eq!(help_group(&mut filtered).1.join("|"), "Esc|/|n");
+    }
+
+    #[test]
+    fn help_on_resources_follows_the_kind_and_never_names_l() {
+        use crate::k8s::KindId;
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.resources.listed = true;
+        app.resources.rows = vec![crate::k8s::TableRow {
+            namespace: Some("lab".into()),
+            name: "web".into(),
+            cells: vec!["web".into(); 6],
+            ..Default::default()
+        }];
+        for (kind, keys) in [
+            (KindId::Deployment, "← →|Shift+← →|Enter|Esc|/|n|d · y"),
+            (KindId::StorageClass, "← →|Shift+← →|Enter|Esc|/|y"),
+            (KindId::Role, "← →|Shift+← →|Esc|/|n"),
+            (KindId::Event, "← →|Shift+← →|Enter|Esc|/|n"),
+        ] {
+            app.resources.kind = kind;
+            let (title, listed) = help_group(&mut app);
+            assert_eq!(
+                (title.as_str(), listed.join("|").as_str()),
+                ("On Resources", keys)
+            );
+        }
+    }
+
+    #[test]
+    fn help_in_a_view_leaves_out_the_tab_and_context_keys() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'l');
+        answer(&mut app, &["one"]);
+        assert_eq!(
+            help_group(&mut app),
+            ("In a log view".into(), vec!["Esc".into(), "p".into()])
+        );
+        let all = help_rows(&mut app, 80, 24).join("\n");
+        assert!(
+            !all.contains("switch tab") && !all.contains("switch context"),
+            "{all}"
+        );
+        app.log = None;
+        press(&mut app, 'd');
+        assert_eq!(
+            help_group(&mut app),
+            ("In a describe view".into(), vec!["Esc".into()])
+        );
+        app.describe = None;
+        press(&mut app, 'y');
+        assert_eq!(
+            help_group(&mut app),
+            ("In a YAML view".into(), vec!["Esc".into()])
+        );
+        app.yaml.as_mut().unwrap().doc = Some(crate::yaml::YamlDoc {
+            hidden: true,
+            lines: vec![],
+        });
+        assert_eq!(help_group(&mut app).1, ["Esc", "v"]);
+    }
+
+    #[test]
+    fn help_over_a_popup_or_a_picker_names_its_keys() {
+        let mut app = on_pods();
+        app.detail = true;
+        assert_eq!(
+            help_group(&mut app),
+            ("In a popup".into(), vec!["Esc".into()])
+        );
+        app.detail = false;
+        press(&mut app, 'n');
+        assert_eq!(
+            help_group(&mut app),
+            ("In a picker".into(), vec!["Enter".into(), "Esc".into()])
+        );
+        app.picker = None;
+        crate::app::open_contexts(&mut app, Ok(vec!["a".into()]), "a");
+        assert_eq!(help_group(&mut app).0, "In a picker");
     }
 
     #[test]
@@ -1251,24 +1388,6 @@ mod tests {
         app.typing = false;
         app.help = true;
         assert_eq!(hints(&app), ["? close help", "q quit"]);
-    }
-
-    #[test]
-    fn help_lists_the_resources_keys_and_still_fits_at_80x24() {
-        let mut app = connected();
-        app.help = true;
-        let rows = screen(80, 24, &app);
-        for text in [
-            "prev / next kind (Resources)",
-            "prev / next group (Resources)",
-        ] {
-            assert!(rows.iter().any(|r| r.contains(text)), "{text}");
-        }
-        assert!(
-            rows.iter()
-                .any(|r| r.contains("The $ line shows the same view as kubectl."))
-        );
-        assert!(rows.iter().any(|r| r.contains("filter (Pods, Resources)")));
     }
 
     #[test]
