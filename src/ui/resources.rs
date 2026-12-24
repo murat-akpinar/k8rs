@@ -141,7 +141,7 @@ fn cell_style(t: &Theme, head: &str, cell: &str, mark: Mark) -> Style {
     match (head, cell) {
         ("READY" | "STATUS" | "ACCEPTED" | "PROGRAMMED", _) => mark_style(t, mark),
         ("SUSPEND", "True") | ("TYPE", "Warning") => t.warn,
-        ("TARGETS", cell) if cell.contains("<unknown>") => t.warn,
+        ("TARGETS", cell) if cell.contains(UNKNOWN) || cell.contains("<nil>") => t.warn,
         _ => t.text,
     }
 }
@@ -1506,6 +1506,7 @@ mod tests {
                 cell_style(&t, "TARGETS", "cpu: <unknown>/50%", mark),
                 t.warn
             );
+            assert_eq!(cell_style(&t, "TARGETS", "<nil>/2k", mark), t.warn);
             assert_eq!(cell_style(&t, "TARGETS", "cpu: 20%/50%", mark), t.text);
             assert_eq!(cell_style(&t, "TYPE", "Warning", mark), t.warn);
             assert_eq!(cell_style(&t, "TYPE", "Normal", mark), t.text);

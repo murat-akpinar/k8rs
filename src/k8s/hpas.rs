@@ -2,6 +2,7 @@ use k8s_openapi::api::autoscaling::v2::{
     HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition, HorizontalPodAutoscalerSpec,
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricTarget, MetricValueStatus,
 };
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
@@ -14,14 +15,17 @@ use crate::rules::hpa_findings;
 const UNKNOWN: &str = "<unknown>";
 const MAX_SHOWN: usize = 2;
 
-// One metric as kubectl v1.37.0 `formatHPAMetrics` (printers.go:2543) prints it: `name: current/target`.
+// kubectl prints a quantity that a present status or target lacks as Go's nil.
+fn quantity_text(quantity: Option<&Quantity>) -> String {
+    quantity.map_or_else(|| "<nil>".into(), |q| bounded(&q.0))
+}
+
+// The metric texts follow kubectl v1.37.0 `formatHPAMetrics` (printers.go:2543).
 fn resource_text(name: &str, target: &MetricTarget, current: Option<&MetricValueStatus>) -> String {
     let (seen, wanted) = match &target.average_value {
         Some(average) => (
-            current
-                .and_then(|c| c.average_value.as_ref())
-                .map(|q| q.0.clone()),
-            average.0.clone(),
+            current.map(|c| quantity_text(c.average_value.as_ref())),
+            quantity_text(Some(average)),
         ),
         None => (
             current
@@ -32,29 +36,57 @@ fn resource_text(name: &str, target: &MetricTarget, current: Option<&MetricValue
                 .map_or_else(|| "<auto>".into(), |u| format!("{u}%")),
         ),
     };
-    format!(
-        "{}: {}/{}",
-        bounded(name),
-        seen.map_or_else(|| UNKNOWN.into(), |s| bounded(&s)),
-        bounded(&wanted)
-    )
+    let seen = seen.unwrap_or_else(|| UNKNOWN.into());
+    format!("{}: {seen}/{wanted}", bounded(name))
+}
+
+fn pods_text(target: &MetricTarget, current: Option<&MetricValueStatus>) -> String {
+    let seen = current.map_or_else(
+        || UNKNOWN.into(),
+        |c| quantity_text(c.average_value.as_ref()),
+    );
+    format!("{seen}/{}", quantity_text(target.average_value.as_ref()))
+}
+
+// Object and External: a missing average is unknown, a missing value is nil, as in kubectl.
+fn value_text(target: &MetricTarget, current: Option<&MetricValueStatus>) -> String {
+    let (seen, wanted, suffix) = match &target.average_value {
+        Some(average) => {
+            let seen = current.and_then(|c| c.average_value.as_ref());
+            (
+                seen.map(|q| quantity_text(Some(q))),
+                Some(average),
+                " (avg)",
+            )
+        }
+        None => {
+            let seen = current.map(|c| quantity_text(c.value.as_ref()));
+            (seen, target.value.as_ref(), "")
+        }
+    };
+    let seen = seen.unwrap_or_else(|| UNKNOWN.into());
+    format!("{seen}/{}{suffix}", quantity_text(wanted))
 }
 
 fn metric_text(spec: &MetricSpec, status: Option<&MetricStatus>) -> String {
-    let resource = spec.resource.as_ref().map(|r| {
+    if let Some(r) = &spec.resource {
         let current = status.and_then(|s| s.resource.as_ref()).map(|s| &s.current);
         resource_text(&r.name, &r.target, current)
-    });
-    let container = spec.container_resource.as_ref().map(|r| {
-        let current = status
-            .and_then(|s| s.container_resource.as_ref())
-            .map(|s| &s.current);
-        resource_text(&r.name, &r.target, current)
-    });
-    // TODO: Pods, Object and External metrics print `<unknown type>` until a box adds them.
-    resource
-        .or(container)
-        .unwrap_or_else(|| "<unknown type>".into())
+    } else if let Some(r) = &spec.container_resource {
+        let current = status.and_then(|s| s.container_resource.as_ref());
+        resource_text(&r.name, &r.target, current.map(|s| &s.current))
+    } else if let Some(p) = &spec.pods {
+        let current = status.and_then(|s| s.pods.as_ref()).map(|s| &s.current);
+        pods_text(&p.target, current)
+    } else if let Some(o) = &spec.object {
+        let current = status.and_then(|s| s.object.as_ref()).map(|s| &s.current);
+        value_text(&o.target, current)
+    } else if let Some(e) = &spec.external {
+        let current = status.and_then(|s| s.external.as_ref()).map(|s| &s.current);
+        value_text(&e.target, current)
+    } else {
+        "<unknown type>".into()
+    }
 }
 
 // Every metric, in spec order; the table cell shows the first `MAX_SHOWN`, describe all of them.
@@ -251,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn no_metrics_unset_min_and_a_pods_metric_read_like_kubectl() {
+    fn no_metrics_unset_min_and_an_unknown_type_read_like_kubectl() {
         let bare = hpa(
             json!({"metadata": {"name": "h"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "w"}, "maxReplicas": 3}}),
         );
@@ -260,16 +292,115 @@ mod tests {
             (row.cells[1].as_str(), row.cells[2].as_str()),
             ("<none>", "<unset>")
         );
-        let pods = hpa(
-            json!({"metadata": {"name": "h"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "w"}, "maxReplicas": 3,
-            "metrics": [{"type": "Pods", "pods": {"metric": {"name": "q"}, "target": {"type": "AverageValue", "averageValue": "1"}}}]}}),
+        assert_eq!(
+            metric_text(&from_value(json!({"type": "New"})).unwrap(), None),
+            "<unknown type>"
         );
-        assert_eq!(targets_text(&pods), "<unknown type>");
         let auto = hpa(
             json!({"metadata": {"name": "h"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "w"}, "maxReplicas": 3,
             "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization"}}}]}}),
         );
         assert_eq!(targets_text(&auto), "cpu: <unknown>/<auto>");
+    }
+
+    // The text kubectl v1.37.4 printed for the pairs on kind-k8rs (2026-12-25).
+    fn assert_metric(kind: &str, target: serde_json::Value, rows: [(serde_json::Value, &str); 4]) {
+        let key = kind.to_lowercase();
+        let object = json!({"apiVersion": "v1", "kind": "Service", "name": "s"});
+        let source = |field: &str, value: &serde_json::Value| {
+            json!({"type": kind, &key: {"name": "cpu", "metric": {"name": "q"},
+                "describedObject": object, field: value}})
+        };
+        let spec = from_value(source("target", &target)).unwrap();
+        for (current, want) in rows {
+            let status = (!current.is_null())
+                .then(|| from_value::<MetricStatus>(source("current", &current)).unwrap());
+            assert_eq!(
+                metric_text(&spec, status.as_ref()),
+                want,
+                "{kind} {current}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pods_metric_reads_like_kubectl() {
+        let target = json!({"type": "AverageValue", "averageValue": "100m"});
+        let rows = [
+            (json!(null), "<unknown>/100m"),
+            (json!({"averageValue": "50m"}), "50m/100m"),
+            (json!({"value": "1500"}), "<nil>/100m"),
+            (json!({"averageValue": "50m", "value": "1500"}), "50m/100m"),
+        ];
+        assert_metric("Pods", target, rows);
+    }
+
+    fn assert_value_or_average(kind: &str) {
+        let average = json!({"type": "AverageValue", "averageValue": "100m"});
+        let both = json!({"averageValue": "50m", "value": "1500"});
+        let rows = [
+            (json!(null), "<unknown>/100m (avg)"),
+            (json!({"averageValue": "50m"}), "50m/100m (avg)"),
+            (json!({"value": "1500"}), "<unknown>/100m (avg)"),
+            (both.clone(), "50m/100m (avg)"),
+        ];
+        assert_metric(kind, average, rows);
+        let rows = [
+            (json!(null), "<unknown>/2k"),
+            (json!({"averageValue": "50m"}), "<nil>/2k"),
+            (json!({"value": "1500"}), "1500/2k"),
+            (both, "1500/2k"),
+        ];
+        assert_metric(kind, json!({"type": "Value", "value": "2k"}), rows);
+    }
+
+    #[test]
+    fn an_object_metric_reads_like_kubectl() {
+        assert_value_or_average("Object");
+    }
+
+    #[test]
+    fn an_external_metric_reads_like_kubectl() {
+        assert_value_or_average("External");
+    }
+
+    #[test]
+    fn a_resource_metric_with_an_average_target_reads_like_kubectl() {
+        let target = json!({"type": "AverageValue", "averageValue": "100m"});
+        let rows = [
+            (json!(null), "cpu: <unknown>/100m"),
+            (json!({"averageValue": "50m"}), "cpu: 50m/100m"),
+            (json!({"averageUtilization": 5}), "cpu: <nil>/100m"),
+            (
+                json!({"averageValue": "50m", "averageUtilization": 5}),
+                "cpu: 50m/100m",
+            ),
+        ];
+        assert_metric("Resource", target, rows);
+    }
+
+    #[test]
+    fn hostile_quantities_reach_the_target_text_stripped_and_cut() {
+        let long = format!("\x1b[2J{}", "9".repeat(10_000));
+        let most = 2 * crate::k8s::MAX_ERROR_CHARS + "/ (avg)".len();
+        for (kind, field) in [
+            ("pods", "averageValue"),
+            ("object", "value"),
+            ("external", "averageValue"),
+        ] {
+            let object = json!({"kind": "Service", "name": "s"});
+            let source = |side: &str| {
+                json!({"type": "T", kind: {"metric": {"name": "q"}, "describedObject": object,
+                    side: {"type": "T", field: long}}})
+            };
+            let status = from_value(source("current")).unwrap();
+            let text = metric_text(&from_value(source("target")).unwrap(), Some(&status));
+            assert!(text.starts_with("[2J9") && text.contains("/[2J9"), "{kind}");
+            assert!(
+                !text.contains('\x1b') && text.chars().count() <= most,
+                "{kind}"
+            );
+        }
     }
 
     #[test]

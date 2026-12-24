@@ -1584,9 +1584,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - How `assert_linear` measures. Options: (a) more runs per size, still one size after the other; (b) the two sizes in turns, always 10 rounds; (c) in turns, at least 3 rounds, and up to 10 while the limit is exceeded. Taken: (c). (a) keeps the cause; (b) takes the three tests from 5 to 17 seconds on a quiet machine, (c) leaves them at 5. The cost of (c): code just over the limit gets more chances to pass; a quadratic step stayed over it in all 10 rounds.
     - The limit (8 times) and the sizes. Options: (a) keep; (b) raise the limit. Taken: (a), (b) would weaken the test.
 
-- [ ] HPA metrics: Pods, Object and External in `TARGETS`
+- [x] HPA metrics: Pods, Object and External in `TARGETS`
   - From the TODO in `src/k8s/hpas.rs` (`metric_text`): these three print `<unknown type>`; kubectl prints their current and target values (`formatHPAMetrics` in `pkg/printers/internalversion/printers.go`).
   - Acceptance: a unit test per metric type with the text kubectl v1.37 prints for the same object; the TODO is gone
+  - Checked on `kind-k8rs` (server v1.37.0, kubectl v1.37.4): `lab/web` got each metric type with and without a current value, the printed text is the tests' expected text, and its old metrics were put back. A `Resource` metric with an average target was checked for `<nil>` only.
+  - Decided by recommendation (unattended run), user to review:
+    - A status that has the metric but not the quantity the target asks for. Options: (a) `<nil>`, as kubectl prints it (`<nil>/2k`); (b) `<unknown>`, which reads better. Taken: (a), the acceptance and `kubernetes.md` ask for kubectl's text. The cost: a Go word on screen.
+    - `Resource` and `ContainerResource` with an average target printed `<unknown>` in that case. Options: (a) correct them here too; (b) a box of its own. Taken: (a), it is the same helper and the same kubectl function.
+    - The colour of `<nil>` in `TARGETS`. Options: (a) the warn colour, like `<unknown>`; (b) plain text. Taken: (a), both mean that the current value is missing.
+    - The metric's name is not shown. Options: (a) only `50m/100m`, as kubectl; (b) add the name in describe, which has room. Taken: (a), the YAML view shows the name.
+    - The old test that expected `<unknown type>` for a `Pods` metric now checks a type that this version does not know; the `Pods` text has its own test.
 
 - [ ] Screen design: Analysis tab, and how reports load
   - Ask first: are reports computed when opened (a refresh key, and "as of HH:MM" in the title), or watched like the other tabs? `.claude/rules/kubernetes.md` says lists that stay on screen are watched. If the user picks "on open", write `docs/decisions/NNN-report-cadence.md` as an exception to that rule and add it to the PROJECT.md Decisions list.

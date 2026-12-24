@@ -95,6 +95,7 @@
 - Hide the command that a kubelet message repeats
 - Hide recorded commands and zipped object copies in annotations
 - Hide more copies of the object in annotations
+- Show Pods, Object and External metrics of an HPA
 
 ### Fixes
 
