@@ -217,11 +217,30 @@ fn hide_filter_values(holder: &mut Value) {
     }
 }
 
+// A Gateway's annotations for the objects made from it are a plain map, not an `ObjectMeta`.
+fn drop_infrastructure_annotations(spec: &mut Value) {
+    let Some(infrastructure) = spec.get_mut("infrastructure") else {
+        return;
+    };
+    let notes = infrastructure.get_mut("annotations");
+    let Some(notes) = notes.and_then(Value::as_object_mut) else {
+        return;
+    };
+    let before = notes.len();
+    notes.retain(|k, v| !is_hidden_annotation(k, v.as_str().unwrap_or_default()));
+    if notes.is_empty() && before > 0 {
+        infrastructure
+            .as_object_mut()
+            .map(|i| i.remove("annotations"));
+    }
+}
+
 impl Shown for DynamicObject {
     fn mask_values(&mut self) {
         let Some(spec) = self.data.get_mut("spec") else {
             return;
         };
+        drop_infrastructure_annotations(spec);
         for listener in each(spec, "listeners") {
             let options = listener.pointer_mut("/tls/options");
             let options = options.and_then(Value::as_object_mut);

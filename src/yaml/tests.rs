@@ -376,6 +376,7 @@ fn check_annotation_hidden_until_revealed(key: &str, value: &str) {
         ]
         .into(),
     );
+    let value = &value.replace('"', "\\\""); // as YAML writes it
     let hidden = yaml_doc::<ConfigMap, false>(&cm);
     let all = text(&hidden);
     assert!(!all.contains(key) && !all.contains(value), "{all}");
@@ -393,6 +394,80 @@ fn the_command_that_kubectl_record_writes_is_hidden_until_revealed() {
 #[test]
 fn the_zipped_copy_of_the_banzai_cloud_operators_is_hidden_until_revealed() {
     check_annotation_hidden_until_revealed("banzaicloud.com/last-applied", "UEsDBBQACAAIAAAA");
+}
+
+#[test]
+fn a_compressed_copy_under_a_key_of_the_operators_own_is_hidden_until_revealed() {
+    for copy in ["UEsDBBQACAAIAAAA", "H4sIAAAAAAAA/6tW"] {
+        check_annotation_hidden_until_revealed("example.com/last-seen", copy);
+    }
+}
+
+#[test]
+fn the_copy_that_a_kopf_operator_keeps_is_hidden_until_revealed() {
+    let data = format!("{{\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
+    for key in [
+        "kopf.zalando.org/last-handled-configuration",
+        "kopf.zalando.org/last-handled-configuration-ofDRS",
+        "example.com/last-handled-configuration",
+        "database-operator.platform.example.com/last-handled-conf-a.A3qw",
+        "database-operator.platform.example.com/last-handled-confi-Fut6wg",
+    ] {
+        check_annotation_hidden_until_revealed(key, &data);
+    }
+    let spec = format!("{{\"spec\":{{\"password\":\"{SECRET}\"}}}}");
+    check_annotation_hidden_until_revealed("example.com/state", &spec);
+}
+
+#[test]
+fn the_containers_that_cloudnativepg_and_istio_repeat_are_hidden_until_revealed() {
+    let list = format!("[{{\"name\":\"a\",\"env\":[{{\"name\":\"A\",\"value\":\"{SECRET}\"}}]}}]");
+    let pod_spec = format!("{{\"volumes\":[],\"containers\":{list}}}");
+    check_annotation_hidden_until_revealed("cnpg.io/podSpec", &pod_spec);
+    let overrides = format!("{{\"initContainers\":{list}}}");
+    check_annotation_hidden_until_revealed("proxy.istio.io/overrides", &overrides);
+}
+
+#[test]
+fn an_annotation_that_only_resembles_a_copy_stays() {
+    let notes = json!({
+        "example.com/archive": "see UEsDB",
+        "example.com/note": "the \"spec\" is in the wiki",
+        "example.com/ports": "{\"http\":80}",
+        "sidecar.istio.io/status": "{\"containers\":[\"istio-proxy\"]}",
+        "last-handled": "monday"
+    });
+    let cm: ConfigMap = from_value(json!({"metadata": {"annotations": notes}})).unwrap();
+    let doc = yaml_doc::<ConfigMap, false>(&cm);
+    assert!(!doc.hidden, "{}", text(&doc));
+}
+
+#[test]
+fn a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed() {
+    let gateway = |notes| -> DynamicObject {
+        let spec = json!({"infrastructure": {"annotations": notes, "labels": {"a": "b"}}});
+        from_value(json!({"metadata": {}, "spec": spec})).unwrap()
+    };
+    let mixed = gateway(json!({LAST_APPLIED: SECRET, "team": "core"}));
+    let doc = yaml_doc::<DynamicObject, false>(&mixed);
+    let all = text(&doc);
+    assert!(doc.hidden && !all.contains(SECRET), "{all}");
+    assert!(all.contains("team: core"), "{all}");
+    let open = text(&yaml_doc::<DynamicObject, true>(&mixed));
+    assert!(
+        open.contains(LAST_APPLIED) && open.contains(SECRET),
+        "{open}"
+    );
+
+    let only = text(&yaml_doc::<DynamicObject, false>(&gateway(
+        json!({LAST_APPLIED: SECRET}),
+    )));
+    assert!(!only.contains("annotations"), "{only}");
+    assert!(only.contains("a: b"), "{only}");
+
+    for harmless in [json!({"team": "core"}), json!({}), json!(["x"])] {
+        assert!(!yaml_doc::<DynamicObject, false>(&gateway(harmless)).hidden);
+    }
 }
 
 #[test]

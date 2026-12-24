@@ -26,6 +26,21 @@ const HIDDEN_ANNOTATIONS: [&str; 7] = [
     "banzaicloud.com/last-applied",
     "kubernetes.io/change-cause",
 ];
+// kopf's own name for its copy; an operator picks the prefix, and a ReplicaSet's key ends in `-ofDRS`.
+const KOPF_COPY: &str = "/last-handled-configuration";
+// Behind a long prefix kopf cuts that name and ends the key with a hash of the whole name, without
+// and with `-ofDRS` (`make_v1_key` in its `conventions.py`).
+const KOPF_CUT_COPIES: [&str; 2] = ["-a.A3qw", "-Fut6wg"];
+// Base64 of the first bytes of a zip and of a gzip file.
+const COMPRESSED: [&str; 2] = ["UEsDB", "H4sI"];
+// What gives a copy in JSON away. kopf's has no `apiVersion`; CloudNativePG and Istio repeat only
+// the containers, and a list of their names (`"containers":["a"]`) is harmless.
+const COPY_MARKS: [&str; 4] = [
+    "\"apiVersion\"",
+    "\"spec\"",
+    "\"containers\":[{",
+    "\"initContainers\":[{",
+];
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 // A node condition that is bad when it is "True"; Ready is the other way round.
@@ -81,11 +96,15 @@ fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
     )
 }
 
-// An annotation that repeats the object or a command repeats hidden values: known by its key, or
-// by JSON that names an API version.
+// An annotation that repeats the object or a command repeats hidden values: known by its key, by
+// what its JSON holds, or by being compressed.
 pub fn is_hidden_annotation(key: &str, value: &str) -> bool {
+    let value = value.trim_start();
     HIDDEN_ANNOTATIONS.contains(&key)
-        || (value.trim_start().starts_with(['{', '[']) && value.contains("\"apiVersion\""))
+        || key.contains(KOPF_COPY)
+        || KOPF_CUT_COPIES.iter().any(|end| key.ends_with(end))
+        || COMPRESSED.iter().any(|start| value.starts_with(start))
+        || (value.starts_with(['{', '[']) && COPY_MARKS.iter().any(|mark| value.contains(mark)))
 }
 
 // --- START FEATURE: describe-meta ---

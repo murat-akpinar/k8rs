@@ -1557,13 +1557,27 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `kubernetes.io/change-cause`. Options: (a) left out like the others, so describe never shows it and the YAML view shows it after `v`; (b) left out only when it starts with `kubectl `; (c) shown in describe, hidden in the YAML view. Taken: (a). `kubectl set env … PASSWORD=x --record` puts the value there; (b) misses a kubectl binary with another name (the text starts with the file's own name), and (c) shows the value without an explicit reveal. The cost: a harmless note is not in describe either.
     - `is_object_copy` and `OBJECT_COPIES` are now `is_hidden_annotation` and `HIDDEN_ANNOTATIONS`, because a recorded command is not a copy of the object.
 
-- [ ] Hide the copies of the object that `is_hidden_annotation` still misses
+- [x] Hide the copies of the object that `is_hidden_annotation` still misses
   - From the review of the box above: Banzai Cloud's library lets an operator choose its own key (`NewAnnotator(key)` in `patch/annotation.go`), and `is_hidden_annotation` (`src/describe.rs`) knows such a copy only by the default key. Its content is base64 of a zip, which starts with `UEsDB`.
   - From the security review of the box above: operators built on kopf write a JSON copy without `apiVersion` and `kind` to `kopf.zalando.org/last-handled-configuration` (`kopf/_cogs/configs/diffbase.py`, read in the source, not seen on a cluster), so neither the key list nor the `"apiVersion"` test finds it. The prefix and the key can be changed by the operator.
   - Also from that review: a Gateway's `spec.infrastructure.annotations` (`Shown for DynamicObject`, `src/yaml.rs`) is a map outside any `ObjectMeta`, so the YAML view does not filter it. Unlikely to hold a copy.
   - Ask first: is every annotation whose value starts with `UEsDB` left out, whatever it holds? Is kopf matched by its full key or by the `/last-handled-configuration` ending?
   - Acceptance: a unit test per form (zip under an unknown key, kopf, Gateway infrastructure), hidden and revealed, and one for a harmless value that stays
   - security-reviewer (credentials on screen)
+  - Checked in the sources: `zipAndBase64EncodeAnnotation` (k8s-objectmatcher); kopf's `diffbase.py` and `conventions.py`; `pods.go` (CloudNativePG) and `webhook.go` (Istio). None of these tools was run. Live on `kind-k8rs`: a Gateway with hand-written zip and kopf annotations, on itself and in `spec.infrastructure`; the hidden YAML and describe show only the harmless ones, `v` shows all.
+  - Decided by recommendation (unattended run), user to review:
+    - A value that starts with `UEsDB`. Options: (a) left out under any key; (b) only when it unpacks to an object. Taken: (a). (b) needs a zip package and unpacks untrusted data; the cost of (a) is that a harmless zip needs `v` too, and is unreadable text anyway.
+    - Base64 gzip (`H4sI`) under any key. Options: (a) the same rule here; (b) a box of its own. Taken: (a), it is one more constant; Rancher's copy has this form and was known only by its key.
+    - How kopf is matched. Options: (a) the full default key; (b) keys that end in `/last-handled-configuration`; (c) keys that hold it, or end in kopf's hash of the name. Taken: (c). (a) misses another prefix; (b) misses a ReplicaSet's key (`…-ofDRS`) and the key that kopf writes beside the full one when the prefix is long (`…/last-handled-conf-a.A3qw`).
+    - A copy under a key the operator picked itself. Options: (a) leave out JSON with a `"spec"` too; (b) accept the miss. Taken: (a). The cost: a harmless JSON note with a `spec` is not in describe and needs `v` in the YAML view.
+    - Found by the security review: `cnpg.io/podSpec` and `proxy.istio.io/overrides` repeat whole containers, env values included, without an `apiVersion`. Options: (a) leave out JSON that holds a list of whole containers; (b) add the two keys; (c) a box of its own. Taken: (a), it also finds other tools; `sidecar.istio.io/status`, a list of names, stays.
+    - A Gateway's `spec.infrastructure.annotations`. Options: (a) the same filter; (b) hide every value. Taken: (a), as for all other annotations.
+  - Still missed, accepted: a copy of an object without a `spec` (a ConfigMap) by a kopf operator with its own key name; a copy written as YAML; and `podCertificate.userAnnotations` of a projected volume, a plain map that holds settings for the signer.
+
+- [ ] Fix: the huge-message test can still fail on a busy machine
+  - Found while closing the box above: `hide_in_message_reads_a_huge_message_once` (`src/k8s.rs`) failed once in a full test run beside clippy (41 ms grew to 344 ms, the limit is 8 times); alone, the full run passed 3 of 3 times.
+  - Uses: `assert_linear` (`src/k8s.rs`), which takes the fastest of three runs per size. More runs, or measuring both sizes in turns, are the likely fixes; ask before the test is changed.
+  - Acceptance: the full test run passes 10 of 10 times beside clippy and a build, and the test fails when a quadratic step is put back
 
 - [ ] HPA metrics: Pods, Object and External in `TARGETS`
   - From the TODO in `src/k8s/hpas.rs` (`metric_text`): these three print `<unknown type>`; kubectl prints their current and target values (`formatHPAMetrics` in `pkg/printers/internalversion/printers.go`).
