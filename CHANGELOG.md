@@ -140,6 +140,7 @@
 - Seed one object of each extra kind in seed-extra
 - Seed Gateway API kinds in seed-extra and unseed-extra
 - Ignore the night runner script and its log
+- Shrink the logo to 480 pixels
 
 ### Refactoring
 
