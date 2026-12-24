@@ -137,6 +137,7 @@
 - Hide the query of addresses in event and container status messages
 - Hide the query of an address in every condition message
 - Show repeating events once and explain what the lists cannot say
+- Clear a could-not-be-read note when the watch recovers
 
 ### Maintenance
 

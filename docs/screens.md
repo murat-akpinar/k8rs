@@ -69,7 +69,7 @@ A tab's number never changes. The final bar has six tabs:
 | `● connected` (ok) | the last API call or watch event succeeded |
 | `○ not connected yet` (muted) | before the first connection attempt; only the App shell, before Phase 2 connects |
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
-| `◌ reconnecting` (warn) | a watch dropped and is being restored; data on screen may be stale |
+| `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
 | `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |

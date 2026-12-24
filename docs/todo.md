@@ -1491,10 +1491,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 ## Phase 5: Analysis reports (read-only)
 
-- [ ] Fix: a "could not be read" note goes away when the watch recovers
+- [x] Fix: a "could not be read" note goes away when the watch recovers
   - Found by the review at the Phase 4b closure, confirmed by reading `kube-runtime` 5.3.0 (`src/watcher.rs`, `State::InitListed` and `State::Watching`); not reproduced live. After a dropped connection the watcher resumes from its last resourceVersion and yields nothing, so `jobs_error`, `hpas_error`, `events_error`, `pods_error` and `nodes_error` (`src/app.rs`) stay set until an object changes. In a quiet cluster the note stays, although `docs/screens.md` says it goes away.
   - Ask first, because both ways have a price: restart the watcher after a drop (a new LIST clears the error, but behind a load balancer that cuts idle connections every minute that is a full LIST every minute), or clear the error when no new failure came for longer than the longest backoff (no extra LIST, but the note goes late and on a guess).
   - Acceptance: a unit test with a local fake API server that drops the watch once and then stays quiet; live on `kind-k8rs` through a proxy that is stopped and started, the note comes and goes; the number of LISTs per drop is written here
+  - Decided (user, 2026-12-24, decision 011): a LIST only when the reconnect fails too.
+  - Measured on `kind-k8rs` through a proxy, from the API server's own LIST counters for Jobs, HPAs and Events: open connections cut, no note and 0 LISTs; proxy down for 12 s, the three notes came, were gone within 5 s of it coming back, and cost 1 LIST per kind.
 
 - [ ] Fix: the help popup groups its keys as drawn in `docs/screens.md`
   - Found at the Phase 4b closure: the popup is still one flat list (`HELP_KEYS`, `src/ui.rs`). The approved design ("Help popup (`?`)", 2026-12-17) has an Everywhere group and one named after the screen underneath, lists only keys that work there, and has `d` and `y`, which the popup does not name at all.

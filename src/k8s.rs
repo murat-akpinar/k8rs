@@ -367,6 +367,14 @@ fn read_config() -> Result<(Kubeconfig, Vec<PathBuf>, Option<PathBuf>), SetupErr
 
 // --- START FEATURE: kube-connect ---
 // Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
+fn watch_config(config: &Config) -> Config {
+    let mut config = config.clone();
+    config.read_timeout = Some(WATCH_READ_TIMEOUT);
+    // The watcher has its own backoff; this one would hide a 429, 503 or 504 for minutes.
+    config.default_retry = false;
+    config
+}
+
 // TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
 pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     let (kubeconfig, paths, home) = read_config()?;
@@ -394,8 +402,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     config.read_timeout = Some(API_TIMEOUT);
     config.write_timeout = Some(API_TIMEOUT);
     config.reset_reader_on_write = true;
-    let mut watch_config = config.clone();
-    watch_config.read_timeout = Some(WATCH_READ_TIMEOUT);
+    let watch_config = watch_config(&config);
     let server = display_server(&config.cluster_url.to_string());
     let namespace = strip_control(&config.default_namespace);
     let certs = kubeconfig_certs(&config, Timestamp::now());
