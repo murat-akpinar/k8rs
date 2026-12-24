@@ -1442,11 +1442,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: `hide_queries`, `Shown::mask_values`
   - Acceptance: a unit test with `http://a/h?token=dummy` in a condition of a Deployment, an HPA, a pod and a node, hidden until `v`; and one with it in an HPA and a Job condition in Problems and the row summary
 
-- [ ] Bound the memory of a first LIST in the Resources tab
+- [x] Bound the memory of a first LIST in the Resources tab
   - From the ServiceAccounts security review: `watch_rows` (`src/main.rs`) uses the watcher's default page size, so a page of whole objects, annotations included, is decoded before it becomes bounded rows. Only ConfigMaps set a smaller page (`CONFIG_MAP_PAGE`).
   - The first LIST of Events also holds every row before `trim_event_rows` keeps `EVENTS_MAX` (the `ponytail:` comment in `begin_kind`).
   - Measure first with many large annotations on `kind-k8rs`; if the peak is harmless, write the numbers here and change nothing.
   - Acceptance: the measured peak memory before and after, and the rows still match `kubectl get`
+  - Measured on `kind-k8rs` (release build, `VmHWM` over the 23 MB before the kind opens):
+    - 600 ServiceAccounts with 250 KB of annotations each: +213 to +215 MB with pages of 500, +79 to +98 MB with pages of 50 (`ROW_PAGE`, five runs), listed in about 0.4 s both ways. Pages of 20 gave +40 MB, but every page is a round trip.
+    - Events: 10000 with 1 KB messages take +35 to +40 MB, so the late trim stays. 600 with 250 KB of annotations take +229 MB with pages of 500, +162 to +190 MB with 100 and +93 to +123 MB with 50.
+    - Events keeps pages of 500 (user, 2026-12-24): the table draws only after the last page, and at 100 ms a round trip 10600 events would take about 21 s with pages of 50 instead of 2 s (calculated, not measured).
+
+- [ ] Bound the memory of the first LIST of the always-on stores
+  - `start_watchers` (`src/main.rs`) lists nodes, pods, probe events, Jobs and HPAs with the default page of 500 whole objects, the same cause as in the box above.
+  - Measure first with many large annotations on Jobs in `kind-k8rs`; a smaller page delays the first screen on a far cluster, so weigh both.
+  - Acceptance: the measured peak memory before and after, and the time until the first rows
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

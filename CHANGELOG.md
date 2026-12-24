@@ -146,6 +146,10 @@
 - Ignore the night runner script and its log
 - Shrink the logo to 480 pixels
 
+### Performance
+
+- List the Resources kinds in pages of 50 objects
+
 ### Refactoring
 
 - Take Needs attention, pod popup text and pod groups from the rules

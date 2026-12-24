@@ -112,8 +112,12 @@ fn parse(args: &[String]) -> Command {
 }
 
 const RETRY_EVERY: Duration = Duration::from_secs(RETRY_SECONDS);
-// Updates a watcher may queue before the event loop catches up.
+// Objects per LIST page. A page is decoded whole, at several times its size, before its rows
+// drop the rest; one object holds up to 256 KiB of annotations, or 1 MiB of ConfigMap values.
+// Each page is a round trip, so smaller is slower on a far cluster.
+const ROW_PAGE: u32 = 50;
 const CONFIG_MAP_PAGE: u32 = 20;
+// Updates a watcher may queue before the event loop catches up.
 const WATCH_BUFFER: usize = 64;
 
 enum Msg {
@@ -476,7 +480,8 @@ fn watch_rows<R: KindRow + 'static>(
     api: Api<R::Obj>,
     tx: async_mpsc::Sender<KindUpdate<TableRow>>,
 ) -> JoinHandle<()> {
-    watch_kind(api, watcher::Config::default(), row_of::<R>, tx)
+    let config = watcher::Config::default().page_size(ROW_PAGE);
+    watch_kind(api, config, row_of::<R>, tx)
 }
 
 fn watch_gateway_rows(
@@ -487,10 +492,10 @@ fn watch_gateway_rows(
 ) -> JoinHandle<()> {
     let api = gateway_api(client, kind, namespace);
     let row = move |obj: &DynamicObject| gateway_row(kind, obj);
-    watch_kind(api, watcher::Config::default(), row, tx)
+    let config = watcher::Config::default().page_size(ROW_PAGE);
+    watch_kind(api, config, row, tx)
 }
 
-// A ConfigMap can be 1 MiB, and a page is decoded whole before its rows drop the values.
 fn watch_config_maps(
     api: Api<ConfigMap>,
     tx: async_mpsc::Sender<KindUpdate<TableRow>>,
@@ -535,8 +540,13 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::RoleBinding => watch_rows::<RoleBindingRow>(scoped_api(&client, ns), tx),
         KindId::ClusterRole => watch_rows::<ClusterRoleRow>(Api::all(client), tx),
         KindId::ClusterRoleBinding => watch_rows::<ClusterRoleBindingRow>(Api::all(client), tx),
-        // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
-        KindId::Event => watch_rows::<EventListRow>(scoped_api(&client, ns), tx),
+        // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX (10000 events: 37 MB); cap it in the watch if a cluster has far more.
+        // Events can be many: the default page of 500 keeps the round trips to a far cluster few,
+        // at the price of a higher peak when events carry huge annotations (docs/todo.md).
+        KindId::Event => {
+            let api = scoped_api::<CoreEvent>(&client, ns);
+            watch_kind(api, watcher::Config::default(), row_of::<EventListRow>, tx)
+        }
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Kind(id, Box::new(u))
