@@ -17,8 +17,8 @@ use crate::app::{
     App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
 };
 use crate::k8s::{
-    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe, pods_mark,
-    with_pods,
+    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe, has_yaml,
+    pods_mark, with_pods,
 };
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -230,7 +230,8 @@ fn row_keys(r: &Resources) -> Vec<&'static str> {
         return vec!["⏎ message"];
     }
     let describe = has_describe(r.kind).then_some("d describe");
-    describe.into_iter().chain(["y YAML"]).collect()
+    let yaml = has_yaml(r.kind).then_some("y YAML");
+    describe.into_iter().chain(yaml).collect()
 }
 
 // The key line of the Resources tab for the state; only keys that work are named.
@@ -773,7 +774,7 @@ mod tests {
             let lines = screen(80, 24, &a);
             assert_eq!(
                 lines[0].trim_end(),
-                "  Workloads   Network   Storage   Config   Events"
+                "  Workloads   Network   Storage   Config   Access   Events"
             );
             let row = lines[1].trim_end();
             let shown = |e: &KindEntry| {
@@ -1273,6 +1274,22 @@ mod tests {
 
     fn keys(app: &App) -> String {
         hints(app).join(" | ")
+    }
+
+    #[test]
+    fn service_accounts_are_a_list_only_so_no_detail_key_is_named() {
+        let mut a = loaded(vec![row("lab", "limited", &[])]);
+        a.resources.kind = KindId::ServiceAccount;
+        assert_eq!(
+            keys(&a),
+            "←/→ kind | ⇧←/→ group | j/k move | / filter | n namespace | ? help | q quit"
+        );
+        assert_eq!(command(&a), "kubectl get serviceaccounts -A");
+        let lines = screen(120, 24, &a);
+        assert!(contains(
+            &lines,
+            "ServiceAccounts · sa · all namespaces · 1"
+        ));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use ratatui::text::Span;
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
 
+mod access;
 mod config_maps;
 mod events;
 mod failure;
@@ -33,6 +34,7 @@ mod storage;
 mod summary;
 mod watch;
 mod workloads;
+pub use access::ServiceAccountRow;
 pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;
@@ -41,8 +43,8 @@ pub use hpas::{HpaRow, metric_texts, slim_hpa};
 pub use ingresses::{IngressClassRow, IngressRow};
 pub use jobs::{CronJobRow, JobRow, slim_job};
 pub use kinds::{
-    KINDS, KindEntry, KindGroup, KindId, KindRow, Mark, TableRow, columns, has_describe, row_of,
-    row_order,
+    KINDS, KindEntry, KindGroup, KindId, KindRow, Mark, TableRow, columns, has_describe, has_yaml,
+    row_of, row_order,
 };
 pub use logs::{
     LOG_LINE_MAX, LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line,

@@ -52,6 +52,7 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::Pv => "PersistentVolume",
         KindId::StorageClass => "StorageClass",
         KindId::ConfigMap => "ConfigMap",
+        KindId::ServiceAccount => "ServiceAccount",
         KindId::Event => "Event",
     }
 }

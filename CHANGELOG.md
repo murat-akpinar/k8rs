@@ -85,6 +85,7 @@
 - Mark Services from the pods behind them
 - Add ConfigMaps to the Resources tab with their values hidden
 - Wrap long lines in the YAML view and say where one was cut
+- Add ServiceAccounts to the Resources tab
 
 ### Fixes
 

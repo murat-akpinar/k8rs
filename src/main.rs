@@ -51,9 +51,9 @@ use crate::k8s::bounded;
 use crate::k8s::{
     Cluster, ConfigMapKeys, ConfigMapRow, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow,
     Failure, HpaRow, IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded,
-    LogBuffer, NetworkPolicyRow, PvRow, PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow,
-    StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event,
-    slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
+    LogBuffer, NetworkPolicyRow, PvRow, PvcRow, ServiceAccountRow, ServiceRow, SetupError, Signal,
+    StatefulSetRow, StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api,
+    slim, slim_event, slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -289,7 +289,7 @@ fn whole_pod(pod: &Pod) -> Object {
     Object::Pod(Box::new(pod))
 }
 
-// A kind without the view (`has_describe`; Events have neither) opens none, so no task is asked for.
+// A kind without the view (`has_describe`, `has_yaml`) opens none, so no task is asked for.
 fn no_watch() -> JoinHandle<()> {
     tokio::spawn(std::future::ready(()))
 }
@@ -333,7 +333,11 @@ fn watch_object(
             let keys = |cm: &ConfigMap| Object::ConfigMap(Box::new(ConfigMapKeys::of(cm)));
             watch_kind(scoped_api::<ConfigMap>(client, namespace), config, keys, tx)
         }
-        KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
+        KindId::IngressClass
+        | KindId::Pv
+        | KindId::StorageClass
+        | KindId::ServiceAccount
+        | KindId::Event => no_watch(),
     }
 }
 
@@ -419,7 +423,7 @@ fn watch_kind_yaml(
         KindId::Pv => watch_yaml(Api::<PersistentVolume>::all(client.clone()), watch),
         KindId::StorageClass => watch_yaml(Api::<StorageClass>::all(client.clone()), watch),
         KindId::ConfigMap => watch_yaml(scoped_api::<ConfigMap>(client, namespace), watch),
-        KindId::Event => no_watch(),
+        KindId::ServiceAccount | KindId::Event => no_watch(),
     }
 }
 
@@ -478,6 +482,7 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
         KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),
         KindId::ConfigMap => watch_config_maps(scoped_api(&client, ns), tx),
+        KindId::ServiceAccount => watch_rows::<ServiceAccountRow>(scoped_api(&client, ns), tx),
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
         KindId::Event => watch_rows::<EventListRow>(scoped_api(&client, ns), tx),
     };

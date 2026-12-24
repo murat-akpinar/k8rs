@@ -964,7 +964,7 @@ Services, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces · 3 ─────────────────────────────────────────────────────── / filter · n namespace ─╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP PORT(S)                AGE                                │
@@ -1005,7 +1005,7 @@ Deployments, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- [Workloads]  Network   Storage   Config   Events
+ [Workloads]  Network   Storage   Config   Access   Events
  ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   HorizontalPodAutoscalers
 ╭─ Deployments · deploy · all namespaces · 4 ───────────────────────────────────────────────── / filter · n namespace ─╮
 │   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE                                           │
@@ -1046,7 +1046,7 @@ Services, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces · 3 ────────────────────────────────────────╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP AGE               │
@@ -1075,7 +1075,7 @@ Deployments, 80×24. The longest kind name gives way to its short one:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
- [Workloads]  Network   Storage   Config   Events
+ [Workloads]  Network   Storage   Config   Access   Events
  ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
 ╭─ Deployments · deploy · all namespaces · 4 ──────────────────────────────────╮
 │   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE   │
@@ -1104,7 +1104,7 @@ An empty kind, 80×24. No row, so no summary:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │
@@ -1166,6 +1166,7 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. · `◷` Not ready to use yet. (`Pending`) · `·` It has no state yet. | Size, Access, Class, When released |
 | StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
 | ConfigMaps | `·` Holds 2 keys; their values stay hidden. (one key: Holds 1 key; its value stays hidden.) · `·` It is empty: it has no keys. | Keys (names), Size (all values, in bytes), Can change (`no` when `immutable`) |
+| ServiceAccounts | `·` Pods that run as it get an API token, unless the pod says no. · `·` Pods that run as it get no API token, unless the pod asks for one. (`automountServiceAccountToken: false`) | Pull secrets (names, or `none`), Secrets (how many it lists, or `none`; no Secret is read) |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 
 #### Keys and help
@@ -1231,7 +1232,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces ────────────────────────────────────────────╮
 │                                                                              │
@@ -1262,7 +1263,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
   Services  ‹Ingresses›  IngressClasses   NetworkPolicies
 ╭─ You may not list ingresses in all namespaces ───────────────────────────────╮
 │                                                                              │
@@ -1291,7 +1292,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                   × login expired
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Your login has expired ─────────────────────────────────────────────────────╮
 │                                                                              │
@@ -1320,7 +1321,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
   Services   Ingresses   IngressClasses   NetworkPolicies  ‹GatewayClasses›
 ╭─ GatewayClasses is not served by this cluster ───────────────────────────────╮
 │                                                                              │
@@ -1349,7 +1350,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                           × error
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services could not be read ─────────────────────────────────────────────────╮
 │                                                                              │
@@ -1580,6 +1581,18 @@ Describe of `lab/app-settings`:
  $ kubectl describe configmap app-settings -n lab                                                       kubectl parity
 ```
 
+### Access: ServiceAccounts
+
+**Approved 2026-12-24:** the user approved the text. Header read from `kubectl --context kind-k8rs get sa -A` (client v1.37.4, server v1.37.0) on 2026-12-24.
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| ServiceAccounts | `NAMESPACE` `NAME` `AGE` | `kubectl get serviceaccounts -A` |
+
+- There is no `SECRETS` column: kubectl no longer prints one. The number is a fact of the row summary.
+- List only: `d`, `y` and `Enter` do nothing and the key line names none of them. `n` and `/` work.
+- What an account may do is not shown: asking the API server for it is a create call.
+
 ### Events: the full list
 
 **Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.
@@ -1712,7 +1725,7 @@ Context picker (`x`) over Resources, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ─────────────────────────────────────────────────────────────────────── / filter ─╮
 │                                                                                                                      │
@@ -1753,7 +1766,7 @@ Context picker (`x`) over Resources, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Config   Events
+  Workloads  [Network]  Storage   Config   Access   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │

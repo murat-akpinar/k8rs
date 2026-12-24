@@ -1358,7 +1358,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (live): a pod in `kind-k8rs` with a failing probe on `/health?token=…` shows no token in describe, Problems, Events and the popup, and one with a failing `postStart` on `/x?token=…` none in describe, Problems and the hidden YAML
   - security-reviewer (API text on screen)
 
-- [ ] Access: ServiceAccounts (list only)
+- [x] Access: ServiceAccounts (list only)
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: `KindRow` or `api_resource`, `KindId`, `KINDS`, `Loaded`
   - `docs/screens.md` first: the table, with no `d`/`y` hint
@@ -1367,6 +1367,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - depending on the decision, one of:
       - **Typed:** `ServiceAccountRow { namespace, name, secrets, created }`, where `secrets` is the length of the `secrets` field; no Secret is read
       - **Table:** its `api_resource` arm
+  - Decided (user, 2026-12-24): kubectl 1.37 prints no `SECRETS` column, so the count is a fact of the row summary, not a column. The row is typed (decision 008).
   - No SelfSubjectAccessReview or SelfSubjectRulesReview: both are create calls.
   - Acceptance: rows match `kubectl --context kind-k8rs get sa -A`, and `lab/limited` shows
   - Acceptance: no access reviews → this prints nothing: `grep -rnE "SelfSubject(Access|Rules)Review|SubjectAccessReview|TokenReview" src`
@@ -1426,6 +1427,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for `gateway_rows` (Typed) and `describe_gateway_api` on captured and hand-built fixtures (Accepted/Programmed True, False and missing)
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
+
+- [ ] Bound the memory of a first LIST in the Resources tab
+  - From the ServiceAccounts security review: `watch_rows` (`src/main.rs`) uses the watcher's default page size, so a page of whole objects, annotations included, is decoded before it becomes bounded rows. Only ConfigMaps set a smaller page (`CONFIG_MAP_PAGE`).
+  - The first LIST of Events also holds every row before `trim_event_rows` keeps `EVENTS_MAX` (the `ponytail:` comment in `begin_kind`).
+  - Measure first with many large annotations on `kind-k8rs`; if the peak is harmless, write the numbers here and change nothing.
+  - Acceptance: the measured peak memory before and after, and the rows still match `kubectl get`
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

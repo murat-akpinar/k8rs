@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service};
+use k8s_openapi::api::core::v1::{
+    ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service, ServiceAccount,
+};
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -537,6 +539,28 @@ pub(super) fn config_map(obj: &ConfigMap) -> Summary {
     }
 }
 
+// The Secrets are only counted or named, never read.
+pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
+    let text = if obj.automount_service_account_token.unwrap_or(true) {
+        "Pods that run as it get an API token, unless the pod says no."
+    } else {
+        "Pods that run as it get no API token, unless the pod asks for one."
+    };
+    let pull = obj.image_pull_secrets.iter().flatten();
+    let pull: Vec<String> = pull.map(|s| bounded(&s.name)).collect();
+    let secrets = match obj.secrets.as_ref().map_or(0, Vec::len) {
+        0 => "none".into(),
+        n => n.to_string(),
+    };
+    Summary {
+        sentence: sentence(text),
+        facts: vec![
+            fact("Pull secrets", &fact_text(&pull.join(", "), "none")),
+            fact("Secrets", &secrets),
+        ],
+    }
+}
+
 pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
     Summary {
         sentence: sentence(&row.message),
@@ -553,6 +577,7 @@ pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::access::ServiceAccountRow;
     use crate::k8s::config_maps::ConfigMapRow;
     use crate::k8s::kinds::row_of;
     use crate::k8s::network_policies::NetworkPolicyRow;
@@ -963,6 +988,24 @@ mod tests {
             says::<StorageClassRow>(class("Immediate")),
             "Makes disks with x/y as soon as they are claimed."
         );
+    }
+
+    #[test]
+    fn a_service_account_says_whether_its_pods_get_a_token_and_names_its_pull_secrets() {
+        let gets = "Pods that run as it get an API token, unless the pod says no.";
+        let gets_none = "Pods that run as it get no API token, unless the pod asks for one.";
+        assert_eq!(
+            lines::<ServiceAccountRow>(json!({})),
+            [gets, "Pull secrets: none", "Secrets: none"]
+        );
+        assert_eq!(
+            lines::<ServiceAccountRow>(json!({"automountServiceAccountToken": false,
+                "imagePullSecrets": [{"name": "reg-a"}, {"name": "reg-b"}],
+                "secrets": [{"name": "old-token"}]})),
+            [gets_none, "Pull secrets: reg-a, reg-b", "Secrets: 1"]
+        );
+        let on = json!({"automountServiceAccountToken": true});
+        assert_eq!(says::<ServiceAccountRow>(on), gets);
     }
 
     #[test]

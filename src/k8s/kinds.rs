@@ -5,6 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
 
+use super::access::ServiceAccountRow;
 use super::config_maps::ConfigMapRow;
 use super::events::EventListRow;
 use super::hpas::HpaRow;
@@ -58,8 +59,6 @@ pub struct TableRow {
     pub detail: Option<String>,
 }
 
-// TODO: drop the allow when the kind boxes use Access.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
     Workloads,
@@ -87,6 +86,7 @@ pub enum KindId {
     Pv,
     StorageClass,
     ConfigMap,
+    ServiceAccount,
     Event,
 }
 
@@ -229,6 +229,15 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::ServiceAccount,
+        group: KindGroup::Access,
+        title: "ServiceAccounts",
+        short: Some("sa"),
+        kubectl: "serviceaccounts",
+        api_group: "",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Event,
         group: KindGroup::Events,
         title: "Events",
@@ -289,16 +298,18 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Pv => PvRow::COLUMNS,
         KindId::StorageClass => StorageClassRow::COLUMNS,
         KindId::ConfigMap => ConfigMapRow::COLUMNS,
+        KindId::ServiceAccount => ServiceAccountRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }
 }
 
 // The cluster-wide kinds here have a YAML view only; an event's popup is its describe.
 pub fn has_describe(id: KindId) -> bool {
-    !matches!(
-        id,
-        KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event
-    )
+    has_yaml(id) && !matches!(id, KindId::IngressClass | KindId::Pv | KindId::StorageClass)
+}
+
+pub fn has_yaml(id: KindId) -> bool {
+    !matches!(id, KindId::ServiceAccount | KindId::Event)
 }
 
 pub fn table_row<R: KindRow>(row: &R) -> TableRow {

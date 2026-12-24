@@ -6,7 +6,7 @@ use super::{
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, ServicePods, TableRow,
-    apply_update, has_describe, loaded_failure, row_order, service_pods, trim_event_rows,
+    apply_update, has_describe, has_yaml, loaded_failure, row_order, service_pods, trim_event_rows,
 };
 
 pub struct Resources {
@@ -206,10 +206,10 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
         KeyCode::Right => step(app, 1),
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('r') if app.resources.error.is_some() => request_kind(app),
-        KeyCode::Char('d' | 'y') if kind == KindId::Event => {}
         KeyCode::Enter if kind == KindId::Event => table_key(app, key.code, rows),
         KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
-        KeyCode::Enter | KeyCode::Char('y') => open_yaml(app),
+        KeyCode::Enter | KeyCode::Char('y') if has_yaml(kind) => open_yaml(app),
+        KeyCode::Enter | KeyCode::Char('d' | 'y') => {}
         KeyCode::Char('n') if entry(kind).namespaced => open_picker(app),
         code => table_key(app, code, rows),
     }
@@ -229,6 +229,7 @@ mod tests {
                 KindGroup::Network,
                 KindGroup::Storage,
                 KindGroup::Config,
+                KindGroup::Access,
                 KindGroup::Events,
             ]
         );
