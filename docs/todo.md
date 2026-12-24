@@ -1260,9 +1260,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot at 120×36 and 80×24 of one kind per group matches `docs/screens.md`
   - security-reviewer (API text on screen)
 
-- [ ] Services: mark and summary from the pods behind them
+- [x] Services: mark and summary from the pods behind them
   - Uses: the pod store (`App.pod_objs`), the two boxes above
-  - `slim` (`src/k8s/pods.rs`) drops pod labels today; it has to keep them. Measure what that costs in memory and write the number here.
+  - `slim` (`src/k8s/pods.rs`) drops pod labels today; it has to keep them. Measured 2026-12-24 (debug build, resident memory, 20,000 pods with six typical labels): 19 MiB more, about 1 KiB per pod.
   - Produces: pure `service_pods(selector, namespace, pods)` → matching and ready counts, worked out at draw time so a pod change shows without a Service change
   - The pod store may be denied, still loading, or hold one namespace only: then the mark is `·` and the sentence says it cannot tell, never "No pod matches".
   - Acceptance: unit tests: no match, none ready, some ready, all ready, another namespace, no selector, ExternalName, pods denied, pods still loading

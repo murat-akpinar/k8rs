@@ -81,6 +81,7 @@
 - Replace the Resources kind list with group and kind sub-tabs
 - Mark every Resources row as ok, waiting, failing or neutral
 - Summarise the selected Resources row under the table
+- Mark Services from the pods behind them
 
 ### Fixes
 

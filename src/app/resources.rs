@@ -5,8 +5,8 @@ use super::{
     open_yaml, table_key,
 };
 use crate::k8s::{
-    Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, TableRow, apply_update,
-    has_describe, loaded_failure, row_order, trim_event_rows,
+    Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, ServicePods, TableRow,
+    apply_update, has_describe, loaded_failure, row_order, service_pods, trim_event_rows,
 };
 
 pub struct Resources {
@@ -49,6 +49,22 @@ pub fn entry(id: KindId) -> &'static KindEntry {
         .iter()
         .find(|e| e.id == id)
         .expect("every KindId has a KINDS entry")
+}
+
+// The pods behind a Service row; None when the row has none to count or the pod list cannot say:
+// not read yet, refused, only of another namespace, or without a match while it is out of date.
+pub fn pods_behind(app: &App, row: &TableRow) -> Option<ServicePods> {
+    let selector = row.selector.as_ref()?;
+    let namespace = row.namespace.as_deref()?;
+    let failure = app.pods_error.as_ref();
+    let stopped = failure.is_some_and(|f| !f.kind.retries_on_its_own());
+    let elsewhere = app
+        .fallback
+        .as_ref()
+        .is_some_and(|f| f.namespace != namespace);
+    (app.pods_listed && !stopped && !elsewhere)
+        .then(|| service_pods(selector, namespace, &app.pod_objs))
+        .filter(|pods| failure.is_none() || pods.matching > 0)
 }
 
 pub fn visible_rows(r: &Resources) -> Vec<&TableRow> {

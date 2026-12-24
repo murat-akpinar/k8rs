@@ -10,7 +10,7 @@ use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
 use super::network_policies::NetworkPolicyRow;
-use super::services::ServiceRow;
+use super::services::{PodSelector, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow};
 use super::summary::{Summary, being_deleted};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
@@ -45,6 +45,8 @@ pub struct TableRow {
     pub suffix: &'static str,
     pub mark: Mark,
     pub summary: Summary,
+    // The pod labels a Service sends its traffic to; its mark and pod count come from the pod store.
+    pub selector: Option<PodSelector>,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
@@ -246,6 +248,9 @@ pub trait KindRow: Sized {
     fn summary(&self, _: &Self::Obj) -> Summary {
         Summary::default()
     }
+    fn selector(&self) -> Option<PodSelector> {
+        None
+    }
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
     }
@@ -291,6 +296,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         suffix: row.suffix(),
         mark: row.mark(),
         summary: Summary::default(),
+        selector: row.selector(),
         created: row.created(),
         cells: row.cells(),
         ages: row.ages(),
@@ -306,6 +312,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     if obj.meta().deletion_timestamp.is_some() {
         row.mark = Mark::Warn;
         row.summary.sentence = being_deleted();
+        row.selector = None;
     }
     row
 }

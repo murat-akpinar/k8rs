@@ -64,6 +64,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | storage-class-row | src/k8s/storage.rs |
 | event-list-row | src/k8s/events.rs |
 | row-summary | src/k8s/summary.rs |
+| service-pods | src/k8s/services.rs |
 | context-names | src/k8s.rs |
 | context-reset | src/app/contexts.rs |
 | switch-context | src/main.rs |
@@ -100,7 +101,7 @@ Look here before writing something new. If something already does the job, don't
 | a list or watch result as a per-kind state: ready, denied, not installed, login expired, failed (`Loaded`, exported as `KindLoaded`; `loaded_failure` for a `Failure` the watch delivered, `loaded_from` for a `kube::Result`, unused until Phase 5 Report data; never for a `get` of one object); the Resources kind's state is `kind_state` | src/k8s/failure.rs |
 | the `/` prompt's text for the open tab (`filter_mut`); the groups and the kinds of one, in registry order (`groups`, `kinds_of`) | src/app.rs, src/app/resources.rs |
 | a row of tabs with one highlighted (`tab_row`): the tab bar, the Resources group and kind rows | src/ui.rs |
-| any kind as a Resources table row: implement `KindRow`, then `row_of::<R>` (the watch's converter); sort with `row_order`; text drawn after the name but not part of it is `KindRow::suffix` (` (default)`); how the object does is `KindRow::mark` (`Mark`, `ready_mark`; `row_of` makes a deleted object `Warn`), drawn by `mark_symbol` and `mark_style`; its sentence and facts are `KindRow::summary`, built only with `sentence`, `fact` and `gauge` (`src/k8s/summary.rs`), which strip and cut, and drawn by `draw_summary`; a kind with no describe view is left out by `has_describe`; the `/` filter on rows is `filter_rows` | src/k8s/kinds.rs, src/app.rs |
+| any kind as a Resources table row: implement `KindRow`, then `row_of::<R>` (the watch's converter); sort with `row_order`; text drawn after the name but not part of it is `KindRow::suffix` (` (default)`); how the object does is `KindRow::mark` (`Mark`, `ready_mark`; `row_of` makes a deleted object `Warn`), drawn by `mark_symbol` and `mark_style`; its sentence and facts are `KindRow::summary`, built only with `sentence`, `fact` and `gauge` (`src/k8s/summary.rs`), which strip and cut, and drawn by `draw_summary`; a Service's mark and pod count come at draw time from `pods_behind` (`src/app/resources.rs`) over `service_pods`, `pods_mark` and `with_pods`; a kind with no describe view is left out by `has_describe`; the `/` filter on rows is `filter_rows` | src/k8s/kinds.rs, src/app.rs |
 | a table column that is an age (Job `DURATION`, CronJob `LAST SCHEDULE`): `KindRow::ages` gives the timestamp, `full_cells` draws it at draw time like `AGE` | src/k8s/kinds.rs, src/ui/resources.rs |
 | an `Api` for all namespaces or one (`scoped_api`); the Resources watch of the current kind, replaced on a kind or namespace change (`request_kind`, `begin_kind`, `sync_kind`) | src/k8s.rs, src/app/resources.rs, src/main.rs |
 | read the kubeconfig context names off the loop thread; `x` sets `contexts_loading`, `Msg::Contexts` opens the picker only while it is set (`read_contexts`, `open_contexts`) | src/main.rs, src/app/contexts.rs |

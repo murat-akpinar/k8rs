@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::iter;
 
 use ratatui::Frame;
@@ -12,8 +13,11 @@ use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
     selectable_table, tab_row, titled_block,
 };
-use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, visible_rows};
-use crate::k8s::{Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe};
+use crate::app::{App, Resources, entry, groups, kind_state, kinds_of, pods_behind, visible_rows};
+use crate::k8s::{
+    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe, pods_mark,
+    with_pods,
+};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -451,13 +455,17 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     let avail = usize::from(inner.width).saturating_sub(MARKER_WIDTH + MARK_WIDTH);
     let (shown, mut widths) = fit_columns(heads, &natural, avail);
     let header = Row::new(iter::once("").chain(shown.iter().map(|&i| heads[i]))).style(t.muted);
-    let body = rows.iter().map(|row| {
+    // Counting pods for a row that cannot be on screen would cost every frame.
+    let near = usize::from(inner.height);
+    let body = rows.iter().enumerate().map(|(at, row)| {
+        let known = (at.abs_diff(app.selected) <= near).then(|| pods_behind(app, row));
+        let mark = known.flatten().map_or(row.mark, pods_mark);
         let cells = full_cells(heads, row, app.now);
-        let mark = Cell::from(mark_symbol(row.mark)).style(mark_style(t, row.mark));
+        let symbol = Cell::from(mark_symbol(mark)).style(mark_style(t, mark));
         let cells = shown.iter().zip(&widths).map(|(&i, &w)| {
-            Cell::from(fit_text(&cells[i], w)).style(cell_style(t, heads[i], &cells[i], row.mark))
+            Cell::from(fit_text(&cells[i], w)).style(cell_style(t, heads[i], &cells[i], mark))
         });
-        Row::new(iter::once(mark).chain(cells).collect::<Vec<_>>())
+        Row::new(iter::once(symbol).chain(cells).collect::<Vec<_>>())
     });
     let body: Vec<Row> = body.collect();
     widths.insert(0, MARK_WIDTH - SPACING);
@@ -578,10 +586,13 @@ fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
     let block = titled_block(fit_text(&title, room), t);
     let inner = block.inner(area).inner(Margin::new(SIDE_GAP, 0));
     frame.render_widget(block, area);
-    let summary = &row.summary;
+    let (mark, summary) = match pods_behind(app, row) {
+        Some(pods) => (pods_mark(pods), Cow::Owned(with_pods(&row.summary, pods))),
+        None => (row.mark, Cow::Borrowed(&row.summary)),
+    };
     let room = usize::from(inner.width).saturating_sub(MARK_WIDTH);
     let line = Line::from(vec![
-        Span::styled(mark_symbol(row.mark), mark_style(t, row.mark)),
+        Span::styled(mark_symbol(mark), mark_style(t, mark)),
         Span::raw(" "),
         Span::styled(fit_text(&summary.sentence.text(app.now), room), t.text),
     ]);
@@ -593,7 +604,7 @@ fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
         let label = Constraint::Length(u16::try_from(label).unwrap_or(0));
         let [name, value] = Layout::horizontal([label, Constraint::Min(0)]).areas(area);
         frame.render_widget(Span::styled(fact.label, t.muted), name);
-        draw_fact(frame, value, fact, row.mark, app);
+        draw_fact(frame, value, fact, mark, app);
     }
 }
 
@@ -1098,6 +1109,82 @@ mod tests {
         assert!(short[22].starts_with("╭─ lab/web ─"), "3 rows");
         assert!(short[23].starts_with("│  ◷ 1 of 2 pods is ready. "));
         assert!(!contains(&short, "Selector"));
+    }
+
+    #[test]
+    fn a_service_is_marked_from_the_pod_store_and_says_when_it_cannot_tell() {
+        use k8s_openapi::serde_json::{Value, from_value, json};
+        let pod = |ns: &str, name: &str, phase: &str, ready: &str| {
+            from_value(json!({
+                "metadata": {"namespace": ns, "name": name, "labels": {"app": "web", "x": "y"}},
+                "status": {"phase": phase, "conditions": [{"type": "Ready", "status": ready}]}}))
+            .unwrap()
+        };
+        let with = |spec: Value| {
+            let object = json!({"metadata": {"namespace": "lab", "name": "web"}, "spec": spec});
+            let object = from_value(object).unwrap();
+            let mut a = loaded(vec![crate::k8s::row_of::<crate::k8s::ServiceRow>(&object)]);
+            a.resources.kind = KindId::Service;
+            a.pods_listed = true;
+            a.pod_objs = vec![
+                pod("demo", "other", "Running", "True"),
+                pod("lab", "a", "Running", "True"),
+                pod("lab", "b", "Running", "False"),
+                pod("lab", "done", "Succeeded", "False"),
+            ];
+            a
+        };
+        let says = |a: &App, text: &str| {
+            let lines = screen(120, 30, a);
+            let mark = text.chars().next().unwrap();
+            assert!(contains(&lines, text), "{text}: {lines:#?}");
+            assert!(
+                lines[4].starts_with(&format!("│▶{mark} lab")),
+                "{}",
+                lines[4]
+            );
+        };
+        let web = || with(json!({"selector": {"app": "web"}}));
+        says(&web(), "◷ 1 of 2 matching pods is ready.");
+        says(
+            &with(json!({"selector": {"app": "no"}})),
+            "× No pod matches this Service",
+        );
+        says(&with(json!({})), "· It has no selector");
+        let named =
+            json!({"type": "ExternalName", "externalName": "a.io", "selector": {"app": "web"}});
+        says(&with(named), "· Another name for a.io.");
+        let failure = |kind| {
+            Some(Failure {
+                kind,
+                text: "x".into(),
+            })
+        };
+        let mut dropped = web();
+        dropped.pods_error = failure(ApiFailure::Unreachable);
+        says(&dropped, "◷ 1 of 2 matching pods is ready.");
+        let mut stale = with(json!({"selector": {"app": "new"}}));
+        stale.pods_error = failure(ApiFailure::Unreachable);
+        says(&stale, "· Cannot tell which pods answer");
+        let early = with(json!({"selector": {"app": "web"}, "publishNotReadyAddresses": true}));
+        says(&early, "✓ 2 pods answer for it, ready or not.");
+        assert!(contains(&screen(120, 30, &early), "2 match · 1 ready"));
+        let labels: Vec<_> = (0..65).map(|i| (format!("l{i}"), json!("v"))).collect();
+        let huge = with(json!({"selector": Value::Object(labels.into_iter().collect())}));
+        says(
+            &huge,
+            "· Cannot tell which pods answer: its selector is too long to check.",
+        );
+        let (mut denied, mut loading, mut elsewhere) = (web(), web(), web());
+        denied.pods_error = failure(ApiFailure::Denied);
+        loading.pods_listed = false;
+        elsewhere.fallback = Some(crate::k8s::Fallback {
+            namespace: "demo".into(),
+            reason: "denied".into(),
+        });
+        for a in [denied, loading, elsewhere] {
+            says(&a, "· Cannot tell which pods answer");
+        }
     }
 
     #[test]

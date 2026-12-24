@@ -15,7 +15,7 @@ use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
-use super::services::{PENDING, ServiceRow};
+use super::services::{MAX_SELECTOR_LABELS, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, storage};
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
@@ -283,7 +283,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
     }
 }
 
-// The pods behind a Service are not known here; its mark and pod count come from the pod store.
+// The pods behind a Service are not known here: this is what it says until `with_pods` knows them.
 pub(super) fn service(obj: &Service, row: &ServiceRow) -> Summary {
     let spec = obj.spec.as_ref();
     let labels = spec.and_then(|s| s.selector.clone()).unwrap_or_default();
@@ -295,8 +295,10 @@ pub(super) fn service(obj: &Service, row: &ServiceRow) -> Summary {
         format!("Another name for {}.", row.external_ip)
     } else if labels.is_empty() {
         "It has no selector: something else decides where its traffic goes.".into()
+    } else if labels.len() > MAX_SELECTOR_LABELS {
+        "Cannot tell which pods answer: its selector is too long to check.".into()
     } else {
-        format!("Sends traffic to the pods with {chosen}.")
+        "Cannot tell which pods answer: k8rs has no pod list for this namespace.".into()
     };
     let ports = spec.and_then(|s| s.ports.as_deref()).unwrap_or_default();
     let ports: Vec<String> = ports
@@ -322,6 +324,44 @@ pub(super) fn service(obj: &Service, row: &ServiceRow) -> Summary {
             fact("Ports", &ports.join(", ")),
             fact("Type", &format!("{}{reach}", row.kind)),
         ],
+    }
+}
+
+pub fn pods_mark(pods: ServicePods) -> Mark {
+    match pods.ready {
+        _ if pods.unready_too && pods.matching > 0 => Mark::Ok,
+        0 => Mark::Error,
+        n if n < pods.matching => Mark::Warn,
+        _ => Mark::Ok,
+    }
+}
+
+// The summary of a Service whose pods are known.
+pub fn with_pods(summary: &Summary, pods: ServicePods) -> Summary {
+    let ServicePods {
+        matching, ready, ..
+    } = pods;
+    let text = match (matching, ready) {
+        (0, _) => "No pod matches this Service, so traffic sent to it goes nowhere.".into(),
+        (1, _) if pods.unready_too => "1 pod answers for it, ready or not.".into(),
+        (n, _) if pods.unready_too => format!("{n} pods answer for it, ready or not."),
+        (1, 0) => "1 pod matches, but it is not ready.".into(),
+        (n, 0) => format!("{n} pods match, but none is ready."),
+        (1, 1) => "1 ready pod answers for it.".into(),
+        (n, r) if n == r => format!("{n} ready pods answer for it."),
+        (n, 1) => format!("1 of {n} matching pods is ready."),
+        (n, r) => format!("{r} of {n} matching pods are ready."),
+    };
+    let count = match matching {
+        0 => "0 match".into(),
+        1 => format!("1 matches · {ready} ready"),
+        n => format!("{n} match · {ready} ready"),
+    };
+    let mut facts = summary.facts.clone();
+    facts.insert(facts.len().min(1), fact("Pods", &count));
+    Summary {
+        sentence: sentence(&text),
+        facts,
     }
 }
 
@@ -676,7 +716,7 @@ mod tests {
         assert_eq!(
             lines::<ServiceRow>(orphan),
             [
-                "Sends traffic to the pods with app=nothing.",
+                "Cannot tell which pods answer: k8rs has no pod list for this namespace.",
                 "Selector: app=nothing",
                 "Ports: 80/TCP → pod port 80, 53/UDP → pod port dns",
                 "Type: ClusterIP · reachable only inside the cluster"
@@ -691,6 +731,69 @@ mod tests {
             says::<ServiceRow>(named),
             "Another name for db.example.com."
         );
+    }
+
+    #[test]
+    fn a_service_whose_pods_are_known_counts_them() {
+        for (pods, mark, want, count) in [
+            (
+                (0, 0),
+                Mark::Error,
+                "No pod matches this Service, so traffic sent to it goes nowhere.",
+                "0 match",
+            ),
+            (
+                (1, 0),
+                Mark::Error,
+                "1 pod matches, but it is not ready.",
+                "1 matches · 0 ready",
+            ),
+            (
+                (2, 0),
+                Mark::Error,
+                "2 pods match, but none is ready.",
+                "2 match · 0 ready",
+            ),
+            (
+                (2, 1),
+                Mark::Warn,
+                "1 of 2 matching pods is ready.",
+                "2 match · 1 ready",
+            ),
+            (
+                (3, 2),
+                Mark::Warn,
+                "2 of 3 matching pods are ready.",
+                "3 match · 2 ready",
+            ),
+            (
+                (1, 1),
+                Mark::Ok,
+                "1 ready pod answers for it.",
+                "1 matches · 1 ready",
+            ),
+            (
+                (2, 2),
+                Mark::Ok,
+                "2 ready pods answer for it.",
+                "2 match · 2 ready",
+            ),
+        ] {
+            let stored = row_of::<ServiceRow>(
+                &from_value(json!({"spec": {"selector": {"app": "web"}}})).unwrap(),
+            );
+            let pods = ServicePods {
+                matching: pods.0,
+                ready: pods.1,
+                unready_too: false,
+            };
+            let all = with_pods(&stored.summary, pods);
+            let labels: Vec<_> = all.facts.iter().map(|f| f.label).collect();
+            assert_eq!(labels, ["Selector", "Pods", "Ports", "Type"]);
+            assert_eq!(pods_mark(pods), mark);
+            assert_eq!(all.sentence.text, want);
+            assert_eq!(all.facts[1].value.text, count);
+        }
     }
 
     #[test]

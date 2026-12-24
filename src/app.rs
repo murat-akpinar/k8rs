@@ -30,8 +30,8 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use resources::{
-    KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, retry_kind,
-    visible_rows,
+    KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
+    retry_kind, visible_rows,
 };
 use resources::{request_kind, resources_key};
 pub use yaml::{YamlRequest, YamlView, apply_yaml};

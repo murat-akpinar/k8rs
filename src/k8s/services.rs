@@ -1,12 +1,42 @@
-use k8s_openapi::api::core::v1::{Service, ServicePort, ServiceSpec};
+use std::collections::BTreeMap;
+
+use k8s_openapi::api::core::v1::{Pod, Service, ServicePort, ServiceSpec};
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
 use super::kinds::KindRow;
+use super::pods::condition_true;
 use super::summary::{self, Summary};
 
 pub(super) const NONE: &str = "<none>";
 pub(super) const PENDING: &str = "<pending>";
+
+// Every label is compared with every pod of the namespace on each draw; a real selector has a few.
+pub(super) const MAX_SELECTOR_LABELS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PodSelector {
+    labels: BTreeMap<String, String>,
+    // `publishNotReadyAddresses`: pods that are not ready get traffic too.
+    unready_too: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ServicePods {
+    pub matching: usize,
+    pub ready: usize,
+    pub unready_too: bool,
+}
+
+fn pod_selector(spec: &ServiceSpec) -> Option<PodSelector> {
+    let labels = spec.selector.clone()?;
+    let usable = (1..=MAX_SELECTOR_LABELS).contains(&labels.len())
+        && spec.type_.as_deref() != Some("ExternalName");
+    usable.then(|| PodSelector {
+        labels,
+        unready_too: spec.publish_not_ready_addresses == Some(true),
+    })
+}
 
 // --- START FEATURE: service-row ---
 // The cells are what `kubectl get svc` prints; each free-text field passes `bounded`.
@@ -19,6 +49,7 @@ pub struct ServiceRow {
     pub cluster_ip: String,
     pub external_ip: String,
     pub ports: String,
+    selector: Option<PodSelector>,
 }
 
 fn or_none(text: String) -> String {
@@ -90,6 +121,7 @@ impl KindRow for ServiceRow {
             cluster_ip: or_none(bounded(spec.cluster_ip.as_deref().unwrap_or_default())),
             external_ip: external_ip_text(obj),
             ports: or_none(bounded(&ports.join(","))),
+            selector: pod_selector(spec),
         }
     }
     fn name(&self) -> &str {
@@ -112,8 +144,47 @@ impl KindRow for ServiceRow {
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::service(obj, self)
     }
+    fn selector(&self) -> Option<PodSelector> {
+        self.selector.clone()
+    }
 }
 // --- END FEATURE: service-row ---
+
+// --- START FEATURE: service-pods ---
+// How many pods a Service's selector matches and how many of them are ready, as its endpoints
+// count them: a finished pod is not one, and a pod being deleted is not ready.
+// `pods` is the pod store, sorted by namespace.
+pub fn service_pods(selector: &PodSelector, namespace: &str, pods: &[Pod]) -> ServicePods {
+    let of = |p: &Pod| {
+        let own = p.metadata.namespace.as_deref();
+        own.unwrap_or_default().cmp(namespace)
+    };
+    let from = pods.partition_point(|p| of(p).is_lt());
+    let to = pods.partition_point(|p| of(p).is_le());
+    let behind = pods[from..to].iter().filter(|p| {
+        let labels = p.metadata.labels.as_ref();
+        let phase = p.status.as_ref().and_then(|s| s.phase.as_deref());
+        let mut wanted = selector.labels.iter();
+        !matches!(phase, Some("Succeeded" | "Failed"))
+            && wanted.all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v))
+    });
+    let none = ServicePods {
+        matching: 0,
+        ready: 0,
+        unready_too: selector.unready_too,
+    };
+    behind.fold(none, |sum, p| {
+        let conditions = p.status.as_ref().and_then(|s| s.conditions.as_deref());
+        let up = p.metadata.deletion_timestamp.is_none()
+            && condition_true(conditions.unwrap_or_default(), "Ready");
+        ServicePods {
+            matching: sum.matching + 1,
+            ready: sum.ready + usize::from(up),
+            ..sum
+        }
+    })
+}
+// --- END FEATURE: service-pods ---
 
 #[cfg(test)]
 mod tests {

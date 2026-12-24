@@ -107,7 +107,7 @@ fn waiting_reason(state: &ContainerState) -> Option<&str> {
     non_empty(state.waiting.as_ref()?.reason.as_deref())
 }
 
-fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
+pub(super) fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
     conditions
         .iter()
         .any(|c| c.type_ == kind && c.status == "True")
@@ -305,7 +305,8 @@ impl From<&Pod> for PodRow {
 pub fn slim(pod: &Pod) -> Pod {
     let mut pod = pod.clone();
     let meta = &mut pod.metadata;
-    (meta.annotations, meta.labels) = (None, None);
+    // The labels stay: a Service finds its pods by them.
+    meta.annotations = None;
     if let Some(spec) = pod.spec.as_mut() {
         spec.volumes = None;
         let all = spec.containers.iter_mut();
@@ -587,6 +588,13 @@ mod tests {
         let c = &slim.spec.as_ref().unwrap().containers[0];
         assert!(c.command.is_none() && c.env.is_none());
         assert_eq!(PodRow::from(&slim), PodRow::from(&p));
+    }
+
+    #[test]
+    fn slim_keeps_the_labels_a_service_finds_its_pods_by() {
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        p.metadata.labels = Some([("app".to_owned(), "web".to_owned())].into());
+        assert_eq!(slim(&p).metadata.labels, p.metadata.labels);
     }
 
     #[test]
