@@ -149,6 +149,7 @@
 ### Performance
 
 - List the Resources kinds in pages of 50 objects
+- List the watched Jobs and HPAs in pages of 50 objects
 
 ### Refactoring
 

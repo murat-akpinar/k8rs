@@ -1452,10 +1452,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Events: 10000 with 1 KB messages take +35 to +40 MB, so the late trim stays. 600 with 250 KB of annotations take +229 MB with pages of 500, +162 to +190 MB with 100 and +93 to +123 MB with 50.
     - Events keeps pages of 500 (user, 2026-12-24): the table draws only after the last page, and at 100 ms a round trip 10600 events would take about 21 s with pages of 50 instead of 2 s (calculated, not measured).
 
-- [ ] Bound the memory of the first LIST of the always-on stores
+- [x] Bound the memory of the first LIST of the always-on stores
   - `start_watchers` (`src/main.rs`) lists nodes, pods, probe events, Jobs and HPAs with the default page of 500 whole objects, the same cause as in the box above.
   - Measure first with many large annotations on Jobs in `kind-k8rs`; a smaller page delays the first screen on a far cluster, so weigh both.
   - Acceptance: the measured peak memory before and after, and the time until the first rows
+  - Measured on `kind-k8rs` (release build, `VmHWM` of the whole process; "far" is a local proxy that adds 100 ms a round trip):
+    - 600 Jobs with 250 KB of annotations each, pages of 500 / 50 / 20: 274 / 123 to 137 / 57 to 68 MB; the Job rows arrive after 0.4 / 0.4 / 0.5 s, far after 1.0 / 2.2 / 4.3 s. The first screen (0.1 s, far 0.3 s) does not wait for them.
+    - 600 such pods: `load` lists them before the watch does and sets most of the peak. Pages of 500 everywhere 518 to 682 MB; 50 in the watch only 409 to 488 MB, the live rows far after 3.4 s instead of 2.2 s; 50 in `load` too 143 to 234 MB, but the first screen far after 3.9 s instead of 1.4 s.
+    - Only Jobs and HPAs take pages of 50 (user, 2026-12-24); nodes, pods and probe events keep 500. 5000 Jobs at 100 ms a round trip take about 10 s (calculated, not measured).
+
+- [ ] List the pods and nodes once in the first load
+  - `load` (`src/k8s.rs`) lists the pods for the rows (`pods_or_fallback`) and again for the counts (`pod_groups` in `fetch_overview`), and the nodes twice as well (`list_nodes`, `node_counts`); the watchers then list both a third time.
+  - Take the rows and the counts from the same pages; a denied cluster-wide pod list must still fall back to the context's namespace.
+  - Acceptance: one pod and one node LIST per load, the Overview counts unchanged on `kind-k8rs`, and the first screen's time before and after with 100 ms a round trip
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

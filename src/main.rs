@@ -611,7 +611,10 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     stop_watchers(session);
     let _guard = session.runtime.enter();
     let client = session.cluster().watch_client.clone();
+    // Only Jobs and HPAs take small pages: smaller pod pages delay the live rows and save little,
+    // since `load` lists the same pods in pages of 500 and sets the peak (docs/todo.md).
     let all = watcher::Config::default();
+    let small = all.clone().page_size(ROW_PAGE);
     let probes = all.clone().fields(PROBE_EVENTS);
     let nodes = Api::<Node>::all(client.clone());
     let pods = scoped_api::<Pod>(&client, pod_namespace);
@@ -620,10 +623,10 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let hpas = scoped_api::<HorizontalPodAutoscaler>(&client, pod_namespace);
     *session.watch_tasks.borrow_mut() = vec![
         watch_store(session, nodes, all.clone(), slim_node, Msg::Nodes),
-        watch_store(session, pods, all.clone(), slim, Msg::Pods),
+        watch_store(session, pods, all, slim, Msg::Pods),
         watch_store(session, events, probes, slim_event, Msg::Events),
-        watch_store(session, jobs, all.clone(), slim_job, Msg::Jobs),
-        watch_store(session, hpas, all, slim_hpa, Msg::Hpas),
+        watch_store(session, jobs, small.clone(), slim_job, Msg::Jobs),
+        watch_store(session, hpas, small, slim_hpa, Msg::Hpas),
     ];
 }
 
