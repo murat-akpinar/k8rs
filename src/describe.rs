@@ -147,8 +147,8 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
 }
 
 // --- START FEATURE: mask-env ---
-// Env and HTTP header values can be secrets: they are blanked as soon as an object is taken, and
-// only names and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
+// Env values, HTTP header values and HTTP path queries can be secrets: they are blanked as soon as
+// an object is taken. Names and `valueFrom` stay; showing a value needs an explicit reveal (security.md).
 // The volumes go too: describe draws none, and their driver settings can hold a password.
 pub fn mask_env(spec: &mut PodSpec) {
     mask_env_with(spec, "");
@@ -165,7 +165,7 @@ pub fn mask_env_with(spec: &mut PodSpec, with: &str) {
             &mut c.startup_probe,
         ];
         mask_vars(&mut c.env, with);
-        mask_headers(probes, &mut c.lifecycle, with);
+        mask_http(probes, &mut c.lifecycle, with);
     }
     for c in spec.ephemeral_containers.iter_mut().flatten() {
         let probes = [
@@ -174,7 +174,7 @@ pub fn mask_env_with(spec: &mut PodSpec, with: &str) {
             &mut c.startup_probe,
         ];
         mask_vars(&mut c.env, with);
-        mask_headers(probes, &mut c.lifecycle, with);
+        mask_http(probes, &mut c.lifecycle, with);
     }
 }
 
@@ -184,14 +184,19 @@ fn mask_vars(env: &mut Option<Vec<EnvVar>>, with: &str) {
     }
 }
 
-fn mask_headers(probes: [&mut Option<Probe>; 3], hooks: &mut Option<Lifecycle>, with: &str) {
+fn mask_http(probes: [&mut Option<Probe>; 3], hooks: &mut Option<Lifecycle>, with: &str) {
     let probes = probes.into_iter().flatten().map(|p| &mut p.http_get);
     let hooks = hooks
         .iter_mut()
         .flat_map(|l| [&mut l.post_start, &mut l.pre_stop]);
     let gets = probes.chain(hooks.flatten().map(|h| &mut h.http_get));
-    let headers = gets.flatten().filter_map(|g| g.http_headers.as_mut());
-    headers.flatten().for_each(|h| h.value = with.to_owned());
+    for get in gets.flatten() {
+        let headers = get.http_headers.iter_mut().flatten();
+        headers.for_each(|h| h.value = with.to_owned());
+        if let Some((path, _)) = get.path.as_deref().and_then(|p| p.split_once('?')) {
+            get.path = Some(format!("{path}?{with}"));
+        }
+    }
 }
 // --- END FEATURE: mask-env ---
 

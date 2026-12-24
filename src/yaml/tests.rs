@@ -274,6 +274,31 @@ fn http_header_values_and_the_git_address_are_hidden_until_revealed() {
 }
 
 #[test]
+fn the_query_of_an_http_path_is_hidden_until_revealed_and_the_path_stays() {
+    let query = format!("/health?a=1?token={SECRET}");
+    let of = |field: &str, path: &str| -> Pod {
+        let get = json!({"httpGet": {"port": 80, "path": path}});
+        let container = match field {
+            "preStop" => json!({"name": "c", "lifecycle": {field: get}}),
+            _ => json!({"name": "c", field: get}),
+        };
+        from_value(json!({"spec": {"containers": [container]}})).unwrap()
+    };
+    for field in ["livenessProbe", "preStop"] {
+        let hidden = yaml_doc::<Pod, false>(&of(field, &query));
+        let all = text(&hidden);
+        assert!(all.contains(&format!("/health?{HIDDEN}")), "{all}");
+        assert!(!all.contains(SECRET) && !all.contains("a=1"), "{all}");
+        assert!(hidden.hidden);
+        let shown = text(&yaml_doc::<Pod, true>(&of(field, &query)));
+        assert!(shown.contains(&query), "{shown}");
+
+        let plain = yaml_doc::<Pod, false>(&of(field, "/healthz"));
+        assert!(text(&plain).contains("path: /healthz") && !plain.hidden);
+    }
+}
+
+#[test]
 fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
     let copy = format!("{{\"apiVersion\":\"v1\",\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
     let mut cm = settings();

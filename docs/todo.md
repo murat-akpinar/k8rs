@@ -1341,12 +1341,22 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: every place above and the `gitRepo` address hidden and revealed for a `Pod`, one header and the address for a `Deployment`; the header names, `revision` and `directory` stay visible
   - security-reviewer (values on screen)
 
-- [ ] Hide the query part of `httpGet.path` in probes and lifecycle hooks (found by the review of the HTTP header box)
+- [x] Hide the query part of `httpGet.path` in probes and lifecycle hooks (found by the review of the HTTP header box)
   - `/health?token=…` is printed as it is in the YAML view. What follows the `?` is hidden until `v`, the path before it stays visible (user, 2026-12-24).
   - Uses: `mask_headers` (`src/describe.rs`), which already reaches every `httpGet`
   - `docs/screens.md` → YAML, "Hidden values": name the field
   - Acceptance: unit tests: a path with a query hidden after the `?` and revealed, a path without one unchanged, for a probe and a hook
   - security-reviewer (values on screen)
+
+- [ ] Hide the query part of URLs in event and container status messages (found while trying the `httpGet.path` box live)
+  - A failed probe's event holds the whole address: `Readiness probe failed: Get "http://10.244.0.25:81/health?token=…": dial tcp …`. The query the YAML view hides is readable in describe and Problems, and the Events kind keeps the same text (row and popup).
+  - Decided: what follows the `?` of an `http://` or `https://` address in an event message is always replaced by `…`, on every screen; there is no `v` there, `kubectl` shows the whole text (user, 2026-12-24).
+  - A failed `postStart` hook puts it in `status.containerStatuses[].state.waiting.message` too, once as a bare path: `HTTP lifecycle hook (/x?token=…) for Container "c" in Pod … failed - error: Get "http://10.244.0.26:81/x?token=…": dial tcp …` (seen on `kind-k8rs`). Decided: the same `…` in Problems and describe; in the YAML view it is hidden until `v` (user, 2026-12-24).
+  - One pure helper, applied where a message is taken: `slim_event` and `EventListRow` (`src/k8s/events.rs`), `event_rows` (`src/describe.rs`), the container messages `src/rules.rs` reads, and `Shown::mask_values` for a Pod's status (`src/yaml.rs`). It runs before the text is cut, so a cut address hides its query too.
+  - `docs/screens.md` first: the event rows of describe, Problems and the Events popup, and YAML "Hidden values" for the status message
+  - Acceptance: unit tests: a quoted address with a query keeps its path and the text after the closing quote; an address without a query and a `?` outside an address are unchanged; two addresses in one message; the bare path of a hook message; each of the places above; the YAML status message hidden and revealed
+  - Acceptance (live): a pod in `kind-k8rs` with a failing probe on `/health?token=…` shows no token in describe, Problems, Events and the popup, and one with a failing `postStart` on `/x?token=…` none in describe, Problems and the hidden YAML
+  - security-reviewer (API text on screen)
 
 - [ ] Access: ServiceAccounts (list only)
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
