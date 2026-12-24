@@ -1517,7 +1517,9 @@ mod tests {
         });
         let rows = screen(120, 36, &app);
         assert!(
-            rows[4].starts_with("│ Note  Jobs are denied (403), so failed Jobs are not shown."),
+            rows[4].starts_with(
+                "│ Note  Jobs are denied (403: list + watch), so failed Jobs are not shown."
+            ),
             "{}",
             rows[4]
         );
@@ -1556,9 +1558,10 @@ mod tests {
         });
         let rows = screen(120, 36, &app);
         assert!(rows[4].contains("Jobs are denied"), "{}", rows[4]);
+        assert!(screen(80, 24, &app)[5].contains("so stuck HPAs are not shown."));
         assert!(
             rows[5].starts_with(
-                "│ Note  HorizontalPodAutoscalers are denied (403), so stuck HPAs are not shown."
+                "│ Note  HPAs are denied (403: list + watch), so stuck HPAs are not shown."
             ),
             "{}",
             rows[5]
@@ -1569,9 +1572,7 @@ mod tests {
             text: "boom".into(),
         });
         let text = screen(120, 36, &app).join("\n");
-        assert!(text.contains(
-            "HorizontalPodAutoscalers could not be read (boom), so stuck HPAs may be missing."
-        ));
+        assert!(text.contains("HPAs could not be read (boom), so stuck HPAs may be missing."));
         app.hpas_error = None;
         assert!(
             !screen(120, 36, &app)
@@ -1617,7 +1618,7 @@ mod tests {
             let rows = screen(w, h, &app);
             assert!(
                 rows[4].starts_with(
-                    "│ Note  Events are denied (403), so probe failures are not shown."
+                    "│ Note  Events are denied (403: list + watch), so probe failures are not shown."
                 ),
                 "{}",
                 rows[4]

@@ -13,6 +13,8 @@ use crate::theme::Theme;
 const INDENT: &str = "  ";
 const TYPE_WIDTH: usize = 8;
 const COLUMN_GAP: usize = 2;
+// The longest name of Kubernetes' own controllers fits; a provisioner's can be 98 characters.
+const FROM_MAX: usize = 28;
 
 pub(super) fn command(view: &DescribeView) -> String {
     view.subject.command()
@@ -91,7 +93,7 @@ fn column(rows: &[EventRow], f: fn(&EventRow) -> &str, head: &str) -> usize {
 fn event_lines<'a>(rows: &[EventRow], width: usize, t: &Theme) -> Vec<Line<'a>> {
     let reason = column(rows, |r| &r.reason, "REASON") + COLUMN_GAP;
     let age = column(rows, |r| &r.age, "AGE") + COLUMN_GAP;
-    let from = column(rows, |r| &r.from, "FROM") + 1;
+    let from = column(rows, |r| &r.from, "FROM").min(FROM_MAX) + 1;
     let fixed = INDENT.len() + TYPE_WIDTH + reason + age + from;
     let room = width.saturating_sub(fixed);
     let head = format!(
@@ -106,7 +108,7 @@ fn event_lines<'a>(rows: &[EventRow], width: usize, t: &Theme) -> Vec<Line<'a>> 
             r.kind,
             r.reason,
             r.age,
-            r.from,
+            fit_text(&r.from, FROM_MAX),
             fit_text(&r.message, room)
         );
         lines.push(Line::from(Span::styled(fit_text(&cells, width), style)));
@@ -162,5 +164,31 @@ pub(super) fn draw_describe(frame: &mut Frame, body: Rect, app: &App, view: &Des
     frame.render_widget(Paragraph::new(shown), inner);
     if room > 0 {
         draw_scrollbar(frame, body, top, room, t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Flavour, theme};
+
+    #[test]
+    fn a_long_event_source_is_cut_so_the_message_stays_on_screen() {
+        let event = |from: &str| EventRow {
+            kind: "Normal".into(),
+            reason: "ProvisioningSucceeded".into(),
+            age: "18s".into(),
+            from: from.into(),
+            message: "provisioned volume".into(),
+        };
+        let rows = [
+            event("persistentvolume-controller"),
+            event(&"rancher.io/local-path_".repeat(5)),
+        ];
+        let lines = event_lines(&rows, 118, &theme(Flavour::Mocha, true));
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert!(text[0].contains("MESSAGE"), "{text:?}");
+        assert!(text[1].contains("persistentvolume-controller  provisioned volume"));
+        assert!(text[2].contains("… provisioned volume"), "{text:?}");
     }
 }

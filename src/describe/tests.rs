@@ -529,7 +529,12 @@ fn a_job_names_its_own_pods_by_controller_uid_and_its_failed_conditions() {
     let mut loose = pod.clone();
     loose.metadata.name = Some("not-controlled".into());
     loose.metadata.owner_references.as_mut().unwrap()[0].controller = Some(false);
-    let d = describe_job(&job, &[stranger, loose, pod.clone()], &[], now());
+    let d = describe_job(
+        &job,
+        Some(pods_of_job(&job, &[stranger, loose, pod.clone()])),
+        &[],
+        now(),
+    );
     let all = text_of(&d);
     assert!(all.contains(pod.metadata.name.as_deref().unwrap()), "{all}");
     assert!(
@@ -554,7 +559,7 @@ fn a_job_without_pods_says_none_and_never_matches_an_empty_uid() {
     job.metadata.uid = Some(String::new());
     let mut orphan = pod.clone();
     orphan.metadata.owner_references.as_mut().unwrap()[0].uid = String::new();
-    let d = describe_job(&job, &[orphan], &[], now());
+    let d = describe_job(&job, Some(pods_of_job(&job, &[orphan])), &[], now());
     assert_eq!(rows(&d, "Pods"), [row("", "none")]);
 }
 
@@ -582,7 +587,7 @@ fn a_job_condition_with_an_unknown_status_is_not_drawn_as_fine() {
     let mut job: Job = read("jobs/broken-job");
     let conds = job.status.as_mut().unwrap().conditions.as_mut().unwrap();
     conds.iter_mut().for_each(|c| c.status = "Unknown".into());
-    let all = text_of(&describe_job(&job, &[], &[], now()));
+    let all = text_of(&describe_job(&job, None, &[], now()));
     assert!(!all.contains("✓ Failed"), "{all}");
 }
 

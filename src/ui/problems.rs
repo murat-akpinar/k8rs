@@ -170,7 +170,9 @@ fn message(app: &App) -> Vec<(String, bool)> {
 
 fn note_text(failure: &Failure, source: &str, missing: &str) -> String {
     match failure.kind {
-        ApiFailure::Denied => format!("{source} are denied (403), so {missing} are not shown."),
+        ApiFailure::Denied => {
+            format!("{source} are denied (403: list + watch), so {missing} are not shown.")
+        }
         _ => format!(
             "{source} could not be read ({}), so {missing} may be missing.",
             failure.text
@@ -190,7 +192,7 @@ fn notes(app: &App) -> Vec<String> {
     let hpas = app
         .hpas_error
         .as_ref()
-        .map(|f| note_text(f, "HorizontalPodAutoscalers", "stuck HPAs"));
+        .map(|f| note_text(f, "HPAs", "stuck HPAs"));
     events.into_iter().chain(jobs).chain(hpas).collect()
 }
 

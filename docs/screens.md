@@ -383,7 +383,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 
 ### Pod detail popup
 
-"What it means" is the `why` sentence of the rules' finding for this pod (one per finding; a container's finding starts with its name), the same text the Problems tab and Overview use. A pod no rule flags has no "What it means" section, only its status. The popup also suggests the next `kubectl` command to learn. The command is shown, never run.
+"What it means" is the `why` sentence of the rules' finding for this pod (one per finding; a container's finding starts with its name), the same text the Problems tab and Overview use. The pod of a failed Job has no row of its own in Problems, but the popup still explains it. A pod no rule flags has no "What it means" section, only its status. The popup also suggests the next `kubectl` command to learn. The command is shown, never run.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -665,11 +665,11 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 
 - **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
-- **Events denied (403):** one `Note` line at the top of the block; pod and node findings still show, and probe failures are simply absent. No retry loop.
-- **Jobs denied (403):** a second `Note` line, `Jobs are denied (403), so failed Jobs are not shown.`; other findings still show. No retry loop.
+- **Events denied (403):** one `Note` line at the top of the block that names the missing permission (user, 2026-12-24); pod and node findings still show, and probe failures are simply absent. No retry loop.
+- **Jobs denied (403):** a second `Note` line, `Jobs are denied (403: list + watch), so failed Jobs are not shown.`; other findings still show. No retry loop.
 - **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away when the watch recovers. With events denied too, each source has its own Note line.
-- **HorizontalPodAutoscalers denied (403):** a `Note` line, `HorizontalPodAutoscalers are denied (403), so stuck HPAs are not shown.`; other findings still show. No retry loop.
-- **HorizontalPodAutoscalers unreadable (any other failure):** `HorizontalPodAutoscalers could not be read (<reason>), so stuck HPAs may be missing.` It goes away when the watch recovers. Each source has its own Note line.
+- **HorizontalPodAutoscalers denied (403):** a `Note` line, `HPAs are denied (403: list + watch), so stuck HPAs are not shown.` (the short name, so it fits 80 columns; user, 2026-12-24); other findings still show. No retry loop.
+- **HorizontalPodAutoscalers unreadable (any other failure):** `HPAs could not be read (<reason>), so stuck HPAs may be missing.` It goes away when the watch recovers. Each source has its own Note line.
 - **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away when the watch recovers.
 
 Loading, 120×36 and 80×24:
@@ -815,7 +815,7 @@ Events denied (403):
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
-│ Note  Events are denied (403), so probe failures are not shown.                                                      │
+│ Note  Events are denied (403: list + watch), so probe failures are not shown.                                        │
 │                                                                                                                      │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
@@ -854,7 +854,7 @@ Events denied (403):
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
-│ Note  Events are denied (403), so probe failures are not shown.              │
+│ Note  Events are denied (403: list + watch), so probe failures are not shown.│
 │                                                                              │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│
@@ -1231,7 +1231,7 @@ Loading and empty keep the table's title. The error states replace the title wit
 | not installed | `● connected` | none on its own; `r` checks again | `r` |
 | failed | `× error` | every 30 s, and `r` | `r` |
 
-Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
+At 120 columns the title's `/ filter · n namespace` is left out in a denied, not installed, login expired or failed state, where `/` does nothing (user, 2026-12-24). Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
 
 In-table state **loading**, 80×24:
 
@@ -1434,7 +1434,7 @@ In-table state **loading**, 80×24:
 - `REFERENCE` is the scale target's `kind/name`. `MINPODS` is `<unset>` when `minReplicas` is missing. `REPLICAS` is `status.currentReplicas`.
 - `TARGETS` is built as kubectl does, one entry per metric: a `Resource` metric prints `cpu: <current>/<target>`, with `<current>` as `<unknown>` until the status has it and the target as `50%`, `<auto>` when no utilization is set, or the average value (`cpu: 100m/200m`). At most two entries, then `+ N more...`; no metrics prints `<none>`. The first box handles `Resource` and `ContainerResource`; `Pods`, `Object` and `External` print `<unknown type>` with a `// TODO` that the phase closure turns into a box.
 - A `TARGETS` cell that contains `<unknown>` is in the warn colour: `lab/web` shows it, because kind has no metrics server.
-- Both `d` and `y`. `$` lines in the detail views: `kubectl describe hpa <name> -n <ns>` / `kubectl get hpa <name> -n <ns> -o yaml`.
+- Both `d` and `y`. `$` lines in the detail views: `kubectl describe horizontalpodautoscaler <name> -n <ns>` / `kubectl get horizontalpodautoscaler <name> -n <ns> -o yaml`.
 - Describe rows: `Reference`, `Metrics` (current / target), `Min replicas`, `Max replicas`, `Replicas` (current · desired); sections `Conditions` (`ScalingActive=False` is `×`, `AbleToScale=True` is `✓`) and Events.
 - At 120×36 every column fits. At 80×24 columns are hidden from the right, never `AGE`, and the `→` line names them.
 
@@ -1732,23 +1732,35 @@ Describe of `lab/app-settings`:
 - **Rows.** `OBJECT` is `kind/name` in lower case (`pod/crash`), cut at 30 characters with `…`. `Warning` is in the warn colour, the word always there. `MESSAGE` is its first line; it takes the room the other columns leave and is cut with `…`. Columns that do not fit are hidden from the right as everywhere, so at 80×24 `OBJECT` is hidden; the `→` line names it. What follows the `?` of an address in the message is always `…`, as in every message in Problems and in the sentence of an HPA, here, in the sentence of the row and in the popup (user, 2026-12-24).
 - **The watch.** All event types, opened only while Events is the selected kind, the newest 1000 kept. The Problems tab's Warning watch is separate.
 - **`Enter`** opens a popup with the whole message, control characters stripped and cut at 4096 bytes with `…`, plus namespace, last seen, type, reason, object, count and source (`reportingComponent`, else `source.component`). It may cover the sub-tab rows, so a long message has room at 80×24. `Esc` closes it.
-- Denied (403): `× cannot be read: 403 Forbidden (list events …)`, as the other kinds.
+- Denied (403): the shared block under In-table states (`You may not list events in all namespaces`), as the other kinds.
 
-The popup (`Enter`), 80×24:
+The popup (`Enter`), 80×24. Its lines break at the width, also inside a word:
 
 ```text
-╭─ Event · clean-exit.18f2ecb6755e4180 ──────────╮
-│Namespace  lab                                  │
-│Last seen  34s                                  │
-│Type       Warning                              │
-│Reason     BackOff                              │
-│Object     pod/clean-exit                       │
-│Count      31                                   │
-│From       kubelet                              │
-│                                                │
-│Back-off restarting failed container c in pod   │
-│clean-exit_lab(60d4d7f0-216f-4f68-9ec7-70ef339a…│
-╰─────────────────────────────────────── esc close ─╯
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Workloads   Network   Storage   Config   Access   Events
+ ‹Events›
+╭─ Events · ev · all namespaces · 27 ──────────────────────────────────────────╮
+│ ╭─ Event · init-crash.18f430e859ed7f8f ────────────────────────────────────╮ ▲
+│ │Namespace  lab                                                            │…║
+│ │Last seen  0s                                                             │f║
+│ │Type       Warning                                                        │…║
+│ │Reason     BackOff                                                        │…║
+│ │Object     pod/init-crash                                                 │…║
+│ │Count      256                                                            │…║
+│ │From       kubelet                                                        │…█
+│ │                                                                          │…█
+│▶│Back-off restarting failed container init in pod init-crash_lab(054787fc-4│…█
+│ │524-41f6-8543-02cbdc482ea2)                                               │ ▼
+╰─╰────────────────────────────────────────────────────────────── esc close ─╯─╯
+╭─ lab/init-crash.18f430e859ed7f8f ────────────────────────────────────────────╮
+│  ◷ Back-off restarting failed container init in pod init-crash_lab(054787f…  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get events -A --sort-by=.lastTimestamp                kubectl parity
+  esc close  ? help  q quit
 ```
 
 ### Detail views (`d`, `y`)
@@ -1764,7 +1776,7 @@ What each describe shows, after the name, namespace, created time and labels (**
 | Deployment | `Selector`, `Replicas` (wanted · updated · ready · available), `Strategy` | `Pod template`, `Conditions`, Events |
 | StatefulSet | `Selector`, `Replicas` (wanted · current · updated · ready), `Strategy`, `Service` | `Pod template`, `Conditions` when the object has them, Events |
 | DaemonSet | `Selector`, `Nodes` (wanted · running · ready · updated · available), `Misscheduled` only when above 0, `Node selector`, `Strategy` | `Pod template`, `Conditions` when the object has them, Events |
-| Job | `Selector`, `Completions` (succeeded · wanted), `Parallelism`, `Backoff limit`, `Pods` (active · succeeded · failed), `Suspended` only when true | `Pods` (the names of the Job's pods from the pod watch, found by controller owner uid, or `none`), `Pod template`, `Conditions` (`Failed` and `FailureTarget` are `×` when true), Events |
+| Job | `Selector`, `Completions` (succeeded · wanted), `Parallelism`, `Backoff limit`, `Pods` (active · succeeded · failed), `Suspended` only when true | `Pods` (the names of the Job's pods from the pod watch, found by controller owner uid, or `none`; the section is left out when the pod list cannot say), `Pod template`, `Conditions` (`Failed` and `FailureTarget` are `×` when true), Events |
 | CronJob | `Schedule`, `Time zone` when set, `Suspended`, `Concurrency`, `Active jobs` (names), `Last schedule`, `History kept` (successful · failed) | `Pod template` (the Job template's), `Conditions` when the object has them, Events |
 | Service | `Type`, `Selector`, `Cluster IP`, `External IP`, `Affinity` | `Ports` (`name   port/protocol → target port`, with `node port N` when set), Events |
 
@@ -2349,7 +2361,7 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
 
 - **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions, Events.
 - **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
-- **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. MESSAGE is cut with `…`, and what follows the `?` of an address in it is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
+- **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`, and what follows the `?` of an address in it is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
 - **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list events in namespace demo)` when denied. The rest of the view stays.
 - **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
 

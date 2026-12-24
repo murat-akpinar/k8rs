@@ -189,9 +189,7 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
     if !message.is_empty() {
         why += &format!("; {message}");
     }
-    let flags = namespace
-        .as_deref()
-        .map_or_else(String::new, |ns| format!(" -n {ns}"));
+    let flags = namespace_flag(namespace.as_deref());
     let status = condition
         .reason
         .as_deref()
@@ -239,9 +237,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
     };
     let name = bounded(hpa.metadata.name.as_deref().unwrap_or_default());
     let namespace = hpa.metadata.namespace.as_deref().map(bounded);
-    let flags = namespace
-        .as_deref()
-        .map_or_else(String::new, |ns| format!(" -n {ns}"));
+    let flags = namespace_flag(namespace.as_deref());
     vec![Finding {
         severity: Severity::Warn,
         kind: Kind::Hpa,
@@ -665,8 +661,12 @@ fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
     limits.get("memory").map(|q| bounded(&q.0))
 }
 
+fn namespace_flag(namespace: Option<&str>) -> String {
+    namespace.map_or_else(String::new, |ns| format!(" -n {ns}"))
+}
+
 fn describe_command(pod: &str, namespace: Option<&str>) -> String {
-    let ns = namespace.map_or_else(String::new, |ns| format!(" -n {ns}"));
+    let ns = namespace_flag(namespace);
     format!("kubectl describe pod {pod}{ns}")
 }
 

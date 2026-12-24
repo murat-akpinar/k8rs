@@ -296,15 +296,18 @@ fn job_conditions(conditions: Option<Vec<JobCondition>>) -> Option<Section> {
 }
 
 // The pods whose controller owner is this Job, by uid (a name could belong to an older Job).
-fn pods_section(job: &Job, pods: &[Pod]) -> Section {
+pub fn pods_of_job<'a>(job: &Job, pods: &'a [Pod]) -> Vec<&'a Pod> {
     let uid = job.metadata.uid.as_deref().filter(|u| !u.is_empty());
     let owned = |p: &&Pod| {
         let mut owners = p.metadata.owner_references.iter().flatten();
         owners.any(|o| o.controller == Some(true) && Some(o.uid.as_str()) == uid)
     };
+    pods.iter().filter(owned).collect()
+}
+
+fn pods_section(pods: &[&Pod]) -> Section {
     let mut names: Vec<&str> = pods
         .iter()
-        .filter(owned)
         .filter_map(|p| p.metadata.name.as_deref())
         .collect();
     names.sort_unstable();
@@ -317,7 +320,13 @@ fn pods_section(job: &Job, pods: &[Pod]) -> Section {
     ("Pods".into(), rows)
 }
 
-pub fn describe_job(job: &Job, pods: &[Pod], events: &[Event], now: Timestamp) -> Describe {
+// `pods` are the Job's own; None when the pod list cannot say, and the section is left out.
+pub fn describe_job(
+    job: &Job,
+    pods: Option<Vec<&Pod>>,
+    events: &[Event],
+    now: Timestamp,
+) -> Describe {
     let spec = job.spec.clone().unwrap_or_default();
     let status = job.status.clone().unwrap_or_default();
     let wanted = spec
@@ -355,7 +364,7 @@ pub fn describe_job(job: &Job, pods: &[Pod], events: &[Event], now: Timestamp) -
     let template = Some(template_section(&spec.template));
     let sections = vec![
         Some(head(&job.metadata, facts, now)),
-        Some(pods_section(job, pods)),
+        pods.map(|p| pods_section(&p)),
         template,
         job_conditions(status.conditions),
     ];

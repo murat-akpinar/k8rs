@@ -10,8 +10,11 @@ use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, height, popup_block,
     selectable_table, titled_block,
 };
-use crate::app::{App, Picker, findings_of, in_scope, namespaces, picker_row, visible_pods};
+use crate::app::{
+    App, Picker, findings_of, in_scope, namespaces, picker_row, pod_object, visible_pods,
+};
 use crate::k8s::{Health, PodRow};
+use crate::rules::{Finding, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -251,7 +254,15 @@ fn draw_empty(frame: &mut Frame, body: Rect, app: &App) {
 // What the rules say about this pod, as wrapped lines; nothing when no rule flags it.
 fn why_lines(app: &App, pod: &PodRow, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
-    for f in findings_of(app, &pod.namespace, &pod.name) {
+    let mut findings: Vec<Finding> = findings_of(app, &pod.namespace, &pod.name)
+        .cloned()
+        .collect();
+    // Problems leaves out the pods of a failed Job, because the Job has a row; here they are explained.
+    if findings.is_empty() {
+        let object = pod_object(app, &pod.namespace, &pod.name);
+        findings.extend(object.into_iter().flat_map(|p| pod_findings(p, app.now)));
+    }
+    for f in &findings {
         let text = match &f.container {
             Some(c) => format!("{c}: {}", sentence(&f.why)),
             None => sentence(&f.why),
@@ -473,6 +484,29 @@ mod tests {
             next_step(&pod).0,
             "kubectl logs api -n demo --all-containers"
         );
+    }
+
+    #[test]
+    fn a_pod_of_a_failed_job_is_explained_although_problems_lists_only_the_job() {
+        use crate::app::refresh_problems;
+        use crate::theme::{Flavour, theme};
+        use k8s_openapi::serde_json::from_str;
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        app.now = "2027-01-01T00:00:00Z".parse().unwrap();
+        app.pod_objs = vec![
+            from_str(include_str!(
+                "../../tests/fixtures/jobs/broken-job-pod.json"
+            ))
+            .unwrap(),
+        ];
+        app.job_objs =
+            vec![from_str(include_str!("../../tests/fixtures/jobs/broken-job.json")).unwrap()];
+        app.pods = vec![PodRow::from(&app.pod_objs[0])];
+        let now = app.now;
+        refresh_problems(&mut app, now);
+        assert_eq!(app.problems.findings.len(), 1);
+        let text = why_lines(&app, &app.pods[0], 70).join(" ");
+        assert!(text.contains("exit code 1"), "{text}");
     }
 
     #[test]

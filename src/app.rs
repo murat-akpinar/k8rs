@@ -32,7 +32,7 @@ pub use logs::{
 use logs::{close_log, log_key, open_log};
 pub use resources::{
     KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
-    retry_kind, visible_rows,
+    pods_known, retry_kind, visible_rows,
 };
 use resources::{request_kind, resources_key};
 pub use yaml::{
@@ -41,8 +41,9 @@ pub use yaml::{
 };
 use yaml::{close_yaml, open_yaml, yaml_key};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Tab {
+    #[default]
     Overview,
     Nodes,
     Pods,
@@ -79,6 +80,7 @@ pub struct Picker {
     pub name: Option<String>,
 }
 
+#[derive(Default)]
 pub struct App {
     pub tab: Tab,
     pub help: bool,
@@ -145,56 +147,11 @@ pub struct App {
 impl App {
     pub fn new(theme: Theme, context: String, server: String) -> Self {
         Self {
-            tab: Tab::Overview,
-            help: false,
-            quit: false,
             theme,
-            now: Timestamp::UNIX_EPOCH,
             context,
             server,
-            overview: None,
-            nodes: Vec::new(),
-            pods: Vec::new(),
-            pod_objs: Vec::new(),
-            node_objs: Vec::new(),
-            event_objs: Vec::new(),
-            job_objs: Vec::new(),
-            hpa_objs: Vec::new(),
-            pods_listed: false,
-            problems: Problems::default(),
             loading: true,
-            failure: None,
-            retry_now: false,
-            timer_pending: false,
-            fallback: None,
-            nodes_error: None,
-            pods_error: None,
-            events_error: None,
-            jobs_error: None,
-            hpas_error: None,
-            scope: None,
-            filter: String::new(),
-            typing: false,
-            picker: None,
-            contexts: None,
-            contexts_request: false,
-            contexts_loading: false,
-            switch_request: None,
-            selected: 0,
-            detail: false,
-            resources: Resources::default(),
-            kind_request: None,
-            log: None,
-            log_request: None,
-            log_ids: 0,
-            describe: None,
-            describe_request: None,
-            describe_ids: 0,
-            yaml: None,
-            yaml_request: None,
-            yaml_ids: 0,
-            width: 0,
-            height: 0,
+            ..Self::default()
         }
     }
 }
@@ -1642,6 +1599,76 @@ mod tests {
         apply_kind(&mut a, id, KindUpdate::Listed(rows));
         assert_eq!(a.resources.rows.len(), 1000);
         assert!(a.resources.rows.iter().all(|r| r.name.as_str() >= "e0002"));
+    }
+
+    #[test]
+    fn an_event_that_repeats_keeps_one_row_and_goes_when_deleted() {
+        let mut a = resources();
+        listed_events(&mut a, 0);
+        let id = a.resources.id;
+        let seen = |name: &str, second: i64| TableRow {
+            sort: Timestamp::from_second(second).ok(),
+            ..table_row("lab", name)
+        };
+        apply_kind(
+            &mut a,
+            id,
+            KindUpdate::Listed(vec![seen("a", 1), seen("b", 2)]),
+        );
+        apply_kind(&mut a, id, KindUpdate::Applied(seen("a", 3)));
+        let names =
+            |a: &App| -> Vec<String> { a.resources.rows.iter().map(|r| r.name.clone()).collect() };
+        assert_eq!(names(&a), ["b", "a"]);
+        apply_kind(&mut a, id, KindUpdate::Deleted(seen("a", 4)));
+        assert_eq!(names(&a), ["b"]);
+    }
+
+    #[test]
+    fn a_job_names_its_pods_only_when_the_pod_list_covers_its_namespace() {
+        let job: Job =
+            serde_json::from_str(include_str!("../tests/fixtures/jobs/broken-job.json")).unwrap();
+        let pod: Pod =
+            serde_json::from_str(include_str!("../tests/fixtures/jobs/broken-job-pod.json"))
+                .unwrap();
+        let view = DescribeView {
+            id: 1,
+            subject: Subject::Kind {
+                kind: KindId::Job,
+                namespace: Some("lab".into()),
+                name: "broken-job".into(),
+            },
+            object: Some(Object::Job(Box::new(job))),
+            object_error: None,
+            events: Vec::new(),
+            events_state: EventsState::Ready,
+            deleted: false,
+            top: 0,
+        };
+        let pods_of = |a: &App| {
+            let d = describe_of(a, &view, a.now).unwrap();
+            let rows = d.sections.into_iter().find(|(title, _)| title == "Pods");
+            rows.map(|(_, rows)| rows[0].1.clone())
+        };
+        let mut a = app();
+        assert_eq!(pods_of(&a), None, "not listed yet");
+        a.pods_listed = true;
+        assert_eq!(pods_of(&a).as_deref(), Some("none"));
+        let failure = |kind| Failure {
+            kind,
+            text: "x".into(),
+        };
+        a.pods_error = Some(failure(ApiFailure::Unreachable));
+        assert_eq!(pods_of(&a), None, "out of date");
+        a.pod_objs = vec![pod.clone()];
+        assert_eq!(pods_of(&a), pod.metadata.name);
+        a.pods_error = Some(failure(ApiFailure::Denied));
+        assert_eq!(pods_of(&a), None, "denied");
+        a.pods_error = None;
+        a.fallback = Some(Fallback {
+            namespace: "dev".into(),
+            reason: "denied".into(),
+        });
+        assert_eq!(pods_of(&a), None, "only of another namespace");
     }
 
     #[test]

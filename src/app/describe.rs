@@ -9,11 +9,11 @@ use kube::core::DynamicObject;
 use ratatui::crossterm::event::KeyCode;
 
 use super::logs::selected_pod;
-use super::{App, Tab, entry, log_rows, pod_object, visible_rows};
+use super::{App, Tab, entry, log_rows, pod_object, pods_known, visible_rows};
 use crate::describe::{
     Describe, describe_configmap, describe_cronjob, describe_daemonset, describe_deployment,
     describe_gateway_api, describe_hpa, describe_ingress, describe_job, describe_network_policy,
-    describe_node, describe_pod, describe_pvc, describe_service, describe_statefulset,
+    describe_node, describe_pod, describe_pvc, describe_service, describe_statefulset, pods_of_job,
 };
 use crate::k8s::{
     ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, apply_update, trim_events,
@@ -208,6 +208,14 @@ pub(super) fn own_events(events: &[Event], uid: Option<&String>) -> Vec<Event> {
     events.iter().filter(keep).cloned().collect()
 }
 
+// None when the pod list cannot say which pods the Job has.
+fn job_pods<'a>(app: &'a App, job: &Job) -> Option<Vec<&'a Pod>> {
+    let namespace = job.metadata.namespace.as_deref().unwrap_or_default();
+    pods_known(app, namespace)
+        .then(|| pods_of_job(job, &app.pod_objs))
+        .filter(|pods| app.pods_error.is_none() || !pods.is_empty())
+}
+
 // What the view shows now; pure, so keys and drawing agree on its length.
 pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Describe> {
     let own = |meta: &ObjectMeta| own_events(&view.events, meta.uid.as_ref());
@@ -225,7 +233,9 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
         (Some(Object::Deployment(o)), _) => Some(describe_deployment(o, &own(&o.metadata), now)),
         (Some(Object::StatefulSet(o)), _) => Some(describe_statefulset(o, &own(&o.metadata), now)),
         (Some(Object::DaemonSet(o)), _) => Some(describe_daemonset(o, &own(&o.metadata), now)),
-        (Some(Object::Job(o)), _) => Some(describe_job(o, &app.pod_objs, &own(&o.metadata), now)),
+        (Some(Object::Job(o)), _) => {
+            Some(describe_job(o, job_pods(app, o), &own(&o.metadata), now))
+        }
         (Some(Object::CronJob(o)), _) => Some(describe_cronjob(o, &own(&o.metadata), now)),
         (Some(Object::Hpa(o)), _) => Some(describe_hpa(o, &own(&o.metadata), now)),
         (Some(Object::Service(o)), _) => Some(describe_service(o, &own(&o.metadata), now)),

@@ -68,7 +68,7 @@ pub fn write_saved(path: &Path, flavour: Flavour) -> io::Result<()> {
 }
 // --- END FEATURE: saved-theme ---
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Theme {
     pub ok: Style,
     pub warn: Style,

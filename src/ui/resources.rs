@@ -423,7 +423,7 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
         || kind_title(kind, app.scope.as_deref(), count),
         |(title, _)| title.clone(),
     );
-    let hint = (area.width >= WIDE).then_some(if kind.namespaced {
+    let hint = (area.width >= WIDE && blocked.is_none()).then_some(if kind.namespaced {
         " / filter · n namespace "
     } else {
         " / filter "
@@ -855,6 +855,16 @@ mod tests {
             "NAMESPACE NAME READY UP-TO-DATE AVAILABLE AGE"
         ));
         assert!(!contains(&lines, "→"));
+    }
+
+    #[test]
+    fn the_title_names_the_filter_keys_only_while_they_work() {
+        let hint = "/ filter · n namespace";
+        assert!(screen(120, 36, &loaded(vec![]))[2].contains(hint));
+        for kind in [ApiFailure::Denied, ApiFailure::NotFound] {
+            let title = &screen(120, 36, &failed(kind, "x"))[2];
+            assert!(!title.contains("filter"), "{title}");
+        }
     }
 
     #[test]

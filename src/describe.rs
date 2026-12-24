@@ -514,7 +514,7 @@ pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
     describe_ingress, describe_job, describe_network_policy, describe_pvc, describe_service,
-    describe_statefulset, whole,
+    describe_statefulset, pods_of_job, whole,
 };
 
 #[cfg(test)]

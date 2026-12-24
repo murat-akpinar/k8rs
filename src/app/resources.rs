@@ -51,20 +51,22 @@ pub fn entry(id: KindId) -> &'static KindEntry {
         .expect("every KindId has a KINDS entry")
 }
 
-// The pods behind a Service row; None when the row has none to count or the pod list cannot say:
-// not read yet, refused, only of another namespace, or without a match while it is out of date.
+// False when the pod list cannot speak for `namespace`: not read yet, refused, or of another one.
+pub fn pods_known(app: &App, namespace: &str) -> bool {
+    let failure = app.pods_error.as_ref();
+    let stopped = failure.is_some_and(|f| !f.kind.retries_on_its_own());
+    let fallback = app.fallback.as_ref();
+    app.pods_listed && !stopped && fallback.is_none_or(|f| f.namespace == namespace)
+}
+
+// The pods behind a Service row; None when the row has none to count or the pod list cannot say,
+// also without a match while it is out of date.
 pub fn pods_behind(app: &App, row: &TableRow) -> Option<ServicePods> {
     let selector = row.selector.as_ref()?;
     let namespace = row.namespace.as_deref()?;
-    let failure = app.pods_error.as_ref();
-    let stopped = failure.is_some_and(|f| !f.kind.retries_on_its_own());
-    let elsewhere = app
-        .fallback
-        .as_ref()
-        .is_some_and(|f| f.namespace != namespace);
-    (app.pods_listed && !stopped && !elsewhere)
+    pods_known(app, namespace)
         .then(|| service_pods(selector, namespace, &app.pod_objs))
-        .filter(|pods| failure.is_none() || pods.matching > 0)
+        .filter(|pods| app.pods_error.is_none() || pods.matching > 0)
 }
 
 pub fn visible_rows(r: &Resources) -> Vec<&TableRow> {
@@ -123,6 +125,11 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
     let listed = matches!(update, KindUpdate::Listed(_));
     let first = listed && !app.resources.listed;
     keeping_selection(app, |app| {
+        // An event that repeats moves in the order, so its old row is not where the new one goes.
+        if let KindUpdate::Applied(row) | KindUpdate::Deleted(row) = &update {
+            let same = |r: &TableRow| (&r.namespace, &r.name) == (&row.namespace, &row.name);
+            app.resources.rows.retain(|r| !same(r));
+        }
         let failure = apply_update(&mut app.resources.rows, update, row_order);
         if failure.is_some() || listed {
             app.resources.error = failure;

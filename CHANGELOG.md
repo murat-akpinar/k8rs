@@ -136,6 +136,7 @@
 - Hide the query of HTTP probe and hook paths in pod specs
 - Hide the query of addresses in event and container status messages
 - Hide the query of an address in every condition message
+- Show repeating events once and explain what the lists cannot say
 
 ### Maintenance
 
