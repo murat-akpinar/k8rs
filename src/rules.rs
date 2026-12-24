@@ -218,24 +218,28 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
 // --- END FEATURE: job-rules ---
 
 // --- START FEATURE: hpa-rules ---
-// Status is the ScalingActive=False condition's own reason. ScalingDisabled (target at 0) is not a problem.
+// Status is the False condition's own reason. AbleToScale goes first: when the target cannot be read the
+// controller stops there and leaves an old ScalingActive. ScalingDisabled (target at 0) is not a problem.
 pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
     let conditions = hpa.status.as_ref().and_then(|s| s.conditions.as_deref());
-    let stuck = conditions
-        .unwrap_or_default()
-        .iter()
-        .find(|c| c.type_ == "ScalingActive" && c.status == "False");
-    let Some(condition) = stuck else {
+    let failed = |kind: &str| {
+        let mut all = conditions.unwrap_or_default().iter();
+        all.find(|c| c.type_ == kind && c.status == "False")
+    };
+    let Some(condition) = failed("AbleToScale").or_else(|| failed("ScalingActive")) else {
         return Vec::new();
     };
     let reason = bounded(condition.reason.as_deref().unwrap_or_default());
     if reason == "ScalingDisabled" {
         return Vec::new();
     }
-    let lead = if reason.starts_with("FailedGet") && reason.ends_with("Metric") {
-        "metrics not available, the HPA does nothing: "
-    } else {
-        "the HPA is not scaling: "
+    let lead = match reason.as_str() {
+        "FailedGetScale" => "the HPA cannot read its target, so it does nothing: ",
+        "FailedUpdateScale" => "the HPA cannot change its target's pod count: ",
+        r if r.starts_with("FailedGet") && r.ends_with("Metric") => {
+            "metrics not available, the HPA does nothing: "
+        }
+        _ => "the HPA is not scaling: ",
     };
     let name = bounded(hpa.metadata.name.as_deref().unwrap_or_default());
     let namespace = hpa.metadata.namespace.as_deref().map(bounded);
@@ -247,7 +251,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
         kind: Kind::Hpa,
         namespace,
         status: if reason.is_empty() {
-            "ScalingActive".to_owned()
+            condition.type_.clone()
         } else {
             reason
         },
@@ -1513,6 +1517,51 @@ mod tests {
         assert!(hpa_findings(&hpa_with("ScalingDisabled", "False")).is_empty());
         assert!(hpa_findings(&hpa_with("ValidMetricFound", "True")).is_empty());
         assert!(hpa_findings(&HorizontalPodAutoscaler::default()).is_empty());
+    }
+
+    fn hpa_unable(reason: &str, active: Option<(&str, &str)>) -> HorizontalPodAutoscaler {
+        let mut h = active.map_or_else(hpa_fixture, |(status, reason)| hpa_with(reason, status));
+        let all = h.status.as_mut().unwrap().conditions.as_mut().unwrap();
+        all.retain(|c| c.type_ != "ScalingActive" || active.is_some());
+        let able = all.iter_mut().find(|c| c.type_ == "AbleToScale").unwrap();
+        able.status = "False".into();
+        able.reason = Some(reason.into());
+        able.message = Some("target\x1b[31m gone".into());
+        h
+    }
+
+    #[test]
+    fn an_hpa_that_cannot_reach_its_target_is_one_row_whatever_scaling_active_still_says() {
+        for active in [
+            None,
+            Some(("True", "ValidMetricFound")),
+            Some(("Unknown", "")),
+            Some(("False", "ScalingDisabled")),
+            Some(("False", "FailedGetResourceMetric")),
+        ] {
+            let found = hpa_findings(&hpa_unable("FailedGetScale", active));
+            assert_eq!(found.len(), 1, "{active:?}");
+            assert_eq!(found[0].severity, Severity::Warn);
+            assert_eq!(found[0].status, "FailedGetScale", "{active:?}");
+            assert_eq!(
+                found[0].why,
+                "the HPA cannot read its target, so it does nothing: target[31m gone"
+            );
+        }
+    }
+
+    #[test]
+    fn an_hpa_that_cannot_scale_its_target_says_so_and_an_unknown_reason_stays_general() {
+        let active = Some(("True", "ValidMetricFound"));
+        let f = &hpa_findings(&hpa_unable("FailedUpdateScale", active))[0];
+        assert_eq!(f.status, "FailedUpdateScale");
+        assert_eq!(
+            f.why,
+            "the HPA cannot change its target's pod count: target[31m gone"
+        );
+        let other = &hpa_findings(&hpa_unable("", active))[0];
+        assert_eq!(other.status, "AbleToScale");
+        assert!(other.why.starts_with("the HPA is not scaling: "));
     }
 
     #[test]

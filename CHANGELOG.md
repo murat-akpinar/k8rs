@@ -117,6 +117,7 @@
 - List the context names sorted, as kubectl prints them
 - Cut a Resources table title with an ellipsis inside its frame
 - Draw the namespace picker on the Resources tab
+- List HPAs whose target cannot be read or scaled in Problems
 
 ### Maintenance
 

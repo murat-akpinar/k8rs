@@ -1248,7 +1248,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: every mark in the per-kind table, and an object being deleted
   - Acceptance: against kind with `seed-extra`: `lab/broken-job` `×`, `lab/unbound` `◷`, `lab/web` `✓` (tui-snapshot)
 
-- [ ] HPAs whose target cannot be read or scaled (`AbleToScale=False`) in Problems (found in the marks box)
+- [x] HPAs whose target cannot be read or scaled (`AbleToScale=False`) in Problems (found in the marks box)
   - `hpa_findings` reads only `ScalingActive`. After the target is deleted the old `ScalingActive=True` may stay, so Problems says nothing; `scaling_mark` gives `·` until this box makes it `◷`.
   - Confirm the conditions first (kube-controller-manager v1.37 source, or kind with a metrics server), then ask the user for the row's wording in `docs/screens.md`.
   - Acceptance: unit tests for `AbleToScale=False` with each `ScalingActive` status; mark and Problems agree

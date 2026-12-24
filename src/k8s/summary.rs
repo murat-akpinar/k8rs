@@ -703,6 +703,14 @@ mod tests {
             says::<HpaRow>(hpa("False", "ScalingDisabled")),
             "Scaling is off: its target is scaled to zero."
         );
+        let mut gone = hpa("False", "ScalingDisabled");
+        gone["status"]["conditions"].as_array_mut().unwrap().push(
+            json!({"type": "AbleToScale", "status": "False", "reason": "FailedGetScale", "message": "m"}),
+        );
+        assert_eq!(
+            says::<HpaRow>(gone),
+            "the HPA cannot read its target, so it does nothing: m"
+        );
         assert_eq!(
             says::<HpaRow>(hpa("Unknown", "")),
             "Cannot tell whether scaling works; d shows its conditions."

@@ -87,11 +87,8 @@ pub fn targets_text(hpa: &HorizontalPodAutoscaler) -> String {
 // The Problems rule decides what is stuck, so the mark never disagrees with that tab.
 fn scaling_mark(hpa: &HorizontalPodAutoscaler) -> Mark {
     let conditions = hpa.status.as_ref().and_then(|s| s.conditions.as_deref());
-    let has = |kind: &str, status: &str| {
-        let mut all = conditions.unwrap_or_default().iter();
-        all.any(|c| c.type_ == kind && c.status == status)
-    };
-    match has("ScalingActive", "True") && !has("AbleToScale", "False") {
+    let mut all = conditions.unwrap_or_default().iter();
+    match all.any(|c| c.type_ == "ScalingActive" && c.status == "True") {
         _ if !hpa_findings(hpa).is_empty() => Mark::Warn,
         true => Mark::Ok,
         false => Mark::None,

@@ -471,15 +471,20 @@ mod tests {
     }
 
     #[test]
-    fn an_hpa_that_cannot_reach_its_target_is_not_ok_although_scaling_was_active() {
-        let hpa = |able: &str| {
+    fn an_hpa_that_cannot_reach_its_target_is_a_warning_whatever_scaling_active_says() {
+        let hpa = |able: &str, active: &str| {
             json!({"spec": {"maxReplicas": 3, "scaleTargetRef": {"kind": "Deployment", "name": "web"}},
                 "status": {"desiredReplicas": 1, "conditions": [
                     {"type": "AbleToScale", "status": able, "reason": "FailedGetScale"},
-                    {"type": "ScalingActive", "status": "True"}]}})
+                    {"type": "ScalingActive", "status": active, "reason": "ScalingDisabled"}]}})
         };
-        assert_eq!(mark::<HpaRow>(hpa("True")), Mark::Ok);
-        assert_eq!(mark::<HpaRow>(hpa("False")), Mark::None);
+        assert_eq!(mark::<HpaRow>(hpa("True", "True")), Mark::Ok);
+        for active in ["True", "False", "Unknown"] {
+            let stuck = hpa("False", active);
+            assert_eq!(mark::<HpaRow>(stuck.clone()), Mark::Warn, "{active}");
+            let problems = crate::rules::hpa_findings(&from_value(stuck).unwrap());
+            assert_eq!(problems.len(), 1, "{active}");
+        }
     }
 
     #[test]
