@@ -126,6 +126,7 @@
 - Keep rows with single emoji intact when a view scrolls
 - Keep rows with skin tone emoji intact when a view scrolls in tmux
 - Hide volume settings written inside a pod or a workload template
+- Hide HTTP header values and gitRepo addresses in pod specs
 
 ### Maintenance
 

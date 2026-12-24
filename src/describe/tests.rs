@@ -153,6 +153,17 @@ fn mask_env_also_blanks_ephemeral_containers() {
 }
 
 #[test]
+fn mask_env_also_blanks_http_header_values() {
+    let mut spec: PodSpec = from_value(json!({"containers": [{"name": "c", "livenessProbe": {
+        "httpGet": {"port": 80, "httpHeaders": [{"name": "Authorization", "value": "dummy-value-k8rs"}]}
+    }}]}))
+    .unwrap();
+    mask_env(&mut spec);
+    let text = serde_json::to_string(&spec).unwrap();
+    assert!(!text.contains("dummy-value-k8rs") && text.contains("Authorization"));
+}
+
+#[test]
 fn meta_skips_the_last_applied_annotation_and_lists_the_others() {
     let meta: ObjectMeta = from_value(json!({
         "name": "x", "namespace": "n", "creationTimestamp": "2026-12-14T19:00:00Z",

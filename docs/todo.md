@@ -1332,13 +1332,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: both fields hidden and revealed for a `Pod` and a `Deployment`; the keys stay visible; env values stay hidden
   - security-reviewer (values on screen)
 
-- [ ] Hide the HTTP header values of probes and lifecycle hooks (found by the review of the volume settings box)
+- [x] Hide the HTTP header values of probes and lifecycle hooks, and the `gitRepo` address (found by the review of the volume settings box)
   - `httpGet.httpHeaders[].value` is printed as it is in the YAML view; an `Authorization` header can sit there. It is hidden until `v`, the header names stay visible (user, 2026-12-24).
-  - Ask first: should `volumes[].gitRepo.repository` be hidden until `v` too? The URL can hold `user:token@`; today it is printed as it is.
+  - Decided: `volumes[].gitRepo.repository` is hidden until `v` too, the whole address and not only `user:token@`, because a token can sit elsewhere in it; `revision` and `directory` stay visible (user, 2026-12-24). It goes into `hide_volume_settings` (`src/yaml.rs`).
   - Where: `livenessProbe`, `readinessProbe`, `startupProbe`, `lifecycle.postStart` and `lifecycle.preStop` of containers, init containers and ephemeral containers
   - Uses: the default `Shown::mask_values`, `HIDDEN` (`src/yaml.rs`)
+  - `docs/screens.md` → YAML, "Hidden values": name both fields
+  - Acceptance: unit tests: every place above and the `gitRepo` address hidden and revealed for a `Pod`, one header and the address for a `Deployment`; the header names, `revision` and `directory` stay visible
+  - security-reviewer (values on screen)
+
+- [ ] Hide the query part of `httpGet.path` in probes and lifecycle hooks (found by the review of the HTTP header box)
+  - `/health?token=…` is printed as it is in the YAML view. What follows the `?` is hidden until `v`, the path before it stays visible (user, 2026-12-24).
+  - Uses: `mask_headers` (`src/describe.rs`), which already reaches every `httpGet`
   - `docs/screens.md` → YAML, "Hidden values": name the field
-  - Acceptance: unit tests: every place above hidden and revealed for a `Pod`, one of them for a `Deployment`; the names stay visible
+  - Acceptance: unit tests: a path with a query hidden after the `?` and revealed, a path without one unchanged, for a probe and a hook
   - security-reviewer (values on screen)
 
 - [ ] Access: ServiceAccounts (list only)

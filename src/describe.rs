@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::core::v1::{
-    ContainerStatus, EnvVar, Event, Node, NodeCondition, Pod, PodCondition, PodSpec,
-    ResourceRequirements,
+    ContainerStatus, EnvVar, Event, Lifecycle, Node, NodeCondition, Pod, PodCondition, PodSpec,
+    Probe, ResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
@@ -147,8 +147,8 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
 }
 
 // --- START FEATURE: mask-env ---
-// Env values can be secrets: they are blanked as soon as an object is taken, and only names
-// and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
+// Env and HTTP header values can be secrets: they are blanked as soon as an object is taken, and
+// only names and `valueFrom` references are kept. Showing them needs an explicit reveal (security.md).
 // The volumes go too: describe draws none, and their driver settings can hold a password.
 pub fn mask_env(spec: &mut PodSpec) {
     mask_env_with(spec, "");
@@ -158,17 +158,40 @@ pub fn mask_env(spec: &mut PodSpec) {
 // The YAML view shows `with` where a value was, so a hidden value is told from an empty one.
 pub fn mask_env_with(spec: &mut PodSpec, with: &str) {
     let init = spec.init_containers.iter_mut().flatten();
-    let blank = |env: &mut Option<Vec<EnvVar>>| {
-        for var in env.iter_mut().flatten() {
-            var.value = var.value.as_ref().map(|_| with.to_owned());
-        }
-    };
-    for container in spec.containers.iter_mut().chain(init) {
-        blank(&mut container.env);
+    for c in spec.containers.iter_mut().chain(init) {
+        let probes = [
+            &mut c.liveness_probe,
+            &mut c.readiness_probe,
+            &mut c.startup_probe,
+        ];
+        mask_vars(&mut c.env, with);
+        mask_headers(probes, &mut c.lifecycle, with);
     }
-    for container in spec.ephemeral_containers.iter_mut().flatten() {
-        blank(&mut container.env);
+    for c in spec.ephemeral_containers.iter_mut().flatten() {
+        let probes = [
+            &mut c.liveness_probe,
+            &mut c.readiness_probe,
+            &mut c.startup_probe,
+        ];
+        mask_vars(&mut c.env, with);
+        mask_headers(probes, &mut c.lifecycle, with);
     }
+}
+
+fn mask_vars(env: &mut Option<Vec<EnvVar>>, with: &str) {
+    for var in env.iter_mut().flatten() {
+        var.value = var.value.as_ref().map(|_| with.to_owned());
+    }
+}
+
+fn mask_headers(probes: [&mut Option<Probe>; 3], hooks: &mut Option<Lifecycle>, with: &str) {
+    let probes = probes.into_iter().flatten().map(|p| &mut p.http_get);
+    let hooks = hooks
+        .iter_mut()
+        .flat_map(|l| [&mut l.post_start, &mut l.pre_stop]);
+    let gets = probes.chain(hooks.flatten().map(|h| &mut h.http_get));
+    let headers = gets.flatten().filter_map(|g| g.http_headers.as_mut());
+    headers.flatten().for_each(|h| h.value = with.to_owned());
 }
 // --- END FEATURE: mask-env ---
 

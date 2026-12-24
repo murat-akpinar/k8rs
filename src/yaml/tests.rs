@@ -225,6 +225,55 @@ fn a_pod_specs_volume_settings_are_hidden_until_revealed_and_their_keys_stay() {
 }
 
 #[test]
+fn http_header_values_and_the_git_address_are_hidden_until_revealed() {
+    const HANDLERS: usize = 5;
+    let get = |name: String| json!({"httpGet": {"port": 80, "httpHeaders": [{"name": name, "value": SECRET}]}});
+    let container = |c: &str| {
+        json!({
+            "name": c,
+            "livenessProbe": get(format!("{c}-live")),
+            "readinessProbe": get(format!("{c}-ready")),
+            "startupProbe": get(format!("{c}-startup")),
+            "lifecycle": {"postStart": get(format!("{c}-post")), "preStop": get(format!("{c}-pre"))}
+        })
+    };
+    let git = json!([{"name": "src", "gitRepo": {
+        "repository": format!("https://user:{SECRET}@git.example/x"),
+        "revision": "rev-1", "directory": "dir-1"
+    }}]);
+    let pod: Pod = from_value(json!({"spec": {
+        "containers": [container("main")],
+        "initContainers": [container("init")],
+        "ephemeralContainers": [container("debug")],
+        "volumes": git.clone()
+    }}))
+    .unwrap();
+    let deployment: Deployment = from_value(json!({"spec": {"selector": {}, "template": {"spec": {
+        "containers": [{"name": "c", "livenessProbe": get("main-live".into())}],
+        "volumes": git
+    }}}}))
+    .unwrap();
+    fn check<K: Shown>(obj: &K, values: usize, names: &[String]) {
+        let hidden = yaml_doc::<K, false>(obj);
+        let all = text(&hidden);
+        assert!(!all.contains(SECRET) && hidden.hidden, "{all}");
+        assert!(!all.contains("git.example"), "{all}");
+        assert_eq!(all.matches(HIDDEN).count(), values, "{all}");
+        for kept in names.iter().map(String::as_str).chain(["rev-1", "dir-1"]) {
+            assert!(all.contains(kept), "{kept} in {all}");
+        }
+        let shown = text(&yaml_doc::<K, true>(obj));
+        assert_eq!(shown.matches(SECRET).count(), values, "{shown}");
+    }
+    let names: Vec<String> = ["main", "init", "debug"]
+        .iter()
+        .flat_map(|c| ["live", "ready", "startup", "post", "pre"].map(|h| format!("{c}-{h}")))
+        .collect();
+    check(&pod, 3 * HANDLERS + 1, &names);
+    check(&deployment, 2, &names[..1]);
+}
+
+#[test]
 fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
     let copy = format!("{{\"apiVersion\":\"v1\",\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
     let mut cm = settings();

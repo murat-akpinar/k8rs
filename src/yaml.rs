@@ -43,6 +43,9 @@ fn hide_volume_settings(spec: &mut PodSpec) {
                 .and_then(|c| c.volume_attributes.as_mut()),
         );
         hide(volume.flex_volume.as_mut().and_then(|f| f.options.as_mut()));
+        if let Some(git) = volume.git_repo.as_mut() {
+            git.repository = HIDDEN.into();
+        }
     }
 }
 

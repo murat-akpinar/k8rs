@@ -300,7 +300,8 @@ impl From<&Pod> for PodRow {
 }
 
 // What the store keeps of a watched pod: everything the rules and `PodRow::from` read, and none
-// of the fields that can be huge or secret-bearing (annotations, env values, command, volumes).
+// of the fields that can be huge or secret-bearing (annotations, env values, command,
+// probes, hooks, volumes).
 // Owner references stay: a Job's describe finds its pods by them, and they are small.
 pub fn slim(pod: &Pod) -> Pod {
     let mut pod = pod.clone();
@@ -308,11 +309,12 @@ pub fn slim(pod: &Pod) -> Pod {
     // The labels stay: a Service finds its pods by them.
     meta.annotations = None;
     if let Some(spec) = pod.spec.as_mut() {
-        spec.volumes = None;
+        (spec.volumes, spec.ephemeral_containers) = (None, None);
         let all = spec.containers.iter_mut();
         for c in all.chain(spec.init_containers.iter_mut().flatten()) {
             (c.env, c.env_from, c.command, c.args) = (None, None, None, None);
-            (c.volume_mounts, c.ports) = (None, None);
+            (c.volume_mounts, c.ports, c.lifecycle) = (None, None, None);
+            (c.liveness_probe, c.readiness_probe, c.startup_probe) = (None, None, None);
         }
     }
     pod
@@ -571,6 +573,25 @@ mod tests {
             ("evil]0;xpod", "nsx")
         );
         assert_eq!(r.status, "Crash[2JLoop");
+    }
+
+    #[test]
+    fn slim_keeps_no_probe_hook_or_ephemeral_container_value() {
+        use k8s_openapi::serde_json;
+        const SECRET: &str = "dummy-value-k8rs";
+        let get = serde_json::json!({"httpGet": {"port": 80, "httpHeaders": [{"name": "A", "value": SECRET}]}});
+        let container = serde_json::json!({
+            "name": "c", "env": [{"name": "A", "value": SECRET}],
+            "livenessProbe": get.clone(), "readinessProbe": get.clone(), "startupProbe": get.clone(),
+            "lifecycle": {"postStart": get.clone(), "preStop": get}
+        });
+        let p: Pod = serde_json::from_value(serde_json::json!({"spec": {
+            "containers": [container.clone()], "initContainers": [container.clone()],
+            "ephemeralContainers": [container]
+        }}))
+        .unwrap();
+        let kept = serde_json::to_string(&slim(&p)).unwrap();
+        assert!(!kept.contains(SECRET), "{kept}");
     }
 
     #[test]
