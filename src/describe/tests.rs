@@ -200,6 +200,18 @@ fn mask_env_also_blanks_the_query_of_an_http_path() {
 }
 
 #[test]
+fn mask_env_also_blanks_commands_and_arguments() {
+    let mut spec: PodSpec = from_value(json!({"containers": [{
+        "name": "c", "command": ["run", "secret-c"], "args": ["secret-a"],
+        "livenessProbe": {"exec": {"command": ["secret-p"]}}
+    }]}))
+    .unwrap();
+    mask_env(&mut spec);
+    let text = serde_json::to_string(&spec).unwrap();
+    assert!(!text.contains("secret-") && !text.contains("run"), "{text}");
+}
+
+#[test]
 fn meta_skips_the_last_applied_annotation_and_lists_the_others() {
     let meta: ObjectMeta = from_value(json!({
         "name": "x", "namespace": "n", "creationTimestamp": "2026-12-14T19:00:00Z",

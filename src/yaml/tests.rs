@@ -556,3 +556,50 @@ fn masking_values_leaves_the_messages_to_the_describe_view() {
     let kept = route.data.pointer("/status/conditions/0/message").unwrap();
     assert_eq!(kept, ADDRESS);
 }
+
+#[test]
+fn commands_and_arguments_are_hidden_until_revealed() {
+    let exec = || json!({"exec": {"command": ["check", format!("--token={SECRET}")]}});
+    let container = |name: &str| {
+        json!({
+            "name": name, "image": "busybox:1",
+            "command": [format!("run-{SECRET}")], "args": ["-p", SECRET],
+            "livenessProbe": exec(), "readinessProbe": exec(), "startupProbe": exec(),
+            "lifecycle": {"postStart": exec(), "preStop": exec()}
+        })
+    };
+    let spec = json!({
+        "containers": [container("main")],
+        "initContainers": [container("init")],
+        "ephemeralContainers": [container("debug")]
+    });
+    let template = json!({"selector": {}, "template": {"spec": spec}});
+    let pod: Pod = from_value(json!({"spec": spec})).unwrap();
+    let deployment: Deployment = from_value(json!({"spec": template})).unwrap();
+    let cron: CronJob = from_value(json!({"spec": {
+        "schedule": "* * * * *", "jobTemplate": {"spec": template}
+    }}))
+    .unwrap();
+    fn check<K: Shown>(obj: &K) {
+        const CONTAINERS: usize = 3;
+        const ENTRIES: usize = 3 + 5 * 2;
+        const SECRETS: usize = 2 + 5;
+        let hidden = yaml_doc::<K, false>(obj);
+        let all = text(&hidden);
+        assert!(!all.contains(SECRET) && hidden.hidden, "{all}");
+        assert_eq!(all.matches(HIDDEN).count(), CONTAINERS * ENTRIES, "{all}");
+        for kept in ["command:", "args:", "image: busybox:1", "name: debug"] {
+            assert!(all.contains(kept), "{kept} in {all}");
+        }
+        let shown = text(&yaml_doc::<K, true>(obj));
+        assert_eq!(
+            shown.matches(SECRET).count(),
+            CONTAINERS * SECRETS,
+            "{shown}"
+        );
+        assert!(!shown.contains(HIDDEN), "{shown}");
+    }
+    check(&pod);
+    check(&deployment);
+    check(&cron);
+}

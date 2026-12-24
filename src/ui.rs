@@ -2581,7 +2581,9 @@ mod tests {
         let mut app = on_logs(&["web"], 36);
         press(&mut app, 'y');
         app.yaml_request.take();
-        feed_yaml(&mut app, &fixture_pod("web"), false);
+        let mut pod = fixture_pod("web");
+        pod.spec.as_mut().unwrap().containers[0].command = None;
+        feed_yaml(&mut app, &pod, false);
         let rows = screen(120, 36, &app);
         assert!(!rows[35].contains("v reveal") && !rows[3].contains("values hidden"));
         press(&mut app, 'v');

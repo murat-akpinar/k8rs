@@ -134,7 +134,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod); never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and the Resources kinds that have it (per-kind table of the Resources screen design) |
 | `y` | YAML | same places as `d`, and the Resources kinds that have it |
-| `v` | reveal hidden values (env values, HTTP header values, HTTP path queries, address queries in status messages, ConfigMap values, volume settings) | YAML views |
+| `v` | reveal hidden values (env values, commands and arguments, HTTP header values, HTTP path queries, address queries in status messages, ConfigMap values, volume settings) | YAML views |
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
@@ -1822,7 +1822,7 @@ An HTTPRoute at 80 columns (made-up sample):
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The pod template names each container and its image and sizes; env names and values are never read, and the YAML view hides env values like a pod's (`v` reveals).
+The pod template names each container and its image and sizes; env names and values are never read, and the YAML view hides env values, commands and arguments like a pod's (`v` reveals).
 
 Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 120×36. It replaces the body under the tab bar; `Esc` returns to the table with the same row selected:
 
@@ -2551,7 +2551,7 @@ The same at 80×24:
 
 The object as `kubectl get … -o yaml` prints it (without `managedFields`, as kubectl does). Keys are in the accent colour, values in text. Scrolls like describe, with a scrollbar.
 
-- **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to every value of a ConfigMap; a binary value reads `hidden+v+reveals`, because YAML holds it as base64. A StorageClass's `parameters` and `mountOptions` and a PersistentVolume's `csi.volumeAttributes`, `flexVolume.options` and `mountOptions` are hidden too (user, 2026-12-24): an admin can put a password there. So are `csi.volumeAttributes` and `flexVolume.options` of the volumes written inside a pod or a workload's pod template. Their keys stay visible. In the same places the `value` of every `httpGet.httpHeaders` entry of a probe or lifecycle hook is hidden, its name stays visible; what follows the first `?` of an `httpGet.path` is hidden, the path before it stays visible (`/health?<hidden · v reveals>`); and so is the whole `gitRepo.repository` address of a volume; `revision` and `directory` stay visible (user, 2026-12-24). A failed probe or hook repeats such a query in the container's status: in every `message` under `state` and `lastState` of a pod's container statuses, what follows the `?` of an `http://` or `https://` address, or of the path in `HTTP lifecycle hook (<path>)`, is hidden too, and the text around it stays (user, 2026-12-24). The same goes for the other messages under `status`: those of the conditions of every kind (a Gateway's listeners and an HTTPRoute's parents included), the `status.message` of a pod and a PersistentVolume, and the volume and device health messages of a pod or a PersistentVolumeClaim. A container's `command` and `args` and a probe's or hook's `exec.command` are shown as they are, although a password can be written there: what a container runs is what the YAML is most often read for (user, 2026-12-24). Other annotations that repeat the object, on the object or on a template inside it, are left out the same way, here until `v` and in describe always: kapp's `kapp.k14s.io/original`, `original-diff` and `original-diff-full`, Rancher's `objectset.rio.cattle.io/applied`, and any whose value is JSON with an `apiVersion`. A tab is drawn as four spaces.
+- **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to every value of a ConfigMap; a binary value reads `hidden+v+reveals`, because YAML holds it as base64. A StorageClass's `parameters` and `mountOptions` and a PersistentVolume's `csi.volumeAttributes`, `flexVolume.options` and `mountOptions` are hidden too (user, 2026-12-24): an admin can put a password there. So are `csi.volumeAttributes` and `flexVolume.options` of the volumes written inside a pod or a workload's pod template. Their keys stay visible. In the same places the `value` of every `httpGet.httpHeaders` entry of a probe or lifecycle hook is hidden, its name stays visible; what follows the first `?` of an `httpGet.path` is hidden, the path before it stays visible (`/health?<hidden · v reveals>`); and so is the whole `gitRepo.repository` address of a volume; `revision` and `directory` stay visible (user, 2026-12-24). A failed probe or hook repeats such a query in the container's status: in every `message` under `state` and `lastState` of a pod's container statuses, what follows the `?` of an `http://` or `https://` address, or of the path in `HTTP lifecycle hook (<path>)`, is hidden too, and the text around it stays (user, 2026-12-24). The same goes for the other messages under `status`: those of the conditions of every kind (a Gateway's listeners and an HTTPRoute's parents included), the `status.message` of a pod and a PersistentVolume, and the volume and device health messages of a pod or a PersistentVolumeClaim. A container's `command` and `args` and a probe's or hook's `exec.command` are hidden too, in init and ephemeral containers and in pod templates as well, because a password can be written there: every entry reads `<hidden · v reveals>`, the program name included, so the number of entries stays visible. Not yet covered: a kubelet message under `status` that repeats a command (a failed exec hook, a program that was not found) still shows it; that is a box of its own in `docs/todo.md`. Other annotations that repeat the object, on the object or on a template inside it, are left out the same way, here until `v` and in describe always: kapp's `kapp.k14s.io/original`, `original-diff` and `original-diff-full`, Rancher's `objectset.rio.cattle.io/applied`, and any whose value is JSON with an `apiVersion`. A tab is drawn as four spaces.
 - **Reveal.** `v` shows the values and `v` again hides them. The top border says `values hidden` or `values shown`, and the hint reads `v reveal values` or `v hide values`. Closing the view hides them again: a reopened view always starts hidden.
 - **When `v` is offered.** Only for an object that has something hidden; a node's YAML has no `v`, unless a condition's message holds an address with a `?`.
 - **Long lines** (user, 2026-12-24). A line wider than the view goes on in the rows below, so `j` and `G` reach its end. Each of those rows starts at the line's own indentation (at most half the width) with a muted `↪`, so it is not taken for a new YAML line. The scrollbar counts screen rows.
@@ -2577,9 +2577,9 @@ YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is le
 │ spec:                                                                                                                ║
 │   containers:                                                                                                        ║
 │   - command:                                                                                                         ║
-│     - sh                                                                                                             ║
-│     - -c                                                                                                             ║
-│     - echo starting; sleep 2; exit 1                                                                                 ║
+│     - <hidden · v reveals>                                                                                           ║
+│     - <hidden · v reveals>                                                                                           ║
+│     - <hidden · v reveals>                                                                                           ║
 │     image: busybox:1.36.1                                                                                            ║
 │     imagePullPolicy: IfNotPresent                                                                                    ║
 │     name: api                                                                                                        ║
@@ -2618,9 +2618,9 @@ The same at 80×24:
 │ spec:                                                                        ║
 │   containers:                                                                ║
 │   - command:                                                                 ║
-│     - sh                                                                     ║
-│     - -c                                                                     ║
-│     - echo starting; sleep 2; exit 1                                         ║
+│     - <hidden · v reveals>                                                   ║
+│     - <hidden · v reveals>                                                   ║
+│     - <hidden · v reveals>                                                   ║
 │     image: busybox:1.36.1                                                    ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────

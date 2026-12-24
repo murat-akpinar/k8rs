@@ -1520,10 +1520,30 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided (user, 2026-12-25): two sizes are compared here too, each of the three texts on its own (62 KB and 250 KB); `assert_linear` moved to the tests of `src/k8s.rs`.
   - Measured: the full test run passed 6 of 6 times beside a clean build and clippy; with the rest of the text copied for every address the time grew 9.9 times and the test failed.
 
-- [ ] Hide container commands and arguments until `v`
+- [x] Hide container commands and arguments until `v`
   - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.
   - Uses: `mask_env_with` (`src/describe.rs`) and `Shown::mask_values` (`src/yaml.rs`), which already blank env values and HTTP headers in a pod spec and in workload templates. Add the rule to `.claude/rules/security.md` and the text to `docs/screens.md`.
   - Acceptance: a unit test for a Pod, a Deployment and a CronJob, hidden and revealed; a tui-snapshot of a pod's YAML at 80×24, hidden and revealed
+  - security-reviewer (credentials on screen)
+  - Decided by recommendation (unattended run), user to review:
+    - What a hidden list shows. Options: (a) every entry reads `<hidden · v reveals>`; (b) the first entry (the program) stays visible; (c) one placeholder for the whole list. Taken: (a). With (b) a password in `command: ["prog --password=x"]` or in the first entry of `args` stays readable; (a) is how `mountOptions` is already drawn, and the number of entries stays visible. The cost: `sh -c` is hidden too. This replaces the sentence in `docs/screens.md` that showed commands as they are (user, 2026-12-24).
+    - The test `v_is_not_offered_when_nothing_is_hidden` used the `web` pod, whose command is now hidden. Options: (a) take the command out of its pod; (b) use a node. Taken: (a), the assertions are unchanged.
+    - Commands repeated in status messages. Options: (a) hide them in this box; (b) a box of their own. Taken: (b), the next box: it changes the text of Problems, Events and describe too, not only the YAML.
+
+- [ ] Hide the command that a kubelet message repeats
+  - Found in the box above, seen on `kind-k8rs` (Kubernetes v1.37.0). The spec is hidden, but the YAML view (without `v`), Problems, Events and describe get these messages as they are:
+    - a failed `postStart` exec hook, in `state.waiting.message`: `Exec lifecycle hook ([sh -c exit 3 # --token=…]) for Container "c" in Pod … failed - error: command 'sh -c exit 3 # --token=…' exited with 3: , message: ""`
+    - a program that was not found, in `state.waiting.message`, `lastState.terminated.message` and the `Failed` event: `… exec: "no-such-program --password=…": executable file not found in $PATH`
+  - Uses: `hide_queries` (`src/k8s.rs`), which every message already goes through. Its test now expects the `Exec lifecycle hook ([a?b])` text unchanged; that expectation changes with this box.
+  - Ask first: is the program name in `exec: "…"` hidden whole, or only what follows its first space? The name is what explains the failure.
+  - Acceptance: a unit test per message form, and one for a message with no command; live, both pods show no password in Problems, Events, describe and the hidden YAML
+  - security-reviewer (credentials on screen)
+
+- [ ] Hide two more annotations that can repeat a command or an env value
+  - From the security review of the commands box; from knowledge of the tools, not checked on a cluster: `kubernetes.io/change-cause` (`kubectl … --record` writes its own command line there) and `banzaicloud.com/last-applied` (a base64 zip of the object).
+  - Uses: `OBJECT_COPIES` and `is_object_copy` (`src/describe.rs`); the list in `docs/screens.md` (section "YAML").
+  - Check first that both tools write these keys. Ask first: is `change-cause` left out like the others? Then describe never shows it, though it is often a harmless note.
+  - Acceptance: a unit test per added key, hidden and revealed
   - security-reviewer (credentials on screen)
 
 - [ ] HPA metrics: Pods, Object and External in `TARGETS`

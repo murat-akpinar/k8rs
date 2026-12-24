@@ -17,17 +17,13 @@ use k8s_openapi::serde_json::Value;
 use kube::Resource;
 use kube::core::DynamicObject;
 
-use crate::describe::{is_object_copy, mask_env_with};
+use crate::describe::{is_object_copy, mask_env_with, mask_list};
 use crate::k8s::{LOG_LINE_MAX, cut_line, hide_queries, strip_control};
 
 const TAB: &str = "    ";
 pub const HIDDEN: &str = "<hidden · v reveals>";
 // A binary value is written as base64, so these bytes are the ones that read `hidden+v+reveals`.
 const HIDDEN_BYTES: &[u8] = b"\x86\x27\x5d\x7a\x7f\xaf\xfa\xb7\xaf\x79\xa9\x6c";
-
-fn hide_list(list: Option<&mut Vec<String>>) {
-    list.into_iter().flatten().for_each(|v| *v = HIDDEN.into());
-}
 
 fn hide(map: Option<&mut BTreeMap<String, String>>) {
     let values = map.into_iter().flat_map(BTreeMap::values_mut);
@@ -271,7 +267,7 @@ impl Shown for ConfigMap {
 impl Shown for StorageClass {
     fn mask_values(&mut self) {
         hide(self.parameters.as_mut());
-        hide_list(self.mount_options.as_mut());
+        mask_list(self.mount_options.as_mut(), HIDDEN);
     }
 }
 
@@ -282,7 +278,7 @@ impl Shown for PersistentVolume {
         };
         hide(spec.csi.as_mut().and_then(|c| c.volume_attributes.as_mut()));
         hide(spec.flex_volume.as_mut().and_then(|f| f.options.as_mut()));
-        hide_list(spec.mount_options.as_mut());
+        mask_list(spec.mount_options.as_mut(), HIDDEN);
     }
     fn messages_mut(&mut self) -> Vec<&mut String> {
         let status = self.status.iter_mut();
