@@ -157,8 +157,8 @@ pub fn strip_control(s: &str) -> String {
             _ => c,
         });
     }
-    if out.contains(JOINER) {
-        split_wide_emoji(&out)
+    if out.contains(JOINER) || out.contains(MISMEASURED) {
+        redraw_emoji(&out)
     } else {
         out
     }
@@ -166,11 +166,16 @@ pub fn strip_control(s: &str) -> String {
 
 const JOINER: char = '\u{200d}';
 
+// Alone, the first nine are 1 cell in ratatui and 2 in terminals, the others 2 and 1.
+const MISMEASURED: [char; 19] = [
+    '☝', '⛹', '✌', '✍', '🏋', '🏌', '🕴', '🕵', '🖐', '🛙', '🟚', '🪋', '🪌', '🪍', '🫌', '🫝', '🫫', '🫹', '🫺',
+];
+
 // A joiner stays in an emoji that ratatui and terminals both give 2 cells, and between letters,
-// where it is spelling. Any other one goes, and its parts are drawn side by side.
-fn split_wide_emoji(text: &str) -> String {
-    // ratatui measures these alone as 1 cell, terminals draw 2.
-    const DRAWN_WIDE: [char; 4] = ['⛹', '🏋', '🏌', '🕵'];
+// where it is spelling. Any other one goes, and its parts are drawn side by side, a mismeasured
+// one as `□` without its skin tone.
+fn redraw_emoji(text: &str) -> String {
+    let is_tone = |c: char| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
     let is_letter = |c: char| c < '\u{2000}' || c == JOINER;
     let span = Span::raw(text);
     let mut out = String::with_capacity(text.len());
@@ -180,15 +185,27 @@ fn split_wide_emoji(text: &str) -> String {
         .peekable();
     while let Some(part) = parts.next() {
         let first = part.chars().next().map_or("", |c| &part[..c.len_utf8()]);
+        let mismeasured = first.starts_with(MISMEASURED);
         let one_emoji = part.cell_width() == 2
-            && (first.cell_width() == 2 || first.starts_with(DRAWN_WIDE))
-            && !part.ends_with(JOINER);
+            && !part.ends_with(JOINER)
+            && if mismeasured {
+                first.cell_width() == 1 && part.contains(JOINER) && !part.contains(is_tone)
+            } else {
+                first.cell_width() == 2
+            };
         let spelling = part.chars().all(is_letter)
             && parts.peek().is_none_or(|next| next.starts_with(is_letter));
         if one_emoji || spelling {
             out.push_str(part);
         } else {
-            out.extend(part.chars().filter(|&c| c != JOINER));
+            let mut boxed = false;
+            for c in part.chars().filter(|&c| c != JOINER) {
+                if boxed && is_tone(c) {
+                    continue;
+                }
+                boxed = MISMEASURED.contains(&c);
+                out.push(if boxed { '□' } else { c });
+            }
         }
     }
     out
@@ -222,8 +239,10 @@ fn is_kubeconfig_parse(err: &anyhow::Error) -> bool {
     })
 }
 
+// Cleaned again after the cut, which can leave half of a joined emoji; so does every other cut.
 pub(crate) fn bounded(text: &str) -> String {
-    strip_control(text).chars().take(MAX_ERROR_CHARS).collect()
+    let kept: String = strip_control(text).chars().take(MAX_ERROR_CHARS).collect();
+    strip_control(&kept)
 }
 // --- END FEATURE: safe-error-text ---
 
@@ -739,13 +758,37 @@ mod tests {
             ("a\u{200d}❤\u{fe0f}b", "a❤b", 3),
             ("🔥\u{200d}a", "🔥a", 3),
             ("🕵\u{fe0f}\u{200d}♂\u{fe0f}", "🕵\u{200d}♂", 2),
+            ("✌\u{fe0f} 🕵x", "□ □x", 4),
+            ("☝⛹✌✍🏋🏌🕴🕵🖐", "□□□□□□□□□", 9),
+            ("🛙🟚🪋🪌🪍🫌🫝🫫🫹🫺", "□□□□□□□□□□", 10),
+            ("🫹🏽\u{200d}♂", "□♂", 2),
+            ("✌🏽x", "□x", 2),
+            ("⛹🏽\u{200d}♂", "□♂", 2),
+            ("🕵\u{200d}🔥", "□🔥", 3),
+            ("❤\u{200d}🕵🏽", "❤□", 2),
+            ("👍🏽", "👍🏽", 2),
         ] {
             let shown = strip_control(raw);
             assert_eq!(shown, drawn);
+            assert_eq!(strip_control(&shown), drawn);
             let span = Span::raw(&shown);
             let wide = span.styled_graphemes(span.style);
             assert_eq!(wide.map(|g| g.symbol.cell_width()).sum::<u16>(), cells);
         }
+    }
+
+    #[test]
+    fn a_cut_inside_a_joined_emoji_leaves_no_half_of_it() {
+        let detective = "🕵\u{200d}♂";
+        for chars in [1, 2] {
+            let text = format!("{}{detective}", "a".repeat(MAX_ERROR_CHARS - chars));
+            let kept = "a".repeat(MAX_ERROR_CHARS - chars);
+            assert_eq!(bounded(&text), format!("{kept}□"));
+            let shown = crate::ui::fit_text(&format!("ab{detective}cd"), 3 + chars);
+            assert_eq!(shown, "ab□…");
+        }
+        let kept = "a".repeat(LOG_LINE_MAX - 7);
+        assert_eq!(cut_line(&format!("{kept}{detective}")), format!("{kept}□…"));
     }
 
     #[test]

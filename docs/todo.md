@@ -1313,11 +1313,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Known limit: joiners between letters (Devanagari, Sinhala, Arabic) stay, because they are spelling; ratatui and terminals measure some of them differently.
   - Acceptance: a ConfigMap full of `ｶﾞ` scrolled with `G` and `g` shows no stale cell at both sizes
 
-- [ ] Single emoji that ratatui measures differently from terminals shift their row (found in the kana box)
-  - Measured over U+2600–27BF and U+1F300–1FAFF: `☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐` are 1 cell in ratatui (unicode-width 0.2.3) and 2 in tmux 3.8a and kitty. The emoji box did not fix these: `✌️` is drawn as `✌` and still shifts. The other way round, 10 newer ones (`🫝`, `🫺`, …) are 2 in ratatui and 1 in both terminals. `⛹🏽‍♂` is drawn 4 cells wide by tmux, 2 by kitty, measured 3. Not tried in the app.
-  - Also: a text cut with `…` inside a joined emoji (`bounded`, `whole_message`, `fit_text`) can end in U+200D before the `…`; found by code review, not reproduced.
-  - Ask the user first: replace or pad them in `strip_control`, or leave them as rare.
+- [x] Single emoji that ratatui measures differently from terminals shift their row (found in the kana box)
+  - Cause, reproduced in tmux: `☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐` are 1 cell in ratatui (unicode-width 0.2.3) and 2 in tmux 3.8a and kitty, so the rest of the row lands a cell to the right; `🛙 🟚 🪋 🪌 🪍 🫌 🫝 🫫 🫹 🫺` are 2 in ratatui and 1 in both terminals, so old letters stay after each. Measured over U+2600–27BF and U+1F300–1FAFF.
+  - `strip_control` draws all nineteen as `□`, 1 cell in all three, with or without a skin tone (user, 2026-12-24). A joined `🕵‍♂` stays: 2 cells in all three.
+  - A text cut inside a joined emoji is cleaned again after the cut (`bounded`, `cut_line`, `whole_message`, `fit_text`), so no joiner or bare half is left before the `…`.
   - Acceptance: a ConfigMap full of `✌️` and `🕵` scrolled with `G` and `g` shows no stale cell at both sizes
+
+- [ ] Emoji with a skin tone shift their row in tmux (found in the single emoji box)
+  - Seen live in tmux 3.8a: a YAML value full of `👆🏽`, then `G`: the right border is pushed off and a letter is lost. ratatui and kitty give the pair 2 cells, tmux 4 (3 for the newest) for 66 of the 136 bases measured, `👆 ✋ 👊 🤝` among them; `👍🏽` is 2 in all three. The nine and the ten drawn as `□` are no longer affected. Other terminals not tried.
+  - Ask the user first: drop the skin tone in `strip_control` (`👆🏽` as `👆`), or leave it as a tmux limit.
+  - Acceptance: a ConfigMap full of `👆🏽` scrolled with `G` and `g` shows no stale cell at both sizes
 
 - [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
   - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).

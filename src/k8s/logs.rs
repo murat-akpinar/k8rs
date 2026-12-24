@@ -22,7 +22,7 @@ pub fn cut_line(line: &str) -> String {
             .rev()
             .find(|&i| line.is_char_boundary(i))
             .unwrap_or(0);
-        line.truncate(end);
+        line = strip_control(&line[..end]);
         line.push(CUT);
     }
     line

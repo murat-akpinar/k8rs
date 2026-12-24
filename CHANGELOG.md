@@ -123,6 +123,7 @@
 - List HPAs whose target cannot be read or scaled in Problems
 - Keep rows with emoji intact when a view scrolls
 - Keep rows with half-width kana and joined emoji intact when a view scrolls
+- Keep rows with single emoji intact when a view scrolls
 
 ### Maintenance
 

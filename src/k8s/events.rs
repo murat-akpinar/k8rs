@@ -60,19 +60,18 @@ pub struct EventListRow {
 pub const EVENT_MESSAGE_MAX: usize = 4096;
 
 fn whole_message(text: &str) -> String {
-    // The cut comes first so a huge message is never copied whole.
-    let end = (0..=text.len().min(EVENT_MESSAGE_MAX * 2))
-        .rev()
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(0);
-    let lines: Vec<String> = text[..end].lines().map(strip_control).collect();
-    let mut whole = lines.join("\n");
-    if whole.len() > EVENT_MESSAGE_MAX {
-        let end = (0..=EVENT_MESSAGE_MAX)
+    let start = |t: &str, max: usize| {
+        let end = (0..=t.len().min(max))
             .rev()
-            .find(|&i| whole.is_char_boundary(i))
+            .find(|&i| t.is_char_boundary(i))
             .unwrap_or(0);
-        whole.truncate(end);
+        let lines: Vec<String> = t[..end].lines().map(strip_control).collect();
+        (lines.join("\n"), end < t.len())
+    };
+    // The first cut keeps a huge message from being copied whole.
+    let (whole, cut) = start(text, EVENT_MESSAGE_MAX * 2);
+    let (mut whole, cut_again) = start(&whole, EVENT_MESSAGE_MAX);
+    if cut || cut_again {
         whole.push('…');
     }
     whole
@@ -279,6 +278,19 @@ mod tests {
         assert!(row.whole.ends_with('…'));
         assert!(row.message.chars().count() <= crate::k8s::MAX_ERROR_CHARS);
         assert_eq!(row.cells()[0], "<unknown>", "no time at all");
+    }
+
+    #[test]
+    fn a_whole_message_cut_inside_a_joined_emoji_keeps_no_half_of_it() {
+        let kept = format!("first\n{}", "a".repeat(EVENT_MESSAGE_MAX - 13));
+        let shown = whole_message(&format!("{kept}🕵\u{200d}♂"));
+        assert_eq!(shown, format!("{kept}□…"));
+    }
+
+    #[test]
+    fn a_whole_message_that_shrinks_when_cleaned_still_says_it_was_cut() {
+        let shown = whole_message(&"🕵🏽".repeat(EVENT_MESSAGE_MAX));
+        assert!(shown.ends_with("□…"));
     }
 
     #[test]

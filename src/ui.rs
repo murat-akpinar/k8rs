@@ -21,7 +21,7 @@ use ratatui::widgets::{
 };
 
 use crate::app::{App, TABS, Tab, entry, number};
-use crate::k8s::Overview;
+use crate::k8s::{Overview, strip_control};
 use crate::theme::Theme;
 use contexts::draw_contexts;
 use describe::draw_describe;
@@ -296,7 +296,7 @@ pub(crate) fn fit_text(s: &str, width: usize) -> String {
         return s.to_owned();
     }
     let kept: String = s.chars().take(width.saturating_sub(1)).collect();
-    format!("{kept}…")
+    format!("{}…", strip_control(&kept))
 }
 
 // --- START FEATURE: format-age ---

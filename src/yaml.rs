@@ -186,7 +186,7 @@ impl YamlLine {
         // A tab is a control character that would be dropped, and a config file's words would run together.
         let whole = strip_control(&raw.replace('\t', TAB));
         let mut text = cut_line(&whole);
-        let cut_from = (whole.len() > LOG_LINE_MAX).then_some(whole.len());
+        let cut_from = (whole.len() > LOG_LINE_MAX && text.ends_with('…')).then_some(whole.len());
         if cut_from.is_some() {
             text.pop();
         }
