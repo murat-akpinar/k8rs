@@ -1301,10 +1301,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `cut_line` also ends every line at 4096 bytes; say on screen when a value was cut there.
   - Acceptance: a TestBackend test reaches the end of a 2,000-character line at 80×24; tui-snapshot at both sizes
 
-- [ ] Emoji text leaves stale cells when a view scrolls (found in the long YAML line box)
-  - Seen live in tmux at 80×24: a YAML value full of `⚠️` (U+26A0 U+FE0F), then `G`: old letters stay between the new ones until a full redraw (a resize) clears them. No text is lost. Likely cause, not confirmed: the terminal draws the pair one cell wide and ratatui counts two, so its incremental redraw misses cells. Logs, events and describe draw API text the same way.
-  - First: reproduce outside tmux too. Then ask the user: drop U+FE0F in `strip_control` (one place, every view), or leave it.
+- [x] Emoji text leaves stale cells when a view scrolls (found in the long YAML line box)
+  - Cause, reproduced in tmux and in kitty's parser: ratatui writes `⚠️` (U+26A0 U+FE0F) and then a space for its second cell; the terminal's cursor is already past that cell, so the rest of the row lands one cell to the right and text is overwritten (`line36` read `lie36`).
+  - `strip_control` drops U+FE0F, and the joiners around the character it styles, in every view: `⚠️` is drawn as `⚠` (user, 2026-12-24).
   - Acceptance: the same ConfigMap scrolled with `G` and `g` shows no stale cell at both sizes
+
+- [ ] Half-width kana with a voicing mark leaves stale cells when a view scrolls (found in the emoji box)
+  - Seen live in tmux and in kitty's parser at 80×24: a YAML value full of `ｶﾞ` (U+FF76 U+FF9E), then `G`: old letters stay behind each pair. ratatui measures the pair as 3 cells, tmux 3.8a draws 2, kitty 1; the cells between are never written. `❤` U+200D `🔥` and `🤷` U+200D `♂` typed without U+FE0F are measured the same way (3 cells, drawn as 1 or 2); not tried in the app.
+  - Ask the user first: change the text in `strip_control`, or leave it as rare.
+  - Acceptance: a ConfigMap full of `ｶﾞ` scrolled with `G` and `g` shows no stale cell at both sizes
 
 - [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
   - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).

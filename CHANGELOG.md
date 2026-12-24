@@ -120,6 +120,7 @@
 - Cut a Resources table title with an ellipsis inside its frame
 - Draw the namespace picker on the Resources tab
 - List HPAs whose target cannot be read or scaled in Problems
+- Keep rows with emoji intact when a view scrolls
 
 ### Maintenance
 

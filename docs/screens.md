@@ -1792,7 +1792,7 @@ The pod log, describe and YAML views, and describe and YAML for nodes. They use 
 
 At 80 columns the Pods line leaves out `j/k move`, because a hint that does not fit whole is dropped from the right.
 
-- **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and a line is kept up to 4 KiB; the rest is cut with `…`, and the YAML view says how much was cut.
+- **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and the emoji style mark U+FE0F with them (`⚠️` is drawn as `⚠`: the two-cell form shifts the row in the terminal), and a line is kept up to 4 KiB; the rest is cut with `…`, and the YAML view says how much was cut.
 - **Deleted objects.** If the pod or node is deleted while its view is open, the view keeps its last content and the title ends with `· deleted`. A log view also ends its stream (see "Stream ended").
 
 ### Logs (`l`)

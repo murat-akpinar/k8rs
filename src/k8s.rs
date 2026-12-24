@@ -139,8 +139,27 @@ fn pod_scope(namespace: Option<&str>) -> String {
     namespace.map_or_else(|| "all namespaces".into(), |ns| format!("namespace {ns}"))
 }
 
+// U+FE0F (emoji style) goes too: ratatui writes a space after such a character, terminals that
+// draw it two cells wide put the space after both, and the rest of the row lands one cell off.
+// The joiners around that character go with it: `🤷\u{200d}♂` alone is measured wider than drawn.
 pub fn strip_control(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).collect()
+    const EMOJI_STYLE: char = '\u{fe0f}';
+    const JOINER: char = '\u{200d}';
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().filter(|c| !c.is_control()).peekable();
+    while let Some(c) = chars.next() {
+        if c != EMOJI_STYLE {
+            out.push(c);
+            continue;
+        }
+        chars.next_if_eq(&JOINER);
+        let styled = out.pop();
+        if out.ends_with(JOINER) {
+            out.pop();
+        }
+        out.extend(styled);
+    }
+    out
 }
 
 // Build-time failures arrive as kube::Error::Auth, request-time ones as kube::Error::Service.
@@ -658,5 +677,15 @@ mod tests {
     #[test]
     fn strip_control_drops_escape_and_newline() {
         assert_eq!(strip_control("a\x1b[31mb\nc\td"), "a[31mbcd");
+    }
+
+    #[test]
+    fn strip_control_leaves_no_emoji_ratatui_draws_off_by_a_cell() {
+        assert_eq!(strip_control("⚠\u{fe0f} 1\u{fe0f}\u{20e3}"), "⚠ 1\u{20e3}");
+        assert_eq!(strip_control("❤\u{fe0f}\u{200d}🔥"), "❤🔥");
+        assert_eq!(strip_control("🤷\u{200d}♂\u{fe0f}"), "🤷♂");
+        assert_eq!(strip_control("🏳\u{fe0f}\u{200d}⚧\u{fe0f}x"), "🏳⚧x");
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert_eq!(strip_control(family), family);
     }
 }
