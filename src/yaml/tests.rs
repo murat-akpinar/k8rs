@@ -299,6 +299,37 @@ fn the_query_of_an_http_path_is_hidden_until_revealed_and_the_path_stays() {
 }
 
 #[test]
+fn the_query_in_a_container_status_message_is_hidden_until_revealed() {
+    let message = format!("Get \"http://a/x?t={SECRET}\": eof");
+    for list in [
+        "initContainerStatuses",
+        "containerStatuses",
+        "ephemeralContainerStatuses",
+    ] {
+        for (field, state) in [
+            ("state", json!({"waiting": {"message": message}})),
+            (
+                "lastState",
+                json!({"terminated": {"exitCode": 1, "message": message}}),
+            ),
+        ] {
+            let status = json!({"name": "c", "image": "i", "imageID": "", "ready": false,
+                "restartCount": 0, field: state});
+            let mut pod = pod();
+            pod.spec = None;
+            pod.metadata.annotations = None;
+            pod.status = Some(from_value(json!({list: [status]})).unwrap());
+            let doc = yaml_doc::<Pod, false>(&pod);
+            let all = text(&doc);
+            assert!(all.contains(&format!("http://a/x?{HIDDEN}")), "{all}");
+            assert!(all.contains(": eof") && !all.contains(SECRET) && doc.hidden);
+            let shown = text(&yaml_doc::<Pod, true>(&pod));
+            assert!(shown.contains(SECRET), "{shown}");
+        }
+    }
+}
+
+#[test]
 fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
     let copy = format!("{{\"apiVersion\":\"v1\",\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
     let mut cm = settings();

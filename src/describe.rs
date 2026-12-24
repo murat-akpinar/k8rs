@@ -8,7 +8,9 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, strip_control};
+use crate::k8s::{
+    MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text, strip_control,
+};
 use crate::rules::pod_findings;
 use crate::ui::{fit_text, format_age};
 
@@ -354,7 +356,7 @@ fn event_row(e: &Event, now: Timestamp) -> EventRow {
         Some(n) if n > 1 => format!("{age} (x{n})"),
         _ => age,
     };
-    let message = e.message.as_deref().unwrap_or_default();
+    let message = message_text(e.message.as_deref());
     EventRow {
         kind: bounded(e.type_.as_deref().unwrap_or_default()),
         reason: bounded(e.reason.as_deref().unwrap_or_default()),

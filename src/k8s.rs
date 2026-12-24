@@ -240,6 +240,83 @@ pub(crate) fn bounded(text: &str) -> String {
 }
 // --- END FEATURE: safe-error-text ---
 
+// --- START FEATURE: hide-queries ---
+// The kubelet repeats the address of a failed probe or hook, and its query can hold a token
+// (security.md). Run it on the raw text, before any cut; an address with no visible end is hidden
+// to the end of the text. One forward pass: a message can be as large as etcd allows.
+// Go quotes a redirect address it could not parse twice, both times without a scheme.
+const QUOTED_STARTS: [&str; 2] = ["Location header \"", "parse \""];
+const HOOK_START: &str = "HTTP lifecycle hook (";
+const HOOK_END: &str = ") for Container ";
+
+pub(crate) fn hide_queries(text: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((start, end)) = next_address(rest) {
+        match query_start(&rest[start..end]) {
+            Some(query) => {
+                out.push_str(&rest[..start + query]);
+                out.push_str(with);
+            }
+            None => out.push_str(&rest[..end]),
+        }
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+// An API message as every screen but the YAML view shows it.
+pub(crate) fn message_text(message: Option<&str>) -> String {
+    hide_queries(message.unwrap_or_default(), "…")
+}
+
+// Go writes the `?` of a path it could not parse as `%3F`.
+fn query_start(address: &str) -> Option<usize> {
+    let marks = [("?", 1), ("%3F", 3), ("%3f", 3)];
+    let ends = marks.map(|(mark, len)| address.find(mark).map(|i| i + len));
+    ends.into_iter().flatten().min()
+}
+
+fn next_address(text: &str) -> Option<(usize, usize)> {
+    let (start, is_hook) = text
+        .match_indices(['h', 'H', 'L', 'p'])
+        .find_map(|(i, _)| {
+            let starts = |mark: &str| {
+                let head = text[i..].get(..mark.len());
+                head.is_some_and(|h| h.eq_ignore_ascii_case(mark))
+            };
+            if starts(HOOK_START) {
+                Some((i + HOOK_START.len(), true))
+            } else if let Some(mark) = QUOTED_STARTS.into_iter().find(|m| starts(m)) {
+                Some((i + mark.len(), false))
+            } else {
+                (starts("http://") || starts("https://")).then_some((i, false))
+            }
+        })?;
+    let address = &text[start..];
+    let len = if is_hook {
+        address.find(HOOK_END)
+    } else if let Some(before) = text[..start].strip_suffix('"') {
+        closing_quote(address, backslashes(before))
+    } else {
+        address.find(char::is_whitespace)
+    };
+    Some((start, start + len.unwrap_or(address.len())))
+}
+
+fn backslashes(text: &str) -> usize {
+    text.len() - text.trim_end_matches('\\').len()
+}
+
+// Go quotes the address: a `"` inside it has more backslashes before it than the opening one had.
+fn closing_quote(address: &str, depth: usize) -> Option<usize> {
+    let mut quotes = address
+        .match_indices('"')
+        .map(|(i, _)| (i, backslashes(&address[..i])));
+    quotes.find(|(_, n)| *n <= depth).map(|(i, n)| i - n)
+}
+// --- END FEATURE: hide-queries ---
+
 fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String> {
     flag.map(str::to_owned)
         .or(current)
@@ -717,6 +794,65 @@ mod tests {
         );
         assert_eq!(denied_reason(&status(401)), None);
         assert_eq!(denied_reason(&anyhow!("boom")), None);
+    }
+
+    #[test]
+    fn hide_queries_hides_only_what_follows_the_question_mark_of_an_address() {
+        let hook = "HTTP lifecycle hook (/x?…) for Container \"c\" in Pod \"p\" failed - error: ";
+        for (raw, shown) in [
+            (
+                r#"Get "http://a:81/h?t=S": dial tcp"#,
+                r#"Get "http://a:81/h?…": dial tcp"#,
+            ),
+            (
+                r#"Get "http://a/h": is it up? no"#,
+                r#"Get "http://a/h": is it up? no"#,
+            ),
+            ("what? no address", "what? no address"),
+            ("see http://a/h?t=S now", "see http://a/h?… now"),
+            (
+                r#"Get "http://a/?t=S": then "https://b/?u=S?v=S" x"#,
+                r#"Get "http://a/?…": then "https://b/?…" x"#,
+            ),
+            (
+                r#"Get "http://a/?t=S S) \"S": eof"#,
+                r#"Get "http://a/?…": eof"#,
+            ),
+            (
+                r#"m: "Get \"http://a/?t=S\": eof""#,
+                r#"m: "Get \"http://a/?…\": eof""#,
+            ),
+            (r#"Get "http://a/?t=S S"#, r#"Get "http://a/?…"#),
+            (&hook.replace('…', "t=S)S"), hook),
+            ("HTTP lifecycle hook (/x?t=S S", "HTTP lifecycle hook (/x?…"),
+            (
+                "Exec lifecycle hook ([a?b]) for",
+                "Exec lifecycle hook ([a?b]) for",
+            ),
+            ("HTTPS://a/x?t=S failed", "HTTPS://a/x?… failed"),
+            (
+                r#"Get "http://a/x%25z%3Ft=S": eof"#,
+                r#"Get "http://a/x%25z%3F…": eof"#,
+            ),
+            (
+                r#"failed to parse Location header "/l%zz?t=S": parse "/l%zz?t=S": bad"#,
+                r#"failed to parse Location header "/l%zz?…": parse "/l%zz?…": bad"#,
+            ),
+            ("", ""),
+        ] {
+            assert_eq!(hide_queries(raw, "…"), shown);
+            assert_eq!(hide_queries(shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
+    fn hide_queries_reads_a_huge_message_once() {
+        let started = std::time::Instant::now();
+        for part in ["http:// ", "h", "\"http://a\" \\"] {
+            let text = part.repeat(1_000_000 / part.len());
+            assert_eq!(hide_queries(&text, "…"), text);
+        }
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

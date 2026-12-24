@@ -89,6 +89,25 @@ fn events_are_oldest_first_with_their_count_and_first_line_only() {
 }
 
 #[test]
+fn an_event_and_what_it_means_hide_the_query_of_an_address() {
+    let mut e = event("Unhealthy", "2026-12-14T19:59:00Z", 1);
+    e.message = Some("Get \"http://a/x?token=dummy\": eof".into());
+    let mut pod = serde_json::to_value(fixture("bad-image")).unwrap();
+    pod["status"]["containerStatuses"][0]["state"] = json!({"waiting": {
+        "reason": "PostStartHookError",
+        "message": "HTTP lifecycle hook (/x?token=dummy) for Container \"c\" failed - error: Get \"http://a/x?token=dummy\": eof"
+    }});
+    let d = describe_pod(&from_value(pod).unwrap(), &[e], now());
+    assert_eq!(d.events[0].message, "Get \"http://a/x?…\": eof");
+    let why = &rows(&d, "What it means")[0].1;
+    assert!(
+        why.contains("hook (/x?…) for") && why.ends_with("Get \"http://a/x?…\": eof"),
+        "{why}"
+    );
+    assert!(!format!("{d:?}").contains("token"));
+}
+
+#[test]
 fn control_characters_never_reach_a_row() {
     let mut pod = fixture("web");
     pod.metadata.name = Some("we\u{1b}[2Jb".into());

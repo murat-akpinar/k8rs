@@ -21,6 +21,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | too-small-screen | src/ui.rs |
 | kube-connect | src/k8s.rs |
 | safe-error-text | src/k8s.rs |
+| hide-queries | src/k8s.rs |
 | kubeconfig-certs | src/certs.rs |
 | pod-groups | src/k8s.rs |
 | node-row | src/k8s/nodes.rs |
@@ -83,6 +84,7 @@ Look here before writing something new. If something already does the job, don't
 | AGE as kubectl prints it (`format_age`) | src/ui.rs |
 | certificate days left and ok / warn / error threshold (`cert_info`, `level`) | src/certs.rs |
 | drop control characters and emoji skin tones from API / kubeconfig text before drawing, and rewrite the emoji and half-width kana ratatui measures differently from terminals (`strip_control`); run it again on text cut after it, or half of a joined emoji can stay | src/k8s.rs |
+| an event or container status message without what follows the `?` of its addresses (`message_text`, or `hide_queries` for a placeholder); run it on the raw text, before `bounded` | src/k8s.rs |
 | read the kubeconfig the way kubectl does: missing `$KUBECONFIG` entries skipped, first file wins (`read_kubeconfig`) | src/k8s/setup.rs |
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
 | the namespace picker's highlighted row in the current list, by name and clamped when the name is gone (`Picker`, `picker_row`); the pickers key and draw code both resolve through it | src/app.rs, src/ui/pods.rs |
@@ -97,7 +99,7 @@ Look here before writing something new. If something already does the job, don't
 | name, namespace, created, labels and annotations of any object, without the last-applied annotation (`meta_section`); a label selector as kubectl prints it (`selector_text`); events as rows, oldest first (`event_rows`) | src/describe.rs |
 | a workload object as a describe view keeps it: template env blanked, last-applied annotation dropped (`whole`; `Shown` gives the YAML view the same masking); its watch is one `watch_whole` arm in `watch_object` | src/describe/workloads.rs, src/yaml.rs, src/main.rs |
 | blank every env value and probe / lifecycle hook HTTP header value and path query of a pod spec and drop its volumes (`mask_env`, or `mask_env_with` for a placeholder, volumes kept); the describe view applies it before it keeps a pod | src/describe.rs, src/main.rs |
-| an object as YAML without `managedFields`, and, unless revealed, without the values `Shown::mask_values` hides (env, HTTP headers and path queries, ConfigMap, volume settings) or the last-applied annotation, on the object or a template inside it (`inner_metas_mut`) (`shown`, `to_yaml`); an annotation that repeats the object, whichever tool wrote it, is told by `is_object_copy` (`src/describe.rs`); the view's finished lines are built where the watch delivers the object (`yaml_doc`) | src/yaml.rs, src/main.rs |
+| an object as YAML without `managedFields`, and, unless revealed, without the values `Shown::mask_values` hides (env, HTTP headers and path queries, address queries in container status messages, ConfigMap, volume settings) or the last-applied annotation, on the object or a template inside it (`inner_metas_mut`) (`shown`, `to_yaml`); an annotation that repeats the object, whichever tool wrote it, is told by `is_object_copy` (`src/describe.rs`); the view's finished lines are built where the watch delivers the object (`yaml_doc`) | src/yaml.rs, src/main.rs |
 | cut text into rows by cells, a wide character as two (`hard_wrap`); a YAML line's screen rows, counted and drawn from the same function (`yaml_rows`, `row_count`) | src/app/yaml.rs |
 | the rows a log, describe or YAML view shows, less the 403 notice's row (`log_rows`, `stale_failure`) | src/app/logs.rs |
 | one screen line of untrusted text: control characters stripped, cut at 4096 bytes (`cut_line`) | src/k8s/logs.rs |

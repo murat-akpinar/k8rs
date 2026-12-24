@@ -1348,7 +1348,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: a path with a query hidden after the `?` and revealed, a path without one unchanged, for a probe and a hook
   - security-reviewer (values on screen)
 
-- [ ] Hide the query part of URLs in event and container status messages (found while trying the `httpGet.path` box live)
+- [x] Hide the query part of URLs in event and container status messages (found while trying the `httpGet.path` box live)
   - A failed probe's event holds the whole address: `Readiness probe failed: Get "http://10.244.0.25:81/health?token=…": dial tcp …`. The query the YAML view hides is readable in describe and Problems, and the Events kind keeps the same text (row and popup).
   - Decided: what follows the `?` of an `http://` or `https://` address in an event message is always replaced by `…`, on every screen; there is no `v` there, `kubectl` shows the whole text (user, 2026-12-24).
   - A failed `postStart` hook puts it in `status.containerStatuses[].state.waiting.message` too, once as a bare path: `HTTP lifecycle hook (/x?token=…) for Container "c" in Pod … failed - error: Get "http://10.244.0.26:81/x?token=…": dial tcp …` (seen on `kind-k8rs`). Decided: the same `…` in Problems and describe; in the YAML view it is hidden until `v` (user, 2026-12-24).

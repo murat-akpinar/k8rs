@@ -6,7 +6,8 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, Node, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec, Service,
+    ConfigMap, ContainerState, Node, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec,
+    PodStatus, Service,
 };
 use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
@@ -15,7 +16,7 @@ use k8s_openapi::serde::Serialize;
 use kube::Resource;
 
 use crate::describe::{is_object_copy, mask_env_with};
-use crate::k8s::{LOG_LINE_MAX, cut_line, strip_control};
+use crate::k8s::{LOG_LINE_MAX, cut_line, hide_queries, strip_control};
 
 const TAB: &str = "    ";
 pub const HIDDEN: &str = "<hidden · v reveals>";
@@ -49,6 +50,33 @@ fn hide_volume_settings(spec: &mut PodSpec) {
     }
 }
 
+fn hide_pod_spec(spec: &mut PodSpec) {
+    mask_env_with(spec, HIDDEN);
+    hide_volume_settings(spec);
+}
+
+fn hide_status_queries(status: &mut PodStatus) {
+    let all = [
+        &mut status.init_container_statuses,
+        &mut status.container_statuses,
+        &mut status.ephemeral_container_statuses,
+    ];
+    let containers = all.into_iter().flatten().flatten();
+    let states = containers.flat_map(|c| [&mut c.state, &mut c.last_state]);
+    for ContainerState {
+        waiting,
+        terminated,
+        ..
+    } in states.flatten()
+    {
+        let waiting = waiting.as_mut().and_then(|w| w.message.as_mut());
+        let ended = terminated.as_mut().and_then(|t| t.message.as_mut());
+        for message in waiting.into_iter().chain(ended) {
+            *message = hide_queries(message, HIDDEN);
+        }
+    }
+}
+
 fn drop_copies(meta: &mut ObjectMeta) {
     if let Some(notes) = meta.annotations.as_mut() {
         notes.retain(|k, v| !is_object_copy(k, v));
@@ -65,8 +93,7 @@ pub trait Shown: Resource + Serialize + Clone + PartialEq {
     // Replaces every value that needs `v` to be seen; a kind that holds others than a pod spec's overrides it.
     fn mask_values(&mut self) {
         if let Some(spec) = self.pod_spec_mut() {
-            mask_env_with(spec, HIDDEN);
-            hide_volume_settings(spec);
+            hide_pod_spec(spec);
         }
     }
     // The metadata of the templates inside a workload, which hold annotations of their own.
@@ -78,6 +105,10 @@ pub trait Shown: Resource + Serialize + Clone + PartialEq {
 impl Shown for Pod {
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         self.spec.as_mut()
+    }
+    fn mask_values(&mut self) {
+        self.pod_spec_mut().map(hide_pod_spec);
+        self.status.iter_mut().for_each(hide_status_queries);
     }
 }
 

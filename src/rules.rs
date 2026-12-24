@@ -8,7 +8,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use crate::k8s::{PRESSURES, bounded, strip_control};
+use crate::k8s::{PRESSURES, bounded, message_text, strip_control};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
@@ -596,7 +596,7 @@ fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref()?.waiting.as_ref()?;
     let reason = bounded(waiting.reason.as_deref()?);
     let reason = reason.as_str();
-    let message = bounded(waiting.message.as_deref().unwrap_or_default());
+    let message = bounded(&message_text(waiting.message.as_deref()));
     let why = if IMAGE_REASONS.contains(&reason) {
         let image = bounded(
             spec_container(pod.spec.as_ref(), &cs.name)
@@ -1279,6 +1279,19 @@ mod tests {
         assert_eq!(event_count(&bare), 1);
         let f = event_findings(&[bare]).remove(0);
         assert_eq!(f.why, "liveness/readiness probe failing (1x); first");
+    }
+
+    #[test]
+    fn a_probe_failure_hides_the_query_of_its_address() {
+        let e = probe_event(serde_json::json!({
+            "message": "Readiness probe failed: Get \"http://a/health?token=dummy\": eof"
+        }));
+        let f = event_findings(&[crate::k8s::slim_event(&e)]).remove(0);
+        assert!(
+            f.why.ends_with("Get \"http://a/health?…\": eof"),
+            "{}",
+            f.why
+        );
     }
 
     #[test]

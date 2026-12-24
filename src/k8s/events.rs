@@ -5,7 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::kinds::{KindRow, Mark, TableRow};
 use super::summary::{self, Summary};
-use super::{bounded, strip_control};
+use super::{bounded, message_text, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
 
@@ -22,7 +22,7 @@ pub fn slim_event(event: &Event) -> Event {
     event.message = event
         .message
         .as_deref()
-        .map(|m| bounded(m.lines().next().unwrap_or_default()));
+        .map(|m| bounded(message_text(Some(m)).lines().next().unwrap_or_default()));
     event
 }
 
@@ -96,7 +96,7 @@ impl KindRow for EventListRow {
             text(involved.kind.as_deref()).to_lowercase(),
             text(involved.name.as_deref())
         );
-        let message = e.message.as_deref().unwrap_or_default();
+        let message = message_text(e.message.as_deref());
         Self {
             namespace: text(e.metadata.namespace.as_deref()),
             name: text(e.metadata.name.as_deref()),
@@ -104,7 +104,7 @@ impl KindRow for EventListRow {
             reason: text(e.reason.as_deref()),
             object,
             message: bounded(message.lines().next().unwrap_or_default()),
-            whole: whole_message(message),
+            whole: whole_message(&message),
             count: e
                 .series
                 .as_ref()
@@ -326,6 +326,27 @@ mod tests {
         let long =
             from_value(json!({"metadata": {"name": "e"}, "message": "y".repeat(5000)})).unwrap();
         assert!(slim_event(&long).message.unwrap().chars().count() < 500);
+    }
+
+    #[test]
+    fn no_row_popup_or_store_keeps_the_query_of_an_address() {
+        let path = "p".repeat(crate::k8s::MAX_ERROR_CHARS - 30);
+        for path in ["health", &path] {
+            let get = format!("Get \"http://10.0.0.1:81/{path}?");
+            let e: Event = from_value(json!({
+                "metadata": {"name": "e"}, "message": format!("{get}token=dummy\": eof\nmore")
+            }))
+            .unwrap();
+            let row = row_of::<EventListRow>(&e);
+            let detail = row.detail.clone().unwrap();
+            assert!(
+                detail.ends_with(&format!("{get}…\": eof\nmore")),
+                "{detail}"
+            );
+            let slim = slim_event(&e).message.unwrap();
+            assert!(slim.starts_with(&format!("{get}…")), "{slim}");
+            assert!(!format!("{row:?}{slim}").contains("token"));
+        }
     }
 
     #[test]
