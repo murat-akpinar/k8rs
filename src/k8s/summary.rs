@@ -1357,24 +1357,42 @@ mod tests {
         );
     }
 
+    // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
+    // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
+    fn assert_linear<T>(build: impl Fn(usize) -> T, summarise: impl Fn(&T)) {
+        let fastest = |size| {
+            let object = build(size);
+            let runs = (0..3).map(|_| {
+                let start = std::time::Instant::now();
+                summarise(&object);
+                start.elapsed()
+            });
+            runs.min().unwrap()
+        };
+        let (small, large) = (fastest(2_500), fastest(10_000));
+        assert!(large < small * 8, "{small:?} grew to {large:?}");
+    }
+
     #[test]
     fn a_role_or_binding_with_very_long_lists_is_summarised_in_linear_time() {
-        let same = vec![""; 200_000];
-        let many: Vec<String> = (0..40_000).map(|i| format!("r{i}")).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        let rules = json!({"rules": [rule(&same, &same, &same), rule(&many, &many, &many),
-            {"nonResourceURLs": same, "verbs": same}, {"nonResourceURLs": many, "verbs": many}]});
-        let subject = json!({"kind": "User", "name": "jane"});
-        let binding = json!({"roleRef": {"kind": "Role", "name": "r"},
-            "subjects": vec![subject; 40_000]});
-        let (rules, binding) = (from_value(rules).unwrap(), from_value(binding).unwrap());
-        let start = std::time::Instant::now();
-        let summaries = [
-            row_of::<RoleRow>(&rules).summary,
-            row_of::<RoleBindingRow>(&binding).summary,
-        ];
-        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
-        assert!(format!("{summaries:?}").len() < 5000);
+        let build = |size| {
+            let same = vec![""; size * 5];
+            let many: Vec<String> = (0..size).map(|i| format!("r{i}")).collect();
+            let many: Vec<&str> = many.iter().map(String::as_str).collect();
+            let rules = json!({"rules": [rule(&same, &same, &same), rule(&many, &many, &many),
+                {"nonResourceURLs": same, "verbs": same}, {"nonResourceURLs": many, "verbs": many}]});
+            let subject = json!({"kind": "User", "name": "jane"});
+            let binding = json!({"roleRef": {"kind": "Role", "name": "r"},
+                "subjects": vec![subject; size]});
+            (from_value(rules).unwrap(), from_value(binding).unwrap())
+        };
+        assert_linear(build, |(rules, binding)| {
+            let summaries = [
+                row_of::<RoleRow>(rules).summary,
+                row_of::<RoleBindingRow>(binding).summary,
+            ];
+            assert!(format!("{summaries:?}").len() < 5000);
+        });
     }
 
     #[test]
@@ -1460,17 +1478,19 @@ mod tests {
 
     #[test]
     fn an_ingress_with_very_many_backends_is_summarised_in_linear_time() {
-        let paths: Vec<Value> = (0..40_000)
-            .map(|i| {
-                json!({"pathType": "Prefix",
-                    "backend": {"service": {"name": format!("service-{i}"), "port": {"number": 80}}}})
-            })
-            .collect();
-        let object = from_value(json!({"spec": {"rules": [{"http": {"paths": paths}}]}})).unwrap();
-        let start = std::time::Instant::now();
-        let summary = row_of::<IngressRow>(&object).summary;
-        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
-        assert!(summary.facts[2].value.text(Timestamp::UNIX_EPOCH).len() <= 400);
+        let build = |size| {
+            let paths: Vec<Value> = (0..size)
+                .map(|i| {
+                    json!({"pathType": "Prefix", "backend":
+                        {"service": {"name": format!("service-{i}"), "port": {"number": 80}}}})
+                })
+                .collect();
+            from_value(json!({"spec": {"rules": [{"http": {"paths": paths}}]}})).unwrap()
+        };
+        assert_linear(build, |object| {
+            let summary = row_of::<IngressRow>(object).summary;
+            assert!(summary.facts[2].value.text(Timestamp::UNIX_EPOCH).len() <= 400);
+        });
     }
 
     #[test]

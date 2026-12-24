@@ -169,6 +169,7 @@
 
 - Cover G on an ended log
 - Cover the watcher step function and pod_scope
+- Compare two sizes instead of a fixed limit in the linear-time tests
 
 ## 0.1.0 — 2026-12-13
 

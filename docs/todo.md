@@ -1506,10 +1506,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Found while grouping the help popup: `docs/screens.md` ("Tab bar", "Keys") names it, but no code handles it (`tab_key`, `src/app.rs`, knows only `Tab`; terminals send `BackTab`).
   - Acceptance: a unit test through `handle_key`: it wraps from Overview to Resources, and does nothing with a popup, picker or view open
 
-- [ ] Fix: the linear-time test of roles and bindings fails on a busy machine
+- [x] Fix: the linear-time test of roles and bindings fails on a busy machine
   - Found while closing the `Shift+Tab` box: `a_role_or_binding_with_very_long_lists_is_summarised_in_linear_time` (`src/k8s/summary.rs`) allows 2 seconds of wall clock; with a build and clippy running beside it, it took 2.06 s and failed. Alone it passes.
   - The test must still fail if the summary becomes quadratic. How it measures that (for example two sizes compared instead of a fixed limit) is asked before the test is changed.
   - Acceptance: it passes with `cargo clippy` and `cargo build` running at the same time, and fails when a quadratic step is put back
+  - Decided (user, 2026-12-25): two sizes are compared (2,500 and 10,000 items, fastest of 3 runs, at most 8 times as long), and the ingress test, which had the same 2 second limit, does the same (`assert_linear`).
+  - Measured in a debug build: about 4 times as long when linear, 11 to 16 times with the quadratic step back. Beside a clean build and clippy both tests passed in 11 of 11 runs.
+
+- [ ] Fix: the huge-message test of `hide_queries` fails on a busy machine
+  - Found while closing the box above: `hide_queries_reads_a_huge_message_once` (`src/k8s.rs`) allows 5 seconds of wall clock; in the full test run beside a clean build and clippy it failed 2 of 2 times. Alone it passes.
+  - Comparing two sizes with `assert_linear` (now private to the tests of `src/k8s/summary.rs`) is the likely fix; ask before the test is changed.
+  - Acceptance: the full test run passes with `cargo clippy` and `cargo build` running at the same time, and the test fails when a quadratic step is put back
 
 - [ ] Hide container commands and arguments until `v`
   - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.
