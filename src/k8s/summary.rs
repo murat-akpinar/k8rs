@@ -747,6 +747,7 @@ mod tests {
     use crate::k8s::config_maps::ConfigMapRow;
     use crate::k8s::kinds::row_of;
     use crate::k8s::network_policies::NetworkPolicyRow;
+    use crate::k8s::tests::assert_linear;
     use crate::k8s::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
     use k8s_openapi::serde_json::{Value, from_value, json};
 
@@ -1355,22 +1356,6 @@ mod tests {
             of("Role", json!([]))[0],
             "Gives nothing to anyone: it names no account, user or group."
         );
-    }
-
-    // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
-    // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
-    fn assert_linear<T>(build: impl Fn(usize) -> T, summarise: impl Fn(&T)) {
-        let fastest = |size| {
-            let object = build(size);
-            let runs = (0..3).map(|_| {
-                let start = std::time::Instant::now();
-                summarise(&object);
-                start.elapsed()
-            });
-            runs.min().unwrap()
-        };
-        let (small, large) = (fastest(2_500), fastest(10_000));
-        assert!(large < small * 8, "{small:?} grew to {large:?}");
     }
 
     #[test]

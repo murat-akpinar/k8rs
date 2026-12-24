@@ -170,6 +170,7 @@
 - Cover G on an ended log
 - Cover the watcher step function and pod_scope
 - Compare two sizes instead of a fixed limit in the linear-time tests
+- Compare two sizes in the huge-message test of hide_queries
 
 ## 0.1.0 — 2026-12-13
 

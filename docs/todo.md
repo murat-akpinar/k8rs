@@ -1513,10 +1513,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided (user, 2026-12-25): two sizes are compared (2,500 and 10,000 items, fastest of 3 runs, at most 8 times as long), and the ingress test, which had the same 2 second limit, does the same (`assert_linear`).
   - Measured in a debug build: about 4 times as long when linear, 11 to 16 times with the quadratic step back. Beside a clean build and clippy both tests passed in 11 of 11 runs.
 
-- [ ] Fix: the huge-message test of `hide_queries` fails on a busy machine
+- [x] Fix: the huge-message test of `hide_queries` fails on a busy machine
   - Found while closing the box above: `hide_queries_reads_a_huge_message_once` (`src/k8s.rs`) allows 5 seconds of wall clock; in the full test run beside a clean build and clippy it failed 2 of 2 times. Alone it passes.
   - Comparing two sizes with `assert_linear` (now private to the tests of `src/k8s/summary.rs`) is the likely fix; ask before the test is changed.
   - Acceptance: the full test run passes with `cargo clippy` and `cargo build` running at the same time, and the test fails when a quadratic step is put back
+  - Decided (user, 2026-12-25): two sizes are compared here too, each of the three texts on its own (62 KB and 250 KB); `assert_linear` moved to the tests of `src/k8s.rs`.
+  - Measured: the full test run passed 6 of 6 times beside a clean build and clippy; with the rest of the text copied for every address the time grew 9.9 times and the test failed.
 
 - [ ] Hide container commands and arguments until `v`
   - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.

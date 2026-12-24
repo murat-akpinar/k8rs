@@ -946,14 +946,28 @@ mod tests {
         }
     }
 
+    // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
+    // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
+    pub(super) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
+        let fastest = |size| {
+            let object = build(size);
+            let runs = (0..3).map(|_| {
+                let start = std::time::Instant::now();
+                run(&object);
+                start.elapsed()
+            });
+            runs.min().unwrap()
+        };
+        let (small, large) = (fastest(2_500), fastest(10_000));
+        assert!(large < small * 8, "{small:?} grew to {large:?}");
+    }
+
     #[test]
     fn hide_queries_reads_a_huge_message_once() {
-        let started = std::time::Instant::now();
         for part in ["http:// ", "h", "\"http://a\" \\"] {
-            let text = part.repeat(1_000_000 / part.len());
-            assert_eq!(hide_queries(&text, "…"), text);
+            let build = |size| part.repeat(size * 25 / part.len());
+            assert_linear(build, |text| assert_eq!(&hide_queries(text, "…"), text));
         }
-        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
