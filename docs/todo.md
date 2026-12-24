@@ -1537,6 +1537,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 ## Phase 6: Write operations
 
+- [ ] Think the management ideas through first (user, 2026-12-24)
+  - Rule: this box comes before every other box of this phase. No write code and no write decision until the user has answered each idea below: take it, change it or drop it.
+  - **Pod popup keys:** the popup (`Enter` on a pod) shows and accepts the action keys: logs, describe, YAML, shell, edit, restart, scale, delete. Today only the popup's own keys work while it is open, and `x` is the context picker, so the keys are chosen here together with the key table in `docs/screens.md`.
+  - **From a pod to its owner:** most fields of a running pod cannot be changed, so edit, restart and scale act on the Deployment, StatefulSet or DaemonSet behind it, and the popup names it. A DaemonSet has no scale. A pod with no owner offers none of the three.
+  - **Clearer delete warning,** on top of the two texts in "Delete pod": the last running copy ("the service stops"), a pod in CrashLoopBackOff ("deleting will probably not fix it, read the logs first"), a pod of a Job (a new one is not certain).
+  - **Follow-up after an action:** after a restart or a scale, show "2/3 new pods ready", and the reason when it gets stuck.
+  - **Undo from Problems:** when the pods of a new revision do not start, offer "go back to the previous version" (`Op::RolloutUndo`).
+  - **Production guard** (decide later): contexts the user marks get a red header and start with writes off. Needs a place to store the marks.
+  - **CronJob actions** (decide later): run now, suspend and resume.
+  - Left out on purpose: bulk delete and namespace delete.
+  - Produces: each idea taken is written into the box it belongs to (write decision, screen design, restart, scale, delete, undo, edit) or becomes a box of its own; each idea dropped is noted here with the reason.
+  - Acceptance (manual): the user answered every idea, and this box records each answer
+
 - [ ] Decision: write operations
   - Ask the user, then write `docs/decisions/NNN-write-operations.md` (next free number) and add it to the PROJECT.md Decisions list. It covers:
     - **The operations, in this order:** rollout restart, scale, delete pod, cordon/uncordon, drain, rollout undo, exec, port-forward, edit, approve CSR.
