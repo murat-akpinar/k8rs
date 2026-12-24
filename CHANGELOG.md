@@ -92,6 +92,7 @@
 - Add GatewayClasses, Gateways and HTTPRoutes to the Resources tab
 - Wrap long condition messages in the describe views
 - Hide container commands and arguments until v
+- Hide the command that a kubelet message repeats
 
 ### Fixes
 

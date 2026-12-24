@@ -299,8 +299,8 @@ fn the_query_of_an_http_path_is_hidden_until_revealed_and_the_path_stays() {
 }
 
 #[test]
-fn the_query_in_a_container_status_message_is_hidden_until_revealed() {
-    let message = format!("Get \"http://a/x?t={SECRET}\": eof");
+fn the_query_and_command_in_a_container_status_message_are_hidden_until_revealed() {
+    let message = format!("Get \"http://a/x?t={SECRET}\": eof; exec: \"p {SECRET}\": not found");
     for list in [
         "initContainerStatuses",
         "containerStatuses",
@@ -322,6 +322,10 @@ fn the_query_in_a_container_status_message_is_hidden_until_revealed() {
             let doc = yaml_doc::<Pod, false>(&pod);
             let all = text(&doc);
             assert!(all.contains(&format!("http://a/x?{HIDDEN}")), "{all}");
+            assert!(
+                all.contains(&format!("exec: \\\"{HIDDEN}\\\": not found")),
+                "{all}"
+            );
             assert!(all.contains(": eof") && !all.contains(SECRET) && doc.hidden);
             let shown = text(&yaml_doc::<Pod, true>(&pod));
             assert!(shown.contains(SECRET), "{shown}");

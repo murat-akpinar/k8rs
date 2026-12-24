@@ -250,34 +250,72 @@ pub(crate) fn bounded(text: &str) -> String {
 }
 // --- END FEATURE: safe-error-text ---
 
-// --- START FEATURE: hide-queries ---
-// The kubelet repeats the address of a failed probe or hook, and its query can hold a token
-// (security.md). Run it on the raw text, before any cut; an address with no visible end is hidden
-// to the end of the text. One forward pass: a message can be as large as etcd allows.
-// Go quotes a redirect address it could not parse twice, both times without a scheme.
-const QUOTED_STARTS: [&str; 2] = ["Location header \"", "parse \""];
-const HOOK_START: &str = "HTTP lifecycle hook (";
-const HOOK_END: &str = ") for Container ";
+// --- START FEATURE: hide-in-message ---
+// The kubelet repeats the address of a failed probe or hook and the command it could not run; a
+// query or an argument can hold a token (security.md). Run it on the raw text, before any cut; what
+// has no visible end is hidden to the end of the text. One forward pass: messages can be huge.
+struct Opening {
+    start: &'static str,
+    // None: Go quotes the text, so its closing quote ends it.
+    end: Option<&'static str>,
+    is_command: bool,
+}
 
-pub(crate) fn hide_queries(text: &str, with: &str) -> String {
+const fn opening(start: &'static str, end: Option<&'static str>, is_command: bool) -> Opening {
+    Opening {
+        start,
+        end,
+        is_command,
+    }
+}
+
+const OPENINGS: [Opening; 9] = [
+    opening("HTTP lifecycle hook (", Some(") for Container "), false),
+    // A redirect address Go could not parse: written twice, both times without a scheme.
+    opening("Location header ", None, false),
+    opening("parse ", None, false),
+    opening("Exec lifecycle hook ([", Some("]) for Container "), true),
+    opening("command '", Some("' exited with "), true),
+    opening("command ", None, true),
+    opening("command timed out: ", None, true),
+    opening("exec: ", None, true),
+    // crun's text; runc writes the one above.
+    opening("executable file `", Some("` not found"), true),
+];
+
+pub(crate) fn hide_in_message(text: &str, with: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some((start, end)) = next_address(rest) {
-        match query_start(&rest[start..end]) {
-            Some(query) => {
-                out.push_str(&rest[..start + query]);
-                out.push_str(with);
-            }
-            None => out.push_str(&rest[..end]),
-        }
+    while let Some((start, end, is_command)) = next_span(rest) {
+        let span = &rest[start..end];
+        let keep = if is_command {
+            Some(0)
+        } else {
+            query_start(span)
+        };
+        out.push_str(&rest[..keep.map_or(end, |k| start + k)]);
+        out.push_str(keep.map_or("", |_| with));
         rest = &rest[end..];
+        if let Some(path) = repeated_path(rest).filter(|_| is_command) {
+            out.push_str(&rest[..path]);
+            out.push_str(with);
+            rest = rest[path..].strip_prefix(span).unwrap_or_default();
+        }
     }
     out + rest
 }
 
+// Go names a missing path twice: `exec: "/x y": stat /x y: no such file or directory`. The second
+// is not quoted, so only the first tells where it ends; when they differ, the rest is hidden.
+fn repeated_path(after: &str) -> Option<usize> {
+    let quote = after.trim_start_matches('\\');
+    let path = quote.strip_prefix("\": stat ")?;
+    Some(after.len() - path.len())
+}
+
 // An API message as every screen but the YAML view shows it.
 pub(crate) fn message_text(message: Option<&str>) -> String {
-    hide_queries(message.unwrap_or_default(), "…")
+    hide_in_message(message.unwrap_or_default(), "…")
 }
 
 pub(crate) fn bounded_message(message: Option<&str>) -> String {
@@ -291,45 +329,66 @@ fn query_start(address: &str) -> Option<usize> {
     ends.into_iter().flatten().min()
 }
 
-fn next_address(text: &str) -> Option<(usize, usize)> {
-    let (start, is_hook) = text
-        .match_indices(['h', 'H', 'L', 'p'])
-        .find_map(|(i, _)| {
-            let starts = |mark: &str| {
-                let head = text[i..].get(..mark.len());
-                head.is_some_and(|h| h.eq_ignore_ascii_case(mark))
-            };
-            if starts(HOOK_START) {
-                Some((i + HOOK_START.len(), true))
-            } else if let Some(mark) = QUOTED_STARTS.into_iter().find(|m| starts(m)) {
-                Some((i + mark.len(), false))
-            } else {
-                (starts("http://") || starts("https://")).then_some((i, false))
-            }
-        })?;
-    let address = &text[start..];
-    let len = if is_hook {
-        address.find(HOOK_END)
+// Where the next address or command starts and ends, and whether it is a command.
+fn next_span(text: &str) -> Option<(usize, usize, bool)> {
+    let mut starts = text.match_indices(['h', 'H', 'l', 'L', 'p', 'P', 'e', 'E', 'c', 'C']);
+    let (start, mark) = starts.find_map(|(i, _)| {
+        let (len, mark) = span_start(&text[i..])?;
+        Some((i + len, mark))
+    })?;
+    let body = &text[start..];
+    let is_command = mark.is_some_and(|m| m.is_command);
+    let len = if let Some(end) = mark.and_then(|m| m.end) {
+        // A command is written unescaped and can hold the end itself: only the last one is sure.
+        if is_command {
+            body.rfind(end)
+        } else {
+            body.find(end)
+        }
     } else if let Some(before) = text[..start].strip_suffix('"') {
-        closing_quote(address, backslashes(before))
+        closing_quote(body, backslashes(before))
     } else {
-        address.find(char::is_whitespace)
+        body.find(char::is_whitespace)
     };
-    Some((start, start + len.unwrap_or(address.len())))
+    let end = start + len.unwrap_or(body.len());
+    Some((start, end, is_command))
+}
+
+// How far into `text` the address or command starts; no mark is an address with a scheme.
+fn span_start(text: &str) -> Option<(usize, Option<&'static Opening>)> {
+    let after = |start: &str| {
+        let head = text.get(..start.len())?;
+        head.eq_ignore_ascii_case(start)
+            .then(|| &text[start.len()..])
+    };
+    let marked = OPENINGS.iter().find_map(|mark| {
+        let body = after(mark.start)?;
+        let body = match mark.end {
+            Some(_) => body,
+            None => body.trim_start_matches('\\').strip_prefix('"')?,
+        };
+        Some((text.len() - body.len(), Some(mark)))
+    });
+    let has_scheme = || after("http://").or_else(|| after("https://")).is_some();
+    marked.or_else(|| has_scheme().then_some((0, None)))
 }
 
 fn backslashes(text: &str) -> usize {
     text.len() - text.trim_end_matches('\\').len()
 }
 
-// Go quotes the address: a `"` inside it has more backslashes before it than the opening one had.
-fn closing_quote(address: &str, depth: usize) -> Option<usize> {
-    let mut quotes = address
+// `depth` is how many backslashes the opening quote has. Go doubles a backslash and escapes a `"`,
+// at every level of quoting, so the count before a `"` tells whether it closes the text.
+fn closing_quote(body: &str, depth: usize) -> Option<usize> {
+    let mut quotes = body
         .match_indices('"')
-        .map(|(i, _)| (i, backslashes(&address[..i])));
-    quotes.find(|(_, n)| *n <= depth).map(|(i, n)| i - n)
+        .map(|(i, _)| (i, backslashes(&body[..i])));
+    let closes = |n: usize| n < depth || n % (2 * (depth + 1)) == depth;
+    quotes
+        .find(|(_, n)| closes(*n))
+        .map(|(i, n)| i - n.min(depth))
 }
-// --- END FEATURE: hide-queries ---
+// --- END FEATURE: hide-in-message ---
 
 fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String> {
     flag.map(str::to_owned)
@@ -898,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn hide_queries_hides_only_what_follows_the_question_mark_of_an_address() {
+    fn hide_in_message_hides_only_what_follows_the_question_mark_of_an_address() {
         let hook = "HTTP lifecycle hook (/x?…) for Container \"c\" in Pod \"p\" failed - error: ";
         for (raw, shown) in [
             (
@@ -926,10 +985,6 @@ mod tests {
             (r#"Get "http://a/?t=S S"#, r#"Get "http://a/?…"#),
             (&hook.replace('…', "t=S)S"), hook),
             ("HTTP lifecycle hook (/x?t=S S", "HTTP lifecycle hook (/x?…"),
-            (
-                "Exec lifecycle hook ([a?b]) for",
-                "Exec lifecycle hook ([a?b]) for",
-            ),
             ("HTTPS://a/x?t=S failed", "HTTPS://a/x?… failed"),
             (
                 r#"Get "http://a/x%25z%3Ft=S": eof"#,
@@ -941,8 +996,93 @@ mod tests {
             ),
             ("", ""),
         ] {
-            assert_eq!(hide_queries(raw, "…"), shown);
-            assert_eq!(hide_queries(shown, "…"), shown, "run twice");
+            assert_eq!(hide_in_message(raw, "…"), shown);
+            assert_eq!(hide_in_message(shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
+    fn hide_in_message_hides_the_command_the_kubelet_repeats() {
+        for (raw, shown) in [
+            (
+                r#"Exec lifecycle hook ([sh -c exit 3 # S]) for Container "c" in Pod "p" failed - error: command 'sh -c 'exit' 3 # S' exited with 3: , message: """#,
+                r#"Exec lifecycle hook ([…]) for Container "c" in Pod "p" failed - error: command '…' exited with 3: , message: """#,
+            ),
+            (
+                r#"init: exec: "prog --password=S": executable file not found in $PATH"#,
+                r#"init: exec: "…": executable file not found in $PATH"#,
+            ),
+            (
+                r#"exec: "/a b=S": stat /a b=S: no such file or directory"#,
+                r#"exec: "…": stat …: no such file or directory"#,
+            ),
+            (
+                r#"exec: "/a \"q\" S": stat /a "q" S: no such file or directory"#,
+                r#"exec: "…": stat …"#,
+            ),
+            (
+                r#"caused "exec: \"/a S\": stat /a S: no such file""#,
+                r#"caused "exec: \"…\": stat …: no such file""#,
+            ),
+            (
+                r#"failed: command timed out: "sh -c # '\"S" timed out after 1s"#,
+                r#"failed: command timed out: "…" timed out after 1s"#,
+            ),
+            (
+                r#"error: command "sh -c S" timed out"#,
+                r#"error: command "…" timed out"#,
+            ),
+            (
+                "crun: executable file `a S` not found in $PATH",
+                "crun: executable file `…` not found in $PATH",
+            ),
+            (
+                r#"exec: "curl http://a/?t=S": x; Get "http://a/?t=S": eof"#,
+                r#"exec: "…": x; Get "http://a/?…": eof"#,
+            ),
+            (
+                "command 'sh -c echo 'a' exited with 1: S' exited with 3: ",
+                "command '…' exited with 3: ",
+            ),
+            (
+                "Exec lifecycle hook ([a]) for Container S]) for Container \"c\"",
+                "Exec lifecycle hook ([…]) for Container \"c\"",
+            ),
+            (
+                "executable file `a` not found S` not found in $PATH",
+                "executable file `…` not found in $PATH",
+            ),
+            (
+                r#"exec: "a\\": x; exec: "b S": y"#,
+                r#"exec: "…": x; exec: "…": y"#,
+            ),
+            (
+                r#"exec: "/a \"b S\\": stat /a "b S\: no such file"#,
+                r#"exec: "…": stat …"#,
+            ),
+            (
+                r#"m: "exec: \"a \\\"q\\\" S\\\\\": x; exec: \"b S\": y""#,
+                r#"m: "exec: \"…\": x; exec: \"…\": y""#,
+            ),
+            (r#"Command "a S" timed out"#, r#"Command "…" timed out"#),
+            ("Exec lifecycle hook ([a S", "Exec lifecycle hook ([…"),
+            ("error: command 'a' S", "error: command '…"),
+            (r#"exec: "a S"#, r#"exec: "…"#),
+        ] {
+            assert_eq!(hide_in_message(raw, "…"), shown);
+            assert_eq!(hide_in_message(shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
+    fn hide_in_message_leaves_a_message_without_a_command_or_a_query() {
+        for text in [
+            r#"failed to start exec "391c9c4c": OCI runtime exec failed"#,
+            "back-off 5m0s restarting failed container=c pod=exec-args_lab(9891845c)",
+            "the command was refused: exec: format error",
+            "stat /etc/x: no such file or directory",
+        ] {
+            assert_eq!(hide_in_message(text, "…"), text);
         }
     }
 
@@ -963,10 +1103,11 @@ mod tests {
     }
 
     #[test]
-    fn hide_queries_reads_a_huge_message_once() {
-        for part in ["http:// ", "h", "\"http://a\" \\"] {
+    fn hide_in_message_reads_a_huge_message_once() {
+        let stat = "exec: \"…\": stat …: ";
+        for part in ["http:// ", "h", "\"http://a\" \\", "exec: ", stat] {
             let build = |size| part.repeat(size * 25 / part.len());
-            assert_linear(build, |text| assert_eq!(&hide_queries(text, "…"), text));
+            assert_linear(build, |text| assert_eq!(&hide_in_message(text, "…"), text));
         }
     }
 

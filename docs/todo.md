@@ -1530,7 +1530,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The test `v_is_not_offered_when_nothing_is_hidden` used the `web` pod, whose command is now hidden. Options: (a) take the command out of its pod; (b) use a node. Taken: (a), the assertions are unchanged.
     - Commands repeated in status messages. Options: (a) hide them in this box; (b) a box of their own. Taken: (b), the next box: it changes the text of Problems, Events and describe too, not only the YAML.
 
-- [ ] Hide the command that a kubelet message repeats
+- [x] Hide the command that a kubelet message repeats
   - Found in the box above, seen on `kind-k8rs` (Kubernetes v1.37.0). The spec is hidden, but the YAML view (without `v`), Problems, Events and describe get these messages as they are:
     - a failed `postStart` exec hook, in `state.waiting.message`: `Exec lifecycle hook ([sh -c exit 3 # --token=…]) for Container "c" in Pod … failed - error: command 'sh -c exit 3 # --token=…' exited with 3: , message: ""`
     - a program that was not found, in `state.waiting.message`, `lastState.terminated.message` and the `Failed` event: `… exec: "no-such-program --password=…": executable file not found in $PATH`
@@ -1538,6 +1538,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Ask first: is the program name in `exec: "…"` hidden whole, or only what follows its first space? The name is what explains the failure.
   - Acceptance: a unit test per message form, and one for a message with no command; live, both pods show no password in Problems, Events, describe and the hidden YAML
   - security-reviewer (credentials on screen)
+  - Decided by recommendation (unattended run), user to review:
+    - The program name in `exec: "…"`. Options: (a) hidden whole; (b) only what follows its first space is hidden. Taken: (a). With `args` and no `command`, on an image without an entrypoint, the "program" is the first argument: `exec: "--password=…"` was seen on `kind-k8rs`, and (b) would show it. The cost: the name no longer explains the failure; the text after it (`executable file not found in $PATH`) stays, and `v` in the YAML view shows the name.
+    - What is hidden of a hook's or a probe's command. Options: (a) all of it; (b) all but the first word. Taken: (a), as in the spec.
+    - Forms not named above. Options: (a) hide them here; (b) a box of their own. Taken: (a), it is the same function: `exec: "/a b": stat /a b: …` and `command timed out: "…"` (both seen on `kind-k8rs`), `command "…" timed out` and crun's ``executable file `…` not found`` (from knowledge, not checked on a cluster).
+    - A command that itself holds the text that ends it (`' exited with `). Options: (a) end at the last one in the message; (b) at the first. Taken: (a): it can hide some of the text after the command, (b) shows a part of the command.
+    - `hide_queries` is now `hide_in_message`, because it hides more than queries. The old test row `Exec lifecycle hook ([a?b])`, which expected the text unchanged, is replaced by rows that expect it hidden.
+  - Not hidden, on purpose: what the program itself printed (after `exited with 3: ` and in `message: "…"`), as in its log; and the path in runc's `exec /path/prog: exec format error`, which is a file that exists, not an argument.
 
 - [ ] Hide two more annotations that can repeat a command or an env value
   - From the security review of the commands box; from knowledge of the tools, not checked on a cluster: `kubernetes.io/change-cause` (`kubectl … --record` writes its own command line there) and `banzaicloud.com/last-applied` (a base64 zip of the object).

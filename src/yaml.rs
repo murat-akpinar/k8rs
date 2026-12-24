@@ -18,7 +18,7 @@ use kube::Resource;
 use kube::core::DynamicObject;
 
 use crate::describe::{is_object_copy, mask_env_with, mask_list};
-use crate::k8s::{LOG_LINE_MAX, cut_line, hide_queries, strip_control};
+use crate::k8s::{LOG_LINE_MAX, cut_line, hide_in_message, strip_control};
 
 const TAB: &str = "    ";
 pub const HIDDEN: &str = "<hidden · v reveals>";
@@ -107,7 +107,7 @@ pub trait Shown: Resource + Serialize + Clone + PartialEq {
     fn inner_metas_mut(&mut self) -> Vec<&mut ObjectMeta> {
         Vec::new()
     }
-    // What controllers and drivers wrote under `status`; an address in it can hold a token. Apart from
+    // What controllers and drivers wrote under `status`; an address or a command in it can hold a token. Apart from
     // `mask_values`, because the describe view keeps an object masked by that and draws `…` itself.
     fn messages_mut(&mut self) -> Vec<&mut String> {
         Vec::new()
@@ -355,7 +355,7 @@ impl Shown for CronJob {
 
 // --- START FEATURE: yaml-shown ---
 // What the YAML view may show of an object. Unless `reveal`, the values `mask_values` hides, the
-// address queries in `messages_mut` and any annotation that repeats the object never reach the
+// address queries and commands in `messages_mut` and any annotation that repeats the object never reach the
 // text (security.md).
 pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
     let mut obj = obj.clone();
@@ -365,7 +365,7 @@ pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
         obj.inner_metas_mut().into_iter().for_each(drop_copies);
         obj.mask_values();
         for message in obj.messages_mut() {
-            *message = hide_queries(message, HIDDEN);
+            *message = hide_in_message(message, HIDDEN);
         }
     }
     obj
