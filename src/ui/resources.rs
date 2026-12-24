@@ -780,7 +780,7 @@ mod tests {
             let lines = screen(80, 24, &a);
             assert_eq!(
                 lines[0].trim_end(),
-                "  Workloads   Network   Storage   Events"
+                "  Workloads   Network   Storage   Config   Events"
             );
             let row = lines[1].trim_end();
             let shown = |e: &KindEntry| {

@@ -134,7 +134,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod); never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and the Resources kinds that have it (per-kind table of the Resources screen design) |
 | `y` | YAML | same places as `d`, and the Resources kinds that have it |
-| `v` | reveal hidden values (env values, ConfigMap values) | YAML views |
+| `v` | reveal hidden values (env values, ConfigMap values, volume settings) | YAML views |
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
@@ -963,7 +963,7 @@ Services, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces · 3 ─────────────────────────────────────────────────────── / filter · n namespace ─╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP PORT(S)                AGE                                │
@@ -1004,7 +1004,7 @@ Deployments, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- [Workloads]  Network   Storage   Events
+ [Workloads]  Network   Storage   Config   Events
  ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   HorizontalPodAutoscalers
 ╭─ Deployments · deploy · all namespaces · 4 ───────────────────────────────────────────────── / filter · n namespace ─╮
 │   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE                                           │
@@ -1045,7 +1045,7 @@ Services, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces · 3 ────────────────────────────────────────╮
 │   NAMESPACE   NAME       TYPE      CLUSTER-IP  EXTERNAL-IP AGE               │
@@ -1074,7 +1074,7 @@ Deployments, 80×24. The longest kind name gives way to its short one:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
- [Workloads]  Network   Storage   Events
+ [Workloads]  Network   Storage   Config   Events
  ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
 ╭─ Deployments · deploy · all namespaces · 4 ──────────────────────────────────╮
 │   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE   │
@@ -1103,7 +1103,7 @@ An empty kind, 80×24. No row, so no summary:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │
@@ -1164,6 +1164,7 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | PersistentVolumeClaims | `✓` It has a disk. · `◷` Waiting for a disk; d shows the events that say why. · `×` Its disk is gone. · `·` It has no state yet. | Size, Access, Class, Volume |
 | PersistentVolumes | `✓` Used by lab/data. · `·` Free: no claim uses it. · `◷` Its claim was deleted; the disk is not reused by itself. · `×` Cleaning it up failed. · `◷` Not ready to use yet. (`Pending`) · `·` It has no state yet. | Size, Access, Class, When released |
 | StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
+| ConfigMaps | `·` Holds 2 keys; their values stay hidden. (one key: Holds 1 key; its value stays hidden.) · `·` It is empty: it has no keys. | Keys (names), Size (all values, in bytes), Can change (`no` when `immutable`) |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 
 #### Keys and help
@@ -1229,7 +1230,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services · svc · all namespaces ────────────────────────────────────────────╮
 │                                                                              │
@@ -1260,7 +1261,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
   Services  ‹Ingresses›  IngressClasses   NetworkPolicies
 ╭─ You may not list ingresses in all namespaces ───────────────────────────────╮
 │                                                                              │
@@ -1289,7 +1290,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                   × login expired
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Your login has expired ─────────────────────────────────────────────────────╮
 │                                                                              │
@@ -1318,7 +1319,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
   Services   Ingresses   IngressClasses   NetworkPolicies  ‹GatewayClasses›
 ╭─ GatewayClasses is not served by this cluster ───────────────────────────────╮
 │                                                                              │
@@ -1347,7 +1348,7 @@ In-table state **loading**, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                           × error
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
  ‹Services›  Ingresses   IngressClasses   NetworkPolicies
 ╭─ Services could not be read ─────────────────────────────────────────────────╮
 │                                                                              │
@@ -1550,6 +1551,34 @@ A rule wider than 80 columns (80×24, made-up sample):
 │      kubernetes.io/metadata.name=kube-system · 53/UDP, 53/TCP                │
 ```
 
+### Config: ConfigMaps
+
+**Approved 2026-12-24:** the user approved the text. Header and sample row read from `kubectl --context kind-k8rs get cm -n lab`, the order of the keys from `kubectl describe cm`.
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| ConfigMaps | `NAMESPACE` `NAME` `DATA` `AGE` | `kubectl get configmaps -A` |
+
+- `DATA` is the number of keys, `data` and `binaryData` together. ConfigMaps have `d` and `y`; `v` works in the YAML view.
+- Describe rows: `Can change` (`no` when the ConfigMap is `immutable`); sections `Data` and Events. `Data` has one line per key with its size in bytes (`1 byte`), ` · binary` after a `binaryData` key, whose size is that of the decoded value; a key name longer than 50 characters ends in `…`, so its size stays on the line; without a key it reads `no keys`. kubectl prints the values here; k8rs never does, and the open view does not hold them.
+
+Describe of `lab/app-settings`:
+
+```text
+╭─ ConfigMap · lab/app-settings · describe ────────────────────────────────────────────────────────────────────────────╮
+│  Name          app-settings                                                                                          │
+│  Namespace     lab                                                                                                   │
+│  Created       2026-12-20 09:37 UTC (3d20h ago)                                                                      │
+│  Can change    yes                                                                                                   │
+│                                                                                                                      │
+│  Data                                                                                                                │
+│    greeting  16 bytes                                                                                                │
+│                                                                                                                      │
+│  Events  none                                                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ $ kubectl describe configmap app-settings -n lab                                                       kubectl parity
+```
+
 ### Events: the full list
 
 **Approved 2026-12-20:** the user chose kubectl's order for events without `lastTimestamp` and approved the rest. Headers and rows read from `kubectl --context kind-k8rs get events -A --sort-by=.lastTimestamp` on 2026-12-20.
@@ -1682,7 +1711,7 @@ Context picker (`x`) over Resources, 120×36:
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ─────────────────────────────────────────────────────────────────────── / filter ─╮
 │                                                                                                                      │
@@ -1723,7 +1752,7 @@ Context picker (`x`) over Resources, 80×24:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
-  Workloads  [Network]  Storage   Events
+  Workloads  [Network]  Storage   Config   Events
   Services   Ingresses  ‹IngressClasses›  NetworkPolicies
 ╭─ IngressClasses · cluster-wide · 0 ──────────────────────────────────────────╮
 │                                                                              │
@@ -2328,7 +2357,7 @@ The same at 80×24:
 
 The object as `kubectl get … -o yaml` prints it (without `managedFields`, as kubectl does). Keys are in the accent colour, values in text. Scrolls like describe, with a scrollbar.
 
-- **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to ConfigMap `data` (Phase 4's later boxes).
+- **Hidden values.** Every environment variable's `value:` is replaced by `<hidden · v reveals>`, and the `kubectl.kubernetes.io/last-applied-configuration` annotation (it holds a copy of the whole spec, env values included) is left out while values are hidden; `v` brings it back. `valueFrom` references are shown, because they are names, not values. The same rule applies to the pod templates of workloads and to every value of a ConfigMap; a binary value reads `hidden+v+reveals`, because YAML holds it as base64. A StorageClass's `parameters` and `mountOptions` and a PersistentVolume's `csi.volumeAttributes`, `flexVolume.options` and `mountOptions` are hidden too (user, 2026-12-24): an admin can put a password there. Their keys stay visible. Other annotations that repeat the object are left out the same way, here until `v` and in describe always: kapp's `kapp.k14s.io/original`, `original-diff` and `original-diff-full`, Rancher's `objectset.rio.cattle.io/applied`, and any whose value is JSON with an `apiVersion`. A tab is drawn as four spaces.
 - **Reveal.** `v` shows the values and `v` again hides them. The top border says `values hidden` or `values shown`, and the hint reads `v reveal values` or `v hide values`. Closing the view hides them again: a reopened view always starts hidden.
 - **When `v` is offered.** Only for an object that has something hidden; a node's YAML has no `v`.
 - Secrets are not listed by k8rs at all, so their data never reaches this view.

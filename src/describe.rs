@@ -13,6 +13,14 @@ use crate::rules::pod_findings;
 use crate::ui::{fit_text, format_age};
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+// Other tools keep such a copy too; Rancher's is compressed, so its content does not give it away.
+const OBJECT_COPIES: [&str; 5] = [
+    LAST_APPLIED,
+    "kapp.k14s.io/original",
+    "kapp.k14s.io/original-diff",
+    "kapp.k14s.io/original-diff-full",
+    "objectset.rio.cattle.io/applied",
+];
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 // A node condition that is bad when it is "True"; Ready is the other way round.
@@ -64,9 +72,16 @@ fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
     )
 }
 
+// An annotation that repeats the object repeats its hidden values: known by its key, or by JSON
+// that names an API version.
+pub fn is_object_copy(key: &str, value: &str) -> bool {
+    OBJECT_COPIES.contains(&key)
+        || (value.trim_start().starts_with(['{', '[']) && value.contains("\"apiVersion\""))
+}
+
 // --- START FEATURE: describe-meta ---
-// Name, namespace, creation time, labels and annotations of any object. The last-applied
-// annotation repeats every applied value (env included), so it is never shown.
+// Name, namespace, creation time, labels and annotations of any object. An annotation that
+// repeats the object (`is_object_copy`) repeats every value (env included), so it is never shown.
 pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
     let name = meta.name.as_deref().unwrap_or_default();
     let mut rows = vec![row("Name", name)];
@@ -79,7 +94,7 @@ pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
         rows.push(row("Labels", &pairs(labels)));
     }
     let annotations = meta.annotations.iter().flatten();
-    for (key, value) in annotations.filter(|(k, _)| k.as_str() != LAST_APPLIED) {
+    for (key, value) in annotations.filter(|(k, v)| !is_object_copy(k, v)) {
         rows.push(row("Annotation", &format!("{key}={value}")));
     }
     (String::new(), rows)
@@ -121,13 +136,13 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     fit_text(&strip_control(&texts.join(",")), MAX_ERROR_CHARS)
 }
 
-// What a describe view keeps of an object's metadata: the last-applied annotation repeats
-// every applied value (env included), so it is dropped, and the others are cut to a bounded size.
+// What a describe view keeps of an object's metadata: a copy of the object repeats every value
+// (env included), so it is dropped, and the other annotations are cut to a bounded size.
 pub fn trim_meta(meta: &mut ObjectMeta) {
     let Some(annotations) = meta.annotations.as_mut() else {
         return;
     };
-    annotations.remove(LAST_APPLIED);
+    annotations.retain(|k, v| !is_object_copy(k, v));
     annotations.values_mut().for_each(|v| *v = bounded(v));
 }
 
@@ -456,9 +471,9 @@ pub fn describe_node(
 mod workloads;
 pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
 pub use workloads::{
-    describe_cronjob, describe_daemonset, describe_deployment, describe_hpa, describe_ingress,
-    describe_job, describe_network_policy, describe_pvc, describe_service, describe_statefulset,
-    whole,
+    describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
+    describe_ingress, describe_job, describe_network_policy, describe_pvc, describe_service,
+    describe_statefulset, whole,
 };
 
 #[cfg(test)]

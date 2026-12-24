@@ -14,6 +14,7 @@ use kube::{Api, Client, Config, Resource};
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
 
+mod config_maps;
 mod events;
 mod failure;
 mod hpas;
@@ -30,6 +31,7 @@ mod storage;
 mod summary;
 mod watch;
 mod workloads;
+pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, loaded_failure};

@@ -21,7 +21,7 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    Event as CoreEvent, Node, PersistentVolume, PersistentVolumeClaim, Pod, Service,
+    ConfigMap, Event as CoreEvent, Node, PersistentVolume, PersistentVolumeClaim, Pod, Service,
 };
 use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
@@ -49,9 +49,9 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow,
-    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer,
-    NetworkPolicyRow, PvRow, PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow,
+    Cluster, ConfigMapKeys, ConfigMapRow, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow,
+    Failure, HpaRow, IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded,
+    LogBuffer, NetworkPolicyRow, PvRow, PvcRow, ServiceRow, SetupError, Signal, StatefulSetRow,
     StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event,
     slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
 };
@@ -111,6 +111,7 @@ fn parse(args: &[String]) -> Command {
 
 const RETRY_EVERY: Duration = Duration::from_secs(RETRY_SECONDS);
 // Updates a watcher may queue before the event loop catches up.
+const CONFIG_MAP_PAGE: u32 = 20;
 const WATCH_BUFFER: usize = 64;
 
 enum Msg {
@@ -328,6 +329,10 @@ fn watch_object(
         KindId::Ingress => watch_whole(client, namespace, config, Object::Ingress, tx),
         KindId::NetworkPolicy => watch_whole(client, namespace, config, Object::NetworkPolicy, tx),
         KindId::Pvc => watch_whole(client, namespace, config, Object::Pvc, tx),
+        KindId::ConfigMap => {
+            let keys = |cm: &ConfigMap| Object::ConfigMap(Box::new(ConfigMapKeys::of(cm)));
+            watch_kind(scoped_api::<ConfigMap>(client, namespace), config, keys, tx)
+        }
         KindId::IngressClass | KindId::Pv | KindId::StorageClass | KindId::Event => no_watch(),
     }
 }
@@ -413,6 +418,7 @@ fn watch_kind_yaml(
         ),
         KindId::Pv => watch_yaml(Api::<PersistentVolume>::all(client.clone()), watch),
         KindId::StorageClass => watch_yaml(Api::<StorageClass>::all(client.clone()), watch),
+        KindId::ConfigMap => watch_yaml(scoped_api::<ConfigMap>(client, namespace), watch),
         KindId::Event => no_watch(),
     }
 }
@@ -433,6 +439,15 @@ fn watch_rows<R: KindRow + 'static>(
     tx: async_mpsc::Sender<KindUpdate<TableRow>>,
 ) -> JoinHandle<()> {
     watch_kind(api, watcher::Config::default(), row_of::<R>, tx)
+}
+
+// A ConfigMap can be 1 MiB, and a page is decoded whole before its rows drop the values.
+fn watch_config_maps(
+    api: Api<ConfigMap>,
+    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
+) -> JoinHandle<()> {
+    let config = watcher::Config::default().page_size(CONFIG_MAP_PAGE);
+    watch_kind(api, config, row_of::<ConfigMapRow>, tx)
 }
 
 // The one watch of the Resources tab's kind; a new kind or namespace replaces it.
@@ -462,6 +477,7 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
         KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
         KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),
+        KindId::ConfigMap => watch_config_maps(scoped_api(&client, ns), tx),
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
         KindId::Event => watch_rows::<EventListRow>(scoped_api(&client, ns), tx),
     };

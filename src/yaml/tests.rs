@@ -1,4 +1,5 @@
 use super::*;
+use crate::describe::LAST_APPLIED;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::serde_json::{self, from_value, json};
 
@@ -129,4 +130,105 @@ fn a_job_and_a_cronjob_hide_the_env_of_their_template() {
     }
     assert!(yaml_doc::<CronJob, false>(&cron).hidden);
     assert!(text(&yaml_doc::<CronJob, true>(&cron)).contains(SECRET));
+}
+
+fn settings() -> ConfigMap {
+    let path = format!(
+        "{}/tests/fixtures/configmaps/app-settings.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_configmap_hides_its_values_and_the_annotation_that_repeats_them() {
+    let doc = yaml_doc::<ConfigMap, false>(&settings());
+    let all = text(&doc);
+    for gone in [SECRET, LAST_APPLIED, "managedFields"] {
+        assert!(!all.contains(gone), "{gone} in {all}");
+    }
+    assert!(all.contains("greeting:") && all.contains(HIDDEN) && doc.hidden);
+    let shown = text(&yaml_doc::<ConfigMap, true>(&settings()));
+    assert!(shown.contains(&format!("greeting: {SECRET}")), "{shown}");
+}
+
+#[test]
+fn a_binary_value_is_hidden_and_an_empty_configmap_has_nothing_to_reveal() {
+    let cm: ConfigMap = from_value(json!({"binaryData": {"logo": "AAECAwQF"}})).unwrap();
+    let all = text(&yaml_doc::<ConfigMap, false>(&cm));
+    assert!(
+        !all.contains("AAECAwQF") && all.contains("logo: hidden+v+reveals"),
+        "{all}"
+    );
+    assert!(text(&yaml_doc::<ConfigMap, true>(&cm)).contains("AAECAwQF"));
+    assert!(!yaml_doc::<ConfigMap, false>(&ConfigMap::default()).hidden);
+}
+
+#[test]
+fn volume_settings_are_hidden_until_revealed_and_their_keys_stay() {
+    let class: StorageClass = from_value(
+        json!({"provisioner": "p", "parameters": {"userKey": SECRET}, "mountOptions": [SECRET]}),
+    )
+    .unwrap();
+    let volume: PersistentVolume = from_value(json!({"spec": {
+        "mountOptions": [format!("password={SECRET}")],
+        "csi": {"driver": "d", "volumeHandle": "h", "volumeAttributes": {"attrKey": SECRET}},
+        "flexVolume": {"driver": "d", "options": {"flexKey": SECRET}}
+    }}))
+    .unwrap();
+    let hidden = [
+        text(&yaml_doc::<StorageClass, false>(&class)),
+        text(&yaml_doc::<PersistentVolume, false>(&volume)),
+    ]
+    .join("\n");
+    assert!(!hidden.contains(SECRET), "{hidden}");
+    assert_eq!(hidden.matches(HIDDEN).count(), 5, "{hidden}");
+    for key in ["userKey", "attrKey", "flexKey", "volumeHandle: h"] {
+        assert!(hidden.contains(key), "{key} in {hidden}");
+    }
+    let shown = text(&yaml_doc::<StorageClass, true>(&class));
+    assert_eq!(shown.matches(SECRET).count(), 2, "{shown}");
+    let shown = text(&yaml_doc::<PersistentVolume, true>(&volume));
+    assert_eq!(shown.matches(SECRET).count(), 3, "{shown}");
+}
+
+#[test]
+fn a_copy_of_the_object_in_another_tools_annotation_is_hidden_too() {
+    let copy = format!("{{\"apiVersion\":\"v1\",\"data\":{{\"greeting\":\"{SECRET}\"}}}}");
+    let mut cm = settings();
+    cm.metadata.annotations = Some(
+        [
+            ("kapp.k14s.io/original".to_owned(), copy.clone()),
+            ("kapp.k14s.io/original-diff".to_owned(), SECRET.to_owned()),
+            (
+                "kapp.k14s.io/original-diff-full".to_owned(),
+                SECRET.to_owned(),
+            ),
+            (
+                "objectset.rio.cattle.io/applied".to_owned(),
+                SECRET.to_owned(),
+            ),
+            ("example.com/backup".to_owned(), format!(" {copy}")),
+            ("team".to_owned(), "core".to_owned()),
+        ]
+        .into(),
+    );
+    let doc = yaml_doc::<ConfigMap, false>(&cm);
+    assert!(!text(&doc).contains(SECRET), "{}", text(&doc));
+    assert!(text(&doc).contains("team: core") && doc.hidden);
+    let shown = text(&yaml_doc::<ConfigMap, true>(&cm));
+    assert_eq!(shown.matches(SECRET).count(), 6, "{shown}");
+    let kept = crate::k8s::ConfigMapKeys::of(&cm)
+        .metadata
+        .annotations
+        .unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), ["team"]);
+}
+
+#[test]
+fn a_tab_in_a_revealed_value_becomes_spaces_instead_of_vanishing() {
+    let cm: ConfigMap =
+        from_value(json!({"data": {"hosts": "127.0.0.1\tlocalhost\n10.0.0.5\tdb\n"}})).unwrap();
+    let all = text(&yaml_doc::<ConfigMap, true>(&cm));
+    assert!(all.contains("127.0.0.1    localhost"), "{all}");
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::k8s::ConfigMapKeys;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
@@ -848,4 +849,57 @@ fn a_rule_wider_than_80_columns_goes_on_in_a_deeper_line_and_loses_nothing() {
     assert!(lines.iter().all(|l| l.chars().count() <= 75), "{lines:?}");
     let bare = |s: &str| s.replace(' ', "");
     assert_eq!(bare(&lines.concat()), bare(&long));
+}
+
+#[test]
+fn a_configmap_describe_lists_keys_with_their_sizes_and_never_a_value() {
+    let path = format!(
+        "{}/tests/fixtures/configmaps/app-settings.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let cm = k8s_openapi::serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let view = describe_configmap(&ConfigMapKeys::of(&cm), &[], now());
+    assert_eq!(view.title, "ConfigMap · lab/app-settings");
+    let size = "dummy-value-k8rs".len();
+    let data = &view.sections[1];
+    assert_eq!(data.0, "Data");
+    assert_eq!(data.1[0].1, format!("  greeting  {size} bytes"));
+    let all = text_of(&view);
+    assert!(
+        !all.contains("dummy-value-k8rs") && !all.contains(LAST_APPLIED),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_configmap_describe_aligns_sizes_marks_binary_and_says_when_it_is_empty() {
+    let cm = from_value(
+        json!({"immutable": true, "data": {"a": "x", "\u{1b}[2Jlong": "xy"},
+        "binaryData": {"logo.png": "AAEC"}}),
+    )
+    .unwrap();
+    let view = describe_configmap(&ConfigMapKeys::of(&cm), &[], now());
+    let lines: Vec<&str> = view.sections[1].1.iter().map(|r| r.1.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "  [2Jlong   2 bytes",
+            "  a         1 byte",
+            "  logo.png  3 bytes · binary"
+        ]
+    );
+    let can_change = ("Can change".to_owned(), "no".to_owned());
+    assert!(view.sections[0].1.contains(&can_change));
+    let empty = ConfigMapKeys::of(&Default::default());
+    let view = describe_configmap(&empty, &[], now());
+    assert_eq!(view.sections[1].1[0].1, "  no keys");
+}
+
+#[test]
+fn a_long_configmap_key_is_cut_so_its_size_stays_on_an_80_column_screen() {
+    let cm = from_value(json!({"binaryData": {"k".repeat(253): "AAEC"}})).unwrap();
+    let view = describe_configmap(&ConfigMapKeys::of(&cm), &[], now());
+    let line = &view.sections[1].1[0].1;
+    assert!(line.ends_with("…  3 bytes · binary"), "{line}");
+    assert!(line.chars().count() < 76, "{line}");
 }

@@ -1,0 +1,17 @@
+{
+    "apiVersion": "v1",
+    "data": {
+        "greeting": "dummy-value-k8rs"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"v1\",\"data\":{\"greeting\":\"dummy-value-k8rs\"},\"kind\":\"ConfigMap\",\"metadata\":{\"annotations\":{},\"name\":\"app-settings\",\"namespace\":\"lab\"}}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:49Z",
+        "name": "app-settings",
+        "namespace": "lab",
+        "resourceVersion": "206277",
+        "uid": "3178cc56-d2be-42f2-81ca-fe91a80969cd"
+    }
+}

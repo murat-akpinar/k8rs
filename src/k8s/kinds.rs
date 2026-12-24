@@ -5,6 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
 
+use super::config_maps::ConfigMapRow;
 use super::events::EventListRow;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
@@ -57,7 +58,7 @@ pub struct TableRow {
     pub detail: Option<String>,
 }
 
-// TODO: drop the allow when the kind boxes use Config and Access.
+// TODO: drop the allow when the kind boxes use Access.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KindGroup {
@@ -85,6 +86,7 @@ pub enum KindId {
     Pvc,
     Pv,
     StorageClass,
+    ConfigMap,
     Event,
 }
 
@@ -218,6 +220,15 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: false,
     },
     KindEntry {
+        id: KindId::ConfigMap,
+        group: KindGroup::Config,
+        title: "ConfigMaps",
+        short: Some("cm"),
+        kubectl: "configmaps",
+        api_group: "",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Event,
         group: KindGroup::Events,
         title: "Events",
@@ -277,6 +288,7 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::Pvc => PvcRow::COLUMNS,
         KindId::Pv => PvRow::COLUMNS,
         KindId::StorageClass => StorageClassRow::COLUMNS,
+        KindId::ConfigMap => ConfigMapRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }
 }
@@ -328,38 +340,6 @@ mod tests {
     use k8s_openapi::api::core::v1::ConfigMap;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
     use k8s_openapi::serde_json::{Value, from_value, json};
-
-    struct ConfigMapRow {
-        namespace: String,
-        name: String,
-        data: usize,
-        created: Option<Timestamp>,
-    }
-
-    impl KindRow for ConfigMapRow {
-        type Obj = ConfigMap;
-        const COLUMNS: &'static [&'static str] = &["NAMESPACE", "NAME", "DATA", "AGE"];
-        fn from_obj(obj: &ConfigMap) -> Self {
-            Self {
-                namespace: obj.metadata.namespace.clone().unwrap_or_default(),
-                name: obj.metadata.name.clone().unwrap_or_default(),
-                data: obj.data.as_ref().map_or(0, |d| d.len()),
-                created: obj.metadata.creation_timestamp.as_ref().map(|t| t.0),
-            }
-        }
-        fn name(&self) -> &str {
-            &self.name
-        }
-        fn namespace(&self) -> Option<&str> {
-            Some(&self.namespace)
-        }
-        fn created(&self) -> Option<Timestamp> {
-            self.created
-        }
-        fn cells(&self) -> Vec<String> {
-            vec![self.data.to_string()]
-        }
-    }
 
     fn config_map(ns: &str, name: &str, keys: &[&str]) -> ConfigMap {
         ConfigMap {

@@ -471,6 +471,7 @@ capture() {
   capture_object networkpolicies networkpolicy web-allow-all lab
   capture_object pvcs pvc data lab
   capture_object pvcs pvc unbound lab
+  capture_object configmaps cm app-settings lab
   capture_storage
   pod=$(kubectl --context "$ctx" -n lab get pod -l batch.kubernetes.io/job-name=broken-job -o jsonpath='{.items[0].metadata.name}')
   [ -n "$pod" ] || { echo "no pod for Job lab/broken-job; run seed-extra first" >&2; return 1; }

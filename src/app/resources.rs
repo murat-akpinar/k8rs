@@ -228,6 +228,7 @@ mod tests {
                 KindGroup::Workloads,
                 KindGroup::Network,
                 KindGroup::Storage,
+                KindGroup::Config,
                 KindGroup::Events,
             ]
         );

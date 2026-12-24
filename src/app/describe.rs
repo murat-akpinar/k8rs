@@ -10,11 +10,11 @@ use ratatui::crossterm::event::KeyCode;
 use super::logs::selected_pod;
 use super::{App, Tab, entry, log_rows, pod_object, visible_rows};
 use crate::describe::{
-    Describe, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
-    describe_ingress, describe_job, describe_network_policy, describe_node, describe_pod,
-    describe_pvc, describe_service, describe_statefulset,
+    Describe, describe_configmap, describe_cronjob, describe_daemonset, describe_deployment,
+    describe_hpa, describe_ingress, describe_job, describe_network_policy, describe_node,
+    describe_pod, describe_pvc, describe_service, describe_statefulset,
 };
-use crate::k8s::{Failure, KindId, KindUpdate, apply_update, trim_events};
+use crate::k8s::{ConfigMapKeys, Failure, KindId, KindUpdate, apply_update, trim_events};
 use crate::rules::Kind;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +51,7 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::Pvc => "PersistentVolumeClaim",
         KindId::Pv => "PersistentVolume",
         KindId::StorageClass => "StorageClass",
+        KindId::ConfigMap => "ConfigMap",
         KindId::Event => "Event",
     }
 }
@@ -154,6 +155,7 @@ pub enum Object {
     Ingress(Box<Ingress>),
     NetworkPolicy(Box<NetworkPolicy>),
     Pvc(Box<PersistentVolumeClaim>),
+    ConfigMap(Box<ConfigMapKeys>),
 }
 
 pub enum EventsState {
@@ -220,6 +222,7 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
             Some(describe_network_policy(o, &own(&o.metadata), now))
         }
         (Some(Object::Pvc(o)), _) => Some(describe_pvc(o, &own(&o.metadata), now)),
+        (Some(Object::ConfigMap(o)), _) => Some(describe_configmap(o, &own(&o.metadata), now)),
         _ => None,
     }
 }

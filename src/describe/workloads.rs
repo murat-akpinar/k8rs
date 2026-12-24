@@ -13,10 +13,16 @@ use super::{
     Describe, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after, mask_env,
     meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
-use crate::k8s::{IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, external_ip_text, strip_control};
+use crate::k8s::{
+    ConfigMapKeys, IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, bytes_text, external_ip_text,
+    strip_control,
+};
 use crate::ui::fit_text;
 use crate::yaml::Shown;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+
+// One long ConfigMap key must not push the sizes of the others off an 80-column screen.
+const MAX_KEY_COLUMN: usize = 50;
 
 fn count(n: Option<i32>) -> i32 {
     n.unwrap_or(0)
@@ -504,6 +510,32 @@ pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestam
         events,
         now,
     )
+}
+
+pub fn describe_configmap(cm: &ConfigMapKeys, events: &[Event], now: Timestamp) -> Describe {
+    let can_change = row("Can change", if cm.immutable { "no" } else { "yes" });
+    let names: Vec<String> = cm
+        .keys
+        .iter()
+        .map(|k| fit_text(&strip_control(&k.name), MAX_KEY_COLUMN))
+        .collect();
+    let width = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
+    let sized = cm.keys.iter().zip(&names).map(|(key, name)| {
+        let binary = if key.binary { " · binary" } else { "" };
+        row(
+            "",
+            &format!("  {name:width$}  {}{binary}", bytes_text(key.bytes)),
+        )
+    });
+    let mut data: Vec<Row> = sized.collect();
+    if data.is_empty() {
+        data.push(row("", "  no keys"));
+    }
+    let sections = vec![
+        Some(head(&cm.metadata, vec![can_change], now)),
+        Some(("Data".into(), data)),
+    ];
+    finish("ConfigMap", &cm.metadata, sections, events, now)
 }
 
 pub(crate) fn backend_text(backend: &IngressBackend) -> String {

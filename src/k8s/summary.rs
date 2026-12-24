@@ -3,13 +3,14 @@ use std::collections::HashSet;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, PodTemplateSpec, Service};
+use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service};
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
+use super::config_maps::{bytes_text, key_sizes};
 use super::events::EventListRow;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
@@ -517,6 +518,25 @@ pub(super) fn storage_class(row: &StorageClassRow) -> Summary {
     }
 }
 
+pub(super) fn config_map(obj: &ConfigMap) -> Summary {
+    let keys = key_sizes(obj);
+    let text = match keys.len() {
+        0 => "It is empty: it has no keys.".into(),
+        1 => "Holds 1 key; its value stays hidden.".into(),
+        n => format!("Holds {n} keys; their values stay hidden."),
+    };
+    let names: Vec<&str> = keys.iter().map(|k| k.name.as_str()).collect();
+    let size = keys.iter().map(|k| k.bytes).sum();
+    Summary {
+        sentence: sentence(&text),
+        facts: vec![
+            fact("Keys", &fact_text(&names.join(", "), "none")),
+            fact("Size", &bytes_text(size)),
+            fact("Can change", yes_no(!obj.immutable.unwrap_or(false))),
+        ],
+    }
+}
+
 pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
     Summary {
         sentence: sentence(&row.message),
@@ -533,6 +553,7 @@ pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::config_maps::ConfigMapRow;
     use crate::k8s::kinds::row_of;
     use crate::k8s::network_policies::NetworkPolicyRow;
     use crate::k8s::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
@@ -714,6 +735,38 @@ mod tests {
         assert_eq!(
             says::<HpaRow>(hpa("Unknown", "")),
             "Cannot tell whether scaling works; d shows its conditions."
+        );
+    }
+
+    #[test]
+    fn a_configmap_names_its_keys_and_never_a_value() {
+        assert_eq!(
+            lines::<ConfigMapRow>(json!({"data": {"a": "secret", "b": "x"},
+                "binaryData": {"c": "AAEC"}, "immutable": true})),
+            [
+                "Holds 3 keys; their values stay hidden.",
+                "Keys: a, b, c",
+                "Size: 10 bytes",
+                "Can change: no"
+            ]
+        );
+        assert_eq!(
+            lines::<ConfigMapRow>(json!({"data": {"a": "s"}})),
+            [
+                "Holds 1 key; its value stays hidden.",
+                "Keys: a",
+                "Size: 1 byte",
+                "Can change: yes"
+            ]
+        );
+        assert_eq!(
+            lines::<ConfigMapRow>(json!({})),
+            [
+                "It is empty: it has no keys.",
+                "Keys: none",
+                "Size: 0 bytes",
+                "Can change: yes"
+            ]
         );
     }
 

@@ -82,6 +82,7 @@
 - Mark every Resources row as ok, waiting, failing or neutral
 - Summarise the selected Resources row under the table
 - Mark Services from the pods behind them
+- Add ConfigMaps to the Resources tab with their values hidden
 
 ### Fixes
 

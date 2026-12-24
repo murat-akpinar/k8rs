@@ -1269,7 +1269,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: against kind: `lab/orphan` `×`, `kube-system/kube-dns` `✓` with 2 pods, `default/kubernetes` `·` (tui-snapshot)
   - security-reviewer (API text on screen)
 
-- [ ] ConfigMaps: keys and sizes, values hidden
+- [x] ConfigMaps: keys and sizes, values hidden
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: as in the Jobs box; `Shown`, `shown` (which already drops the last-applied annotation unless revealed), `mask_env`
   - `docs/screens.md` first: the columns, the describe Data section (key and size, never the value), and the YAML reveal
@@ -1294,6 +1294,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
   - Acceptance (manual): the user approved the screens.md lines and answered the security.md question
   - security-reviewer (ConfigMap values on screen)
+
+- [ ] Read a long YAML line to its end (found in the ConfigMaps box)
+  - The YAML view cuts a line at the screen width with `…` and scrolls only up and down. A ConfigMap file with Windows line endings, or a one-line JSON config, is one line, so `v` shows only its start.
+  - Ask the user first: wrap long lines, or scroll sideways with a key; the wording and the key go into `docs/screens.md`.
+  - `cut_line` also ends every line at 4096 bytes; say on screen when a value was cut there.
+  - Acceptance: a TestBackend test reaches the end of a 2,000-character line at 80×24; tui-snapshot at both sizes
+
+- [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
+  - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).
+  - Uses: `Shown::mask_values` (its default reaches every pod spec), `hide` (`src/yaml.rs`)
+  - `docs/screens.md` → YAML, "Hidden values": name these fields
+  - Acceptance: unit tests: both fields hidden and revealed for a `Pod` and a `Deployment`; the keys stay visible; env values stay hidden
+  - security-reviewer (values on screen)
 
 - [ ] Access: ServiceAccounts (list only)
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.

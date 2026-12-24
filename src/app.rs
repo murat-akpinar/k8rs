@@ -1681,6 +1681,8 @@ mod tests {
         shift(&mut a, KeyCode::Right);
         assert_eq!(a.resources.kind, KindId::Pvc);
         shift(&mut a, KeyCode::Right);
+        assert_eq!(a.resources.kind, KindId::ConfigMap);
+        shift(&mut a, KeyCode::Right);
         assert_eq!(a.resources.kind, KindId::Event);
         a.kind_request = None;
         shift(&mut a, KeyCode::Right);
@@ -2076,12 +2078,13 @@ mod tests {
     }
 
     #[test]
-    fn d_and_y_on_a_job_cronjob_hpa_ingress_policy_and_claim_name_kubectl_describe_and_get() {
+    fn d_and_y_on_every_other_namespaced_kind_name_kubectl_describe_and_get() {
         let kinds = [
             (KindId::Job, "job", "Job"),
             (KindId::CronJob, "cronjob", "CronJob"),
             (KindId::Ingress, "ingress", "Ingress"),
             (KindId::NetworkPolicy, "networkpolicy", "NetworkPolicy"),
+            (KindId::ConfigMap, "configmap", "ConfigMap"),
             (
                 KindId::Hpa,
                 "horizontalpodautoscaler",
