@@ -142,12 +142,13 @@ fn pod_scope(namespace: Option<&str>) -> String {
 }
 
 // The rest is for characters ratatui and terminals disagree on, which would leave old cells on
-// screen: the emoji style U+FE0F goes, and a half-width voicing mark becomes the combining one, or
-// the full-width one where there is no letter to combine with.
+// screen: the emoji style U+FE0F and skin tones go, and a half-width voicing mark becomes the
+// combining one, or the full-width one where there is no letter to combine with.
 pub fn strip_control(s: &str) -> String {
     const EMOJI_STYLE: char = '\u{fe0f}';
     let mut out = String::with_capacity(s.len());
-    for c in s.chars().filter(|c| !c.is_control() && *c != EMOJI_STYLE) {
+    let dropped = |c: char| c.is_control() || matches!(c, EMOJI_STYLE | '\u{1f3fb}'..='\u{1f3ff}');
+    for c in s.chars().filter(|&c| !dropped(c)) {
         let follows = out.ends_with(|p: char| !p.is_whitespace());
         out.push(match c {
             '\u{ff9e}' if follows => '\u{3099}',
@@ -173,9 +174,8 @@ const MISMEASURED: [char; 19] = [
 
 // A joiner stays in an emoji that ratatui and terminals both give 2 cells, and between letters,
 // where it is spelling. Any other one goes, and its parts are drawn side by side, a mismeasured
-// one as `□` without its skin tone.
+// one as `□`.
 fn redraw_emoji(text: &str) -> String {
-    let is_tone = |c: char| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
     let is_letter = |c: char| c < '\u{2000}' || c == JOINER;
     let span = Span::raw(text);
     let mut out = String::with_capacity(text.len());
@@ -189,7 +189,7 @@ fn redraw_emoji(text: &str) -> String {
         let one_emoji = part.cell_width() == 2
             && !part.ends_with(JOINER)
             && if mismeasured {
-                first.cell_width() == 1 && part.contains(JOINER) && !part.contains(is_tone)
+                first.cell_width() == 1 && part.contains(JOINER)
             } else {
                 first.cell_width() == 2
             };
@@ -198,14 +198,8 @@ fn redraw_emoji(text: &str) -> String {
         if one_emoji || spelling {
             out.push_str(part);
         } else {
-            let mut boxed = false;
-            for c in part.chars().filter(|&c| c != JOINER) {
-                if boxed && is_tone(c) {
-                    continue;
-                }
-                boxed = MISMEASURED.contains(&c);
-                out.push(if boxed { '□' } else { c });
-            }
+            let shown = part.chars().filter(|&c| c != JOINER);
+            out.extend(shown.map(|c| if MISMEASURED.contains(&c) { '□' } else { c }));
         }
     }
     out
@@ -763,10 +757,13 @@ mod tests {
             ("🛙🟚🪋🪌🪍🫌🫝🫫🫹🫺", "□□□□□□□□□□", 10),
             ("🫹🏽\u{200d}♂", "□♂", 2),
             ("✌🏽x", "□x", 2),
-            ("⛹🏽\u{200d}♂", "□♂", 2),
+            ("⛹🏽\u{200d}♂", "⛹\u{200d}♂", 2),
             ("🕵\u{200d}🔥", "□🔥", 3),
             ("❤\u{200d}🕵🏽", "❤□", 2),
-            ("👍🏽", "👍🏽", 2),
+            ("👍🏽", "👍", 2),
+            ("👆🏻👆🏼👆🏽👆🏾👆🏿", "👆👆👆👆👆", 10),
+            ("👩🏽\u{200d}💻", "👩\u{200d}💻", 2),
+            ("🫱🏻\u{200d}🫲🏿", "🫱\u{200d}🫲", 2),
         ] {
             let shown = strip_control(raw);
             assert_eq!(shown, drawn);

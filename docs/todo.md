@@ -1319,9 +1319,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - A text cut inside a joined emoji is cleaned again after the cut (`bounded`, `cut_line`, `whole_message`, `fit_text`), so no joiner or bare half is left before the `…`.
   - Acceptance: a ConfigMap full of `✌️` and `🕵` scrolled with `G` and `g` shows no stale cell at both sizes
 
-- [ ] Emoji with a skin tone shift their row in tmux (found in the single emoji box)
+- [x] Emoji with a skin tone shift their row in tmux (found in the single emoji box)
   - Seen live in tmux 3.8a: a YAML value full of `👆🏽`, then `G`: the right border is pushed off and a letter is lost. ratatui and kitty give the pair 2 cells, tmux 4 (3 for the newest) for 66 of the 136 bases measured, `👆 ✋ 👊 🤝` among them; `👍🏽` is 2 in all three. The nine and the ten drawn as `□` are no longer affected. Other terminals not tried.
-  - Ask the user first: drop the skin tone in `strip_control` (`👆🏽` as `👆`), or leave it as a tmux limit.
+  - Decided: `strip_control` drops every skin tone, so `👆🏽` is drawn as `👆` and `👍🏽` as `👍` (user, 2026-12-24).
   - Acceptance: a ConfigMap full of `👆🏽` scrolled with `G` and `g` shows no stale cell at both sizes
 
 - [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
