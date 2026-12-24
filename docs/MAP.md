@@ -82,7 +82,7 @@ Look here before writing something new. If something already does the job, don't
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
 | AGE as kubectl prints it (`format_age`) | src/ui.rs |
 | certificate days left and ok / warn / error threshold (`cert_info`, `level`) | src/certs.rs |
-| drop control characters and the emoji style mark U+FE0F from API / kubeconfig text before drawing (`strip_control`) | src/k8s.rs |
+| drop control characters from API / kubeconfig text before drawing, and rewrite the emoji and half-width kana ratatui measures differently from terminals (`strip_control`) | src/k8s.rs |
 | read the kubeconfig the way kubectl does: missing `$KUBECONFIG` entries skipped, first file wins (`read_kubeconfig`) | src/k8s/setup.rs |
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
 | the namespace picker's highlighted row in the current list, by name and clamped when the name is gone (`Picker`, `picker_row`); the pickers key and draw code both resolve through it | src/app.rs, src/ui/pods.rs |

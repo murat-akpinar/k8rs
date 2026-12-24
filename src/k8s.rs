@@ -10,6 +10,8 @@ use kube::api::ListParams;
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::NamespaceResourceScope;
 use kube::{Api, Client, Config, Resource};
+use ratatui::buffer::CellWidth;
+use ratatui::text::Span;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
@@ -139,25 +141,55 @@ fn pod_scope(namespace: Option<&str>) -> String {
     namespace.map_or_else(|| "all namespaces".into(), |ns| format!("namespace {ns}"))
 }
 
-// U+FE0F (emoji style) goes too: ratatui writes a space after such a character, terminals that
-// draw it two cells wide put the space after both, and the rest of the row lands one cell off.
-// The joiners around that character go with it: `🤷\u{200d}♂` alone is measured wider than drawn.
+// The rest is for characters ratatui and terminals disagree on, which would leave old cells on
+// screen: the emoji style U+FE0F goes, and a half-width voicing mark becomes the combining one, or
+// the full-width one where there is no letter to combine with.
 pub fn strip_control(s: &str) -> String {
     const EMOJI_STYLE: char = '\u{fe0f}';
-    const JOINER: char = '\u{200d}';
     let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().filter(|c| !c.is_control()).peekable();
-    while let Some(c) = chars.next() {
-        if c != EMOJI_STYLE {
-            out.push(c);
-            continue;
+    for c in s.chars().filter(|c| !c.is_control() && *c != EMOJI_STYLE) {
+        let follows = out.ends_with(|p: char| !p.is_whitespace());
+        out.push(match c {
+            '\u{ff9e}' if follows => '\u{3099}',
+            '\u{ff9f}' if follows => '\u{309a}',
+            '\u{ff9e}' => '\u{309b}',
+            '\u{ff9f}' => '\u{309c}',
+            _ => c,
+        });
+    }
+    if out.contains(JOINER) {
+        split_wide_emoji(&out)
+    } else {
+        out
+    }
+}
+
+const JOINER: char = '\u{200d}';
+
+// A joiner stays in an emoji that ratatui and terminals both give 2 cells, and between letters,
+// where it is spelling. Any other one goes, and its parts are drawn side by side.
+fn split_wide_emoji(text: &str) -> String {
+    // ratatui measures these alone as 1 cell, terminals draw 2.
+    const DRAWN_WIDE: [char; 4] = ['⛹', '🏋', '🏌', '🕵'];
+    let is_letter = |c: char| c < '\u{2000}' || c == JOINER;
+    let span = Span::raw(text);
+    let mut out = String::with_capacity(text.len());
+    let mut parts = span
+        .styled_graphemes(span.style)
+        .map(|g| g.symbol)
+        .peekable();
+    while let Some(part) = parts.next() {
+        let first = part.chars().next().map_or("", |c| &part[..c.len_utf8()]);
+        let one_emoji = part.cell_width() == 2
+            && (first.cell_width() == 2 || first.starts_with(DRAWN_WIDE))
+            && !part.ends_with(JOINER);
+        let spelling = part.chars().all(is_letter)
+            && parts.peek().is_none_or(|next| next.starts_with(is_letter));
+        if one_emoji || spelling {
+            out.push_str(part);
+        } else {
+            out.extend(part.chars().filter(|&c| c != JOINER));
         }
-        chars.next_if_eq(&JOINER);
-        let styled = out.pop();
-        if out.ends_with(JOINER) {
-            out.pop();
-        }
-        out.extend(styled);
     }
     out
 }
@@ -687,5 +719,38 @@ mod tests {
         assert_eq!(strip_control("🏳\u{fe0f}\u{200d}⚧\u{fe0f}x"), "🏳⚧x");
         let family = "👨\u{200d}👩\u{200d}👧";
         assert_eq!(strip_control(family), family);
+    }
+
+    // Cells as tmux 3.8a and kitty draw them.
+    #[test]
+    fn strip_control_leaves_text_as_wide_as_terminals_draw_it() {
+        for (raw, drawn, cells) in [
+            ("ｶ\u{ff9e}", "ｶ\u{3099}", 1),
+            ("ﾊ\u{ff9f}", "ﾊ\u{309a}", 1),
+            ("\u{ff9e}x", "\u{309b}x", 3),
+            ("( \u{ff9f}Д\u{ff9f})", "( \u{309c}Д\u{309a})", 6),
+            ("❤\u{200d}🔥", "❤🔥", 3),
+            ("🤷\u{200d}♂", "🤷♂", 3),
+            ("🏳\u{200d}⚧", "🏳⚧", 2),
+            ("👁\u{200d}🗨", "👁🗨", 2),
+            ("👩\u{200d}❤\u{200d}💋\u{200d}👨", "👩❤💋👨", 7),
+            ("❤\u{fe0f}\u{200d}♂\u{fe0f}", "❤♂", 2),
+            ("🅰\u{200d}🔥", "🅰🔥", 3),
+            ("a\u{200d}❤\u{fe0f}b", "a❤b", 3),
+            ("🔥\u{200d}a", "🔥a", 3),
+            ("🕵\u{fe0f}\u{200d}♂\u{fe0f}", "🕵\u{200d}♂", 2),
+        ] {
+            let shown = strip_control(raw);
+            assert_eq!(shown, drawn);
+            let span = Span::raw(&shown);
+            let wide = span.styled_graphemes(span.style);
+            assert_eq!(wide.map(|g| g.symbol.cell_width()).sum::<u16>(), cells);
+        }
+    }
+
+    #[test]
+    fn strip_control_keeps_joiners_between_letters() {
+        let text = "न\u{94d}\u{200d}त\u{94d}\u{200d}र";
+        assert_eq!(strip_control(text), text);
     }
 }

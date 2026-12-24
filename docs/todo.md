@@ -1306,10 +1306,18 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `strip_control` drops U+FE0F, and the joiners around the character it styles, in every view: `⚠️` is drawn as `⚠` (user, 2026-12-24).
   - Acceptance: the same ConfigMap scrolled with `G` and `g` shows no stale cell at both sizes
 
-- [ ] Half-width kana with a voicing mark leaves stale cells when a view scrolls (found in the emoji box)
-  - Seen live in tmux and in kitty's parser at 80×24: a YAML value full of `ｶﾞ` (U+FF76 U+FF9E), then `G`: old letters stay behind each pair. ratatui measures the pair as 3 cells, tmux 3.8a draws 2, kitty 1; the cells between are never written. `❤` U+200D `🔥` and `🤷` U+200D `♂` typed without U+FE0F are measured the same way (3 cells, drawn as 1 or 2); not tried in the app.
-  - Ask the user first: change the text in `strip_control`, or leave it as rare.
+- [x] Half-width kana with a voicing mark leaves stale cells when a view scrolls (found in the emoji box)
+  - Cause: ratatui-core 0.1.2 adds a cell for U+FF9E / U+FF9F, and unicode-width 0.2.3 already counts one, so `ｶﾞ` is measured as 3 cells; tmux 3.8a draws 2, kitty 1.
+  - `strip_control` writes the combining U+3099 / U+309A instead: 1 cell in all three (user, 2026-12-24). A mark at the start of a text or after a space, as in `( ﾟДﾟ)`, becomes the full-width U+309B / U+309C: 2 cells in all three.
+  - A joined emoji keeps its U+200D only when ratatui and both terminals give it 2 cells (`👨‍👩‍👧`, `🕵‍♂`); any other one is drawn as separate emoji: `❤‍🔥` as `❤🔥`, `🤷‍♂` as `🤷♂` (user, 2026-12-24).
+  - Known limit: joiners between letters (Devanagari, Sinhala, Arabic) stay, because they are spelling; ratatui and terminals measure some of them differently.
   - Acceptance: a ConfigMap full of `ｶﾞ` scrolled with `G` and `g` shows no stale cell at both sizes
+
+- [ ] Single emoji that ratatui measures differently from terminals shift their row (found in the kana box)
+  - Measured over U+2600–27BF and U+1F300–1FAFF: `☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐` are 1 cell in ratatui (unicode-width 0.2.3) and 2 in tmux 3.8a and kitty. The emoji box did not fix these: `✌️` is drawn as `✌` and still shifts. The other way round, 10 newer ones (`🫝`, `🫺`, …) are 2 in ratatui and 1 in both terminals. `⛹🏽‍♂` is drawn 4 cells wide by tmux, 2 by kitty, measured 3. Not tried in the app.
+  - Also: a text cut with `…` inside a joined emoji (`bounded`, `whole_message`, `fit_text`) can end in U+200D before the `…`; found by code review, not reproduced.
+  - Ask the user first: replace or pad them in `strip_control`, or leave them as rare.
+  - Acceptance: a ConfigMap full of `✌️` and `🕵` scrolled with `G` and `g` shows no stale cell at both sizes
 
 - [ ] Hide the volume settings written inside a pod or a workload's template (found in the ConfigMaps box)
   - `spec.volumes[].csi.volumeAttributes` and `spec.volumes[].flexVolume.options` are printed as they are in the YAML view; a password can sit there as in a PersistentVolume's (user, 2026-12-24).
