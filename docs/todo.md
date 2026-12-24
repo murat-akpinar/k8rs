@@ -1470,7 +1470,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - First screen: 481 to 506 ms before, 256 to 284 ms after; with a denied cluster-wide pod list 567 to 610 ms before, 352 to 378 ms after. The pods, the nodes and the rest of the Overview now load at the same time.
     - The old and new Overview, run side by side three times, were identical in both cases, counts included.
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - against kind with `seed` + `seed-extra`, paste a `tui-snapshot` at 120×36 and 80×24 of:
       - each kind group, with one kind selected and its row summary
@@ -1490,6 +1490,25 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `reset_for_context` clears the Job, HPA and Events watches and the Resources slot (unit test)
 
 ## Phase 5: Analysis reports (read-only)
+
+- [ ] Fix: a "could not be read" note goes away when the watch recovers
+  - Found by the review at the Phase 4b closure, confirmed by reading `kube-runtime` 5.3.0 (`src/watcher.rs`, `State::InitListed` and `State::Watching`); not reproduced live. After a dropped connection the watcher resumes from its last resourceVersion and yields nothing, so `jobs_error`, `hpas_error`, `events_error`, `pods_error` and `nodes_error` (`src/app.rs`) stay set until an object changes. In a quiet cluster the note stays, although `docs/screens.md` says it goes away.
+  - Ask first, because both ways have a price: restart the watcher after a drop (a new LIST clears the error, but behind a load balancer that cuts idle connections every minute that is a full LIST every minute), or clear the error when no new failure came for longer than the longest backoff (no extra LIST, but the note goes late and on a guess).
+  - Acceptance: a unit test with a local fake API server that drops the watch once and then stays quiet; live on `kind-k8rs` through a proxy that is stopped and started, the note comes and goes; the number of LISTs per drop is written here
+
+- [ ] Fix: the help popup groups its keys as drawn in `docs/screens.md`
+  - Found at the Phase 4b closure: the popup is still one flat list (`HELP_KEYS`, `src/ui.rs`). The approved design ("Help popup (`?`)", 2026-12-17) has an Everywhere group and one named after the screen underneath, lists only keys that work there, and has `d` and `y`, which the popup does not name at all.
+  - Acceptance: the popup lists `d · y` on Pods and leaves `l` out on Resources; a unit test per screen; no line is cut; a tui-snapshot over Pods and over Resources at 120×36 and 80×24
+
+- [ ] Hide container commands and arguments until `v`
+  - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.
+  - Uses: `mask_env_with` (`src/describe.rs`) and `Shown::mask_values` (`src/yaml.rs`), which already blank env values and HTTP headers in a pod spec and in workload templates. Add the rule to `.claude/rules/security.md` and the text to `docs/screens.md`.
+  - Acceptance: a unit test for a Pod, a Deployment and a CronJob, hidden and revealed; a tui-snapshot of a pod's YAML at 80×24, hidden and revealed
+  - security-reviewer (credentials on screen)
+
+- [ ] HPA metrics: Pods, Object and External in `TARGETS`
+  - From the TODO in `src/k8s/hpas.rs` (`metric_text`): these three print `<unknown type>`; kubectl prints their current and target values (`formatHPAMetrics` in `pkg/printers/internalversion/printers.go`).
+  - Acceptance: a unit test per metric type with the text kubectl v1.37 prints for the same object; the TODO is gone
 
 - [ ] Screen design: Analysis tab, and how reports load
   - Ask first: are reports computed when opened (a refresh key, and "as of HH:MM" in the title), or watched like the other tabs? `.claude/rules/kubernetes.md` says lists that stay on screen are watched. If the user picks "on open", write `docs/decisions/NNN-report-cadence.md` as an exception to that rule and add it to the PROJECT.md Decisions list.
