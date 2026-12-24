@@ -4,9 +4,9 @@ use k8s_openapi::api::core::v1::{
     PodSpec, PodStatus,
 };
 use k8s_openapi::jiff::Timestamp;
-use kube::{Api, Client};
+use kube::Client;
 
-use super::{bounded, for_each_page};
+use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 
 const NONE: &str = "<none>";
 const NODE_LOST: &str = "NodeLost";
@@ -320,17 +320,20 @@ pub fn slim(pod: &Pod) -> Pod {
     pod
 }
 
-pub async fn list_pods(client: &Client, ns: Option<&str>) -> Result<Vec<PodRow>> {
-    let (api, scope) = match ns {
-        Some(ns) => (Api::<Pod>::namespaced(client.clone(), ns), ns.to_owned()),
-        None => (Api::<Pod>::all(client.clone()), "all namespaces".into()),
-    };
-    let mut rows = Vec::new();
-    for_each_page(&api, |page| rows.extend(page.iter().map(PodRow::from)))
-        .await
-        .with_context(|| format!("list pods in {scope}"))?;
+pub async fn list_pods(
+    client: &Client,
+    ns: Option<&str>,
+    now: Timestamp,
+) -> Result<(Vec<PodRow>, PodGroups)> {
+    let (mut rows, mut groups) = (Vec::new(), PodGroups::default());
+    for_each_page(&scoped_api::<Pod>(client, ns), |page| {
+        rows.extend(page.iter().map(PodRow::from));
+        groups.add(page, now);
+    })
+    .await
+    .with_context(|| format!("list pods in {}", pod_scope(ns)))?;
     rows.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
-    Ok(rows)
+    Ok((rows, groups))
 }
 
 #[cfg(test)]

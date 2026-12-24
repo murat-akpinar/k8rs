@@ -1461,10 +1461,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - 600 such pods: `load` lists them before the watch does and sets most of the peak. Pages of 500 everywhere 518 to 682 MB; 50 in the watch only 409 to 488 MB, the live rows far after 3.4 s instead of 2.2 s; 50 in `load` too 143 to 234 MB, but the first screen far after 3.9 s instead of 1.4 s.
     - Only Jobs and HPAs take pages of 50 (user, 2026-12-24); nodes, pods and probe events keep 500. 5000 Jobs at 100 ms a round trip take about 10 s (calculated, not measured).
 
-- [ ] List the pods and nodes once in the first load
+- [x] List the pods and nodes once in the first load
   - `load` (`src/k8s.rs`) lists the pods for the rows (`pods_or_fallback`) and again for the counts (`pod_groups` in `fetch_overview`), and the nodes twice as well (`list_nodes`, `node_counts`); the watchers then list both a third time.
   - Take the rows and the counts from the same pages; a denied cluster-wide pod list must still fall back to the context's namespace.
   - Acceptance: one pod and one node LIST per load, the Overview counts unchanged on `kind-k8rs`, and the first screen's time before and after with 100 ms a round trip
+  - Measured on `kind-k8rs` (release build, a local proxy that adds 100 ms a round trip and logs the requests, five runs each):
+    - One pod and one node LIST per load (two of each before); the watches still list both once more.
+    - First screen: 481 to 506 ms before, 256 to 284 ms after; with a denied cluster-wide pod list 567 to 610 ms before, 352 to 378 ms after. The pods, the nodes and the rest of the Overview now load at the same time.
+    - The old and new Overview, run side by side three times, were identical in both cases, counts included.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

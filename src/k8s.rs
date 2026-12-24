@@ -443,23 +443,6 @@ where
     }
 }
 
-async fn node_counts(nodes: &Api<Node>, now: Timestamp) -> Result<Counts> {
-    let mut counts = Counts::default();
-    for_each_page(nodes, |page| {
-        let c = summarise(page, &[], now);
-        counts.nodes_ready += c.nodes_ready;
-        counts.nodes_total += c.nodes_total;
-    })
-    .await?;
-    Ok(counts)
-}
-
-async fn pod_groups(pods: &Api<Pod>, now: Timestamp) -> Result<PodGroups> {
-    let mut groups = PodGroups::default();
-    for_each_page(pods, |page| groups.add(page, now)).await?;
-    Ok(groups)
-}
-
 // Feeds a count and the namespace picker, so a denied list shows its reason there instead
 // of stopping k8rs.
 async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, String> {
@@ -484,31 +467,22 @@ async fn created_at(namespaces: &Api<Namespace>) -> Result<Option<Timestamp>> {
     }
 }
 
-// `pod_namespace` is the fallback of a denied cluster-wide pod list: the counts then cover it only.
-async fn fetch_overview(cluster: &Cluster, pod_namespace: Option<&str>) -> Result<Overview> {
+// `load` fills in the counts, from the lists the rows come from.
+async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     let client = &cluster.client;
-    let nodes = Api::<Node>::all(client.clone());
-    let pods = scoped_api::<Pod>(client, pod_namespace);
     let namespaces = Api::<Namespace>::all(client.clone());
-    let now = Timestamp::now();
     let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {
         tokio::try_join!(
             async { client.apiserver_version().await.context("get /version") },
-            async { node_counts(&nodes, now).await.context("list nodes") },
-            async {
-                pod_groups(&pods, now)
-                    .await
-                    .with_context(|| format!("list pods in {}", pod_scope(pod_namespace)))
-            },
             created_at(&namespaces),
         )
     });
-    let (version, nodes, pods, created) = fetched?;
+    let (version, created) = fetched?;
     Ok(Overview {
         context: bounded(&cluster.context),
         server: strip_control(&cluster.server),
         k8s_version: bounded(&version.git_version),
-        counts: Counts { pods, ..nodes },
+        counts: Counts::default(),
         namespaces: namespace_names,
         created,
         certs: cluster.certs.clone(),
@@ -537,32 +511,33 @@ fn denied_reason(err: &anyhow::Error) -> Option<String> {
     (failure.kind == ApiFailure::Denied).then_some(failure.text)
 }
 
-async fn pods_or_fallback(cluster: &Cluster) -> Result<(Vec<PodRow>, Option<Fallback>)> {
-    let denied = match list_pods(&cluster.client, None).await {
-        Ok(pods) => return Ok((pods, None)),
+async fn pods_or_fallback(
+    cluster: &Cluster,
+    now: Timestamp,
+) -> Result<(Vec<PodRow>, PodGroups, Option<Fallback>)> {
+    let reason = match list_pods(&cluster.client, None, now).await {
+        Ok((pods, groups)) => return Ok((pods, groups, None)),
         Err(err) => denied_reason(&err).ok_or(err)?,
     };
     let namespace = cluster.namespace.clone();
-    let pods = list_pods(&cluster.client, Some(&namespace)).await?;
-    Ok((
-        pods,
-        Some(Fallback {
-            namespace,
-            reason: denied,
-        }),
-    ))
+    let (pods, groups) = list_pods(&cluster.client, Some(&namespace), now).await?;
+    Ok((pods, groups, Some(Fallback { namespace, reason })))
 }
 // --- END FEATURE: pods-fallback ---
 
 pub async fn load(cluster: &Cluster) -> Result<Loaded> {
-    let (pods, fallback) = pods_or_fallback(cluster).await?;
-    let namespace = fallback.as_ref().map(|f| f.namespace.as_str());
-    let (overview, nodes) = tokio::try_join!(
-        fetch_overview(cluster, namespace),
-        list_nodes(&cluster.client)
+    let now = Timestamp::now();
+    let ((pods, groups, fallback), (nodes, node_counts), overview) = tokio::try_join!(
+        pods_or_fallback(cluster, now),
+        list_nodes(&cluster.client, now),
+        fetch_overview(cluster),
     )?;
+    let counts = Counts {
+        pods: groups,
+        ..node_counts
+    };
     Ok(Loaded {
-        overview,
+        overview: Overview { counts, ..overview },
         nodes,
         pods,
         fallback,
@@ -627,6 +602,9 @@ mod tests {
         PodStatus,
     };
     use kube::config::Kubeconfig;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Sender, channel};
 
     #[test]
     fn pod_scope_names_the_namespace_or_all_of_them() {
@@ -808,6 +786,108 @@ mod tests {
         );
         assert_eq!(denied_reason(&status(401)), None);
         assert_eq!(denied_reason(&anyhow!("boom")), None);
+    }
+
+    // Answers one request per connection; the pods of `lab` come in two pages.
+    fn answer(path: &str, deny_all_pods: bool) -> (u16, String) {
+        let pod = |name: &str, phase: &str| {
+            format!(r#"{{"metadata":{{"name":"{name}"}},"status":{{"phase":"{phase}"}}}}"#)
+        };
+        let list = |items: &str, next: &str| {
+            format!(r#"{{"metadata":{{"continue":"{next}"}},"items":[{items}]}}"#)
+        };
+        let body = match path.split('?').next().unwrap_or_default() {
+            "/version" => r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"",
+                "gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#
+                .into(),
+            "/api/v1/nodes" => list(
+                r#"{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#,
+                "",
+            ),
+            "/api/v1/pods" if deny_all_pods => {
+                let denied = r#"{"kind":"Status","status":"Failure","message":"no","reason":"Forbidden","code":403}"#;
+                return (403, denied.into());
+            }
+            "/api/v1/pods" => list(&pod("all", "Running"), ""),
+            "/api/v1/namespaces/lab/pods" if path.contains("continue=") => {
+                list(&pod("a", "Pending"), "")
+            }
+            "/api/v1/namespaces/lab/pods" => list(&pod("b", "Running"), "next"),
+            "/api/v1/namespaces" => list("", ""),
+            _ => r#"{"metadata":{"name":"kube-system"}}"#.into(),
+        };
+        (200, body)
+    }
+
+    fn serve(listener: &TcpListener, deny_all_pods: bool, paths: &Sender<String>) {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let head: Vec<String> = lines
+                .map_while(Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let Some(path) = head.first().and_then(|l| l.split(' ').nth(1)) else {
+                continue;
+            };
+            let (code, body) = answer(path, deny_all_pods);
+            paths.send(path.to_owned()).unwrap();
+            let len = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\n\
+                 content-length: {len}\r\nconnection: close\r\n\r\n{body}"
+            );
+        }
+    }
+
+    // Loads from a local stub API server; the second value is every pod and node LIST it was sent.
+    fn load_from_stub(deny_all_pods: bool) -> (Loaded, Vec<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || serve(&listener, deny_all_pods, &tx));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let loaded = runtime.block_on(async {
+            let client = Client::try_from(Config::new(url.parse().unwrap())).unwrap();
+            let cluster = Cluster {
+                watch_client: client.clone(),
+                client,
+                context: "stub".into(),
+                server: url,
+                namespace: "lab".into(),
+                certs: Vec::new(),
+            };
+            load(&cluster).await.unwrap()
+        });
+        let is_counted = |p: &String| p.contains("/pods") || p.contains("/nodes");
+        let mut lists: Vec<String> = rx.try_iter().filter(is_counted).collect();
+        lists.sort();
+        (loaded, lists)
+    }
+
+    #[test]
+    fn a_load_lists_pods_and_nodes_once_for_the_rows_and_the_counts() {
+        let (loaded, lists) = load_from_stub(false);
+        assert_eq!(lists.len(), 2, "{lists:?}");
+        assert_eq!((loaded.nodes.len(), loaded.pods.len()), (1, 1));
+        let counts = &loaded.overview.counts;
+        assert_eq!((counts.nodes_ready, counts.nodes_total), (1, 1));
+        assert_eq!((counts.pods.running, counts.pods.total()), (1, 1));
+        assert_eq!(loaded.fallback, None);
+    }
+
+    #[test]
+    fn a_denied_pod_list_takes_the_rows_and_the_counts_from_every_page_of_the_namespace() {
+        let (loaded, lists) = load_from_stub(true);
+        let lab = lists.iter().filter(|p| p.contains("/namespaces/lab/pods"));
+        assert_eq!((lab.count(), lists.len()), (2, 4), "{lists:?}");
+        let names: Vec<&str> = loaded.pods.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        let pods = loaded.overview.counts.pods;
+        assert_eq!((pods.running, pods.pending, pods.total()), (1, 1, 2));
+        assert_eq!(loaded.overview.counts.nodes_total, 1);
+        assert_eq!(loaded.fallback.unwrap().namespace, "lab");
     }
 
     #[test]

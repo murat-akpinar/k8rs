@@ -6,7 +6,7 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::jiff::Timestamp;
 use kube::{Api, Client};
 
-use super::{bounded, for_each_page};
+use super::{Counts, bounded, for_each_page, summarise};
 
 const ROLE_PREFIX: &str = "node-role.kubernetes.io/";
 const ROLE_LABEL: &str = "kubernetes.io/role";
@@ -221,14 +221,18 @@ pub fn slim_node(node: &Node) -> Node {
     node
 }
 
-pub async fn list_nodes(client: &Client) -> Result<Vec<NodeRow>> {
-    let mut rows = Vec::new();
+// The counts' pods stay 0: they come from `list_pods`.
+pub async fn list_nodes(client: &Client, now: Timestamp) -> Result<(Vec<NodeRow>, Counts)> {
+    let (mut rows, mut counts) = (Vec::new(), Counts::default());
     for_each_page(&Api::<Node>::all(client.clone()), |page| {
         rows.extend(page.iter().map(NodeRow::from));
+        let c = summarise(page, &[], now);
+        counts.nodes_ready += c.nodes_ready;
+        counts.nodes_total += c.nodes_total;
     })
     .await
     .context("list nodes")?;
-    Ok(rows)
+    Ok((rows, counts))
 }
 
 #[cfg(test)]
