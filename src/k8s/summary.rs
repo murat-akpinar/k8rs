@@ -7,6 +7,7 @@ use k8s_openapi::api::core::v1::{
     ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service, ServiceAccount,
 };
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
+use k8s_openapi::api::rbac::v1::{PolicyRule, RoleBinding, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
@@ -22,10 +23,13 @@ use super::services::{MAX_SELECTOR_LABELS, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, storage};
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
-use crate::ui::format_age;
+use crate::ui::{fit_text, format_age};
 
 const NOT_SET: &str = "not set";
 const DEFAULT_RETRIES: i32 = 6;
+// Three lists and the words between them fit in what `bounded` keeps.
+const LIST_MAX: usize = 120;
+const RULE_LABELS: [&str; 4] = ["Rule 1", "Rule 2", "Rule 3", "Rule 4"];
 
 // --- START FEATURE: row-summary ---
 // What the box under the Resources table says about one object: a sentence and up to four facts.
@@ -561,6 +565,143 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
     }
 }
 
+// Stops at `LIST_MAX` and says so with `…`, so a huge list costs no more than its shown part.
+fn list(items: impl Iterator<Item = String>) -> String {
+    let mut out = String::new();
+    for item in items {
+        let item = fit_text(&bounded(&item), LIST_MAX);
+        if out.is_empty() {
+            out = item;
+        } else if out.chars().count() + item.chars().count() > LIST_MAX {
+            out.push_str(", …");
+            break;
+        } else {
+            out.push_str(", ");
+            out.push_str(&item);
+        }
+    }
+    out
+}
+
+fn distinct(items: Option<&Vec<String>>) -> Vec<&str> {
+    let mut seen = HashSet::new();
+    let items = items.into_iter().flatten().map(String::as_str);
+    items.filter(|item| seen.insert(*item)).collect()
+}
+
+// As `kubectl describe role` names it: `deployments.apps/scale`; only `*` alone is put in words.
+fn resource_text(group: &str, resource: &str) -> String {
+    match (resource, group) {
+        ("*", "*") => return "every resource".into(),
+        ("*", "") => return "every resource in the core group".into(),
+        ("*", _) => return format!("every resource in {group}"),
+        (_, "") => return resource.into(),
+        _ => {}
+    }
+    match resource.split_once('/') {
+        Some((base, part)) => format!("{base}.{group}/{part}"),
+        None => format!("{resource}.{group}"),
+    }
+}
+
+// Groups and resources are made distinct first: repeated ones would multiply without end.
+// Each text is built only when asked for: `list` stops early, and one name can be very long.
+fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
+    let groups = distinct(rule.api_groups.as_ref());
+    let names = distinct(rule.resources.as_ref());
+    let pairs = 0..names.len() * groups.len();
+    pairs.map(move |i| resource_text(groups[i % groups.len()], names[i / groups.len()]))
+}
+
+fn rule_text(rule: &PolicyRule) -> String {
+    let verbs = if rule.verbs.iter().any(|v| v == "*") {
+        "every action".into()
+    } else {
+        list(rule.verbs.iter().cloned())
+    };
+    let what = fact_text(&list(resources(rule)), "nothing");
+    match rule.resource_names.as_deref().unwrap_or_default() {
+        [] => format!("{verbs} on {what}"),
+        only => format!("{verbs} on {what} named {}", list(only.iter().cloned())),
+    }
+}
+
+pub(super) fn role(rules: &[PolicyRule]) -> Summary {
+    let text = match rules {
+        [] => "Allows nothing: it has no rules.".into(),
+        [rule] => format!("Allows {}.", rule_text(rule)),
+        _ => {
+            let mut seen = HashSet::new();
+            let all = rules.iter().flat_map(resources);
+            let all = list(all.filter(|name| seen.insert(name.clone())));
+            format!("Its {} rules cover {all}.", rules.len())
+        }
+    };
+    let shown = if rules.len() > RULE_LABELS.len() {
+        RULE_LABELS.len() - 1
+    } else {
+        rules.len()
+    };
+    let facts = RULE_LABELS.into_iter().zip(&rules[..shown]);
+    let mut facts: Vec<Fact> = facts.map(|(l, r)| fact(l, &rule_text(r))).collect();
+    if shown < rules.len() {
+        facts.push(fact("More", &format!("{} more rules", rules.len() - shown)));
+    }
+    Summary {
+        sentence: sentence(&text),
+        facts,
+    }
+}
+
+fn account_text(subject: &Subject) -> String {
+    match subject.namespace.as_deref() {
+        Some(namespace) => format!("{namespace}/{}", subject.name),
+        None => subject.name.clone(),
+    }
+}
+
+fn subject_text(subject: &Subject) -> String {
+    let name = &subject.name;
+    match subject.kind.as_str() {
+        "ServiceAccount" => account_text(subject),
+        "User" => format!("user {name}"),
+        "Group" => format!("group {name}"),
+        kind => format!("{kind} {name}"),
+    }
+}
+
+pub(super) fn role_binding(obj: &RoleBinding, role: &str) -> Summary {
+    let subjects = obj.subjects.as_deref().unwrap_or_default();
+    let short = |text: &str| fit_text(&bounded(text), LIST_MAX);
+    let given = short(&format!("{} {}", obj.role_ref.kind, obj.role_ref.name));
+    let gives = format!("what {given} allows, in this namespace only.");
+    let text = match subjects {
+        [] => "Gives nothing to anyone: it names no account, user or group.".into(),
+        [one] => format!("{} gets {gives}", short(&subject_text(one))),
+        [first, rest @ ..] => {
+            format!(
+                "{} and {} more get {gives}",
+                short(&subject_text(first)),
+                rest.len()
+            )
+        }
+    };
+    let named = |label, kind: &str, text: fn(&Subject) -> String| {
+        let of_kind = subjects.iter().filter(|s| s.kind == kind).map(text);
+        fact(label, &fact_text(&list(of_kind), "none"))
+    };
+    let name = |s: &Subject| s.name.clone();
+    Summary {
+        sentence: sentence(&text),
+        facts: vec![
+            fact("Role", role),
+            named("Service accounts", "ServiceAccount", account_text),
+            named("Users", "User", name),
+            named("Groups", "Group", name),
+        ],
+    }
+}
+
 pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
     Summary {
         sentence: sentence(&row.message),
@@ -577,7 +718,7 @@ pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::access::ServiceAccountRow;
+    use crate::k8s::access::{RoleBindingRow, RoleRow, ServiceAccountRow};
     use crate::k8s::config_maps::ConfigMapRow;
     use crate::k8s::kinds::row_of;
     use crate::k8s::network_policies::NetworkPolicyRow;
@@ -1006,6 +1147,175 @@ mod tests {
         );
         let on = json!({"automountServiceAccountToken": true});
         assert_eq!(says::<ServiceAccountRow>(on), gets);
+    }
+
+    fn rule(groups: &[&str], resources: &[&str], verbs: &[&str]) -> Value {
+        json!({"apiGroups": groups, "resources": resources, "verbs": verbs})
+    }
+
+    #[test]
+    fn a_role_says_what_its_rules_allow() {
+        let of = |rules: Value| lines::<RoleRow>(json!({"rules": rules}));
+        let nothing = "Allows nothing: it has no rules.";
+        assert_eq!(of(json!([])), [nothing]);
+        assert_eq!(lines::<RoleRow>(json!({})), [nothing]);
+        assert_eq!(
+            of(json!([rule(&[""], &["pods"], &["get", "list"])])),
+            ["Allows get, list on pods.", "Rule 1: get, list on pods"]
+        );
+        let mut limited = rule(&[""], &["configmaps"], &["get"]);
+        limited["resourceNames"] = json!(["kube-proxy"]);
+        assert_eq!(
+            of(json!([limited]))[0],
+            "Allows get on configmaps named kube-proxy."
+        );
+        assert_eq!(
+            of(json!([
+                rule(&[""], &["secrets"], &["get"]),
+                rule(&["", "events.k8s.io"], &["events"], &["create"]),
+                rule(&[""], &["secrets"], &["delete"]),
+            ])),
+            [
+                "Its 3 rules cover secrets, events, events.events.k8s.io.",
+                "Rule 1: get on secrets",
+                "Rule 2: create on events, events.events.k8s.io",
+                "Rule 3: delete on secrets"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_with_more_than_four_rules_counts_the_rest() {
+        let of = |n: usize| {
+            let rules = vec![rule(&[""], &["pods"], &["get"]); n];
+            lines::<RoleRow>(json!({ "rules": rules }))
+        };
+        assert_eq!(of(4)[4], "Rule 4: get on pods");
+        assert_eq!(of(5)[3..], ["Rule 3: get on pods", "More: 2 more rules"]);
+    }
+
+    #[test]
+    fn a_rule_puts_wildcards_in_words_and_names_resources_as_kubectl_describe() {
+        for (group, resource, want) in [
+            ("*", "*", "every resource"),
+            ("", "*", "every resource in the core group"),
+            ("apps", "*", "every resource in apps"),
+            ("", "pods/log", "pods/log"),
+            ("apps", "deployments/scale", "deployments.apps/scale"),
+            (
+                "coordination.k8s.io",
+                "leases",
+                "leases.coordination.k8s.io",
+            ),
+        ] {
+            assert_eq!(resource_text(group, resource), want);
+        }
+        let all = json!({"rules": [rule(&["*"], &["*"], &["get", "*"])]});
+        assert_eq!(
+            says::<RoleRow>(all),
+            "Allows every action on every resource."
+        );
+        let none = json!({"rules": [rule(&[""], &[], &["get"])]});
+        assert_eq!(says::<RoleRow>(none), "Allows get on nothing.");
+    }
+
+    #[test]
+    fn a_role_binding_says_who_gets_which_role() {
+        let of = |kind: &str, subjects: Value| {
+            lines::<RoleBindingRow>(json!({"subjects": subjects,
+                "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": kind, "name": "r"}}))
+        };
+        let account = json!({"kind": "ServiceAccount", "name": "limited", "namespace": "lab"});
+        let user = json!({"kind": "User", "name": "jane"});
+        let group = json!({"kind": "Group", "name": "system:nodes"});
+        assert_eq!(
+            of("Role", json!([account])),
+            [
+                "lab/limited gets what Role r allows, in this namespace only.",
+                "Role: Role/r",
+                "Service accounts: lab/limited",
+                "Users: none",
+                "Groups: none"
+            ]
+        );
+        assert_eq!(
+            of("ClusterRole", json!([group, user, account])),
+            [
+                "group system:nodes and 2 more get what ClusterRole r allows, in this namespace only.",
+                "Role: ClusterRole/r",
+                "Service accounts: lab/limited",
+                "Users: jane",
+                "Groups: system:nodes"
+            ]
+        );
+        let long = json!({"kind": "User", "name": "x".repeat(5_000)});
+        let long = lines::<RoleBindingRow>(json!({"subjects": [long, long],
+            "roleRef": {"kind": "Role", "name": "y".repeat(5_000)}}));
+        assert!(
+            long[0].contains("… and 1 more get what Role y"),
+            "{}",
+            long[0]
+        );
+        assert!(long[0].ends_with("… allows, in this namespace only."));
+        assert_eq!(
+            of("Role", json!([user]))[0],
+            "user jane gets what Role r allows, in this namespace only."
+        );
+        assert_eq!(
+            of("Role", json!([]))[0],
+            "Gives nothing to anyone: it names no account, user or group."
+        );
+    }
+
+    #[test]
+    fn a_role_or_binding_with_very_long_lists_is_summarised_in_linear_time() {
+        let same = vec![""; 200_000];
+        let many: Vec<String> = (0..40_000).map(|i| format!("r{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let rules = json!({"rules": [rule(&same, &same, &same), rule(&many, &many, &many)]});
+        let subject = json!({"kind": "User", "name": "jane"});
+        let binding = json!({"roleRef": {"kind": "Role", "name": "r"},
+            "subjects": vec![subject; 40_000]});
+        let (rules, binding) = (from_value(rules).unwrap(), from_value(binding).unwrap());
+        let start = std::time::Instant::now();
+        let summaries = [
+            row_of::<RoleRow>(&rules).summary,
+            row_of::<RoleBindingRow>(&binding).summary,
+        ];
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        assert!(format!("{summaries:?}").len() < 5000);
+    }
+
+    #[test]
+    fn a_long_resource_list_never_hides_that_a_rule_is_limited_to_some_objects() {
+        let kinds: Vec<String> = (0..40).map(|i| format!("certificates{i}")).collect();
+        let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+        let mut long = rule(&["cert-manager.io"], &kinds, &["get"]);
+        long["resourceNames"] = json!(["app"]);
+        let all = lines::<RoleRow>(json!({"rules": [long]}));
+        assert!(all[0].ends_with(", … named app."), "{}", all[0]);
+        assert!(all[1].ends_with(", … named app"), "{}", all[1]);
+        let mut blank = rule(&[""], &["pods"], &["get"]);
+        blank["resourceNames"] = json!(["\u{1b}"]);
+        let blank = says::<RoleRow>(json!({"rules": [blank]}));
+        assert!(blank.starts_with("Allows get on pods named"), "{blank}");
+        let one = list(["x".repeat(5_000)].into_iter());
+        assert!(one.chars().count() == LIST_MAX && one.ends_with('…'));
+    }
+
+    #[test]
+    fn a_long_resource_name_is_not_built_for_every_group_at_once() {
+        let groups: Vec<String> = (0..5_000).map(|i| format!("g{i}")).collect();
+        let rule = PolicyRule {
+            api_groups: Some(groups),
+            resources: Some(vec!["x".repeat(100_000)]),
+            ..PolicyRule::default()
+        };
+        let mut all = resources(&rule);
+        let start = std::time::Instant::now();
+        assert!(all.next().is_some());
+        assert!(start.elapsed().as_millis() < 50, "{:?}", start.elapsed());
+        assert_eq!(all.count(), 4_999);
     }
 
     #[test]

@@ -473,6 +473,9 @@ capture() {
   capture_object pvcs pvc unbound lab
   capture_object configmaps cm app-settings lab
   capture_storage
+  mkdir -p tests/fixtures/rbac
+  kubectl --context "$ctx" -n lab get role pod-reader -o json >tests/fixtures/rbac/role-pod-reader.json
+  kubectl --context "$ctx" -n lab get rolebinding pod-reader -o json >tests/fixtures/rbac/rolebinding-pod-reader.json
   pod=$(kubectl --context "$ctx" -n lab get pod -l batch.kubernetes.io/job-name=broken-job -o jsonpath='{.items[0].metadata.name}')
   [ -n "$pod" ] || { echo "no pod for Job lab/broken-job; run seed-extra first" >&2; return 1; }
   kubectl --context "$ctx" -n lab get pod "$pod" -o json >tests/fixtures/jobs/broken-job-pod.json

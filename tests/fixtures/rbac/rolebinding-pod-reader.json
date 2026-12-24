@@ -1,0 +1,26 @@
+{
+    "apiVersion": "rbac.authorization.k8s.io/v1",
+    "kind": "RoleBinding",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"annotations\":{},\"name\":\"pod-reader\",\"namespace\":\"lab\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"Role\",\"name\":\"pod-reader\"},\"subjects\":[{\"kind\":\"ServiceAccount\",\"name\":\"limited\",\"namespace\":\"lab\"}]}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:49Z",
+        "name": "pod-reader",
+        "namespace": "lab",
+        "resourceVersion": "206279",
+        "uid": "4726fe0b-4a1b-444f-bc13-b8515420f9b1"
+    },
+    "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "pod-reader"
+    },
+    "subjects": [
+        {
+            "kind": "ServiceAccount",
+            "name": "limited",
+            "namespace": "lab"
+        }
+    ]
+}

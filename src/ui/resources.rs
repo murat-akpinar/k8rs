@@ -1293,6 +1293,26 @@ mod tests {
     }
 
     #[test]
+    fn a_role_keeps_when_it_was_made_and_a_binding_its_age_at_80_columns() {
+        let name = "system::extension-apiserver-authentication-reader";
+        let made = "2026-12-20T09:37:49Z";
+        let mut a = loaded(vec![row("kube-system", name, &[made])]);
+        a.resources.kind = KindId::Role;
+        let narrow = screen(80, 24, &a);
+        assert!(contains(&narrow, "CREATED AT") && contains(&narrow, made));
+        assert_eq!(command(&a), "kubectl get roles -A");
+        assert!(!keys(&a).contains("describe") && !keys(&a).contains("YAML"));
+        let role = format!("Role/{name}");
+        let mut a = loaded(vec![row("kube-system", name, &[&role])]);
+        a.resources.kind = KindId::RoleBinding;
+        assert!(contains(&screen(140, 24, &a), &role));
+        let narrow = screen(80, 24, &a);
+        assert!(contains(&narrow, "AGE") && contains(&narrow, "→ ROLE"));
+        assert_eq!(command(&a), "kubectl get rolebindings -A");
+        assert!(!keys(&a).contains("describe") && !keys(&a).contains("YAML"));
+    }
+
+    #[test]
     fn a_table_with_rows_names_the_keys_of_the_kinds_the_groups_and_the_row() {
         let a = loaded(vec![row("lab", "web", &["1/1"])]);
         assert_eq!(

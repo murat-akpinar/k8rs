@@ -1167,6 +1167,8 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | StorageClasses | `·` Makes disks with rancher.io/local-path when a pod first needs one. · `·` Makes disks with rancher.io/local-path as soon as they are claimed. | Provisioner, When released, Can grow, Default |
 | ConfigMaps | `·` Holds 2 keys; their values stay hidden. (one key: Holds 1 key; its value stays hidden.) · `·` It is empty: it has no keys. | Keys (names), Size (all values, in bytes), Can change (`no` when `immutable`) |
 | ServiceAccounts | `·` Pods that run as it get an API token, unless the pod says no. · `·` Pods that run as it get no API token, unless the pod asks for one. (`automountServiceAccountToken: false`) | Pull secrets (names, or `none`), Secrets (how many it lists, or `none`; no Secret is read) |
+| Roles | `·` Allows get, list on pods. (one rule; limited to some objects: Allows get on configmaps named kube-proxy.) · `·` Its 2 rules cover secrets, events, events.events.k8s.io. · `·` Allows nothing: it has no rules. | Rule 1 to Rule 4 (`update on configmaps named cluster-info`); with more than four, Rule 1 to Rule 3 and More (`2 more rules`) |
+| RoleBindings | `·` lab/limited gets what Role pod-reader allows, in this namespace only. · `·` group system:nodes and 1 more get what Role kubeadm:kubelet-config allows, in this namespace only. · `·` Gives nothing to anyone: it names no account, user or group. | Role (`Role/pod-reader`), Service accounts, Users, Groups (names, or `none`) |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 
 #### Keys and help
@@ -1592,6 +1594,23 @@ Describe of `lab/app-settings`:
 - There is no `SECRETS` column: kubectl no longer prints one. The number is a fact of the row summary.
 - List only: `d`, `y` and `Enter` do nothing and the key line names none of them. `n` and `/` work.
 - What an account may do is not shown: asking the API server for it is a create call.
+
+### Access: Roles and RoleBindings
+
+**Approved 2026-12-24:** the user approved the text. Headers read from `kubectl --context kind-k8rs get role -A` and `get rolebinding -A` (server v1.37.0) on 2026-12-24.
+
+| Kind | Columns, as `kubectl get <kind> -A` | `$` line |
+|---|---|---|
+| Roles | `NAMESPACE` `NAME` `CREATED AT` | `kubectl get roles -A` |
+| RoleBindings | `NAMESPACE` `NAME` `ROLE` `AGE` | `kubectl get rolebindings -A` |
+
+- `CREATED AT` is the creation time as kubectl prints it (`2026-12-20T09:37:49Z`): kubectl has no `AGE` for Roles. It is the last column, so it is always kept, as `AGE` is.
+- `ROLE` is `Role/<name>` or `ClusterRole/<name>`. Where it does not fit it is hidden, and the sentence still names the role.
+- A rule reads `<verbs> on <resources>`, then ` named <names>` when it is limited to some objects. A resource outside the core group is written `leases.coordination.k8s.io`, and a part of one `deployments.apps/scale`, as `kubectl describe role` does. The verb `*` reads `every action`; the resource `*` reads `every resource`, with ` in <group>` unless the group is `*` (`in the core group` for the empty one).
+- A list of verbs, resources, object names or accounts stops at about 120 characters with `, …`, so a long one never pushes ` named <names>` out of the text.
+- An account in a sentence is `lab/limited`, a user `user jane`, a group `group system:nodes`. With several, the sentence names the first in the object's order and counts the rest.
+- k8rs does not check that the role a binding names exists.
+- List only: `d`, `y` and `Enter` do nothing and the key line names none of them. `n` and `/` work.
 
 ### Events: the full list
 

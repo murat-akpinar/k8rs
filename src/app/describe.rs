@@ -53,6 +53,8 @@ fn api_kind(id: KindId) -> &'static str {
         KindId::StorageClass => "StorageClass",
         KindId::ConfigMap => "ConfigMap",
         KindId::ServiceAccount => "ServiceAccount",
+        KindId::Role => "Role",
+        KindId::RoleBinding => "RoleBinding",
         KindId::Event => "Event",
     }
 }

@@ -2177,15 +2177,17 @@ mod tests {
     }
 
     #[test]
-    fn a_service_account_opens_nothing_but_can_be_scoped() {
-        let mut a = connected(resources());
-        a.resources.kind = KindId::ServiceAccount;
-        for key in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('y')] {
-            press(&mut a, key);
-            assert!(a.describe.is_none() && a.yaml.is_none() && !a.detail);
+    fn the_access_kinds_open_nothing_but_can_be_scoped() {
+        for kind in [KindId::ServiceAccount, KindId::Role, KindId::RoleBinding] {
+            let mut a = connected(resources());
+            a.resources.kind = kind;
+            for key in [KeyCode::Enter, KeyCode::Char('d'), KeyCode::Char('y')] {
+                press(&mut a, key);
+                assert!(a.describe.is_none() && a.yaml.is_none() && !a.detail);
+            }
+            press(&mut a, KeyCode::Char('n'));
+            assert!(a.picker.is_some());
         }
-        press(&mut a, KeyCode::Char('n'));
-        assert!(a.picker.is_some());
     }
 
     #[test]

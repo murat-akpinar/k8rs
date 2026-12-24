@@ -1,0 +1,28 @@
+{
+    "apiVersion": "rbac.authorization.k8s.io/v1",
+    "kind": "Role",
+    "metadata": {
+        "annotations": {
+            "kubectl.kubernetes.io/last-applied-configuration": "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"Role\",\"metadata\":{\"annotations\":{},\"name\":\"pod-reader\",\"namespace\":\"lab\"},\"rules\":[{\"apiGroups\":[\"\"],\"resources\":[\"pods\"],\"verbs\":[\"get\",\"list\"]}]}\n"
+        },
+        "creationTimestamp": "2026-12-20T09:37:49Z",
+        "name": "pod-reader",
+        "namespace": "lab",
+        "resourceVersion": "206278",
+        "uid": "62f39f62-08b7-4fe1-bcaa-90e7a652eddf"
+    },
+    "rules": [
+        {
+            "apiGroups": [
+                ""
+            ],
+            "resources": [
+                "pods"
+            ],
+            "verbs": [
+                "get",
+                "list"
+            ]
+        }
+    ]
+}

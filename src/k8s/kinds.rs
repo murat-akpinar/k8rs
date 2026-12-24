@@ -5,7 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
 
-use super::access::ServiceAccountRow;
+use super::access::{RoleBindingRow, RoleRow, ServiceAccountRow};
 use super::config_maps::ConfigMapRow;
 use super::events::EventListRow;
 use super::hpas::HpaRow;
@@ -87,6 +87,8 @@ pub enum KindId {
     StorageClass,
     ConfigMap,
     ServiceAccount,
+    Role,
+    RoleBinding,
     Event,
 }
 
@@ -238,6 +240,24 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::Role,
+        group: KindGroup::Access,
+        title: "Roles",
+        short: None,
+        kubectl: "roles",
+        api_group: "rbac.authorization.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
+        id: KindId::RoleBinding,
+        group: KindGroup::Access,
+        title: "RoleBindings",
+        short: None,
+        kubectl: "rolebindings",
+        api_group: "rbac.authorization.k8s.io",
+        namespaced: true,
+    },
+    KindEntry {
         id: KindId::Event,
         group: KindGroup::Events,
         title: "Events",
@@ -299,6 +319,8 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::StorageClass => StorageClassRow::COLUMNS,
         KindId::ConfigMap => ConfigMapRow::COLUMNS,
         KindId::ServiceAccount => ServiceAccountRow::COLUMNS,
+        KindId::Role => RoleRow::COLUMNS,
+        KindId::RoleBinding => RoleBindingRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }
 }
@@ -309,7 +331,10 @@ pub fn has_describe(id: KindId) -> bool {
 }
 
 pub fn has_yaml(id: KindId) -> bool {
-    !matches!(id, KindId::ServiceAccount | KindId::Event)
+    !matches!(
+        id,
+        KindId::ServiceAccount | KindId::Role | KindId::RoleBinding | KindId::Event
+    )
 }
 
 pub fn table_row<R: KindRow>(row: &R) -> TableRow {
