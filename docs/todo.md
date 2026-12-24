@@ -1502,9 +1502,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Found at the Phase 4b closure: the popup is still one flat list (`HELP_KEYS`, `src/ui.rs`). The approved design ("Help popup (`?`)", 2026-12-17) has an Everywhere group and one named after the screen underneath, lists only keys that work there, and has `d` and `y`, which the popup does not name at all.
   - Acceptance: the popup lists `d · y` on Pods and leaves `l` out on Resources; a unit test per screen; no line is cut; a tui-snapshot over Pods and over Resources at 120×36 and 80×24
 
-- [ ] Fix: `Shift+Tab` goes to the previous tab
+- [x] Fix: `Shift+Tab` goes to the previous tab
   - Found while grouping the help popup: `docs/screens.md` ("Tab bar", "Keys") names it, but no code handles it (`tab_key`, `src/app.rs`, knows only `Tab`; terminals send `BackTab`).
   - Acceptance: a unit test through `handle_key`: it wraps from Overview to Resources, and does nothing with a popup, picker or view open
+
+- [ ] Fix: the linear-time test of roles and bindings fails on a busy machine
+  - Found while closing the `Shift+Tab` box: `a_role_or_binding_with_very_long_lists_is_summarised_in_linear_time` (`src/k8s/summary.rs`) allows 2 seconds of wall clock; with a build and clippy running beside it, it took 2.06 s and failed. Alone it passes.
+  - The test must still fail if the summary becomes quadratic. How it measures that (for example two sizes compared instead of a fixed limit) is asked before the test is changed.
+  - Acceptance: it passes with `cargo clippy` and `cargo build` running at the same time, and fails when a quadratic step is put back
 
 - [ ] Hide container commands and arguments until `v`
   - From the security review at the Phase 4b closure (user, 2026-12-24): the YAML view shows `command`, `args` and the `exec` commands of probes and lifecycle hooks as they are, so a password passed as an argument is readable.

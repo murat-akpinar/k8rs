@@ -156,9 +156,9 @@ impl App {
     }
 }
 
-fn next(tab: Tab) -> Tab {
+fn tab_after(tab: Tab, steps: usize) -> Tab {
     let i = TABS.iter().position(|&t| t == tab).unwrap_or(0);
-    TABS[(i + 1) % TABS.len()]
+    TABS[(i + steps) % TABS.len()]
 }
 
 fn moved(selected: usize, len: usize, step: isize) -> usize {
@@ -615,7 +615,8 @@ fn table_key(app: &mut App, code: KeyCode, len: usize) {
 fn tab_key(app: &mut App, code: KeyCode) {
     let tab = match code {
         KeyCode::Char(c) => numbered(c).unwrap_or(app.tab),
-        KeyCode::Tab => next(app.tab),
+        KeyCode::Tab => tab_after(app.tab, 1),
+        KeyCode::BackTab => tab_after(app.tab, TABS.len() - 1),
         _ => app.tab,
     };
     if tab != app.tab {
@@ -917,6 +918,49 @@ mod tests {
         assert_eq!(a.tab, Tab::Resources);
         assert!(a.kind_request.is_some());
         press(&mut a, KeyCode::Tab);
+        assert_eq!(a.tab, Tab::Overview);
+    }
+
+    #[test]
+    fn shift_tab_goes_to_the_previous_tab_and_wraps() {
+        let mut a = nodes(3);
+        a.selected = 2;
+        shift(&mut a, KeyCode::BackTab);
+        assert_eq!((a.tab, a.selected), (Tab::Overview, 0));
+        shift(&mut a, KeyCode::BackTab);
+        assert_eq!(a.tab, Tab::Resources);
+        assert!(a.kind_request.is_some());
+        for want in [Tab::Problems, Tab::Pods, Tab::Nodes] {
+            shift(&mut a, KeyCode::BackTab);
+            assert_eq!(a.tab, want);
+        }
+    }
+
+    #[test]
+    fn shift_tab_does_nothing_with_a_popup_picker_view_or_prompt_open() {
+        let keys = ['?', 'l', 'd', 'y', 'n', '/'].map(KeyCode::Char);
+        for open in keys.into_iter().chain([KeyCode::Enter]) {
+            let mut a = pods();
+            a.pods = vec![pod("lab", "web-7d4")];
+            a.pod_objs = vec![pod_json("web-7d4", None)];
+            press(&mut a, open);
+            let is_open = |a: &App| {
+                a.help
+                    || a.detail
+                    || a.log.is_some()
+                    || a.describe.is_some()
+                    || a.yaml.is_some()
+                    || a.picker.is_some()
+                    || a.typing
+            };
+            assert!(is_open(&a), "{open:?} opened nothing");
+            shift(&mut a, KeyCode::BackTab);
+            assert!(is_open(&a), "{open:?} was closed");
+            assert_eq!(a.tab, Tab::Pods, "{open:?}");
+        }
+        let mut a = with_contexts(&["a", "b"], "a");
+        shift(&mut a, KeyCode::BackTab);
+        assert!(a.contexts.is_some());
         assert_eq!(a.tab, Tab::Overview);
     }
 

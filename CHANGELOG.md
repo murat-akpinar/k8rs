@@ -139,6 +139,7 @@
 - Show repeating events once and explain what the lists cannot say
 - Clear a could-not-be-read note when the watch recovers
 - Group the help popup by where the keys work
+- Go to the previous tab with Shift+Tab
 
 ### Maintenance
 
