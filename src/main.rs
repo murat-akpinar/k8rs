@@ -49,12 +49,12 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
 use crate::k8s::{
-    Cluster, ConfigMapKeys, ConfigMapRow, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow,
-    Failure, HpaRow, IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded,
-    LogBuffer, NetworkPolicyRow, PvRow, PvcRow, RoleBindingRow, RoleRow, ServiceAccountRow,
-    ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, connect,
-    list_contexts, load, row_of, scoped_api, slim, slim_event, slim_hpa, slim_job, slim_node,
-    stream_logs, watch_kind,
+    Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow, CronJobRow,
+    DaemonSetRow, DeploymentRow, EventListRow, Failure, HpaRow, IngressClassRow, IngressRow,
+    JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, NetworkPolicyRow, PvRow, PvcRow,
+    RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow,
+    StorageClassRow, TableRow, connect, list_contexts, load, row_of, scoped_api, slim, slim_event,
+    slim_hpa, slim_job, slim_node, stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -340,6 +340,8 @@ fn watch_object(
         | KindId::ServiceAccount
         | KindId::Role
         | KindId::RoleBinding
+        | KindId::ClusterRole
+        | KindId::ClusterRoleBinding
         | KindId::Event => no_watch(),
     }
 }
@@ -426,7 +428,12 @@ fn watch_kind_yaml(
         KindId::Pv => watch_yaml(Api::<PersistentVolume>::all(client.clone()), watch),
         KindId::StorageClass => watch_yaml(Api::<StorageClass>::all(client.clone()), watch),
         KindId::ConfigMap => watch_yaml(scoped_api::<ConfigMap>(client, namespace), watch),
-        KindId::ServiceAccount | KindId::Role | KindId::RoleBinding | KindId::Event => no_watch(),
+        KindId::ServiceAccount
+        | KindId::Role
+        | KindId::RoleBinding
+        | KindId::ClusterRole
+        | KindId::ClusterRoleBinding
+        | KindId::Event => no_watch(),
     }
 }
 
@@ -488,6 +495,8 @@ fn begin_kind(session: &Session, request: KindRequest) {
         KindId::ServiceAccount => watch_rows::<ServiceAccountRow>(scoped_api(&client, ns), tx),
         KindId::Role => watch_rows::<RoleRow>(scoped_api(&client, ns), tx),
         KindId::RoleBinding => watch_rows::<RoleBindingRow>(scoped_api(&client, ns), tx),
+        KindId::ClusterRole => watch_rows::<ClusterRoleRow>(Api::all(client), tx),
+        KindId::ClusterRoleBinding => watch_rows::<ClusterRoleBindingRow>(Api::all(client), tx),
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX; cap it in the watch if a cluster has tens of thousands.
         KindId::Event => watch_rows::<EventListRow>(scoped_api(&client, ns), tx),
     };

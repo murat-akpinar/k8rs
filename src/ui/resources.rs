@@ -1313,6 +1313,43 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_role_and_its_binding_are_cluster_wide_and_keep_their_time_at_80_columns() {
+        let name = "system:controller:".to_owned() + &"n".repeat(70);
+        let made = "2026-12-20T09:37:49Z";
+        for (kind, cell, title, noun, kept) in [
+            (
+                KindId::ClusterRole,
+                made,
+                "ClusterRoles",
+                "clusterroles",
+                made,
+            ),
+            (
+                KindId::ClusterRoleBinding,
+                "ClusterRole/limited",
+                "ClusterRoleBindings",
+                "clusterrolebindings",
+                "→ ROLE",
+            ),
+        ] {
+            let mut a = loaded(vec![TableRow {
+                namespace: None,
+                ..row("", &name, &[cell])
+            }]);
+            a.resources.kind = kind;
+            let narrow = screen(80, 24, &a);
+            assert!(contains(&narrow, kept), "{narrow:?}");
+            assert!(contains(&narrow, columns(kind).last().unwrap()));
+            assert!(contains(&narrow, &format!("{title} · cluster-wide · 1")));
+            assert_eq!(command(&a), format!("kubectl get {noun}"));
+            assert_eq!(
+                keys(&a),
+                "←/→ kind | ⇧←/→ group | j/k move | / filter | ? help | q quit"
+            );
+        }
+    }
+
+    #[test]
     fn a_table_with_rows_names_the_keys_of_the_kinds_the_groups_and_the_row() {
         let a = loaded(vec![row("lab", "web", &["1/1"])]);
         assert_eq!(

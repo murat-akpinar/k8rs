@@ -2191,6 +2191,28 @@ mod tests {
     }
 
     #[test]
+    fn the_cluster_wide_access_kinds_open_nothing_and_ignore_the_namespace_pick() {
+        for kind in [KindId::ClusterRole, KindId::ClusterRoleBinding] {
+            let mut a = connected(resources());
+            a.scope = Some("shop".into());
+            resources::select_kind(&mut a, kind);
+            assert_eq!(a.kind_request.take().map(|r| r.namespace), Some(None));
+            a.resources.rows = connected(resources()).resources.rows;
+            a.selected = 0;
+            for key in ['\n', 'd', 'y', 'n'] {
+                let code = if key == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(key)
+                };
+                press(&mut a, code);
+                assert!(a.describe.is_none() && a.yaml.is_none() && !a.detail);
+                assert!(a.picker.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn a_namespaced_row_without_a_namespace_opens_nothing() {
         let mut a = connected(resources());
         a.selected = 0;

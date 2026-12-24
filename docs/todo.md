@@ -1390,7 +1390,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the screens.md lines
   - security-reviewer (API text on screen)
 
-- [ ] Access: ClusterRoles and ClusterRoleBindings (list only)
+- [x] Access: ClusterRoles and ClusterRoleBindings (list only)
+  - Decided (user, 2026-12-24): the text in `docs/screens.md`; that a ClusterRole collects its rules from others (`aggregationRule`) is not shown.
   - Also: the kind's mark, sentence and facts, as the row summary boxes define them; add its row to the per-kind table in `docs/screens.md`.
   - Uses: as in the ServiceAccounts box
   - `docs/screens.md` first: the two cluster-wide tables, with no `d`/`y` hint

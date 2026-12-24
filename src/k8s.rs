@@ -34,7 +34,9 @@ mod storage;
 mod summary;
 mod watch;
 mod workloads;
-pub use access::{RoleBindingRow, RoleRow, ServiceAccountRow};
+pub use access::{
+    ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
+};
 pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
 pub use failure::Loaded as KindLoaded;

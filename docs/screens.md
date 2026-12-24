@@ -1169,6 +1169,8 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | ServiceAccounts | `·` Pods that run as it get an API token, unless the pod says no. · `·` Pods that run as it get no API token, unless the pod asks for one. (`automountServiceAccountToken: false`) | Pull secrets (names, or `none`), Secrets (how many it lists, or `none`; no Secret is read) |
 | Roles | `·` Allows get, list on pods. (one rule; limited to some objects: Allows get on configmaps named kube-proxy.) · `·` Its 2 rules cover secrets, events, events.events.k8s.io. · `·` Allows nothing: it has no rules. | Rule 1 to Rule 4 (`update on configmaps named cluster-info`); with more than four, Rule 1 to Rule 3 and More (`2 more rules`) |
 | RoleBindings | `·` lab/limited gets what Role pod-reader allows, in this namespace only. · `·` group system:nodes and 1 more get what Role kubeadm:kubelet-config allows, in this namespace only. · `·` Gives nothing to anyone: it names no account, user or group. | Role (`Role/pod-reader`), Service accounts, Users, Groups (names, or `none`) |
+| ClusterRoles | as Roles, and for addresses: `·` Allows get on /healthz, /livez, /readyz, /version, /version/. · `·` Its 2 rules cover every resource, every URL. | as Roles |
+| ClusterRoleBindings | `·` lab/limited gets what ClusterRole limited allows, in the whole cluster. · `·` group system:authenticated and 1 more get what ClusterRole system:public-info-viewer allows, in the whole cluster. · `·` Gives nothing to anyone: it names no account, user or group. | as RoleBindings |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 
 #### Keys and help
@@ -1611,6 +1613,21 @@ Describe of `lab/app-settings`:
 - An account in a sentence is `lab/limited`, a user `user jane`, a group `group system:nodes`. With several, the sentence names the first in the object's order and counts the rest.
 - k8rs does not check that the role a binding names exists.
 - List only: `d`, `y` and `Enter` do nothing and the key line names none of them. `n` and `/` work.
+
+### Access: ClusterRoles and ClusterRoleBindings
+
+**Approved 2026-12-24:** the user approved the text. Headers read from `kubectl --context kind-k8rs get clusterrole` and `get clusterrolebinding` (server v1.37.0) on 2026-12-24.
+
+| Kind | Columns, as `kubectl get <kind>` | `$` line |
+|---|---|---|
+| ClusterRoles | `NAME` `CREATED AT` | `kubectl get clusterroles` |
+| ClusterRoleBindings | `NAME` `ROLE` `AGE` | `kubectl get clusterrolebindings` |
+
+- Both are cluster-wide. Rules, accounts and `CREATED AT` read as under Roles and RoleBindings.
+- A ClusterRole can also allow addresses of the API server (`nonResourceURLs`). They are listed as they are, `/api/*` included; `*` alone reads `every URL`.
+- `ROLE` is hidden below 162 columns on `kind-k8rs`, where a name takes up to 69 characters and a role up to 81; the sentence and the Role fact name the role.
+- That `admin`, `edit` and `view` collect their rules from other ClusterRoles (`aggregationRule`) is not shown; the collected rules are.
+- List only: `n`, `d`, `y` and `Enter` do nothing and the key line names none of them. `/` works.
 
 ### Events: the full list
 

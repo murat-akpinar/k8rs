@@ -7,7 +7,7 @@ use k8s_openapi::api::core::v1::{
     ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service, ServiceAccount,
 };
 use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
-use k8s_openapi::api::rbac::v1::{PolicyRule, RoleBinding, Subject};
+use k8s_openapi::api::rbac::v1::{PolicyRule, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
@@ -613,13 +613,25 @@ fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
     pairs.map(move |i| resource_text(groups[i % groups.len()], names[i / groups.len()]))
 }
 
+fn url_text(url: &str) -> String {
+    match url {
+        "*" => "every URL".into(),
+        url => url.into(),
+    }
+}
+
+fn targets(rule: &PolicyRule) -> impl Iterator<Item = String> {
+    let urls = distinct(rule.non_resource_urls.as_ref());
+    resources(rule).chain(urls.into_iter().map(url_text))
+}
+
 fn rule_text(rule: &PolicyRule) -> String {
     let verbs = if rule.verbs.iter().any(|v| v == "*") {
         "every action".into()
     } else {
         list(rule.verbs.iter().cloned())
     };
-    let what = fact_text(&list(resources(rule)), "nothing");
+    let what = fact_text(&list(targets(rule)), "nothing");
     match rule.resource_names.as_deref().unwrap_or_default() {
         [] => format!("{verbs} on {what}"),
         only => format!("{verbs} on {what} named {}", list(only.iter().cloned())),
@@ -632,7 +644,7 @@ pub(super) fn role(rules: &[PolicyRule]) -> Summary {
         [rule] => format!("Allows {}.", rule_text(rule)),
         _ => {
             let mut seen = HashSet::new();
-            let all = rules.iter().flat_map(resources);
+            let all = rules.iter().flat_map(targets);
             let all = list(all.filter(|name| seen.insert(name.clone())));
             format!("Its {} rules cover {all}.", rules.len())
         }
@@ -670,11 +682,15 @@ fn subject_text(subject: &Subject) -> String {
     }
 }
 
-pub(super) fn role_binding(obj: &RoleBinding, role: &str) -> Summary {
-    let subjects = obj.subjects.as_deref().unwrap_or_default();
+pub(super) fn role_binding(
+    subjects: &[Subject],
+    given: &RoleRef,
+    role: &str,
+    reach: &str,
+) -> Summary {
     let short = |text: &str| fit_text(&bounded(text), LIST_MAX);
-    let given = short(&format!("{} {}", obj.role_ref.kind, obj.role_ref.name));
-    let gives = format!("what {given} allows, in this namespace only.");
+    let given = short(&format!("{} {}", given.kind, given.name));
+    let gives = format!("what {given} allows, {reach}.");
     let text = match subjects {
         [] => "Gives nothing to anyone: it names no account, user or group.".into(),
         [one] => format!("{} gets {gives}", short(&subject_text(one))),
@@ -718,7 +734,9 @@ pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::access::{RoleBindingRow, RoleRow, ServiceAccountRow};
+    use crate::k8s::access::{
+        ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
+    };
     use crate::k8s::config_maps::ConfigMapRow;
     use crate::k8s::kinds::row_of;
     use crate::k8s::network_policies::NetworkPolicyRow;
@@ -1220,6 +1238,54 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_role_names_the_urls_it_allows() {
+        let of = |rules: Value| lines::<ClusterRoleRow>(json!({"rules": rules}));
+        let urls = |urls: &[&str], verb: &str| json!({"nonResourceURLs": urls, "verbs": [verb]});
+        assert_eq!(
+            of(json!([urls(&["/healthz", "/api/*", "/healthz"], "get")])),
+            [
+                "Allows get on /healthz, /api/*.",
+                "Rule 1: get on /healthz, /api/*"
+            ]
+        );
+        assert_eq!(
+            of(json!([rule(&["*"], &["*"], &["*"]), urls(&["*"], "*")])),
+            [
+                "Its 2 rules cover every resource, every URL.",
+                "Rule 1: every action on every resource",
+                "Rule 2: every action on every URL"
+            ]
+        );
+        assert_eq!(
+            lines::<ClusterRoleRow>(json!({})),
+            ["Allows nothing: it has no rules."]
+        );
+    }
+
+    #[test]
+    fn a_cluster_role_binding_reaches_the_whole_cluster() {
+        let of = |subjects: Value| {
+            lines::<ClusterRoleBindingRow>(json!({"subjects": subjects,
+                "roleRef": {"kind": "ClusterRole", "name": "limited"}}))
+        };
+        let account = json!({"kind": "ServiceAccount", "name": "limited", "namespace": "lab"});
+        assert_eq!(
+            of(json!([account])),
+            [
+                "lab/limited gets what ClusterRole limited allows, in the whole cluster.",
+                "Role: ClusterRole/limited",
+                "Service accounts: lab/limited",
+                "Users: none",
+                "Groups: none"
+            ]
+        );
+        assert_eq!(
+            of(json!(null))[0],
+            "Gives nothing to anyone: it names no account, user or group."
+        );
+    }
+
+    #[test]
     fn a_role_binding_says_who_gets_which_role() {
         let of = |kind: &str, subjects: Value| {
             lines::<RoleBindingRow>(json!({"subjects": subjects,
@@ -1272,7 +1338,8 @@ mod tests {
         let same = vec![""; 200_000];
         let many: Vec<String> = (0..40_000).map(|i| format!("r{i}")).collect();
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        let rules = json!({"rules": [rule(&same, &same, &same), rule(&many, &many, &many)]});
+        let rules = json!({"rules": [rule(&same, &same, &same), rule(&many, &many, &many),
+            {"nonResourceURLs": same, "verbs": same}, {"nonResourceURLs": many, "verbs": many}]});
         let subject = json!({"kind": "User", "name": "jane"});
         let binding = json!({"roleRef": {"kind": "Role", "name": "r"},
             "subjects": vec![subject; 40_000]});

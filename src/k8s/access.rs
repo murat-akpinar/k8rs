@@ -1,5 +1,5 @@
 use k8s_openapi::api::core::v1::ServiceAccount;
-use k8s_openapi::api::rbac::v1::{Role, RoleBinding};
+use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding, RoleRef};
 use k8s_openapi::jiff::Timestamp;
 
 use super::bounded;
@@ -40,6 +40,14 @@ impl KindRow for ServiceAccountRow {
 }
 // --- END FEATURE: service-account-row ---
 
+fn made(id: &Identity) -> String {
+    id.created.map_or_else(String::new, |t| t.to_string())
+}
+
+fn role_text(role: &RoleRef) -> String {
+    bounded(&format!("{}/{}", role.kind, role.name))
+}
+
 // --- START FEATURE: role-row ---
 #[derive(Debug, PartialEq)]
 pub struct RoleRow {
@@ -66,7 +74,7 @@ impl KindRow for RoleRow {
         self.id.created
     }
     fn cells(&self) -> Vec<String> {
-        vec![self.id.created.map_or_else(String::new, |t| t.to_string())]
+        vec![made(&self.id)]
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::role(obj.rules.as_deref().unwrap_or_default())
@@ -86,10 +94,9 @@ impl KindRow for RoleBindingRow {
     const COLUMNS: &'static [&'static str] = &["NAMESPACE", "NAME", "ROLE", "AGE"];
 
     fn from_obj(obj: &RoleBinding) -> Self {
-        let role = &obj.role_ref;
         Self {
             id: identity(&obj.metadata),
-            role: bounded(&format!("{}/{}", role.kind, role.name)),
+            role: role_text(&obj.role_ref),
         }
     }
     fn name(&self) -> &str {
@@ -105,10 +112,85 @@ impl KindRow for RoleBindingRow {
         vec![self.role.clone()]
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
-        summary::role_binding(obj, &self.role)
+        let subjects = obj.subjects.as_deref().unwrap_or_default();
+        summary::role_binding(
+            subjects,
+            &obj.role_ref,
+            &self.role,
+            "in this namespace only",
+        )
     }
 }
 // --- END FEATURE: role-binding-row ---
+
+// --- START FEATURE: cluster-role-row ---
+#[derive(Debug, PartialEq)]
+pub struct ClusterRoleRow {
+    id: Identity,
+}
+
+impl KindRow for ClusterRoleRow {
+    type Obj = ClusterRole;
+    const COLUMNS: &'static [&'static str] = &["NAME", "CREATED AT"];
+
+    fn from_obj(obj: &ClusterRole) -> Self {
+        Self {
+            id: identity(&obj.metadata),
+        }
+    }
+    fn name(&self) -> &str {
+        &self.id.name
+    }
+    fn namespace(&self) -> Option<&str> {
+        None
+    }
+    fn created(&self) -> Option<Timestamp> {
+        self.id.created
+    }
+    fn cells(&self) -> Vec<String> {
+        vec![made(&self.id)]
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::role(obj.rules.as_deref().unwrap_or_default())
+    }
+}
+// --- END FEATURE: cluster-role-row ---
+
+// --- START FEATURE: cluster-role-binding-row ---
+#[derive(Debug, PartialEq)]
+pub struct ClusterRoleBindingRow {
+    id: Identity,
+    pub role: String,
+}
+
+impl KindRow for ClusterRoleBindingRow {
+    type Obj = ClusterRoleBinding;
+    const COLUMNS: &'static [&'static str] = &["NAME", "ROLE", "AGE"];
+
+    fn from_obj(obj: &ClusterRoleBinding) -> Self {
+        Self {
+            id: identity(&obj.metadata),
+            role: role_text(&obj.role_ref),
+        }
+    }
+    fn name(&self) -> &str {
+        &self.id.name
+    }
+    fn namespace(&self) -> Option<&str> {
+        None
+    }
+    fn created(&self) -> Option<Timestamp> {
+        self.id.created
+    }
+    fn cells(&self) -> Vec<String> {
+        vec![self.role.clone()]
+    }
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        let subjects = obj.subjects.as_deref().unwrap_or_default();
+        summary::role_binding(subjects, &obj.role_ref, &self.role, "in the whole cluster")
+    }
+}
+// --- END FEATURE: cluster-role-binding-row ---
 
 #[cfg(test)]
 mod tests {
@@ -157,6 +239,27 @@ mod tests {
     }
 
     #[test]
+    fn a_cluster_role_and_its_binding_have_no_namespace() {
+        let meta = json!({"name": "limited", "creationTimestamp": "2026-12-20T09:37:49Z"});
+        let role: ClusterRole = from_value(json!({"metadata": meta})).unwrap();
+        let row = row_of::<ClusterRoleRow>(&role);
+        assert_eq!((row.namespace.as_deref(), &*row.name), (None, "limited"));
+        assert_eq!(row.cells, ["2026-12-20T09:37:49Z"]);
+        assert_eq!(row.mark, Mark::None);
+        assert_eq!(ClusterRoleRow::COLUMNS, ["NAME", "CREATED AT"]);
+
+        let binding: ClusterRoleBinding = from_value(json!({"metadata": meta,
+            "roleRef": {"kind": "ClusterRole", "name": "limited"}}))
+        .unwrap();
+        let row = row_of::<ClusterRoleBindingRow>(&binding);
+        assert_eq!((row.namespace.as_deref(), &*row.name), (None, "limited"));
+        assert_eq!(row.cells, ["ClusterRole/limited"]);
+        assert_eq!(row.created, "2026-12-20T09:37:49Z".parse().ok());
+        assert_eq!(row.mark, Mark::None);
+        assert_eq!(ClusterRoleBindingRow::COLUMNS, ["NAME", "ROLE", "AGE"]);
+    }
+
+    #[test]
     fn hostile_role_and_binding_text_reaches_the_row_stripped_and_cut() {
         let bad = format!("x\x1b[2J{}", "n".repeat(10_000));
         let meta = json!({"name": bad, "namespace": bad});
@@ -166,7 +269,11 @@ mod tests {
         let binding = json!({"metadata": meta, "roleRef": {"kind": bad, "name": bad},
             "subjects": [subject(&bad), subject("User"), subject("Group"),
                 subject("ServiceAccount")]});
+        let urls = json!({"metadata": meta, "rules": [
+            {"nonResourceURLs": [bad, "/x"], "verbs": [bad]}]});
         for row in [
+            row_of::<ClusterRoleRow>(&from_value(urls).unwrap()),
+            row_of::<ClusterRoleBindingRow>(&from_value(binding.clone()).unwrap()),
             row_of::<RoleRow>(&from_value(role).unwrap()),
             row_of::<RoleBindingRow>(&from_value(binding).unwrap()),
         ] {

@@ -5,7 +5,9 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
 
-use super::access::{RoleBindingRow, RoleRow, ServiceAccountRow};
+use super::access::{
+    ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
+};
 use super::config_maps::ConfigMapRow;
 use super::events::EventListRow;
 use super::hpas::HpaRow;
@@ -89,6 +91,8 @@ pub enum KindId {
     ServiceAccount,
     Role,
     RoleBinding,
+    ClusterRole,
+    ClusterRoleBinding,
     Event,
 }
 
@@ -258,6 +262,24 @@ pub const KINDS: &[KindEntry] = &[
         namespaced: true,
     },
     KindEntry {
+        id: KindId::ClusterRole,
+        group: KindGroup::Access,
+        title: "ClusterRoles",
+        short: None,
+        kubectl: "clusterroles",
+        api_group: "rbac.authorization.k8s.io",
+        namespaced: false,
+    },
+    KindEntry {
+        id: KindId::ClusterRoleBinding,
+        group: KindGroup::Access,
+        title: "ClusterRoleBindings",
+        short: None,
+        kubectl: "clusterrolebindings",
+        api_group: "rbac.authorization.k8s.io",
+        namespaced: false,
+    },
+    KindEntry {
         id: KindId::Event,
         group: KindGroup::Events,
         title: "Events",
@@ -321,11 +343,13 @@ pub fn columns(id: KindId) -> &'static [&'static str] {
         KindId::ServiceAccount => ServiceAccountRow::COLUMNS,
         KindId::Role => RoleRow::COLUMNS,
         KindId::RoleBinding => RoleBindingRow::COLUMNS,
+        KindId::ClusterRole => ClusterRoleRow::COLUMNS,
+        KindId::ClusterRoleBinding => ClusterRoleBindingRow::COLUMNS,
         KindId::Event => EventListRow::COLUMNS,
     }
 }
 
-// The cluster-wide kinds here have a YAML view only; an event's popup is its describe.
+// The kinds named here have a YAML view only; an event's popup is its describe.
 pub fn has_describe(id: KindId) -> bool {
     has_yaml(id) && !matches!(id, KindId::IngressClass | KindId::Pv | KindId::StorageClass)
 }
@@ -333,7 +357,12 @@ pub fn has_describe(id: KindId) -> bool {
 pub fn has_yaml(id: KindId) -> bool {
     !matches!(
         id,
-        KindId::ServiceAccount | KindId::Role | KindId::RoleBinding | KindId::Event
+        KindId::ServiceAccount
+            | KindId::Role
+            | KindId::RoleBinding
+            | KindId::ClusterRole
+            | KindId::ClusterRoleBinding
+            | KindId::Event
     )
 }
 
