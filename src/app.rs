@@ -683,6 +683,7 @@ fn go_to(app: &mut App, tab: Tab) {
     if app.tab == Tab::Analysis {
         close_reports(app);
     }
+    app.drain.stale |= tab == Tab::Overview;
     (app.tab, app.selected) = (tab, 0);
     resume_view(app);
 }

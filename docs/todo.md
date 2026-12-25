@@ -1906,6 +1906,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - CronJob actions: later → "Look at last".
     - Dropped: none. Bulk delete and namespace delete stay out, as above.
 
+- [x] Overview: certificates as plain numbers, and a "How full" block (user, 2026-12-25)
+  - Why: the certificate bars take a whole block and say no more than the coloured number. Overview does not say whether there is room left.
+  - `docs/screens.md` first: drawn and approved by the user 2026-12-25.
+  - Uses: `capacity_report`, `CapacityRow` (`src/capacity.rs`); `node_objs`, `pod_objs`; `level`, `days_text`, `date_text` (`src/certs.rs`)
+  - Produces: a pure sum over the capacity rows and the fullest node; certificate rows in the Cluster block; the Certificates block and `share_left` go if nothing else uses them
+  - Acceptance: unit tests for the sum (no node, several nodes, a node without a size, finished and unscheduled pods), for each state in the mockup text, and for the colour at 89/90%
+  - Acceptance: tui-snapshot at 120×36, 80×24 and 120×24; the numbers match `kubectl --context kind-k8rs describe nodes`
+
 - [ ] A type for the command on the `$` line (user, 2026-12-25)
   - Why: shell quoting was fixed twice in Phase 5 (object names, then the `/` filter), because the `$` line takes any text. The write commands of this phase would add more places to forget it.
   - Uses: `named_command`, `filtered_command`, `draw_command` (`src/k8s.rs`, `src/ui.rs`)

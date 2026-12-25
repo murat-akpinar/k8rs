@@ -200,6 +200,46 @@ pub fn capacity_report(nodes: &[Node], pods: &[Pod]) -> Vec<CapacityRow> {
     rows
 }
 
+// The whole cluster as one row; a size one node does not report is not known for the sum either.
+pub fn total(rows: &[CapacityRow]) -> CapacityRow {
+    let sum = |of: fn(&CapacityRow) -> u64| rows.iter().map(of).fold(0, u64::saturating_add);
+    let known = |of: fn(&CapacityRow) -> Option<u64>| {
+        let sizes = rows.iter().map(of);
+        sizes.reduce(|a, b| Some(a?.saturating_add(b?))).flatten()
+    };
+    CapacityRow {
+        node: String::new(),
+        cpu_requested: sum(|r| r.cpu_requested),
+        cpu_allocatable: known(|r| r.cpu_allocatable),
+        memory_requested: sum(|r| r.memory_requested),
+        memory_allocatable: known(|r| r.memory_allocatable),
+        pods_used: sum(|r| r.pods_used),
+        pods_allocatable: known(|r| r.pods_allocatable),
+        cpu_limits: known(|r| r.cpu_limits),
+        memory_limits: known(|r| r.memory_limits),
+    }
+}
+
+// The node with the highest share of anything, that share and what it is of. The first wins a tie.
+pub fn fullest_node(rows: &[CapacityRow]) -> Option<(&CapacityRow, u64, &'static str)> {
+    let full = rows.iter().rev().filter_map(|r| {
+        let (percent, name, _) = r.fullest()?;
+        Some((r, percent, name))
+    });
+    full.max_by_key(|(_, percent, _)| *percent)
+}
+
+pub fn nearly_full(percent: u64) -> bool {
+    percent >= CAPACITY_WARN
+}
+
+pub struct Share {
+    pub label: &'static str,
+    pub used: String,
+    pub whole: Option<String>,
+    pub percent: Option<u64>,
+}
+
 // Cut like kubectl's percentages, from the same floating-point division.
 fn percent(part: u64, whole: Option<u64>) -> Option<u64> {
     whole.map(|whole| (part as f64 / whole as f64 * 100.0) as u64)
@@ -246,15 +286,36 @@ impl CapacityRow {
         percent(self.pods_used, self.pods_allocatable)
     }
 
-    // The highest share and what it is a share of; the first one named wins a tie.
-    fn fullest(&self) -> Option<(u64, &'static str)> {
+    pub fn shares(&self) -> [Share; 3] {
+        let share = |label, used, whole: Option<u64>, text: fn(u64) -> String| Share {
+            label,
+            used: text(used),
+            whole: whole.map(text),
+            percent: percent(used, whole),
+        };
+        [
+            share("CPU", self.cpu_requested, self.cpu_allocatable, cpu_text),
+            share(
+                "Memory",
+                self.memory_requested,
+                self.memory_allocatable,
+                memory_text,
+            ),
+            share("Pods", self.pods_used, self.pods_allocatable, pods_text),
+        ]
+    }
+
+    // The highest share, its name and what it is a share of.
+    fn fullest(&self) -> Option<(u64, &'static str, &'static str)> {
         let shares = [
-            (self.pods_percent(), "pod slots are taken"),
-            (self.memory_percent(), "memory is requested"),
-            (self.cpu_percent(), "CPU is requested"),
+            (self.pods_percent(), "pods", "pod slots are taken"),
+            (self.memory_percent(), "memory", "memory is requested"),
+            (self.cpu_percent(), "CPU", "CPU is requested"),
         ];
-        let known = shares.into_iter().filter_map(|(n, what)| Some((n?, what)));
-        known.max_by_key(|(n, _)| *n)
+        let known = shares
+            .into_iter()
+            .filter_map(|(n, name, what)| Some((n?, name, what)));
+        known.max_by_key(|(n, ..)| *n)
     }
 
     // `stale`: the pods or nodes stopped updating, so nothing is called fine or full.
@@ -266,7 +327,7 @@ impl CapacityRow {
         ];
         match self.fullest() {
             _ if stale => Mark::None,
-            Some((CAPACITY_WARN.., _)) => Mark::Warn,
+            Some((n, ..)) if nearly_full(n) => Mark::Warn,
             _ if sizes.contains(&None) => Mark::None,
             _ => Mark::Ok,
         }
@@ -274,7 +335,7 @@ impl CapacityRow {
 
     fn sentence(&self, stale: bool) -> String {
         match (self.mark(stale), self.fullest()) {
-            (Mark::Warn, Some((n, what))) => {
+            (Mark::Warn, Some((n, _, what))) => {
                 let how = if n < FULL { "Almost full" } else { "Full" };
                 format!("{how}: {n}% of its {what}.")
             }
@@ -420,6 +481,51 @@ mod tests {
     fn requested(cpu: &str, memory: &str) -> CapacityRow {
         let pods = [pod("n1", "Running", json!([asks(cpu, memory)]))];
         capacity_report(&[node("n1", sized())], &pods).remove(0)
+    }
+
+    #[test]
+    fn the_total_adds_the_nodes_and_leaves_out_finished_and_unscheduled_pods() {
+        let ask = || json!([asks("1500m", "1Gi")]);
+        let mut unscheduled = pod("n1", "Pending", ask());
+        unscheduled.spec.as_mut().unwrap().node_name = None;
+        let pods = [
+            pod("n1", "Running", ask()),
+            pod("n2", "Running", ask()),
+            pod("n2", "Succeeded", ask()),
+            unscheduled,
+        ];
+        let rows = capacity_report(&[node("n1", sized()), node("n2", sized())], &pods);
+        let shares = total(&rows).shares().map(|s| (s.used, s.whole, s.percent));
+        let known = |used: &str, whole: &str, n| (used.into(), Some(whole.into()), Some(n));
+        assert_eq!(
+            shares,
+            [
+                known("3", "20", 15),
+                known("2Gi", "20Gi", 10),
+                known("2", "20", 10)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_size_one_node_does_not_report_is_unknown_for_the_total() {
+        let half = node("n2", json!({"memory": "10Gi", "pods": "10"}));
+        let rows = capacity_report(&[node("n1", sized()), half], &[]);
+        let [cpu, memory, _] = total(&rows).shares();
+        assert_eq!((cpu.whole, cpu.percent), (None, None));
+        assert_eq!(memory.percent, Some(0));
+        assert!(total(&[]).shares().iter().all(|s| s.percent.is_none()));
+    }
+
+    #[test]
+    fn the_fullest_node_is_the_first_with_the_highest_share() {
+        let nodes = ["n1", "n2", "n3"].map(|n| node(n, sized()));
+        let full = |n| pod(n, "Running", json!([asks("1", "9Gi")]));
+        let rows = capacity_report(&nodes, &[full("n2"), full("n3")]);
+        let (row, percent, what) = fullest_node(&rows).unwrap();
+        assert_eq!((row.node.as_str(), percent, what), ("n2", 90, "memory"));
+        assert!(nearly_full(90) && !nearly_full(89));
+        assert!(fullest_node(&[]).is_none());
     }
 
     #[test]

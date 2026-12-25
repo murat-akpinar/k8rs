@@ -6,7 +6,7 @@ use k8s_openapi::api::networking::v1::Ingress;
 use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Tab, keeping_selection, moved, table_key};
-use crate::capacity::capacity_report;
+use crate::capacity::{CapacityRow, capacity_report};
 use crate::cert_report::{CertRow, cert_rows};
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{
@@ -242,10 +242,23 @@ pub fn judged_ingresses(app: &App) -> Option<&[Ingress]> {
     }
 }
 
+fn capacity_rows(app: &App) -> Vec<CapacityRow> {
+    match report_state(app, Report::Capacity) {
+        ReportState::Ready => capacity_report(&app.node_objs, &app.pod_objs),
+        _ => Vec::new(),
+    }
+}
+
 // Once per batch of updates, not per draw: a big cluster has tens of thousands of pods. Every
-// report, not only the open one, so a key that comes right after `←` `→` finds its rows.
+// report on Analysis, not only the open one, so a key that comes right after `←` `→` finds its rows.
 pub fn refresh_reports(app: &mut App) {
-    if !std::mem::take(&mut app.drain.stale) || app.tab != Tab::Analysis {
+    if !std::mem::take(&mut app.drain.stale) {
+        return;
+    }
+    if app.tab == Tab::Overview {
+        app.capacity = capacity_rows(app);
+    }
+    if app.tab != Tab::Analysis {
         return;
     }
     keeping_selection(app, |app| {
@@ -254,10 +267,7 @@ pub fn refresh_reports(app: &mut App) {
             ReportState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs, unchecked(app)),
             _ => Vec::new(),
         };
-        app.capacity = match report_state(app, Report::Capacity) {
-            ReportState::Ready => capacity_report(&app.node_objs, &app.pod_objs),
-            _ => Vec::new(),
-        };
+        app.capacity = capacity_rows(app);
         app.waste = match report_state(app, Report::Waste) {
             ReportState::Ready => {
                 let services = rows_of(app.reports.services.state(SERVICES));

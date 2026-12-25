@@ -110,6 +110,7 @@
 - List the Ingress paths that lead to no Service or no pod
 - Compare each node's kubelet version with the API server
 - List signing requests and certificate expiry in Analysis
+- Show how full the cluster is on Overview, certificates as plain numbers
 
 ### Fixes
 

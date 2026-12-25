@@ -5,19 +5,24 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{LineGauge, Padding, Paragraph};
 
 use super::problems::{status_why, style, symbol, target};
-use super::{fit_text, titled_block};
-use crate::app::{App, running_pods};
-use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level, share_left};
-use crate::k8s::{Overview, PodGroups};
+use super::{fit_text, height, styled_title_block, titled_block};
+use crate::app::{App, Report, ReportState, out_of_date, report_state, running_pods};
+use crate::capacity::{Share, fullest_node, nearly_full, total};
+use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
+use crate::k8s::{Overview, PodGroups, bounded};
 use crate::rules::{Finding, overview_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const BLOCK_GAP: u16 = 2;
-const TOP_ROWS_WIDE: u16 = 11;
-const TOP_ROWS_NARROW: u16 = 8;
-// Borders plus wide padding: the same for the certificates and the attention block.
+// The pods and How full blocks, one above the other; the Cluster block beside them is as high.
+const TOP_ROWS_WIDE: u16 = 15;
+const TOP_ROWS_NARROW: u16 = 11;
+// Three rows and the borders, plus the padding of the wide layout.
+const ROOM_ROWS_WIDE: u16 = 7;
+const ROOM_ROWS_NARROW: u16 = 5;
+// Borders plus wide padding of the attention block.
 const WIDE_BLOCK_CHROME: u16 = 4;
 const ATTENTION_MIN_ROWS: u16 = 3;
 const LABEL_WIDE: usize = 14;
@@ -29,9 +34,14 @@ const GROUP_LABEL: usize = 11;
 const BAR_RESERVE: usize = 7;
 const BAR: &str = "▇";
 const CERT_LABEL_WIDE: usize = 20;
-const CERT_LABEL_NARROW: usize = 13;
-const CERT_DAYS_WIDE: usize = 17;
-const CERT_DAYS_NARROW: usize = 16;
+const CERT_LABEL_NARROW: usize = 12;
+const CERT_DAYS: usize = 14;
+const ROOM_LABEL_WIDE: usize = 9;
+const ROOM_LABEL_NARROW: usize = 8;
+const ROOM_AMOUNT_WIDE: usize = 20;
+const ROOM_TEXT_NARROW: usize = 17;
+// The corners and the `─ ` and space around a title.
+const TITLE_CHROME: usize = 5;
 const DATE: &str = "%Y-%m-%d";
 const NAME_CAP_WIDE: usize = 30;
 const NAME_CAP_NARROW: usize = 20;
@@ -60,42 +70,42 @@ impl Look<'_> {
     }
 }
 
-fn wide_look(area: Rect, certs: usize) -> bool {
-    let cert_rows = u16::try_from(certs.max(1)).unwrap_or(u16::MAX);
+// `more`: rows the top needs beyond its usual height.
+fn wide_look(area: Rect, more: u16) -> bool {
     let used = TOP_ROWS_WIDE
         .saturating_add(1)
-        .saturating_add(cert_rows)
-        .saturating_add(WIDE_BLOCK_CHROME * 2);
+        .saturating_add(more)
+        .saturating_add(WIDE_BLOCK_CHROME);
     area.width >= super::WIDE && area.height.saturating_sub(used) >= ATTENTION_MIN_ROWS
 }
 
 pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overview) {
     let t = &app.theme;
+    let more = u16::from(o.counts.pods.unknown > 0);
     let look = Look {
-        wide: wide_look(area, o.certs.len()),
+        wide: wide_look(area, more),
         t,
     };
     let area = if look.wide { super::inset(area) } else { area };
-    let (top_rows, gap) = if look.wide {
-        (TOP_ROWS_WIDE, 1)
+    let (top_rows, room_rows, gap) = if look.wide {
+        (TOP_ROWS_WIDE, ROOM_ROWS_WIDE, 1)
     } else {
-        (TOP_ROWS_NARROW, 0)
+        (TOP_ROWS_NARROW, ROOM_ROWS_NARROW, 0)
     };
-    let cert_rows = u16::try_from(o.certs.len().max(1)).unwrap_or(u16::MAX);
-    let cert_rows = cert_rows.saturating_add(look.padding().top * 2 + 2);
-    let [top, _, certs, attention] = Layout::vertical([
-        Constraint::Length(top_rows),
+    let [top, _, attention] = Layout::vertical([
+        Constraint::Length(top_rows + more),
         Constraint::Length(gap),
-        Constraint::Length(cert_rows),
         Constraint::Min(0),
     ])
     .areas(area);
     let [left, right] = Layout::horizontal([Constraint::Fill(1); 2])
         .spacing(BLOCK_GAP)
         .areas(top);
+    let [pods, room] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(room_rows)]).areas(right);
     draw_cluster(frame, left, o, app.now, look);
-    draw_pods(frame, right, &o.counts.pods, look);
-    draw_certs(frame, certs, o, app.now, look);
+    draw_pods(frame, pods, &o.counts.pods, look);
+    draw_room(frame, room, app, look);
     draw_attention(frame, attention, app, look);
 }
 
@@ -150,19 +160,20 @@ fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, loo
         .into_iter()
         .map(|(label, value)| key_value(label, value, width, look))
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
-    let gauge_row = Rect {
-        y: inner.bottom().saturating_sub(1),
-        height: 1,
-        ..inner
-    };
-    draw_nodes_ready(
-        frame,
-        gauge_row,
-        o.counts.nodes_ready,
-        o.counts.nodes_total,
-        look,
-    );
+    let gap = Constraint::Length(u16::from(look.wide));
+    let [facts, _, nodes, _, certs] = Layout::vertical([
+        Constraint::Length(height(&lines)),
+        gap,
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    frame.render_widget(Paragraph::new(lines), facts);
+    let counts = &o.counts;
+    draw_nodes_ready(frame, nodes, counts.nodes_ready, counts.nodes_total, look);
+    let certs_text = cert_lines(&o.certs, now, width, look);
+    frame.render_widget(Paragraph::new(certs_text), certs);
 }
 
 fn nodes_style(ready: usize, total: usize, t: &Theme) -> Style {
@@ -226,8 +237,7 @@ fn group_line(name: &str, count: usize, len: usize, style: Style, t: &Theme) -> 
     ])
 }
 
-fn pod_lines(pods: &PodGroups, width: usize, look: Look) -> Vec<Line<'static>> {
-    let t = look.t;
+fn pod_lines(pods: &PodGroups, width: usize, t: &Theme) -> Vec<Line<'static>> {
     let mut groups = vec![
         ("Running", pods.running, t.ok),
         ("Pending", pods.pending, t.warn),
@@ -239,15 +249,8 @@ fn pod_lines(pods: &PodGroups, width: usize, look: Look) -> Vec<Line<'static>> {
     }
     let max = groups.iter().map(|g| g.1).max().unwrap_or(0);
     let room = width.saturating_sub(GROUP_LABEL + BAR_RESERVE);
-    let spaced = look.wide && pods.unknown == 0;
-    let mut lines = Vec::new();
-    for (name, count, style) in groups {
-        if spaced && !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.push(group_line(name, count, bar_len(count, max, room), style, t));
-    }
-    lines
+    let line = |(name, count, style)| group_line(name, count, bar_len(count, max, room), style, t);
+    groups.into_iter().map(line).collect()
 }
 
 fn draw_pods(frame: &mut Frame, area: Rect, pods: &PodGroups, look: Look) {
@@ -260,7 +263,7 @@ fn draw_pods(frame: &mut Frame, area: Rect, pods: &PodGroups, look: Look) {
     let block = titled_block(title, t).padding(look.padding());
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let lines = pod_lines(pods, usize::from(inner.width), look);
+    let lines = pod_lines(pods, usize::from(inner.width), t);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -280,73 +283,182 @@ fn cert_name(kind: CertKind, look: Look) -> &'static str {
     }
 }
 
-fn cert_right(days: &str, expires: &str, look: Look) -> String {
-    if look.wide {
-        format!("{days:>CERT_DAYS_WIDE$}   expires {expires} ")
-    } else {
-        format!("{days:>CERT_DAYS_NARROW$} · {expires}")
-    }
-}
-
-fn draw_cert(frame: &mut Frame, row: Rect, cert: &KubeCert, now: Timestamp, look: Look) {
+fn cert_line(cert: &KubeCert, now: Timestamp, width: usize, look: Look) -> Line<'static> {
     let t = look.t;
     let label_width = if look.wide {
         CERT_LABEL_WIDE
     } else {
         CERT_LABEL_NARROW
     };
-    let label = format!(
-        "{:<width$}",
-        cert_name(cert.kind, look),
-        width = label_width - 1
-    );
-    let info = match &cert.info {
-        Ok(info) => info,
-        Err(e) => {
-            let room = usize::from(row.width).saturating_sub(label_width);
-            let line = Line::from(vec![
-                Span::styled(format!("{label} "), t.text),
-                Span::styled(fit_text(e, room), t.error),
-            ]);
-            return frame.render_widget(line, row);
+    let label = format!("{:<label_width$}", cert_name(cert.kind, look));
+    let (text, style) = match &cert.info {
+        Ok(info) => {
+            let days = days_left(info.not_after, now);
+            let left = format!("{:>CERT_DAYS$}", days_text(days));
+            let text = if look.wide {
+                format!("{left} · {}", date_text(info.not_after))
+            } else {
+                left
+            };
+            (text, level_style(level(days), t))
         }
+        Err(e) => (e.clone(), t.error),
     };
-    let days = days_left(info.not_after, now);
-    let style = level_style(level(days), t);
-    let right = cert_right(&days_text(days), &date_text(info.not_after), look);
-    let right_width = u16::try_from(right.chars().count()).unwrap_or(u16::MAX);
-    let [gauge, text] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_width)]).areas(row);
+    Line::from(vec![
+        Span::styled(label, t.muted),
+        Span::styled(fit_text(&text, width.saturating_sub(label_width)), style),
+    ])
+}
+
+fn cert_lines(certs: &[KubeCert], now: Timestamp, width: usize, look: Look) -> Vec<Line<'static>> {
+    if certs.is_empty() {
+        let place = if look.wide {
+            "this kubeconfig"
+        } else {
+            "kubeconfig"
+        };
+        let text = format!("Certificates  none in {place}");
+        return vec![Line::styled(text, look.t.muted)];
+    }
+    let line = |cert| cert_line(cert, now, width, look);
+    certs.iter().map(line).collect()
+}
+
+// --- START FEATURE: how-full ---
+// The Capacity report added up over all nodes: what pods reserve, not what they use.
+fn room_title(app: &App, width: usize, look: Look) -> (String, Style) {
+    let t = look.t;
+    let ready = matches!(report_state(app, Report::Capacity), ReportState::Ready);
+    if !ready {
+        return ("How full".into(), t.text);
+    }
+    if out_of_date(app) {
+        return ("How full · out of date".into(), t.warn);
+    }
+    let several = app.capacity.len() > 1;
+    let Some((node, percent, what)) = fullest_node(&app.capacity).filter(|_| several) else {
+        return ("How full · reserved by pods".into(), t.text);
+    };
+    let (start, end) = if look.wide {
+        ("How full · fullest node: ", format!(", {what} {percent}%"))
+    } else {
+        ("How full · ", format!(": {what} {percent}%"))
+    };
+    let taken = TITLE_CHROME + start.chars().count() + end.chars().count();
+    let name = fit_text(&bounded(&node.node), width.saturating_sub(taken));
+    let style = if nearly_full(percent) { t.warn } else { t.text };
+    (format!("{start}{name}{end}"), style)
+}
+
+fn amount(share: &Share) -> String {
+    format!(
+        "{} of {}",
+        share.used,
+        share.whole.as_deref().unwrap_or("?")
+    )
+}
+
+// All as wide as the longest, so the bars line up and no digit is cut on a very large cluster.
+fn share_texts(shares: &[Share], look: Look) -> Vec<String> {
+    let longest = |texts: &[String], least: usize| {
+        let widths = texts.iter().map(|t| t.chars().count());
+        widths.max().unwrap_or(0).max(least)
+    };
+    let percent = |s: &Share| s.percent.map_or_else(|| "?".into(), |n| format!("{n}%"));
+    if look.wide {
+        let amounts: Vec<String> = shares.iter().map(amount).collect();
+        let width = longest(&amounts, ROOM_AMOUNT_WIDE);
+        let text = |(a, s)| format!("  {a:<width$}{:>5} ", percent(s));
+        return amounts.iter().zip(shares).map(text).collect();
+    }
+    let text = |s: &Share| match &s.whole {
+        Some(whole) => format!(" {} of {whole}", percent(s)),
+        None => format!(" {}", amount(s)),
+    };
+    let texts: Vec<String> = shares.iter().map(text).collect();
+    let width = longest(&texts, ROOM_TEXT_NARROW);
+    texts.iter().map(|t| format!("{t:<width$}")).collect()
+}
+
+fn draw_share(
+    frame: &mut Frame,
+    row: Rect,
+    (share, text): (&Share, &str),
+    stale: bool,
+    look: Look,
+) {
+    let t = look.t;
+    let label_width = if look.wide {
+        ROOM_LABEL_WIDE
+    } else {
+        ROOM_LABEL_NARROW
+    };
+    let text_width = u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+    let [gauge, text_area] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(text_width)]).areas(row);
+    let style = match share.percent {
+        _ if stale => t.muted,
+        Some(n) if nearly_full(n) => t.warn,
+        _ => t.ok,
+    };
+    let room = usize::from(gauge.width).saturating_sub(label_width).max(1);
+    let percent = share.percent.map_or(0, |n| n.min(100) as usize);
+    // Half a cell more, so rounding down gives exactly the cells of `bar_len`.
+    let ratio = (bar_len(percent, 100, room) as f64 + 0.5) / room as f64;
+    let label = format!("{:<width$}", share.label, width = label_width - 1);
     let widget = LineGauge::default()
-        .ratio(share_left(info, now))
-        .label(Span::styled(label, t.text))
+        .ratio(ratio.min(1.0))
+        .label(Span::styled(label, t.muted))
         .filled_symbol("━")
         .unfilled_symbol("─")
         .filled_style(style)
         .unfilled_style(t.border);
     frame.render_widget(widget, gauge);
-    frame.render_widget(Span::styled(right, style), text);
+    let text_style = if stale { t.muted } else { t.text };
+    frame.render_widget(Span::styled(text, text_style), text_area);
 }
 
-fn draw_certs(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, look: Look) {
-    let t = look.t;
-    let title = if look.wide {
-        "Certificates · from your kubeconfig"
-    } else {
-        "Certificates"
-    };
-    let block = titled_block(title, t).padding(look.padding());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if o.certs.is_empty() {
-        let text = "This kubeconfig logs in without a client certificate and names no CA.";
-        return frame.render_widget(Span::styled(text, t.muted), inner);
-    }
-    let rows = Layout::vertical(vec![Constraint::Length(1); o.certs.len()]).split(inner);
-    for (cert, row) in o.certs.iter().zip(rows.iter()) {
-        draw_cert(frame, *row, cert, now, look);
+// `None` when there is a sum to show.
+fn room_message(app: &App) -> Option<[String; 2]> {
+    match report_state(app, Report::Capacity) {
+        ReportState::Ready => None,
+        ReportState::Loading => Some(["Reading nodes and pods…".into(), String::new()]),
+        ReportState::Unread { resource, reason } => {
+            Some([format!("The {resource} could not be read."), reason.into()])
+        }
+        ReportState::Denied { resource, .. } => {
+            let all = if resource == "pods" {
+                " in all namespaces"
+            } else {
+                ""
+            };
+            Some([
+                "Cannot be added up: 403 Forbidden".into(),
+                format!("list + watch {resource}{all}"),
+            ])
+        }
     }
 }
+
+fn draw_room(frame: &mut Frame, area: Rect, app: &App, look: Look) {
+    let (title, style) = room_title(app, usize::from(area.width), look);
+    let block = styled_title_block(title, style, look.t).padding(look.padding());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if let Some(lines) = room_message(app) {
+        let width = usize::from(inner.width);
+        let lines = lines.map(|l| Line::styled(fit_text(&l, width), look.t.muted));
+        return frame.render_widget(Paragraph::new(lines.to_vec()), inner);
+    }
+    let stale = out_of_date(app);
+    let rows = Layout::vertical([Constraint::Length(1); 3]).split(inner);
+    let shares = total(&app.capacity).shares();
+    let texts = share_texts(&shares, look);
+    for ((share, text), row) in shares.iter().zip(&texts).zip(rows.iter()) {
+        draw_share(frame, *row, (share, text), stale, look);
+    }
+}
+// --- END FEATURE: how-full ---
 
 // --- START FEATURE: needs-attention ---
 // The first findings of the rules, errors first: the same rows as the Problems tab.
@@ -460,12 +572,11 @@ mod tests {
 
     #[test]
     fn wide_look_needs_room_for_the_attention_block() {
-        let body = |w, h| wide_look(Rect::new(0, 0, w, h), 2);
-        assert!(body(120, 25));
-        assert!(!body(120, 24));
-        assert!(!body(120, 18));
+        let body = |w, h| wide_look(Rect::new(0, 0, w, h), 0);
+        assert!(body(120, 23));
+        assert!(!body(120, 22));
         assert!(!body(119, 30));
-        assert!(!wide_look(Rect::new(0, 0, 120, 40), usize::MAX));
+        assert!(!wide_look(Rect::new(0, 0, 120, 23), 1));
     }
 
     #[test]
@@ -501,19 +612,112 @@ mod tests {
     }
 
     #[test]
-    fn cert_text_names_days_or_expired() {
+    fn a_certificate_is_a_coloured_number_and_a_date_only_when_wide() {
         let t = crate::theme::theme(crate::theme::Flavour::Mocha, true);
-        assert_eq!(days_text(365), "365 days left");
-        assert_eq!(days_text(1), "1 day left");
-        assert_eq!(days_text(0), "0 days left");
-        assert_eq!(days_text(-1), "expired");
+        let line = |left: i64, wide| {
+            let cert = KubeCert {
+                kind: CertKind::Client,
+                info: Ok(crate::certs::CertInfo {
+                    not_before: at(0),
+                    not_after: at(100 + left),
+                }),
+            };
+            let line = cert_line(&cert, at(100), 52, Look { wide, t: &t });
+            (line.to_string(), line.spans[1].style)
+        };
         assert_eq!(
-            cert_right("365 days left", "2027-12-13", Look { wide: true, t: &t }),
-            "    365 days left   expires 2027-12-13 "
+            line(365, true),
+            (
+                "Client certificate   365 days left · 1971-04-11".into(),
+                t.ok
+            )
         );
         assert_eq!(
-            cert_right("3650 days left", "2036-12-11", Look { wide: false, t: &t }),
-            "  3650 days left · 2036-12-11"
+            line(30, false),
+            ("Client cert   30 days left".into(), t.warn)
         );
+        assert_eq!(line(7, false).1, t.error);
+        assert_eq!(
+            line(-1, false),
+            ("Client cert        expired".into(), t.error)
+        );
+    }
+
+    fn share(percent: Option<u64>) -> Share {
+        Share {
+            label: "CPU",
+            used: "950m".into(),
+            whole: percent.map(|_| "12".into()),
+            percent,
+        }
+    }
+
+    #[test]
+    fn a_share_reads_like_the_mockup_and_an_unknown_size_is_a_question_mark() {
+        let t = crate::theme::theme(crate::theme::Flavour::Mocha, true);
+        let text = |n, wide| share_texts(&[share(n)], Look { wide, t: &t }).remove(0);
+        assert_eq!(text(Some(7), true), "  950m of 12             7% ");
+        assert_eq!(text(Some(7), false), " 7% of 12        ");
+        assert_eq!(text(None, true), "  950m of ?               ? ");
+        assert_eq!(text(None, false), " 950m of ?       ");
+    }
+
+    #[test]
+    fn the_bar_warns_from_90_percent_and_is_muted_when_out_of_date() {
+        let t = crate::theme::theme(crate::theme::Flavour::Mocha, true);
+        let look = Look { wide: true, t: &t };
+        // The cells filled, and the colour of the first one.
+        let bar = |percent, stale| {
+            let backend = ratatui::backend::TestBackend::new(52, 1);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let share = share(percent);
+            let text = share_texts(std::slice::from_ref(&share), look).remove(0);
+            let draw = |f: &mut Frame| draw_share(f, f.area(), (&share, &text), stale, look);
+            terminal.draw(draw).unwrap();
+            let cells = terminal.backend().buffer().content();
+            let filled = cells.iter().filter(|c| c.symbol() == "━").count();
+            (filled, Some(cells[ROOM_LABEL_WIDE].fg))
+        };
+        assert_eq!(bar(Some(89), false), (13, t.ok.fg));
+        assert_eq!(bar(Some(90), false), (14, t.warn.fg));
+        assert_eq!(bar(Some(90), true), (14, t.muted.fg));
+        assert_eq!(bar(Some(1), false), (1, t.ok.fg));
+        assert_eq!(bar(Some(250), false).0, 15);
+        assert_eq!(bar(Some(0), false).0, 0);
+        assert_eq!(bar(None, false).0, 0);
+    }
+
+    #[test]
+    fn a_very_large_cluster_keeps_the_whole_amount_and_percentage() {
+        let mut app = App {
+            nodes_listed: true,
+            pods_listed: true,
+            ..App::default()
+        };
+        app.capacity = vec![crate::capacity::CapacityRow {
+            node: "n1".into(),
+            cpu_requested: 950,
+            cpu_allocatable: Some(12_000),
+            memory_requested: (62_000 << 30) + (1 << 29),
+            memory_allocatable: Some((100_000 << 30) + (7 << 30) / 10),
+            pods_used: 28,
+            pods_allocatable: Some(110),
+            cpu_limits: None,
+            memory_limits: None,
+        }];
+        let t = crate::theme::theme(crate::theme::Flavour::Mocha, true);
+        let rows = |wide, width: u16| {
+            let backend = ratatui::backend::TestBackend::new(width, 7);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            let look = Look { wide, t: &t };
+            let draw = |f: &mut Frame| draw_room(f, f.area(), &app, look);
+            terminal.draw(draw).unwrap();
+            terminal.backend().to_string()
+        };
+        let wide = rows(true, 58);
+        assert!(wide.contains(" 62000.5Gi of 100000.7Gi  62%   │"), "{wide}");
+        assert!(wide.contains(" 950m of 12                7%   │"), "{wide}");
+        let narrow = rows(false, 39);
+        assert!(narrow.contains(" 62% of 100000.7Gi "), "{narrow}");
     }
 }

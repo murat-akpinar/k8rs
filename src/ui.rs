@@ -76,7 +76,9 @@ fn command(app: &App) -> Cow<'static, str> {
             .as_ref()
             .map_or_else(String::new, logs::command)
             .into(),
-        Tab::Overview => "kubectl cluster-info && kubectl get nodes && kubectl get pods -A".into(),
+        Tab::Overview => {
+            "kubectl cluster-info && kubectl describe nodes && kubectl get pods -A".into()
+        }
         Tab::Nodes => match app.nodes.get(app.selected) {
             Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
             _ => "kubectl get nodes -o wide".into(),
@@ -324,12 +326,16 @@ pub(crate) fn format_age(created: Timestamp, now: Timestamp) -> String {
 // --- END FEATURE: format-age ---
 
 fn titled_block<'a>(name: impl Into<Cow<'a, str>>, t: &Theme) -> Block<'a> {
+    styled_title_block(name, t.text, t)
+}
+
+fn styled_title_block<'a>(name: impl Into<Cow<'a, str>>, style: Style, t: &Theme) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(t.border)
         .title(Line::from(vec![
             Span::styled("─ ", t.border),
-            Span::styled(name, t.text),
+            Span::styled(name, style),
             Span::styled(" ", t.border),
         ]))
 }
@@ -833,13 +839,14 @@ mod tests {
         assert!(row(6).starts_with(" │  API server    https://127.0.0.1:34263 "));
         assert!(row(8).starts_with(" │  Created       2026-12-13  (today) "));
         assert!(row(9).starts_with(" │  Namespaces    7 "));
-        assert!(row(7).contains("│  Pending    ▇▇▇ 1 "));
+        assert!(row(6).contains("│  Pending    ▇▇▇ 1 "));
         assert!(row(11).starts_with(" │  Nodes ready   ████████████████████████  1 / 1  100% "));
-        assert!(row(15).starts_with(" ╭─ Certificates · from your kubeconfig ─"));
-        assert!(row(17).starts_with(" │  Cluster CA          ━━━"));
-        assert!(row(17).ends_with("━   3650 days left   expires 2036-12-10   │"));
-        assert!(row(18).starts_with(" │  Client certificate  ━"));
-        assert!(row(18).ends_with("─    365 days left   expires 2027-12-13   │"));
+        assert!(row(13).starts_with(" │  Cluster CA          3650 days left · 2036-12-10  "));
+        assert!(row(14).starts_with(" │  Client certificate   365 days left · 2027-12-13  "));
+        assert!(row(17).starts_with(" ╰─") && row(17).ends_with("─╯"));
+        assert!(row(11).contains("╭─ How full ─"));
+        assert!(row(13).contains("│  Reading nodes and pods…"));
+        assert!(row(19).starts_with(" ╭─ Needs attention"));
     }
 
     #[test]
@@ -861,15 +868,14 @@ mod tests {
         assert!(row(5).starts_with("│ API         https://127.0.0.1:34263 │"));
         assert!(row(7).starts_with("│ Created     2026-12-13 (today) "));
         assert!(row(9).starts_with("│ Nodes ready ██████████ 1/1 "));
+        assert!(row(11).starts_with("│ Cluster CA  3650 days left  "));
+        assert!(row(12).starts_with("│ Client cert  365 days left  "));
+        assert!(row(9).contains("╭─ How full ─"));
         assert_eq!(
-            row(10),
+            row(13),
             "╰─────────────────────────────────────╯  ╰─────────────────────────────────────╯"
         );
-        assert!(row(11).starts_with("╭─ Certificates ─"));
-        assert!(row(12).starts_with("│ Cluster CA   ━"));
-        assert!(row(12).ends_with("━  3650 days left · 2036-12-10 │"));
-        assert!(row(13).starts_with("│ Client cert  ━"));
-        assert!(row(13).ends_with("─   365 days left · 2027-12-13 │"));
+        assert!(row(14).starts_with("╭─ Needs attention"));
     }
 
     #[test]
@@ -883,13 +889,74 @@ mod tests {
         let row = |n: usize| rows[n].trim_end();
         assert!(row(7).starts_with("│ Created     unknown "));
         assert!(row(8).starts_with("│ Namespaces  unknown: list namespa"));
-        assert!(row(8).contains("namespac… │  │"), "{}", row(8));
-        assert!(row(13).starts_with("│ Client cert  not an X.509 certificate yyy"));
-        assert!(row(13).ends_with("y… │"), "{}", row(13));
+        assert!(row(8).contains("namespac… │  ╰"), "{}", row(8));
+        assert!(row(12).starts_with("│ Client cert not an X.509 certifica"));
+        assert!(row(12).contains("… │  │"), "{}", row(12));
         app.overview.as_mut().unwrap().certs.clear();
         let rows = screen(80, 24, &app);
-        assert!(rows[12].starts_with("│ This kubeconfig logs in without a client certificate"));
-        assert!(rows[13].starts_with("╰"));
+        assert!(rows[11].starts_with("│ Certificates  none in kubeconfig  "));
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(wide.contains("│  Certificates  none in this kubeconfig  "));
+    }
+
+    // `n0` has room, `n1` is almost out of CPU.
+    fn overview_with_room() -> App {
+        let mut app = on_capacity();
+        press(&mut app, '1');
+        refresh_reports(&mut app);
+        app
+    }
+
+    #[test]
+    fn how_full_adds_up_the_nodes_and_names_the_fullest_one() {
+        let mut app = overview_with_room();
+        assert_eq!(app.capacity.len(), 2);
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(
+            wide.contains("─ How full · fullest node: n1, CPU 9"),
+            "{wide}"
+        );
+        let narrow = screen(80, 24, &app).join("\n");
+        assert!(narrow.contains("─ How full · n1: CPU 9"), "{narrow}");
+        let n0 = app.node_objs[0].clone();
+        crate::app::apply_nodes(&mut app, KindUpdate::Deleted(n0));
+        refresh_reports(&mut app);
+        let one = "─ How full · reserved by pods ─";
+        both_show(
+            &app,
+            &[one, "$ kubectl cluster-info && kubectl describe nodes"],
+        );
+    }
+
+    #[test]
+    fn how_full_shows_no_part_of_a_sum_and_says_when_it_is_old() {
+        let mut app = overview_with_room();
+        app.pods_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(&app, &["─ How full · out of date ─"]);
+        let denied = [
+            "Cannot be added up: 403 Forbidden",
+            "list + watch pods in all namespaces",
+        ];
+        app.pods_error = Some(broken(ApiFailure::Denied, "forbidden"));
+        both_show(&app, &denied);
+        app.pods_error = None;
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        });
+        both_show(&app, &denied);
+        app.fallback = None;
+        app.pods_listed = false;
+        both_show(&app, &["─ How full ─", "Reading nodes and pods…"]);
+        app.pods_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(&app, &["The pods could not be read.", "refused"]);
+    }
+
+    #[test]
+    fn pods_of_an_unknown_phase_keep_every_row_of_both_blocks() {
+        let mut app = overview_with_room();
+        app.overview.as_mut().unwrap().counts.pods.unknown = 1;
+        both_show(&app, &["Completed", "Unknown", "CPU ", "Memory ", "Pods "]);
     }
 
     fn failed(kind: ApiFailure, text: &str) -> App {

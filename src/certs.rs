@@ -64,16 +64,6 @@ pub fn date_text(at: Timestamp) -> String {
     at.strftime("%Y-%m-%d").to_string()
 }
 
-// Share of the whole validity still ahead, for the gauge; 0 once expired.
-pub fn share_left(info: &CertInfo, now: Timestamp) -> f64 {
-    let whole = info.not_after.as_second() - info.not_before.as_second();
-    let left = info.not_after.as_second() - now.as_second();
-    if whole <= 0 {
-        return 0.0;
-    }
-    (left as f64 / whole as f64).clamp(0.0, 1.0)
-}
-
 fn pem_contents(pem: &[u8]) -> Result<Vec<u8>> {
     Ok(Pem::read(Cursor::new(pem))
         .context("could not read the PEM block")?
@@ -204,22 +194,6 @@ mod tests {
         for (days, expected) in cases {
             assert_eq!(level(days), expected, "{days} days");
         }
-    }
-
-    #[test]
-    fn share_left_runs_from_one_to_zero() {
-        let info = cert_info(FIXTURE).unwrap();
-        let share = |now| share_left(&info, at(now));
-        assert_eq!(share(NOT_BEFORE), 1.0);
-        assert_eq!(share((NOT_BEFORE + NOT_AFTER) / 2), 0.5);
-        assert_eq!(share(NOT_AFTER), 0.0);
-        assert_eq!(share(NOT_AFTER + SECONDS_PER_DAY), 0.0);
-        assert_eq!(share(NOT_BEFORE - SECONDS_PER_DAY), 1.0);
-        let empty = CertInfo {
-            not_after: info.not_before,
-            ..info
-        };
-        assert_eq!(share_left(&empty, at(NOT_BEFORE)), 0.0);
     }
 
     #[test]

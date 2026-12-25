@@ -166,80 +166,120 @@ For Phase 6, drawn only in write mode, and **provisional until the Phase 6 write
 
 ## Overview (tab 1)
 
+**Certificates as numbers and How full approved 2026-12-25 by the user**, as drawn. Sample data is `kind-k8rs` with `seed` + `seed-extra` on that day.
+
 The Cluster block is key/value lines plus a `Gauge` for nodes ready. "Pods by phase" is a horizontal `BarChart` in four groups:
 - **Running:** phase Running and no container failing.
 - **Pending:** phase Pending, not scheduled or not started.
 - **Failing:** phase Failed, or any container waiting with an error reason such as `CrashLoopBackOff` or `ImagePullBackOff`.
 - **Completed:** phase Succeeded.
 
-Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. Certificates use one `LineGauge` per certificate: the time left as a share of the certificate's whole validity, coloured by days left (> 30 ok, 8–30 warn, ≤ 7 or expired error). "Needs attention" lists failing and pending pods and nodes that need attention (never Jobs), each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
+Kubernetes reports `CrashLoopBackOff` pods as phase Running, so the plain phase would hide them. That is why there is a Failing group. "Needs attention" lists failing and pending pods and nodes that need attention (never Jobs), each with a one-line plain-language reason. It uses the Problems tab's row wording, and shows at most its first entries; when nothing needs attention it says "Nothing needs attention · N pods running" (same as the empty Problems tab).
 
 The 120-column layout is used only when the Needs attention block keeps at least 3 inner rows; otherwise the 80-column layout is used, so at 120×24 the block is still drawn.
 
+- **Certificates** have no block. They are the last rows of the Cluster block: the days left, in the colour of the level (> 30 ok, 8–30 warn, ≤ 7 or expired error), and the date. At 80 columns the date is left out; Analysis, Certificates has it. A certificate that cannot be read shows its error in the same place. With none: `Certificates  none in this kubeconfig` (`none in kubeconfig` at 80 columns).
+- **How full** adds up the Capacity report over all nodes: what pods reserve (their requests), not what they use. Finished pods and pods without a node are left out. One `LineGauge` each for CPU, memory and pods, ok below 90%, warn from 90%, as in Capacity. No new request to the API server.
+- **More than one node:** the title names the fullest node, because the total can look empty while one node is full. The title is warn from 90%.
+- **States:** pods denied or limited to one namespace, or nodes denied: the missing permission in place of the bars, never a part of the sum. While the lists load: `Reading nodes and pods…`. A list that could not be read: `The pods could not be read.` and the reason. A node that reports no size: `?` for that row. Pods or nodes out of date: the bars are muted and the title says `out of date`.
+- **`$` line:** `kubectl describe nodes` replaces `kubectl get nodes`, because it prints the reserved amounts too.
+- Pods in the Unknown phase add a fifth row to the pods block; at 80 columns the top then takes one row from Needs attention.
+
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
- [1 Overview]  2 Nodes   3 Pods   4 Problems
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ╭─ Cluster ──────────────────────────────────────────────╮  ╭─ Pods by phase · 14 total ─────────────────────────────╮
+ ╭─ Cluster ──────────────────────────────────────────────╮  ╭─ Pods by phase · 32 total ─────────────────────────────╮
  │                                                        │  │                                                        │
- │  Context       kind-k8rs                               │  │  Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 11      │
- │  API server    https://127.0.0.1:34263                 │  │                                                        │
- │  Kubernetes    v1.37.0                                 │  │  Pending    ▇▇▇ 1                                      │
- │  Created       2026-12-13  (today)                     │  │                                                        │
- │  Namespaces    7                                       │  │  Failing    ▇▇▇ 1                                      │
+ │  Context       kind-k8rs                               │  │  Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 17      │
+ │  API server    https://127.0.0.1:45481                 │  │  Pending    ▇▇ 1                                       │
+ │  Kubernetes    v1.37.0                                 │  │  Failing    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 13              │
+ │  Created       2026-12-16  (8 days ago)                │  │  Completed  ▇▇ 1                                       │
+ │  Namespaces    8                                       │  │                                                        │
+ │                                                        │  ╰────────────────────────────────────────────────────────╯
+ │  Nodes ready   ████████████████████████  1 / 1  100%   │  ╭─ How full · reserved by pods ──────────────────────────╮
  │                                                        │  │                                                        │
- │  Nodes ready   ████████████████████████  1 / 1  100%   │  │  Completed  ▇▇▇ 1                                      │
+ │  Cluster CA          3641 days left · 2036-12-13       │  │  CPU      ━──────────────  950m of 12             7%   │
+ │  Client certificate   356 days left · 2027-12-16       │  │  Memory   ━──────────────  322Mi of 23.2Gi        1%   │
+ │                                                        │  │  Pods     ━━━━───────────  28 of 110             25%   │
  │                                                        │  │                                                        │
  ╰────────────────────────────────────────────────────────╯  ╰────────────────────────────────────────────────────────╯
 
- ╭─ Certificates · from your kubeconfig ──────────────────────────────────────────────────────────────────────────────╮
+ ╭─ Needs attention · 23 ─────────────────────────────────────────────────────────────────────────────────────────────╮
  │                                                                                                                    │
- │  Cluster CA          ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━─   3650 days left   expires 2036-12-11   │
- │  Client certificate  ━━━━━────────────────────────────────────────────────    365 days left   expires 2027-12-13   │
+ │  × demo/api                        CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before e…  │
+ │  × lab/bad-config                  CreateContainerConfigError · the ConfigMap no-such-config does not exist        │
+ │  × lab/bad-image                   ImagePullBackOff · the image busybox:doesnotexist could not be pulled; kubele…  │
+ │  × lab/bad-name                    InvalidImageName · the image name NGINX:::latest is not valid; kubelet says: …  │
+ │  × lab/clean-exit                  Completed · it ended without an error (exit code 0)                             │
+ │  × lab/crash                       Error · it crashed (exit code 1)                                                │
+ │  × lab/init-crash/init             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before e…  │
+ │  × lab/killed                      CrashLoopBackOff · it was killed; the code does not say by whom (exit code 13…  │
+ │  × lab/oom                         CrashLoopBackOff · it ran out of memory and was stopped (exit code 137); reso…  │
+ │  +14 more · 4 Problems lists everything.                                                                           │
  │                                                                                                                    │
  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- ╭─ Needs attention · 2 ──────────────────────────────────────────────────────────────────────────────────────────────╮
- │                                                                                                                    │
- │  × demo/api     CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart           │
- │  ◷ shop/worker  Pending · no node can accept it: Insufficient cpu                                                  │
- │                                                                                                                    │
- │  The 11 other pods are running. 4 Problems lists everything.                                                       │
- │                                                                                                                    │
- ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A                                      kubectl parity
-  1-4 tabs   ? help   q quit
+ $ kubectl cluster-info && kubectl describe nodes && kubectl get pods -A                                 kubectl parity
+  1-6 tabs   ? help   q quit
 ```
 
 ```text
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
- [1 Overview]  2 Nodes   3 Pods   4 Problems
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
-╭─ Cluster ───────────────────────────╮  ╭─ Pods · 14 ─────────────────────────╮
-│ Context     kind-k8rs               │  │ Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 11    │
-│ API         https://127.0.0.1:34263 │  │ Pending    ▇▇ 1                     │
-│ Kubernetes  v1.37.0                 │  │ Failing    ▇▇ 1                     │
-│ Created     2026-12-13 (today)      │  │ Completed  ▇▇ 1                     │
-│ Namespaces  7                       │  │                                     │
-│ Nodes ready ██████████ 1/1          │  │                                     │
+╭─ Cluster ───────────────────────────╮  ╭─ Pods · 32 ─────────────────────────╮
+│ Context     kind-k8rs               │  │ Running    ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇ 17     │
+│ API         https://127.0.0.1:45481 │  │ Pending    ▇ 1                      │
+│ Kubernetes  v1.37.0                 │  │ Failing    ▇▇▇▇▇▇▇▇▇▇▇▇▇ 13         │
+│ Created     2026-12-16 (8 days ago) │  │ Completed  ▇ 1                      │
+│ Namespaces  8                       │  ╰─────────────────────────────────────╯
+│ Nodes ready ██████████ 1/1          │  ╭─ How full · reserved by pods ───────╮
+│                                     │  │ CPU     ━───────── 7% of 12         │
+│ Cluster CA  3641 days left          │  │ Memory  ━───────── 1% of 23.2Gi     │
+│ Client cert  356 days left          │  │ Pods    ━━━─────── 25% of 110       │
 ╰─────────────────────────────────────╯  ╰─────────────────────────────────────╯
-╭─ Certificates ───────────────────────────────────────────────────────────────╮
-│ Cluster CA   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━─  3650 days left · 2036-12-11 │
-│ Client cert  ━━━───────────────────────────────   365 days left · 2027-12-13 │
-╰──────────────────────────────────────────────────────────────────────────────╯
-╭─ Needs attention · 2 · the other 11 pods are running ────────────────────────╮
-│ × demo/api     CrashLoopBackOff · it crashed (exit code 1); Kubernetes …     │
-│ ◷ shop/worker  Pending · no node can accept it: Insufficient cpu             │
-│                                                                              │
-│                                                                              │
+╭─ Needs attention · 23 · the other 8 pods are running ────────────────────────╮
+│ × demo/api              CrashLoopBackOff · it crashed (exit code 1); Kubern… │
+│ × lab/bad-config        CreateContainerConfigError · the ConfigMap no-such-… │
+│ × lab/bad-image         ImagePullBackOff · the image busybox:doesnotexist c… │
+│ × lab/bad-name          InvalidImageName · the image name NGINX:::latest is… │
+│ +19 more · 4 Problems lists everything.                                      │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl cluster-info && kubectl get nodes && kubectl get pods -A
-  1-4 tabs  ? help  q quit
+ $ kubectl cluster-info && kubectl describe nodes && kubectl get pods -A
+  1-6 tabs  ? help  q quit
 ```
 
-At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose the "expires" label, and each "Needs attention" entry is one line, cut with `…`. The Overview key line lists only `1-4 tabs`: it has no selection, filter or detail keys. When more pods need attention than the block has rows, its last row reads `+N more · 4 Problems lists everything.` and the "other pods are running" note is left out (the 80-column layout, also used at 120×24, keeps it in the title).
+Several nodes, at 120 and at 80 columns:
+
+```text
+╭─ How full · fullest node: worker-2, memory 91% ────────╮
+│                                                        │
+│  CPU      ━━━━━━━━━──────  14200m of 24          59%   │
+│  Memory   ━━━━━━━━━━━━───  38.1Gi of 46.4Gi      82%   │
+│  Pods     ━━━────────────  61 of 330             18%   │
+│                                                        │
+╰────────────────────────────────────────────────────────╯
+╭─ How full · worker-2: memory 91% ───╮
+│ CPU     ━━━━━━──── 59% of 24        │
+│ Memory  ━━━━━━━━── 82% of 46.4Gi    │
+│ Pods    ━━──────── 18% of 330       │
+╰─────────────────────────────────────╯
+```
+
+Pods denied:
+
+```text
+╭─ How full ─────────────────────────────────────────────╮
+│                                                        │
+│  Cannot be added up: 403 Forbidden                     │
+│  list + watch pods in all namespaces                   │
+│                                                        │
+╰────────────────────────────────────────────────────────╯
+```
+
+At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificates lose their date, and each "Needs attention" entry is one line, cut with `…`. The Overview key line lists only `1-6 tabs`: it has no selection, filter or detail keys. When more pods need attention than the block has rows, its last row reads `+N more · 4 Problems lists everything.` and the "other pods are running" note is left out (the 80-column layout, also used at 120×24, keeps it in the title).
 
 ## Nodes (tab 2) and node detail popup
 
