@@ -101,6 +101,7 @@ Look here before writing something new. If something already does the job, don't
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
 | AGE as kubectl prints it (`format_age`) | src/ui.rs |
 | certificate days left at a given moment, its ok / warn / error threshold and the texts of both (`cert_info`, `days_left`, `level`, `days_text`, `date_text`) | src/certs.rs |
+| the cluster address for the screen, without user, password and query, or `None` when a badly written password may have cut it (`display_server`); `connect` then refuses; give it the kubeconfig's own text (`server_of`), not `Config::cluster_url` | src/k8s.rs |
 | drop control characters and emoji skin tones from API / kubeconfig text before drawing, and rewrite the emoji and half-width kana ratatui measures differently from terminals (`strip_control`); run it again on text cut after it, or half of a joined emoji can stay | src/k8s.rs |
 | an event, condition or container status message without what follows the `?` of its addresses and without the command it repeats: cut for a row or a `Finding` (`bounded_message`), whole (`message_text`), or with a placeholder (`hide_in_message`); run it on the raw text, before any cut | src/k8s.rs |
 | read the kubeconfig the way kubectl does: missing `$KUBECONFIG` entries skipped, first file wins (`read_kubeconfig`) | src/k8s/setup.rs |

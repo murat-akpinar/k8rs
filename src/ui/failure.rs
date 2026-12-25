@@ -8,6 +8,7 @@ use super::{fit_text, titled_block};
 use crate::app::{
     App, RETRY_SECONDS, ReportState, Tab, has_unreadable, kind_state, report_state, stale_failure,
 };
+use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
 use crate::theme::Theme;
 
@@ -164,6 +165,11 @@ pub(super) fn draw_failure(frame: &mut Frame, body: Rect, app: &App, failure: &F
     let (title, lines) = content(app, failure);
     let width = BOX_WIDTH.min(body.width);
     let room = usize::from(width).saturating_sub(BOX_FRAME);
+    // This text is all the block says, so it is shown whole.
+    let lines = match failure.kind {
+        ApiFailure::Other(_) => lines.iter().flat_map(|l| wrap(l, "", "", room)).collect(),
+        _ => lines,
+    };
     let mut shown: Vec<Line> = lines
         .iter()
         .map(|l| Line::styled(format!(" {}", fit_text(l, room)), t.text))

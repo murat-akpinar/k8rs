@@ -602,7 +602,7 @@ mod gateway;
 mod workloads;
 pub use gateway::describe_gateway_api;
 use workloads::long_row;
-pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all};
+pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all, wrap};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
     describe_ingress, describe_job, describe_network_policy, describe_pvc, describe_service,

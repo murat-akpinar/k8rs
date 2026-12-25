@@ -903,6 +903,17 @@ mod tests {
     }
 
     #[test]
+    fn any_other_failure_is_shown_whole_at_both_sizes() {
+        let text = "word ".repeat(80);
+        let app = failed(ApiFailure::Other(text.clone()), &text);
+        for (width, height) in [(120, 36), (80, 24)] {
+            let rows = screen(width, height, &app).join("\n");
+            assert_eq!(rows.matches("word").count(), 80, "{rows}");
+            assert!(rows.contains("Retrying every 30 s"), "{rows}");
+        }
+    }
+
+    #[test]
     fn unreachable_draws_the_block_header_state_and_retry_hint_at_both_sizes() {
         let app = failed(ApiFailure::Unreachable, "connection refused");
         for (width, height) in [(120, 36), (80, 24)] {

@@ -276,10 +276,7 @@ fn unsupported_proxy(err: &kube::Error) -> Option<String> {
         Some(scheme) => format!(" {scheme}://{host_port}"),
         None => format!(" {host_port}"),
     };
-    Some(bounded(&format!(
-        "{UNSUPPORTED_PROXY}{}",
-        display_server(&address)
-    )))
+    Some(bounded(&format!("{UNSUPPORTED_PROXY}{address}")))
 }
 
 // Every place kube may take the proxy address from.
@@ -588,6 +585,8 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         context: Some(context.clone()),
         ..KubeConfigOptions::default()
     };
+    let server = display_server(server_of(&kubeconfig, &context).unwrap_or_default())
+        .ok_or_else(|| anyhow!(MISWRITTEN_SERVER))?;
     let proxy_has_fragment = has_fragment(proxy_addresses(&kubeconfig));
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
@@ -601,7 +600,6 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     config.write_timeout = Some(API_TIMEOUT);
     config.reset_reader_on_write = true;
     let watch_config = watch_config(&config);
-    let server = display_server(&config.cluster_url.to_string());
     let namespace = strip_control(&config.default_namespace);
     let certs = kubeconfig_certs(&config);
     let client = Client::try_from(config).context("could not build the API client")?;
@@ -617,19 +615,39 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
 }
 // --- END FEATURE: kube-connect ---
 
-// A URL may carry `user:password@`; only scheme, host and port are ever shown.
-fn display_server(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let shown = if scheme.is_empty() {
-        format!("{host}{path}")
-    } else {
-        format!("{scheme}://{host}{path}")
-    };
-    strip_control(shown.trim_end_matches('/'))
+// As written, not `Config::cluster_url`: the parser drops what follows a `#`, which may be the
+// rest of a password.
+fn server_of<'a>(kubeconfig: &'a Kubeconfig, context: &str) -> Option<&'a str> {
+    let mut contexts = kubeconfig.contexts.iter();
+    let context = contexts.find(|c| c.name == context)?.context.as_ref()?;
+    let mut clusters = kubeconfig.clusters.iter();
+    let cluster = clusters.find(|c| c.name == context.cluster)?;
+    cluster.cluster.as_ref()?.server.as_deref()
+}
+
+const MISWRITTEN_SERVER: &str = "the server address in the kubeconfig may contain a badly written password; write / ? # @ in it as %2F %3F %23 %40";
+
+// A URL may carry `user:password@`; only scheme, host, port and path are ever shown. An unescaped
+// `/`, `?` or `#` in the password ends the host early, and an `@` further on is the sign of it:
+// what stands before it may then be the user and password. The same for another scheme, which may
+// be the user name. `None` for these: `connect` must not send credentials to such a host, whose
+// errors would also name it.
+fn display_server(url: &str) -> Option<String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .map_or((None, url), |(scheme, rest)| (Some(scheme), rest));
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host_start = rest[..host_end].rfind('@').map_or(0, |at| at + 1);
+    let address = &rest[host_start..];
+    let known = |s: &str| ["http", "https"].iter().any(|k| s.eq_ignore_ascii_case(k));
+    if address.contains('@') || address.contains("%40") || !scheme.is_none_or(known) {
+        return None;
+    }
+    let shown = address.split(['?', '#']).next().unwrap_or_default();
+    let scheme = scheme.map_or(String::new(), |s| format!("{s}://"));
+    Some(strip_control(
+        format!("{scheme}{shown}").trim_end_matches('/'),
+    ))
 }
 
 // Pages, so only one page is held at a time however large the cluster.
@@ -1035,15 +1053,61 @@ mod tests {
 
     #[test]
     fn display_server_hides_userinfo_and_control_characters() {
-        let show = display_server;
+        let show = |url| display_server(url).unwrap();
         assert_eq!(show("https://127.0.0.1:34263/"), "https://127.0.0.1:34263");
         assert_eq!(show("https://user:pa@ss@host:6443/"), "https://host:6443");
         assert_eq!(
             show("https://u:p@host:6443/k8s/x"),
             "https://host:6443/k8s/x"
         );
-        assert_eq!(show("https://host/a@b"), "https://host/a@b");
         assert_eq!(show("host\x1b[2J:6443"), "host[2J:6443");
+    }
+
+    #[test]
+    fn display_server_refuses_an_address_a_password_may_have_cut() {
+        for address in [
+            "https://u:s3/cret@host:6443",
+            "https://u:s3?cret@host:6443",
+            "https://u:12#cret@host:6443",
+            "https://u:p@ss/word@host:6443",
+            "https://u:12/cret%40host:6443",
+            "https://u:s3cret%40host:6443",
+            "u:s3/cret@host:6443",
+            "https:/u:s3cret@host:6443",
+            "u://s3cret@host:6443",
+            "https://host/a@b",
+        ] {
+            assert_eq!(display_server(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn display_server_drops_the_query_and_the_fragment_and_keeps_the_path() {
+        for (address, shown) in [
+            ("https://host/?token=x", "https://host"),
+            ("https://host?token=x", "https://host"),
+            ("https://host/k8s/x?token=x#y", "https://host/k8s/x"),
+            ("https://host:6443#x", "https://host:6443"),
+            ("https://u:p@[::1]:6443/", "https://[::1]:6443"),
+            ("HTTPS://host:6443", "HTTPS://host:6443"),
+        ] {
+            assert_eq!(display_server(address).as_deref(), Some(shown));
+        }
+    }
+
+    // The parsed address has lost what follows a `#`, and with it the sign to hide the rest.
+    #[test]
+    fn the_server_of_a_context_is_read_as_the_kubeconfig_has_it() {
+        let kubeconfig = Kubeconfig::from_yaml(
+            "clusters:\n- name: a\n  cluster: {server: 'https://a'}\n\
+             - name: b\n  cluster: {server: 'https://u:12#cret@host'}\n\
+             contexts:\n- name: x\n  context: {cluster: b}\n\
+             - name: gone\n  context: {cluster: c}\n",
+        )
+        .unwrap();
+        assert_eq!(server_of(&kubeconfig, "x"), Some("https://u:12#cret@host"));
+        assert_eq!(server_of(&kubeconfig, "gone"), None);
+        assert_eq!(server_of(&kubeconfig, "none"), None);
     }
 
     #[test]

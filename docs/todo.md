@@ -1868,9 +1868,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: `shell_word` (`src/k8s.rs`)
   - Acceptance: unit tests on both tabs for `a b`, `-v`, `a.b` and `a; b`; `web` still gives `| grep -i web`
 
-- [ ] Fix: a cluster address with a badly written password can be shown in the header
+- [x] Fix: a cluster address with a badly written password can be shown in the header
   - From the security review of the proxy box, read in the source, not run: `display_server` (`src/k8s.rs`) splits at the first `/`, so a kubeconfig `server: https://u:s3/cret@host:6443` is drawn whole in the header and the Overview; a query (`https://host/?token=x`) is drawn too.
-  - Ask first: what to show for such an address, and whether the path stays (a test keeps `https://host/a@b` on purpose)
+  - Decided (user, 2026-12-25): k8rs does not connect to such an address and shows a fixed error without it (the security review: the wrong host would get the credentials, and its errors could name a piece of the password); the path stays unless it has an `@` or `%40`, so `https://host/a@b` is refused too. An unescaped `#` in the password is covered as well: the address is read from the kubeconfig text (`server_of`), because the parsed one has lost it.
   - Acceptance: a unit test per address above; no part of the user, password or query on screen
   - security-reviewer (credentials on screen)
 

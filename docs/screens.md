@@ -38,6 +38,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | keys | 1 | key hints valid **in the current state** | `Line` |
 
 - At 80 columns the header drops the cluster URL and the `context` / `kubernetes` labels: `⬢ k8rs │ kind-k8rs · v1.37.0`. The Overview's Cluster block still shows the URL.
+- The cluster URL is shown without its user, password and query; the path stays, because Rancher and others tell clusters apart by it. When an `@` or `%40` is left after the user and password, or the scheme is not `http` or `https`, an unescaped password may have cut the address, so k8rs does not connect and says `the server address in the kubeconfig may contain a badly written password; write / ? # @ in it as %2F %3F %23 %40`, without the address (user, 2026-12-25).
 - When the scope is not "all namespaces", the header says so (`ns default`, `scope: ns shop`).
 - The `$` line is display text only and is never executed. It names a command that prints the same data as the view. `kubectl parity` is left out when the command needs the whole width.
 - In the mockups the selected tab is written `[1 Overview]`. On screen it is `accent` background with `base` text, so the brackets are not drawn.
@@ -3609,7 +3610,7 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 
 ### API server unreachable
 
-This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible.
+This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible. An error with no block of its own (`Something went wrong talking to the cluster`) has its text wrapped in the block, not cut.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                          × unreachable

@@ -671,7 +671,7 @@ fn cells(text: &str) -> usize {
 }
 
 // Breaks at spaces, or inside a word that is longer than a line; `width` counts cells.
-fn wrap(text: &str, indent: &str, deeper: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, indent: &str, deeper: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = indent.to_owned();
     let mut fresh = true;

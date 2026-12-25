@@ -166,6 +166,7 @@
 - Read the API server's version again after an upgrade
 - Quote object names in the kubectl commands on the $ line
 - Quote the / filter in the grep command on the $ line
+- Refuse a server address that a badly written password may have cut
 
 ### Maintenance
 
