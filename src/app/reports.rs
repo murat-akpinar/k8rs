@@ -5,6 +5,7 @@ use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::capacity_report;
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{ApiFailure, Failure, INGRESSES, KindLoaded, PDBS, PVCS, ReportUpdate, SERVICES};
+use crate::versions::version_rows;
 use crate::waste::{WasteRow, waste_report};
 
 pub struct ReportRequest {
@@ -18,9 +19,15 @@ pub enum Report {
     Drain,
     Capacity,
     Waste,
+    Versions,
 }
 
-pub const REPORTS: [Report; 3] = [Report::Drain, Report::Capacity, Report::Waste];
+pub const REPORTS: [Report; 4] = [
+    Report::Drain,
+    Report::Capacity,
+    Report::Waste,
+    Report::Versions,
+];
 
 #[derive(Default)]
 pub struct Drain {
@@ -28,8 +35,8 @@ pub struct Drain {
     pub nodes: Vec<NodeDrain>,
     // The node whose pods are shown, by its raw name.
     pub open: Option<String>,
-    // A store a report reads has changed since `nodes`, `App.capacity` and `App.waste` were
-    // worked out.
+    // A store a report reads has changed since `nodes`, `App.capacity`, `App.waste` and
+    // `App.versions` were worked out.
     pub stale: bool,
 }
 
@@ -50,9 +57,13 @@ pub enum ReportState<'a> {
 pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
     let nodes = ("nodes", app.nodes_listed, &app.nodes_error);
     let pods = ("pods", app.pods_listed, &app.pods_error);
-    // Waste judges the objects of the pods' own scope, and no node.
-    let waste = report == Report::Waste;
-    let reads = if waste { vec![pods] } else { vec![nodes, pods] };
+    // Waste judges the objects of the pods' own scope, and no node; Versions reads no pod.
+    let reads = match report {
+        Report::Drain | Report::Capacity => vec![nodes, pods],
+        Report::Waste => vec![pods],
+        Report::Versions => vec![nodes],
+    };
+    let every_pod = matches!(report, Report::Drain | Report::Capacity);
     let denied = |f: &&Failure| f.kind == ApiFailure::Denied;
     for &(resource, _, error) in &reads {
         if let Some(f) = error.as_ref().filter(denied) {
@@ -60,7 +71,7 @@ pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
             return ReportState::Denied { resource, reason };
         }
     }
-    if let Some(f) = app.fallback.as_ref().filter(|_| !waste) {
+    if let Some(f) = app.fallback.as_ref().filter(|_| every_pod) {
         return ReportState::Denied {
             resource: "pods",
             reason: &f.reason,
@@ -81,6 +92,7 @@ pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
                 && r.pvcs.state(PVCS).is_some()
                 && r.ingresses.state(INGRESSES).is_some()
         }
+        Report::Versions => app.overview.is_some(),
     };
     if lists && reads.iter().all(|(_, listed, _)| *listed) {
         ReportState::Ready
@@ -92,6 +104,11 @@ pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
 // The pods or nodes stopped updating.
 pub fn out_of_date(app: &App) -> bool {
     app.nodes_error.is_some() || app.pods_error.is_some()
+}
+
+// What the API server said when k8rs connected; empty until then.
+pub fn api_version(app: &App) -> &str {
+    app.overview.as_ref().map_or("", |o| &o.k8s_version)
 }
 
 pub fn unchecked(app: &App) -> Unchecked {
@@ -157,6 +174,10 @@ pub fn refresh_reports(app: &mut App) {
             }
             _ => Vec::new(),
         };
+        app.versions = match report_state(app, Report::Versions) {
+            ReportState::Ready => version_rows(api_version(app), &app.node_objs),
+            _ => Vec::new(),
+        };
         if app.drain.open.is_some() && open_node(app).is_none() {
             (app.drain.open, app.selected) = (None, 0);
         }
@@ -179,6 +200,7 @@ pub fn report_len(app: &App) -> usize {
         Report::Drain => open_node(app).map_or(app.drain.nodes.len(), NodeDrain::pods),
         Report::Capacity => app.capacity.len(),
         Report::Waste => app.waste.len(),
+        Report::Versions => app.versions.len(),
     }
 }
 
@@ -187,6 +209,7 @@ pub fn report_keys(app: &App) -> Vec<String> {
         Report::Drain => drain_keys(app),
         Report::Capacity => app.capacity.iter().map(|n| n.node.clone()).collect(),
         Report::Waste => app.waste.iter().map(WasteRow::key).collect(),
+        Report::Versions => app.versions.iter().map(|n| n.node.clone()).collect(),
     }
 }
 
@@ -254,7 +277,7 @@ pub fn close_reports(app: &mut App) {
     app.reports = app.reports.restarted();
     app.report_request = None;
     (app.report, app.drain) = Default::default();
-    (app.capacity, app.waste) = Default::default();
+    (app.capacity, app.waste, app.versions) = Default::default();
 }
 
 pub fn apply_reports(app: &mut App, id: u64, update: ReportUpdate) {

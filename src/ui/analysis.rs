@@ -14,14 +14,15 @@ use super::{
     titled_block, view_block,
 };
 use crate::app::{
-    App, REPORTS, Report, ReportState, judged_ingresses, open_rows, out_of_date, report_state,
-    unchecked, waste_unread,
+    App, REPORTS, Report, ReportState, api_version, judged_ingresses, open_rows, out_of_date,
+    report_state, unchecked, waste_unread,
 };
 use crate::capacity::CapacityRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
 use crate::k8s::{
     Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow, bounded, pod_scope,
 };
+use crate::versions::{VersionRow, or_unknown};
 use crate::waste::WasteRow;
 
 const DRAIN: &str = "Drain safety";
@@ -42,9 +43,13 @@ const NODE_MIN: usize = 12;
 const REQUESTED: &str = "   Requested is what pods reserve, not what they use.";
 const POD_HEADS: [&str; 4] = ["NAMESPACE", "NAME", "DRAIN", "WHY"];
 const WASTE_HEADS: [&str; 4] = ["KIND", "NAMESPACE", "NAME", "WHY"];
+const VERSION_HEADS: [&str; 4] = ["NODE", "KUBELET", "COMPARED", "SUPPORTED"];
+const VERSIONS_COMMAND: &str = "kubectl version && kubectl get nodes";
 const NAMESPACE_MAX: usize = 24;
 // A long pod name gives way until WHY has this much.
 const WHY_MIN: usize = 22;
+// A longer kubelet version is cut, so the node name keeps its room.
+const KUBELET_MAX: usize = 32;
 const NOT_KNOWN: &str = "–";
 
 fn name(report: Report) -> &'static str {
@@ -52,6 +57,7 @@ fn name(report: Report) -> &'static str {
         Report::Drain => DRAIN,
         Report::Capacity => "Capacity",
         Report::Waste => "Waste",
+        Report::Versions => "Versions",
     }
 }
 
@@ -101,6 +107,9 @@ pub(super) fn command(app: &App) -> String {
             |r| r.command.clone(),
         );
     }
+    if app.report == Report::Versions {
+        return VERSIONS_COMMAND.into();
+    }
     let pod = open_rows(app).and_then(|(_, rows)| rows.get(app.selected).map(pod_command));
     let node = |n: &NodeDrain| {
         let name = bounded(&n.name);
@@ -125,6 +134,7 @@ pub(super) fn hints(app: &App) -> &'static [&'static str] {
         Report::Drain => (app.drain.nodes.is_empty(), unchecked(app).budgets()),
         Report::Capacity => (app.capacity.is_empty(), false),
         Report::Waste => (app.waste.is_empty(), waste_unread(app)),
+        Report::Versions => (app.versions.is_empty(), false),
     };
     match (empty, ready && failed) {
         (false, false) if app.report != Report::Drain => {
@@ -169,7 +179,7 @@ fn list_notes(app: &App) -> Vec<String> {
             trouble(r.pdbs.state(PDBS))
                 .map(|what| format!("PDBs {what}, so budgets are not checked.")),
         ],
-        Report::Capacity => vec![],
+        Report::Capacity | Report::Versions => vec![],
         Report::Waste => vec![
             trouble(r.services.state(SERVICES))
                 .map(|what| format!("Services {what}, so Services and Ingresses are not checked.")),
@@ -189,7 +199,7 @@ fn notes(app: &App) -> Vec<String> {
     };
     let stale = [
         stale("Nodes", &app.nodes_error).filter(|_| app.report != Report::Waste),
-        stale("Pods", &app.pods_error),
+        stale("Pods", &app.pods_error).filter(|_| app.report != Report::Versions),
     ];
     let lists = list_notes(app).into_iter();
     lists.chain(stale.into_iter().flatten()).collect()
@@ -279,6 +289,22 @@ fn waste_grid(rows: &[WasteRow], room: usize) -> Grid<'static> {
     Grid {
         heads: &WASTE_HEADS,
         widths: vec![kind, namespace, name, why],
+        rows,
+    }
+}
+
+fn version_grid(nodes: &[VersionRow], apiserver: &str, stale: bool, room: usize) -> Grid<'static> {
+    let cells = |n: &VersionRow| {
+        let cells = iter::once(bounded(&n.node)).chain(n.cells(apiserver, stale));
+        (n.mark(stale), cells.collect())
+    };
+    let rows: Vec<(Mark, Vec<String>)> = nodes.iter().map(cells).collect();
+    let mut widths = natural_widths(&VERSION_HEADS, rows.iter().map(|(_, cells)| cells));
+    widths[1] = widths[1].min(KUBELET_MAX);
+    widths[0] = widths[0].min(left_of(room, &widths[1..]));
+    Grid {
+        heads: &VERSION_HEADS,
+        widths,
         rows,
     }
 }
@@ -421,6 +447,29 @@ fn draw_capacity(frame: &mut Frame, area: Rect, app: &App) {
     draw_summary(frame, panes.summary, &row, app);
 }
 
+fn draw_versions(frame: &mut Frame, area: Rect, app: &App) {
+    let (nodes, stale) = (&app.versions, app.nodes_error.is_some());
+    let apiserver = api_version(app);
+    let title = format!(
+        "{} · API server {}",
+        name(Report::Versions),
+        or_unknown(apiserver)
+    );
+    let panes = draw_node_frame(frame, area, &title, nodes.len(), app);
+    let (Some(node), Some(panes)) = (nodes.get(app.selected), panes) else {
+        return;
+    };
+    let grid = version_grid(nodes, apiserver, stale, table_room(panes.inner));
+    draw_grid(frame, panes.table, panes.inner, &grid, app);
+    let row = TableRow {
+        name: bounded(&node.node),
+        mark: node.mark(stale),
+        summary: node.summary(apiserver, stale),
+        ..TableRow::default()
+    };
+    draw_summary(frame, panes.summary, &row, app);
+}
+
 // Nothing is called fine while a list is missing or out of date.
 fn nothing_wasted(app: &App) -> [(String, bool); 3] {
     let count = |n: Option<usize>, one| n.map(|n| counted(n, one));
@@ -518,10 +567,14 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason:
     } else {
         "the whole cluster".into()
     };
-    let why = if app.report == Report::Waste {
-        "A Service is judged by the pods behind it, so this report needs the pods."
-    } else {
-        "A node is judged by all of its pods, so this report needs all nodes and pods."
+    let why = match app.report {
+        Report::Drain | Report::Capacity => {
+            "A node is judged by all of its pods, so this report needs all nodes and pods."
+        }
+        Report::Waste => {
+            "A Service is judged by the pods behind it, so this report needs the pods."
+        }
+        Report::Versions => "Each node says which version it runs, so this report needs the nodes.",
     };
     let block = titled_block(
         format!("You may not list {resource} in {scope}"),
@@ -576,6 +629,10 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
                     "Reading services, claims, ingresses and pods…",
                     "Nothing is called wasted until this finishes; the list is not empty yet.",
                 ),
+                Report::Versions => (
+                    "Reading nodes…",
+                    "No version is compared until this finishes.",
+                ),
             };
             draw_note(frame, area, what.into(), more.into(), app);
         }
@@ -589,6 +646,7 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
         ReportState::Ready => match (app.report, open_rows(app)) {
             (Report::Capacity, _) => draw_capacity(frame, area, app),
             (Report::Waste, _) => draw_waste(frame, area, app),
+            (Report::Versions, _) => draw_versions(frame, area, app),
             (Report::Drain, Some((node, pods))) => draw_pods(frame, area, app, node, pods),
             (Report::Drain, None) => draw_nodes(frame, area, app),
         },

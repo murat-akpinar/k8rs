@@ -107,6 +107,7 @@
 - Show what the pods of each node request against its capacity
 - List Services without pods, unbound claims and piles of evicted pods
 - List the Ingress paths that lead to no Service or no pod
+- Compare each node's kubelet version with the API server
 
 ### Fixes
 

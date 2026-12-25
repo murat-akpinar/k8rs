@@ -1736,6 +1736,117 @@ mod tests {
         both_show(&app, &texts);
     }
 
+    fn version_nodes(versions: &[(&str, &str)]) -> Vec<k8s_openapi::api::core::v1::Node> {
+        let node = |(name, version): &(&str, &str)| {
+            let mut node = k8s_openapi::api::core::v1::Node::default();
+            node.metadata.name = Some((*name).into());
+            node.status.get_or_insert_default().node_info =
+                Some(k8s_openapi::api::core::v1::NodeSystemInfo {
+                    kubelet_version: (*version).into(),
+                    ..Default::default()
+                });
+            node
+        };
+        versions.iter().map(node).collect()
+    }
+
+    // The pods are never read here: Versions needs only the nodes.
+    fn on_versions(versions: &[(&str, &str)]) -> App {
+        let mut app = connected();
+        press(&mut app, '5');
+        for _ in 0..3 {
+            right(&mut app);
+        }
+        let nodes = KindUpdate::Listed(version_nodes(versions));
+        crate::app::apply_nodes(&mut app, nodes);
+        refresh_reports(&mut app);
+        app
+    }
+
+    #[test]
+    fn versions_has_a_row_per_node_the_unsupported_first() {
+        let mut app = on_versions(&[("n0", "v1.37.0"), ("n1", "v1.33.2")]);
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(rows[3].contains("Waste  ‹Versions›"), "{}", rows[3]);
+            assert!(rows[4].starts_with("╭─ Versions · API server v1.37.0 · 2 nodes ─"));
+            assert!(rows[5].starts_with("│   NODE KUBELET COMPARED SUPPORTED "));
+            assert!(rows[6].starts_with("│▶× n1   v1.33.2 4 older  no "));
+            assert!(rows[7].starts_with("│ ✓ n0   v1.37.0 same     yes "));
+        }
+        both_show(
+            &app,
+            &[
+                "× 4 minor versions older than the API server, which is not supported.",
+                "$ kubectl version && kubectl get nodes ",
+                "● connected",
+                "←/→ report",
+            ],
+        );
+        press(&mut app, 'j');
+        both_show(&app, &["✓ Same version as the API server."]);
+        let wide = screen(120, 36, &app).join("\n");
+        let rule = "never newer";
+        assert!(wide.contains("API server  v1.37.0") && wide.contains(rule));
+        let keys = ("On Analysis".into(), vec!["← →".into()]);
+        assert_eq!(help_group(&mut app), keys);
+    }
+
+    #[test]
+    fn versions_keeps_its_columns_beside_long_names_and_versions() {
+        let long = format!("v1.37.0-{}", "y".repeat(200));
+        let app = on_versions(&[(&"x".repeat(200), &long)]);
+        both_show(
+            &app,
+            &["COMPARED   SUPPORTED", "x… v1.37.0-yy", "same minor yes"],
+        );
+    }
+
+    #[test]
+    fn versions_needs_the_nodes_and_no_pod() {
+        let mut app = on_versions(&[("n1", "v1.38.0")]);
+        app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: "denied".into(),
+        });
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        both_show(&app, &["│▶× n1   v1.38.0 1 newer  no"]);
+        assert!(!screen(120, 36, &app).join("\n").contains("Note"));
+        app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(
+            &app,
+            &[
+                "Note  Nodes could not be read (refused), so this may be out",
+                "│▶· n1   v1.38.0 1 newer  –",
+                "· Cannot tell: the nodes are out of date.",
+            ],
+        );
+        app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        both_show(
+            &app,
+            &[
+                "─ You may not list nodes in the whole cluster ─",
+                "so this report needs the nodes.",
+                "$ kubectl auth can-i list nodes ",
+            ],
+        );
+    }
+
+    #[test]
+    fn versions_says_what_it_reads_and_that_there_are_no_nodes() {
+        let mut app = connected();
+        press(&mut app, '5');
+        for _ in 0..3 {
+            right(&mut app);
+        }
+        both_show(&app, &["Reading nodes…", "◌ loading", "1-6 tabs"]);
+        both_show(&on_versions(&[]), &["This cluster has no nodes."]);
+    }
+
     fn waste_lists(app: &mut App, services: ReportUpdate, claims: ReportUpdate) {
         let id = app.reports.id;
         crate::app::apply_reports(app, id, services);

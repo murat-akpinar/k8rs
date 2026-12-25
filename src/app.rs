@@ -13,6 +13,7 @@ use crate::k8s::{
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
+use crate::versions::VersionRow;
 use crate::waste::WasteRow;
 
 mod contexts;
@@ -34,8 +35,9 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use reports::{
-    Drain, REPORTS, Report, ReportRequest, ReportState, apply_reports, judged_ingresses, open_rows,
-    out_of_date, refresh_reports, report_state, unchecked, waste_unread,
+    Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports,
+    judged_ingresses, open_rows, out_of_date, refresh_reports, report_state, unchecked,
+    waste_unread,
 };
 use reports::{analysis_key, close_node, close_reports, report_keys, report_len, request_reports};
 pub use resources::{
@@ -144,10 +146,11 @@ pub struct App {
     // Loading except while the Analysis tab is open.
     pub reports: ReportData,
     pub report: Report,
-    // What Drain safety, Capacity and Waste show, worked out from the stores by `refresh_reports`.
+    // What Drain safety, Capacity, Waste and Versions show, worked out from the stores by `refresh_reports`.
     pub drain: Drain,
     pub capacity: Vec<CapacityRow>,
     pub waste: Vec<WasteRow>,
+    pub versions: Vec<VersionRow>,
     // Set by a key; the event loop starts the lists' watches and clears it.
     pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
@@ -329,6 +332,7 @@ pub fn wake_in(app: &App, now: Timestamp) -> Option<Duration> {
 
 pub fn apply_loaded(app: &mut App, loaded: Loaded) {
     app.overview = Some(loaded.overview);
+    app.drain.stale = true;
     app.nodes = loaded.nodes;
     app.pods = loaded.pods;
     app.failure = None;
@@ -883,6 +887,7 @@ mod tests {
         assert!(a.kind_request.is_none());
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
         assert!(a.report == Report::Drain && a.capacity.is_empty() && a.waste.is_empty());
+        assert!(a.versions.is_empty());
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -1154,12 +1159,15 @@ mod tests {
         press(&mut a, KeyCode::Enter);
         assert_eq!((a.report, a.selected), (Report::Capacity, 1));
         assert!(a.drain.open.is_none() && !a.detail);
+        press(&mut a, KeyCode::Right);
+        assert_eq!((a.report, a.selected), (Report::Waste, 0));
         for _ in 0..2 {
             press(&mut a, KeyCode::Right);
-            assert_eq!((a.report, a.selected), (Report::Waste, 0));
+            assert_eq!((a.report, a.selected), (Report::Versions, 0));
         }
-        press(&mut a, KeyCode::Left);
-        press(&mut a, KeyCode::Left);
+        for _ in 0..3 {
+            press(&mut a, KeyCode::Left);
+        }
         assert_eq!((a.report, a.selected), (Report::Drain, 0));
     }
 
@@ -1257,6 +1265,50 @@ mod tests {
         assert_eq!((a.selected, a.capacity[0].node.as_str()), (0, "n1"));
     }
 
+    fn loaded_with(fallback: Option<Fallback>) -> Loaded {
+        let overview = Overview {
+            context: String::new(),
+            server: String::new(),
+            k8s_version: String::new(),
+            counts: Default::default(),
+            namespaces: Ok(vec![]),
+            created: None,
+            certs: vec![],
+        };
+        Loaded {
+            overview,
+            nodes: vec![],
+            pods: vec![pod("shop", "w")],
+            fallback,
+        }
+    }
+
+    #[test]
+    fn versions_wait_for_the_api_server_follow_their_node_and_go_with_the_tab() {
+        let mut a = on_drain();
+        for _ in 0..3 {
+            press(&mut a, KeyCode::Right);
+        }
+        a.overview = None;
+        a.drain.stale = true;
+        refresh_reports(&mut a);
+        assert_eq!(table_len(&a), 0, "the API server's version is not read yet");
+        let mut loaded = loaded_with(None);
+        loaded.overview.k8s_version = "v1.37.0".into();
+        apply_loaded(&mut a, loaded);
+        refresh_reports(&mut a);
+        assert_eq!(table_len(&a), 2);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.selected == 1 && !a.detail && a.drain.open.is_none());
+        let n0 = a.node_objs[0].clone();
+        apply_nodes(&mut a, KindUpdate::Deleted(n0));
+        refresh_reports(&mut a);
+        assert_eq!((a.selected, a.versions[0].node.as_str()), (0, "n1"));
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.versions.is_empty() && a.report == Report::Drain);
+    }
+
     fn every_store_filled() -> App {
         let mut a = app();
         a.reports.id = 8;
@@ -1271,6 +1323,7 @@ mod tests {
         a.report = Report::Capacity;
         a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
         a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], &[], false);
+        a.versions = crate::versions::version_rows("", &[Node::default()]);
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,
@@ -1585,25 +1638,11 @@ mod tests {
     #[test]
     fn a_fallback_load_scopes_the_pods_and_a_later_failure_is_not_a_load() {
         let mut a = app();
-        let overview = Overview {
-            context: String::new(),
-            server: String::new(),
-            k8s_version: String::new(),
-            counts: Default::default(),
-            namespaces: Ok(vec![]),
-            created: None,
-            certs: vec![],
-        };
         let fallback = Fallback {
             namespace: "shop".into(),
             reason: "denied".into(),
         };
-        let loaded = Loaded {
-            overview,
-            nodes: vec![],
-            pods: vec![pod("shop", "w")],
-            fallback: Some(fallback),
-        };
+        let loaded = loaded_with(Some(fallback));
         apply_loaded(&mut a, loaded);
         assert_eq!(
             (a.scope.as_deref(), a.loading, a.failure.is_none()),
