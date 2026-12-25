@@ -41,6 +41,7 @@
 - Add the k9s lessons and reorder the open boxes
 - Decide the write operations
 - Draw the write dialogs
+- Add regression and review rules
 
 ### Features
 
