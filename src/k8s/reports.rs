@@ -6,6 +6,10 @@ use k8s_openapi::api::certificates::v1::{
 use k8s_openapi::api::core::v1::{
     PersistentVolumeClaim, PersistentVolumeClaimStatus, Service, ServiceSpec,
 };
+use k8s_openapi::api::networking::v1::{
+    HTTPIngressPath, HTTPIngressRuleValue, Ingress, IngressBackend, IngressRule,
+    IngressServiceBackend, IngressSpec, ServiceBackendPort,
+};
 use k8s_openapi::api::policy::v1::{
     PodDisruptionBudget, PodDisruptionBudgetSpec, PodDisruptionBudgetStatus,
 };
@@ -23,6 +27,7 @@ use super::{Failure, KindUpdate, apply_watched, bounded, loaded_failure};
 pub const PDBS: &str = "poddisruptionbudgets";
 pub const SERVICES: &str = "services";
 pub const PVCS: &str = "persistentvolumeclaims";
+pub const INGRESSES: &str = "ingresses";
 const CSRS: &str = "certificatesigningrequests";
 const CERTIFICATES: &str = "certificates";
 
@@ -72,6 +77,7 @@ pub struct ReportData {
     pub pdbs: ReportList<PodDisruptionBudget>,
     pub services: ReportList<Service>,
     pub pvcs: ReportList<PersistentVolumeClaim>,
+    pub ingresses: ReportList<Ingress>,
     pub csrs: ReportList<CertificateSigningRequest>,
     pub certificates: ReportList<DynamicObject>,
 }
@@ -80,6 +86,7 @@ pub enum ReportUpdate {
     Pdbs(Box<KindUpdate<PodDisruptionBudget>>),
     Services(Box<KindUpdate<Service>>),
     Pvcs(Box<KindUpdate<PersistentVolumeClaim>>),
+    Ingresses(Box<KindUpdate<Ingress>>),
     Csrs(Box<KindUpdate<CertificateSigningRequest>>),
     Certificates(Box<KindUpdate<DynamicObject>>),
 }
@@ -98,6 +105,7 @@ impl ReportData {
             ReportUpdate::Pdbs(u) => self.pdbs.apply(*u),
             ReportUpdate::Services(u) => self.services.apply(*u),
             ReportUpdate::Pvcs(u) => self.pvcs.apply(*u),
+            ReportUpdate::Ingresses(u) => self.ingresses.apply(*u),
             ReportUpdate::Csrs(u) => self.csrs.apply(*u),
             ReportUpdate::Certificates(u) => self.certificates.apply(*u),
         }
@@ -112,16 +120,18 @@ impl ReportData {
         self.pdbs.is_unreadable()
             || self.services.is_unreadable()
             || self.pvcs.is_unreadable()
+            || self.ingresses.is_unreadable()
             || self.csrs.is_unreadable()
             || self.certificates.is_unreadable()
     }
 
     // Each list's name on screen and how many objects it holds.
-    pub fn counts(&self) -> [(&'static str, Option<Loaded<usize>>); 5] {
+    pub fn counts(&self) -> [(&'static str, Option<Loaded<usize>>); 6] {
         [
             ("PodDisruptionBudgets", count(&self.pdbs, PDBS)),
             ("Services", count(&self.services, SERVICES)),
             ("PersistentVolumeClaims", count(&self.pvcs, PVCS)),
+            ("Ingresses", count(&self.ingresses, INGRESSES)),
             ("CertificateSigningRequests", count(&self.csrs, CSRS)),
             (
                 "cert-manager Certificates",
@@ -187,6 +197,51 @@ pub fn slim_pvc(pvc: &PersistentVolumeClaim) -> PersistentVolumeClaim {
         status: Some(PersistentVolumeClaimStatus {
             phase: phase.map(bounded),
             ..PersistentVolumeClaimStatus::default()
+        }),
+    }
+}
+
+// Only where each path leads: no port number, TLS or class.
+pub fn slim_ingress(ingress: &Ingress) -> Ingress {
+    let spec = ingress.spec.as_ref();
+    let rules = spec.and_then(|s| s.rules.as_ref());
+    Ingress {
+        metadata: name_only(&ingress.metadata),
+        spec: Some(IngressSpec {
+            default_backend: spec
+                .and_then(|s| s.default_backend.as_ref())
+                .map(slim_backend),
+            rules: rules.map(|r| r.iter().map(slim_rule).collect()),
+            ..IngressSpec::default()
+        }),
+        status: None,
+    }
+}
+
+fn slim_rule(rule: &IngressRule) -> IngressRule {
+    let path = |p: &HTTPIngressPath| HTTPIngressPath {
+        backend: slim_backend(&p.backend),
+        path: p.path.as_deref().map(bounded),
+        path_type: String::new(),
+    };
+    IngressRule {
+        host: rule.host.as_deref().map(bounded),
+        http: rule.http.as_ref().map(|http| HTTPIngressRuleValue {
+            paths: http.paths.iter().map(path).collect(),
+        }),
+    }
+}
+
+fn slim_backend(backend: &IngressBackend) -> IngressBackend {
+    let service = backend.service.as_ref();
+    IngressBackend {
+        resource: None,
+        service: service.map(|s| IngressServiceBackend {
+            name: s.name.clone(),
+            port: s.port.as_ref().map(|p| ServiceBackendPort {
+                name: p.name.as_deref().map(bounded),
+                number: None,
+            }),
         }),
     }
 }
@@ -281,6 +336,7 @@ mod tests {
             ReportUpdate::Pdbs(Box::new(KindUpdate::Listed(vec![]))),
             ReportUpdate::Services(Box::new(KindUpdate::Listed(vec![]))),
             ReportUpdate::Pvcs(Box::new(KindUpdate::Listed(vec![]))),
+            ReportUpdate::Ingresses(Box::new(KindUpdate::Listed(vec![]))),
             ReportUpdate::Csrs(Box::new(KindUpdate::Listed(vec![]))),
             ReportUpdate::Certificates(Box::new(KindUpdate::Listed(vec![]))),
         ];
@@ -374,6 +430,28 @@ mod tests {
         let kept: PersistentVolumeClaim = object(json!({
             "metadata": {"name": "data", "namespace": "lab"}, "status": {"phase": "Bound"}}));
         assert_eq!(slim_pvc(&object(full)), kept);
+    }
+
+    #[test]
+    fn an_ingress_keeps_its_hosts_paths_and_service_names() {
+        let service =
+            |name| json!({"service": {"name": name, "port": {"name": "http", "number": 80}}});
+        let full = json!({
+            "metadata": {"name": "web", "namespace": "lab", "annotations": {"a": "b"}},
+            "spec": {"ingressClassName": "nginx", "tls": [{"secretName": "s"}],
+                "defaultBackend": service("web"),
+                "rules": [{"host": "a.b", "http": {"paths": [
+                    {"path": "/x\u{1b}", "pathType": "Prefix", "backend": service("api")},
+                    {"path": "/y", "pathType": "Exact",
+                        "backend": {"resource": {"kind": "Bucket", "name": "b"}}}]}}]},
+            "status": {"loadBalancer": {"ingress": [{"ip": "10.0.0.1"}]}}});
+        let kept: Ingress = object(json!({
+            "metadata": {"name": "web", "namespace": "lab"},
+            "spec": {"defaultBackend": {"service": {"name": "web", "port": {"name": "http"}}},
+                "rules": [{"host": "a.b", "http": {"paths": [
+                    {"path": "/x", "pathType": "", "backend": {"service": {"name": "api", "port": {"name": "http"}}}},
+                    {"path": "/y", "pathType": "", "backend": {}}]}}]}}));
+        assert_eq!(slim_ingress(&object(full)), kept);
     }
 
     #[test]

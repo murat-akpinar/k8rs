@@ -58,8 +58,8 @@ use crate::k8s::{
     PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError,
     Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api, connect, gateway_api,
     gateway_row, list_contexts, load, row_of, scoped_api, slim, slim_certificate, slim_csr,
-    slim_event, slim_hpa, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service,
-    stream_logs, watch_kind, watch_with_relist,
+    slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc,
+    slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -164,7 +164,7 @@ struct Session {
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
-    report_task: RefCell<Option<(u64, [JoinHandle<()>; 5])>>,
+    report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
 }
 
 // The watches of the open describe view; aborting them ends the forwarders too.
@@ -587,7 +587,7 @@ fn sync_kind(app: &App, session: &Session) {
     sync_task(&session.kind_task, wanted, |t| t.0, || stop_kind(session));
 }
 
-// The five lists of the Analysis tab, one watch each, so a denied one leaves the others.
+// The six lists of the Analysis tab, one watch each, so a denied one leaves the others.
 fn begin_reports(session: &Session, request: ReportRequest) {
     stop_reports(session);
     let ReportRequest { id, namespace } = request;
@@ -597,11 +597,19 @@ fn begin_reports(session: &Session, request: ReportRequest) {
     let pdbs = scoped_api(&client, ns);
     let services = scoped_api(&client, ns);
     let pvcs = scoped_api(&client, ns);
+    let ingresses = scoped_api(&client, ns);
     let certificates = certificate_api(&client, ns);
     let handles = [
         watch_report(session, id, pdbs, slim_pdb, ReportUpdate::Pdbs),
         watch_report(session, id, services, slim_service, ReportUpdate::Services),
         watch_report(session, id, pvcs, slim_pvc, ReportUpdate::Pvcs),
+        watch_report(
+            session,
+            id,
+            ingresses,
+            slim_ingress,
+            ReportUpdate::Ingresses,
+        ),
         watch_report(session, id, Api::all(client), slim_csr, ReportUpdate::Csrs),
         watch_report(
             session,
@@ -1388,7 +1396,7 @@ mod tests {
             namespace: None,
         };
         begin_reports(&session, request);
-        assert_eq!(session.relist.receiver_count(), 5);
+        assert_eq!(session.relist.receiver_count(), 6);
     }
 
     #[test]

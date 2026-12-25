@@ -34,8 +34,8 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use reports::{
-    Drain, REPORTS, Report, ReportRequest, ReportState, apply_reports, open_rows, out_of_date,
-    refresh_reports, report_state, unchecked, waste_unread,
+    Drain, REPORTS, Report, ReportRequest, ReportState, apply_reports, judged_ingresses, open_rows,
+    out_of_date, refresh_reports, report_state, unchecked, waste_unread,
 };
 use reports::{analysis_key, close_node, close_reports, report_keys, report_len, request_reports};
 pub use resources::{
@@ -1185,6 +1185,8 @@ mod tests {
         let id = a.reports.id;
         apply_reports(&mut a, id, listed_services());
         refresh_reports(&mut a);
+        assert_eq!(table_len(&a), 0, "the Ingresses are not read yet");
+        ingress(&mut a, &[]);
         assert_eq!(table_len(&a), 2);
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
@@ -1193,6 +1195,34 @@ mod tests {
         assert_eq!((a.selected, a.waste[2].name.as_str()), (2, "c"));
         press(&mut a, KeyCode::Char('1'));
         assert!(a.waste.is_empty() && a.report == Report::Drain);
+    }
+
+    fn ingress(a: &mut App, paths: &[&str]) {
+        let path = |path: &&str| {
+            serde_json::json!({"path": path, "pathType": "Prefix",
+                "backend": {"service": {"name": "gone"}}})
+        };
+        let paths: Vec<_> = paths.iter().map(path).collect();
+        let value = serde_json::json!({"metadata": {"name": "i", "namespace": "lab"},
+            "spec": {"rules": [{"http": {"paths": paths}}]}});
+        let update = KindUpdate::Listed(vec![serde_json::from_value(value).unwrap()]);
+        let id = a.reports.id;
+        apply_reports(a, id, ReportUpdate::Ingresses(Box::new(update)));
+        refresh_reports(a);
+    }
+
+    #[test]
+    fn the_waste_selection_follows_its_path_among_the_rows_of_one_ingress() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Right);
+        claims(&mut a, &[]);
+        let id = a.reports.id;
+        apply_reports(&mut a, id, listed_services());
+        ingress(&mut a, &["/a", "/b"]);
+        press(&mut a, KeyCode::Char('j'));
+        ingress(&mut a, &["/new", "/a", "/b"]);
+        assert!(a.selected == 2 && a.waste[2].why.contains("; /b sends"));
     }
 
     #[test]
@@ -1240,7 +1270,7 @@ mod tests {
         a.drain.open = Some("n1".into());
         a.report = Report::Capacity;
         a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
-        a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], false);
+        a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], &[], false);
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,

@@ -14,12 +14,14 @@ use super::{
     titled_block, view_block,
 };
 use crate::app::{
-    App, REPORTS, Report, ReportState, open_rows, out_of_date, report_state, unchecked,
-    waste_unread,
+    App, REPORTS, Report, ReportState, judged_ingresses, open_rows, out_of_date, report_state,
+    unchecked, waste_unread,
 };
 use crate::capacity::CapacityRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
-use crate::k8s::{Failure, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow, bounded, pod_scope};
+use crate::k8s::{
+    Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow, bounded, pod_scope,
+};
 use crate::waste::WasteRow;
 
 const DRAIN: &str = "Drain safety";
@@ -95,7 +97,7 @@ pub(super) fn command(app: &App) -> String {
     if app.report == Report::Waste {
         let row = app.waste.get(app.selected);
         return row.map_or_else(
-            || format!("kubectl get services,pvc,pods {}", scope_flag(app)),
+            || format!("kubectl get services,pvc,ingress,pods {}", scope_flag(app)),
             |r| r.command.clone(),
         );
     }
@@ -170,9 +172,11 @@ fn list_notes(app: &App) -> Vec<String> {
         Report::Capacity => vec![],
         Report::Waste => vec![
             trouble(r.services.state(SERVICES))
-                .map(|what| format!("Services {what}, so they are not checked.")),
+                .map(|what| format!("Services {what}, so Services and Ingresses are not checked.")),
             trouble(r.pvcs.state(PVCS))
                 .map(|what| format!("Claims {what}, so they are not checked.")),
+            trouble(r.ingresses.state(INGRESSES))
+                .map(|what| format!("Ingresses {what}, so they are not checked.")),
         ],
     };
     notes.into_iter().flatten().collect()
@@ -341,7 +345,11 @@ fn draw_frame(frame: &mut Frame, area: Rect, title: String, len: usize, app: &Ap
 }
 
 fn counted(count: usize, one: &str) -> String {
-    let end = if count == 1 { "" } else { "s" };
+    let end = match count {
+        1 => "",
+        _ if one.ends_with('s') => "es",
+        _ => "s",
+    };
     format!("{count} {one}{end}")
 }
 
@@ -418,19 +426,22 @@ fn nothing_wasted(app: &App) -> [(String, bool); 3] {
     let count = |n: Option<usize>, one| n.map(|n| counted(n, one));
     let services = rows_in(app.reports.services.state(SERVICES));
     let claims = rows_in(app.reports.pvcs.state(PVCS));
-    let checked: Vec<String> = [count(services, "Service"), count(claims, "claim")]
-        .into_iter()
-        .flatten()
-        .collect();
+    let ingresses = judged_ingresses(app).map(<[_]>::len);
+    let checked = [
+        count(services, "Service"),
+        count(claims, "claim"),
+        count(ingresses, "Ingress"),
+    ];
+    let checked: Vec<String> = checked.into_iter().flatten().collect();
     let main = if waste_unread(app) || app.pods_error.is_some() {
         "Nothing found in what could be checked."
     } else {
         "✓ Nothing looks wasted"
     };
-    let more = if checked.is_empty() {
-        "Only evicted pods were looked for.".into()
-    } else {
-        format!("{} checked.", checked.join(" and "))
+    let more = match checked.split_last() {
+        None => "Only evicted pods were looked for.".into(),
+        Some((only, [])) => format!("{only} checked."),
+        Some((last, others)) => format!("{} and {last} checked.", others.join(", ")),
     };
     [(main.into(), true), (String::new(), false), (more, false)]
 }
@@ -562,7 +573,7 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
                     "Nothing is added up until this finishes.",
                 ),
                 Report::Waste => (
-                    "Reading services, claims and pods…",
+                    "Reading services, claims, ingresses and pods…",
                     "Nothing is called wasted until this finishes; the list is not empty yet.",
                 ),
             };

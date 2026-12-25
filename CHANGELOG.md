@@ -106,6 +106,7 @@
 - Say when no other node can take the pods of a drain
 - Show what the pods of each node request against its capacity
 - List Services without pods, unbound claims and piles of evicted pods
+- List the Ingress paths that lead to no Service or no pod
 
 ### Fixes
 

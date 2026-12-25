@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod, Service};
+use k8s_openapi::api::networking::v1::{Ingress, IngressBackend};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 use crate::drain::{phase, rank};
@@ -8,6 +9,8 @@ use crate::k8s::{Mark, Summary, bounded, matches_no_pod, plain};
 
 // From this many evicted pods on, a namespace gets a row.
 const EVICTED_PILE: usize = 5;
+const DEFAULT_BACKEND: &str = "the default backend";
+const ANNOTATION_PORT: &str = "use-annotation";
 const NO_NAME: &str = "–";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,6 +18,9 @@ pub enum WasteKind {
     OrphanService,
     // No pod matched it, but the pod list is out of date.
     UncheckedService,
+    // The Service it names does not exist, or no pod matches it.
+    DeadIngressBackend,
+    UncheckedIngressBackend,
     UnboundPvc,
     // The claim's volume was deleted under it.
     LostPvc,
@@ -28,6 +34,8 @@ pub struct WasteRow {
     pub namespace: String,
     // Empty for a pile of pods.
     pub name: String,
+    // What tells the rows of one Ingress apart: path and Service. Empty for every other object.
+    pub backend: String,
     pub why: String,
     pub command: String,
 }
@@ -38,11 +46,18 @@ pub fn waste_report(
     services: &[Service],
     pods: &[Pod],
     pvcs: &[PersistentVolumeClaim],
+    ingresses: &[Ingress],
     pods_stale: bool,
 ) -> Vec<WasteRow> {
-    let orphans = services.iter().filter(|s| matches_no_pod(s, pods));
+    let judged = services.iter();
+    let podless: Podless = judged
+        .map(|s| (place(&s.metadata), matches_no_pod(s, pods)))
+        .collect();
+    let orphans = services.iter().filter(|s| podless[&place(&s.metadata)]);
+    let dead = |i| dead_backends(i, &podless, pods_stale);
     let mut rows: Vec<WasteRow> = orphans
         .map(|s| orphan(s, pods_stale))
+        .chain(ingresses.iter().flat_map(dead))
         .chain(pvcs.iter().filter_map(unbound))
         .chain(evicted_piles(pods))
         .collect();
@@ -54,6 +69,14 @@ pub fn waste_report(
     rows
 }
 
+// Every Service by namespace and name, and whether it matches no pod.
+type Podless<'a> = HashMap<(&'a str, &'a str), bool>;
+
+fn place(meta: &ObjectMeta) -> (&str, &str) {
+    let namespace = meta.namespace.as_deref().unwrap_or_default();
+    (namespace, meta.name.as_deref().unwrap_or_default())
+}
+
 fn described(kind: WasteKind, resource: &str, meta: &ObjectMeta, why: String) -> WasteRow {
     let text = |s: &Option<String>| bounded(s.as_deref().unwrap_or_default());
     let (namespace, name) = (text(&meta.namespace), text(&meta.name));
@@ -63,6 +86,7 @@ fn described(kind: WasteKind, resource: &str, meta: &ObjectMeta, why: String) ->
         command: format!("kubectl describe {resource} {name} -n {namespace}"),
         namespace,
         name,
+        backend: String::new(),
     }
 }
 
@@ -79,6 +103,59 @@ fn orphan(service: &Service, pods_stale: bool) -> WasteRow {
         )
     };
     described(kind, "service", &service.metadata, why.into())
+}
+
+// Each backend after the host and path that lead to it.
+fn backends(ingress: &Ingress) -> impl Iterator<Item = (String, &IngressBackend)> {
+    let spec = ingress.spec.as_ref();
+    let default = spec.and_then(|s| s.default_backend.as_ref());
+    let rules = spec.and_then(|s| s.rules.as_deref()).unwrap_or_default();
+    let paths = rules.iter().flat_map(|rule| {
+        let host = rule.host.as_deref().unwrap_or_default();
+        let paths = rule.http.iter().flat_map(|http| &http.paths);
+        paths.map(move |p| {
+            let route = format!("{host}{}", p.path.as_deref().unwrap_or_default());
+            let route = if route.is_empty() { "/".into() } else { route };
+            (bounded(&route), &p.backend)
+        })
+    });
+    default
+        .map(|b| (DEFAULT_BACKEND.into(), b))
+        .into_iter()
+        .chain(paths)
+}
+
+fn dead_backends(ingress: &Ingress, podless: &Podless, pods_stale: bool) -> Vec<WasteRow> {
+    let (namespace, _) = place(&ingress.metadata);
+    let dead = |(route, backend): (String, &IngressBackend)| {
+        let service = service_name(backend)?;
+        let (kind, fault) = match podless.get(&(namespace, service)) {
+            Some(false) => return None,
+            None => (WasteKind::DeadIngressBackend, "does not exist"),
+            Some(true) if pods_stale => (
+                WasteKind::UncheckedIngressBackend,
+                "matched no pod when the pods were last read",
+            ),
+            Some(true) => (WasteKind::DeadIngressBackend, "matches no pod"),
+        };
+        let service = bounded(service);
+        // The route can be long, so what is wrong comes before it.
+        let why = format!("Service {service} {fault}; {route} sends traffic to it");
+        let row = described(kind, "ingress", &ingress.metadata, why);
+        let backend = format!("{route} {service}");
+        Some(WasteRow { backend, ..row })
+    };
+    // One path can be listed once per path type; those rows would read the same.
+    let mut seen = HashSet::new();
+    let rows = backends(ingress).filter_map(dead);
+    rows.filter(|r| seen.insert(r.backend.clone())).collect()
+}
+
+// The AWS load balancer controller names an action of an annotation in place of a Service.
+fn service_name(backend: &IngressBackend) -> Option<&str> {
+    let service = backend.service.as_ref()?;
+    let port = service.port.as_ref().and_then(|p| p.name.as_deref());
+    (port != Some(ANNOTATION_PORT)).then_some(service.name.as_str())
 }
 
 fn unbound(pvc: &PersistentVolumeClaim) -> Option<WasteRow> {
@@ -117,6 +194,7 @@ fn evicted_piles(pods: &[Pod]) -> impl Iterator<Item = WasteRow> {
             ),
             namespace,
             name: String::new(),
+            backend: String::new(),
         }
     })
 }
@@ -124,15 +202,16 @@ fn evicted_piles(pods: &[Pod]) -> impl Iterator<Item = WasteRow> {
 impl WasteKind {
     pub fn mark(self) -> Mark {
         match self {
-            Self::OrphanService | Self::LostPvc => Mark::Error,
+            Self::OrphanService | Self::DeadIngressBackend | Self::LostPvc => Mark::Error,
             Self::UnboundPvc | Self::EvictedPile => Mark::Warn,
-            Self::UncheckedService => Mark::None,
+            Self::UncheckedService | Self::UncheckedIngressBackend => Mark::None,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
             Self::OrphanService | Self::UncheckedService => "Service",
+            Self::DeadIngressBackend | Self::UncheckedIngressBackend => "Ingress",
             Self::UnboundPvc | Self::LostPvc => "PVC",
             Self::EvictedPile => "Pods",
         }
@@ -143,7 +222,10 @@ impl WasteKind {
             Self::OrphanService => {
                 "Correct its selector, or remove the Service if nothing uses it."
             }
-            Self::UncheckedService => {
+            Self::DeadIngressBackend => {
+                "Point it at a Service that has pods, or remove it if nothing uses it."
+            }
+            Self::UncheckedService | Self::UncheckedIngressBackend => {
                 "Nothing yet: k8rs judges it once the pods can be read again."
             }
             Self::UnboundPvc => {
@@ -184,6 +266,11 @@ impl WasteRow {
         }
     }
 
+    // Tells the rows apart: an Ingress has one for each of its dead backends.
+    pub fn key(&self) -> String {
+        format!("{} {}", self.title(), self.backend)
+    }
+
     pub fn summary(&self) -> Summary {
         let mut letters = self.why.chars();
         let first = letters.next().map(|c| c.to_ascii_uppercase());
@@ -196,7 +283,7 @@ impl WasteRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{slim, slim_pvc, slim_service};
+    use crate::k8s::{slim, slim_ingress, slim_pvc, slim_service};
     use k8s_openapi::serde::de::DeserializeOwned;
     use k8s_openapi::serde_json::{Value, from_str, from_value, json};
 
@@ -228,6 +315,16 @@ mod tests {
         ))
     }
 
+    fn ingress(namespace: &str, name: &str, spec: Value) -> Ingress {
+        slim_ingress(&object(
+            json!({"metadata": {"name": name, "namespace": namespace}, "spec": spec}),
+        ))
+    }
+
+    fn to(service: &str) -> Value {
+        json!({"service": {"name": service, "port": {"number": 80}}})
+    }
+
     fn evicted(namespace: &str, count: usize) -> Vec<Pod> {
         vec![
             pod(
@@ -250,8 +347,8 @@ mod tests {
         let services = [service("lab", "web", json!({"selector": {"app": "web"}}))];
         let pods = [pod("lab", "web", json!({"phase": "Running"}))];
         let claims = [claim("data", json!({"phase": "Bound"}))];
-        assert!(waste_report(&services, &pods, &claims, false).is_empty());
-        assert!(waste_report(&[], &[], &[], false).is_empty());
+        assert!(waste_report(&services, &pods, &claims, &[], false).is_empty());
+        assert!(waste_report(&[], &[], &[], &[], false).is_empty());
     }
 
     #[test]
@@ -259,7 +356,7 @@ mod tests {
         let selector = json!({"selector": {"app": "web"}});
         let services = [service("lab", "web", selector)];
         let running = json!({"phase": "Running"});
-        let orphaned = |pods: &[Pod]| !waste_report(&services, pods, &[], false).is_empty();
+        let orphaned = |pods: &[Pod]| !waste_report(&services, pods, &[], &[], false).is_empty();
         assert!(orphaned(&[]));
         assert!(orphaned(&[pod("lab", "db", running.clone())]));
         assert!(orphaned(&[pod("shop", "web", running.clone())]));
@@ -272,7 +369,7 @@ mod tests {
         let two = json!({"selector": {"app": "web", "tier": "front"}});
         let two = [service("lab", "web", two)];
         assert_eq!(
-            waste_report(&two, &[pod("lab", "web", running)], &[], false).len(),
+            waste_report(&two, &[pod("lab", "web", running)], &[], &[], false).len(),
             1
         );
     }
@@ -284,7 +381,7 @@ mod tests {
             json!({"selector": {}}),
             json!({"type": "ExternalName", "externalName": "a.b", "selector": {"app": "x"}}),
         ] {
-            assert!(waste_report(&[service("lab", "s", spec)], &[], &[], false).is_empty());
+            assert!(waste_report(&[service("lab", "s", spec)], &[], &[], &[], false).is_empty());
         }
     }
 
@@ -296,7 +393,7 @@ mod tests {
             claim("c", json!({})),
             claim("d", json!({"phase": "Bound"})),
         ];
-        let rows = waste_report(&[], &[], &claims, false);
+        let rows = waste_report(&[], &[], &claims, &[], false);
         let shown: Vec<_> = rows
             .iter()
             .map(|r| (r.name.as_str(), r.kind.mark(), r.why.as_str()))
@@ -312,12 +409,85 @@ mod tests {
         assert_eq!(rows[1].command, "kubectl describe pvc a -n lab");
     }
 
+    // `web` and `by-hand` are fine, `orphan` has no pod, and `far` is in another namespace.
+    fn backend_whys(spec: Value, stale: bool) -> Vec<(Mark, String)> {
+        let services = [
+            service("lab", "web", json!({"selector": {"app": "web"}})),
+            service("lab", "orphan", json!({"selector": {"app": "none"}})),
+            service("lab", "by-hand", json!({})),
+            service("shop", "far", json!({"selector": {"app": "web"}})),
+        ];
+        let pods = ["lab", "shop"].map(|ns| pod(ns, "web", json!({"phase": "Running"})));
+        let ingresses = [ingress("lab", "i", spec)];
+        let rows = waste_report(&services, &pods, &[], &ingresses, stale);
+        let rows = rows.into_iter().filter(|r| r.kind.label() == "Ingress");
+        rows.map(|r| (r.kind.mark(), r.why)).collect()
+    }
+
+    #[test]
+    fn an_ingress_whose_backends_have_pods_or_no_selector_is_no_waste() {
+        let bucket = json!({"resource": {"kind": "Bucket", "name": "b"}});
+        let healthy = json!({"defaultBackend": to("web"), "rules": [{"http": {"paths": [
+            {"path": "/", "backend": to("web"), "pathType": "Exact"},
+            {"path": "/hand", "backend": to("by-hand"), "pathType": "Exact"},
+            {"path": "/b", "backend": bucket, "pathType": "Exact"}]}}]});
+        assert!(backend_whys(healthy, false).is_empty());
+        assert!(backend_whys(json!({}), false).is_empty());
+    }
+
+    #[test]
+    fn an_ingress_has_a_row_per_backend_that_leads_nowhere() {
+        let spec = json!({"defaultBackend": to("gone"), "rules": [
+            {"host": "a.example", "http": {"paths": [
+                {"path": "/o", "backend": to("orphan"), "pathType": "Exact"}]}},
+            {"http": {"paths": [{"backend": to("far"), "pathType": "Exact"}]}}]});
+        let missing = [
+            "Service gone does not exist; the default backend sends traffic to it",
+            "Service far does not exist; / sends traffic to it",
+        ]
+        .map(|why| (Mark::Error, why.to_owned()));
+        let orphan = |mark, fault| {
+            let why = format!("Service orphan {fault}; a.example/o sends traffic to it");
+            (mark, why)
+        };
+        let [first, last] = missing.clone();
+        let no_pod = orphan(Mark::Error, "matches no pod");
+        assert_eq!(backend_whys(spec.clone(), false), [first, no_pod, last]);
+        let [first, second] = missing;
+        let unchecked = orphan(Mark::None, "matched no pod when the pods were last read");
+        assert_eq!(backend_whys(spec, true), [first, second, unchecked]);
+    }
+
+    #[test]
+    fn the_rows_of_one_ingress_have_keys_of_their_own() {
+        let path =
+            |kind: &str, name: &str| json!({"path": "/api", "pathType": kind, "backend": to(name)});
+        let paths = [path("Exact", "x"), path("Prefix", "x"), path("Prefix", "y")];
+        let spec = json!({"defaultBackend": to("x"), "rules": [{"http": {"paths": paths}}]});
+        let rows = waste_report(&[], &[], &[], &[ingress("lab", "i", spec)], false);
+        let keys: std::collections::HashSet<_> = rows.iter().map(WasteRow::key).collect();
+        assert_eq!((rows.len(), keys.len()), (3, 3));
+        assert_eq!(rows[0].command, "kubectl describe ingress i -n lab");
+    }
+
+    #[test]
+    fn a_backend_that_names_an_annotation_is_no_service() {
+        let action =
+            json!({"service": {"name": "ssl-redirect", "port": {"name": "use-annotation"}}});
+        assert!(backend_whys(json!({"defaultBackend": action}), false).is_empty());
+        let named = json!({"service": {"name": "gone", "port": {"name": "http"}}});
+        assert_eq!(
+            backend_whys(json!({"defaultBackend": named}), false).len(),
+            1
+        );
+    }
+
     #[test]
     fn evicted_pods_get_one_row_per_namespace_from_five_on() {
-        assert!(waste_report(&[], &evicted("lab", EVICTED_PILE - 1), &[], false).is_empty());
+        assert!(waste_report(&[], &evicted("lab", EVICTED_PILE - 1), &[], &[], false).is_empty());
         let mut pods = evicted("lab", EVICTED_PILE);
         pods.extend(evicted("shop", 7));
-        let rows = waste_report(&[], &pods, &[], false);
+        let rows = waste_report(&[], &pods, &[], &[], false);
         assert_eq!(
             found(&rows),
             [
@@ -340,25 +510,36 @@ mod tests {
     fn failed_pods_that_were_not_evicted_are_no_waste() {
         let broken: Pod = fixture("jobs/broken-job-pod");
         assert_eq!(phase(&broken), "Failed");
-        assert!(waste_report(&[], &vec![slim(&broken); 10], &[], false).is_empty());
+        assert!(waste_report(&[], &vec![slim(&broken); 10], &[], &[], false).is_empty());
         let running = pod(
             "lab",
             "web",
             json!({"phase": "Running", "reason": "Evicted"}),
         );
-        assert!(waste_report(&[], &vec![running; 10], &[], false).is_empty());
+        assert!(waste_report(&[], &vec![running; 10], &[], &[], false).is_empty());
     }
 
     #[test]
     fn the_captured_objects_of_the_test_cluster_give_their_rows_errors_first() {
         let claims = ["unbound", "data"].map(|n| slim_pvc(&fixture(&format!("pvcs/{n}"))));
         let services = [slim_service(&fixture("services/orphan"))];
-        let rows = waste_report(&services, &[], &claims, false);
+        let ingresses = [slim_ingress(&fixture("ingresses/dead-end"))];
+        let mut rows = waste_report(&services, &[], &claims, &ingresses, false);
         assert_eq!(
             found(&rows),
             [
+                (WasteKind::DeadIngressBackend, "lab", "dead-end"),
+                (WasteKind::DeadIngressBackend, "lab", "dead-end"),
                 (WasteKind::OrphanService, "lab", "orphan"),
                 (WasteKind::UnboundPvc, "lab", "unbound")
+            ]
+        );
+        let dead: Vec<_> = rows.drain(..2).map(|r| r.why).collect();
+        assert_eq!(
+            dead,
+            [
+                "Service nothing-here does not exist; /missing sends traffic to it",
+                "Service orphan matches no pod; /orphan sends traffic to it"
             ]
         );
         assert_eq!(rows[0].title(), "Service · lab/orphan");
@@ -384,12 +565,21 @@ mod tests {
         )];
         let claims = [claim("c", json!({"phase": format!("\u{7}{long}")}))];
         let pods = evicted(&format!("\u{1b}{long}"), EVICTED_PILE);
-        let rows = waste_report(&services, &pods, &claims, false);
-        assert_eq!(rows.len(), 3);
+        let paths = json!([{"path": format!("/\u{1b}{long}"), "pathType": "Prefix",
+            "backend": to(&format!("\u{7}{long}"))}]);
+        let rules = json!([{"host": format!("\u{1b}{long}"), "http": {"paths": paths}}]);
+        let spec = json!({"defaultBackend": to("\u{1b}x"), "rules": rules});
+        let ingresses = [ingress(&long, "i\u{1b}", spec)];
+        let rows = waste_report(&services, &pods, &claims, &ingresses, false);
+        assert_eq!(rows.len(), 5);
         for row in rows {
-            for text in row.cells().into_iter().chain([row.command, row.why]) {
+            for text in row
+                .cells()
+                .into_iter()
+                .chain([row.key(), row.command, row.why])
+            {
                 assert!(!text.chars().any(char::is_control), "{text}");
-                assert!(text.chars().count() < 1000);
+                assert!(text.chars().count() < 2000);
             }
         }
     }

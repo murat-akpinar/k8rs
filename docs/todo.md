@@ -1797,7 +1797,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Services are matched with the pod count rule of Resources (`matches_no_pod`), not `labels_match`: finished pods do not count, so both tabs agree. `pod_findings` is untouched.
   - Decided (user, 2026-12-25): a `Lost` claim is `×`, as in Resources; while the pods are out of date a Service without a pod is `·`; a Services or claims list that fails takes its rows away; the new texts are in `docs/screens.md`.
 
-- [ ] Waste: Ingress backends that lead nowhere
+- [x] Waste: Ingress backends that lead nowhere
   - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`; the orphan-Service check `matches_no_pod` (`src/k8s/services.rs`)
   - From the Waste box: put the Ingresses into its loading, empty and Services-Note texts and its `$` line, and delete the sentence in `docs/screens.md` (Waste) that says they are left out.
   - Produces:
@@ -1808,6 +1808,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: against kind with `seed` + `seed-extra`, Waste lists `lab/orphan`, `lab/unbound`, and `lab/dead-end` twice (`nothing-here` and `orphan`), and nothing else
   - Acceptance: the `report_data` ignored test also asserts that `ingresses` is `Ready` with the seeds and `Denied` under `limited-kubeconfig`
   - Acceptance: unit tests for both backend cases, and a healthy Ingress → none
+  - Checked on `kind-k8rs` at 120×36 and 80×24: the four rows above, nothing else. The `report_data` test passes with the admin context and with `limited-kubeconfig`, where the three Notes were seen. Only in unit tests: hosts, the default backend, `use-annotation`, a failing pod watch, the fallback to one namespace.
+  - `waste_report` also takes `pods_stale`, from the Waste box.
+  - Decided (user, 2026-12-25): the sentence names the fault before the path (`Service x does not exist; /y sends traffic to it`), because a long host hid it; the other new texts are in `docs/screens.md`.
 
 - [ ] Versions
   - Uses: `Overview.k8s_version`; the node store; the Analysis tab

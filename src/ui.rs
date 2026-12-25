@@ -1757,7 +1757,23 @@ mod tests {
         ReportUpdate::Pvcs(Box::new(KindUpdate::Listed(listed)))
     }
 
-    // `lab/web` has a pod and `lab/orphan` none; the nodes are never read.
+    fn ingresses(update: KindUpdate<k8s_openapi::api::networking::v1::Ingress>) -> ReportUpdate {
+        ReportUpdate::Ingresses(Box::new(update))
+    }
+
+    // An Ingress `lab/dead-end` with one path per Service.
+    fn dead_end(names: &[&str]) -> ReportUpdate {
+        let path = |name: &&str| {
+            json!({"path": format!("/{name}"), "pathType": "Prefix",
+                "backend": {"service": {"name": name}}})
+        };
+        let paths: Vec<_> = names.iter().map(path).collect();
+        let ingress = json!({"metadata": {"name": "dead-end", "namespace": "lab"},
+            "spec": {"rules": [{"http": {"paths": paths}}]}});
+        ingresses(KindUpdate::Listed(vec![from_value(ingress).unwrap()]))
+    }
+
+    // `lab/web` has a pod and `lab/orphan` none, and there is no Ingress; the nodes are never read.
     fn on_waste(phases: &[(&str, &str)], names: &[&str]) -> App {
         let mut app = connected();
         press(&mut app, '5');
@@ -1771,6 +1787,8 @@ mod tests {
             .unwrap()
         };
         let listed = KindUpdate::Listed(names.iter().map(service).collect());
+        let id = app.reports.id;
+        crate::app::apply_reports(&mut app, id, ingresses(KindUpdate::Listed(vec![])));
         waste_lists(&mut app, services(listed), claims(phases));
         app
     }
@@ -1810,6 +1828,64 @@ mod tests {
     }
 
     #[test]
+    fn waste_has_a_row_for_each_path_of_an_ingress_that_leads_nowhere() {
+        let mut app = on_waste(&[], &["orphan", "web"]);
+        waste_lists(&mut app, dead_end(&["gone", "web", "orphan"]), claims(&[]));
+        press(&mut app, 'g');
+        both_show(
+            &app,
+            &[
+                "─ Waste · all namespaces · 3 ─",
+                "│▶× Ingress lab       dead-end Service gone does not exist; /gone sends",
+                "│ × Ingress lab       dead-end Service orphan matches no pod; /orphan",
+                "│ × Service lab       orphan",
+                "─ Ingress · lab/dead-end ─",
+                "× Service gone does not exist; /gone sends traffic to it.",
+                "$ kubectl describe ingress dead-end -n lab",
+            ],
+        );
+        let advice = "What to do  Point it at a Service that has pods, or remove it";
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(wide.contains(advice), "{wide}");
+        let denied = KindUpdate::Failed(broken(ApiFailure::Denied, "x"));
+        waste_lists(&mut app, services(denied), claims(&[]));
+        assert!(app.waste.is_empty(), "no path is dead without the Services");
+        both_show(&app, &["0 claims checked."]);
+    }
+
+    #[test]
+    fn a_long_host_leaves_the_fault_of_its_backend_in_sight() {
+        let mut app = on_waste(&[], &[]);
+        let rule = json!({"host": "payments.internal.example.com", "http": {"paths": [
+            {"path": "/api/v1/transactions", "pathType": "Prefix",
+                "backend": {"service": {"name": "transactions-api"}}}]}});
+        let ingress = json!({"metadata": {"name": "pay", "namespace": "lab"},
+            "spec": {"rules": [rule]}});
+        let listed = KindUpdate::Listed(vec![from_value(ingress).unwrap()]);
+        waste_lists(&mut app, ingresses(listed), claims(&[]));
+        both_show(
+            &app,
+            &["× Service transactions-api does not exist; payments"],
+        );
+    }
+
+    #[test]
+    fn waste_without_the_ingresses_says_so() {
+        let mut app = on_waste(&[], &["web"]);
+        let denied = KindUpdate::Failed(broken(ApiFailure::Denied, "x"));
+        waste_lists(&mut app, ingresses(denied), claims(&[]));
+        both_show(
+            &app,
+            &[
+                "Note  Ingresses are denied (403: list + watch), so they are not checked.",
+                "Nothing found in what could be checked.",
+                "1 Service and 0 claims checked.",
+                "r try again",
+            ],
+        );
+    }
+
+    #[test]
     fn a_long_name_in_waste_leaves_room_for_the_reason() {
         let long = "x".repeat(200);
         let app = on_waste(&[(&long, "Pending")], &[]);
@@ -1824,10 +1900,10 @@ mod tests {
         right(&mut app);
         let loading = [
             "─ Waste ─",
-            "Reading services, claims and pods…",
+            "Reading services, claims, ingresses and pods…",
             "Nothing is called wasted until this finishes",
             "◌ loading",
-            "$ kubectl get services,pvc,pods -A",
+            "$ kubectl get services,pvc,ingress,pods -A",
         ];
         both_show(&app, &loading);
         crate::app::apply_pods(&mut app, KindUpdate::Listed(vec![]));
@@ -1837,7 +1913,7 @@ mod tests {
         let texts = [
             "─ Waste · all namespaces · 0 ─",
             "✓ Nothing looks wasted",
-            "1 Service and 1 claim checked.",
+            "1 Service, 1 claim and 0 Ingresses checked.",
             "1-6 tabs",
         ];
         both_show(&empty, &texts);
@@ -1848,7 +1924,7 @@ mod tests {
         let denied = || KindUpdate::Failed(broken(ApiFailure::Denied, "x"));
         let mut app = on_waste(&[("a", "Pending")], &["orphan"]);
         waste_lists(&mut app, services(denied()), claims(&[("a", "Pending")]));
-        let note = "Note  Services are denied (403: list + watch), so they are not checked.";
+        let note = "Note  Services are denied (403: list + watch), so Services and Ingresses are";
         both_show(&app, &[note, "│▶◷ PVC", "r try again"]);
         waste_lists(&mut app, services(denied()), claims(&[]));
         both_show(
@@ -1919,7 +1995,7 @@ mod tests {
         refresh_reports(&mut app);
         both_show(&app, &["─ Waste · namespace lab · 1 ─", "│▶× Service"]);
         waste_lists(&mut app, services(KindUpdate::Listed(vec![])), claims(&[]));
-        both_show(&app, &["$ kubectl get services,pvc,pods -n lab"]);
+        both_show(&app, &["$ kubectl get services,pvc,ingress,pods -n lab"]);
         app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));
         app.drain.stale = true;
         refresh_reports(&mut app);

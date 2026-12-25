@@ -1,10 +1,11 @@
+use k8s_openapi::api::networking::v1::Ingress;
 use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::capacity_report;
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
-use crate::k8s::{ApiFailure, Failure, KindLoaded, PDBS, PVCS, ReportUpdate, SERVICES};
-use crate::waste::waste_report;
+use crate::k8s::{ApiFailure, Failure, INGRESSES, KindLoaded, PDBS, PVCS, ReportUpdate, SERVICES};
+use crate::waste::{WasteRow, waste_report};
 
 pub struct ReportRequest {
     pub id: u64,
@@ -75,8 +76,10 @@ pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
         Report::Drain => app.reports.pdbs.state(PDBS).is_some(),
         Report::Capacity => true,
         Report::Waste => {
-            let services = app.reports.services.state(SERVICES);
-            services.is_some() && app.reports.pvcs.state(PVCS).is_some()
+            let r = &app.reports;
+            r.services.state(SERVICES).is_some()
+                && r.pvcs.state(PVCS).is_some()
+                && r.ingresses.state(INGRESSES).is_some()
         }
     };
     if lists && reads.iter().all(|(_, listed, _)| *listed) {
@@ -107,12 +110,25 @@ fn rows_of<T>(state: Option<KindLoaded<&[T]>>) -> &[T] {
     }
 }
 
-// Services or claims are denied or could not be read, so Waste has no rows of them.
+fn failed<T>(state: Option<KindLoaded<&[T]>>) -> bool {
+    !matches!(state, None | Some(KindLoaded::Ready(_)))
+}
+
+// A list Waste reads is denied or could not be read, so it has no rows of it.
 pub fn waste_unread(app: &App) -> bool {
-    let services = app.reports.services.state(SERVICES).map(|s| s.map(|_| ()));
-    let pvcs = app.reports.pvcs.state(PVCS).map(|s| s.map(|_| ()));
-    let failed = |s: &Option<KindLoaded<()>>| !matches!(s, None | Some(KindLoaded::Ready(())));
-    [services, pvcs].iter().any(failed)
+    let r = &app.reports;
+    failed(r.services.state(SERVICES))
+        || failed(r.pvcs.state(PVCS))
+        || failed(r.ingresses.state(INGRESSES))
+}
+
+// `None` while the Services are not known: every backend would look missing.
+pub fn judged_ingresses(app: &App) -> Option<&[Ingress]> {
+    let r = &app.reports;
+    match (r.services.state(SERVICES), r.ingresses.state(INGRESSES)) {
+        (Some(KindLoaded::Ready(_)), Some(KindLoaded::Ready(ingresses))) => Some(ingresses),
+        _ => None,
+    }
 }
 
 // Once per batch of updates, not per draw: a big cluster has tens of thousands of pods. Every
@@ -135,7 +151,9 @@ pub fn refresh_reports(app: &mut App) {
             ReportState::Ready => {
                 let services = rows_of(app.reports.services.state(SERVICES));
                 let pvcs = rows_of(app.reports.pvcs.state(PVCS));
-                waste_report(services, &app.pod_objs, pvcs, app.pods_error.is_some())
+                let ingresses = judged_ingresses(app).unwrap_or_default();
+                let stale = app.pods_error.is_some();
+                waste_report(services, &app.pod_objs, pvcs, ingresses, stale)
             }
             _ => Vec::new(),
         };
@@ -168,7 +186,7 @@ pub fn report_keys(app: &App) -> Vec<String> {
     match app.report {
         Report::Drain => drain_keys(app),
         Report::Capacity => app.capacity.iter().map(|n| n.node.clone()).collect(),
-        Report::Waste => app.waste.iter().map(|r| r.title()).collect(),
+        Report::Waste => app.waste.iter().map(WasteRow::key).collect(),
     }
 }
 

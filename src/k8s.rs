@@ -65,8 +65,8 @@ pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, cordoned, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
-    PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES, certificate_api, slim_certificate,
-    slim_csr, slim_pdb, slim_pvc, slim_service,
+    INGRESSES, PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES, certificate_api,
+    slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub use setup::SetupError;

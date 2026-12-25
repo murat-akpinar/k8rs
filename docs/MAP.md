@@ -137,6 +137,6 @@ Look here before writing something new. If something already does the job, don't
 | the Events kind: its rows come from `EventListRow` (`KindRow`), ordered by `lastTimestamp` through `TableRow.sort` (none first, as kubectl); `Enter` sets `App.detail` and the popup draws `TableRow.detail`; `MESSAGE` is the one column that takes the spare width (`FLEX`) | src/k8s/events.rs, src/k8s/kinds.rs, src/ui/resources.rs |
 | a Kubernetes quantity as whole millicores or bytes, rounded up, `None` when it is not one (`cpu_millis`, `bytes`); what the scheduler charges a pod and its limits (`pod_requests`, `pod_limits`) | src/capacity.rs |
 | whether a node is Ready (`is_ready`) or closed to new pods (`cordoned`) | src/k8s.rs, src/k8s/nodes.rs |
-| whether a Service has a selector that no live pod of its namespace matches (`matches_no_pod`); the same rule as the pod count of Resources | src/k8s/services.rs |
+| whether a Service has a selector that no live pod of its namespace matches (`matches_no_pod`); the same rule as the pod count of Resources; Waste judges Services and Ingress backends with it | src/k8s/services.rs |
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |
 | tests: a function's time grows linearly with its input, two sizes compared instead of a fixed limit (`assert_linear`) | src/k8s.rs |
