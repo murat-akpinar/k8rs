@@ -1793,6 +1793,34 @@ mod tests {
     }
 
     #[test]
+    fn a_version_read_again_reaches_the_header_overview_and_versions() {
+        let mut app = on_versions(&[("n0", "v1.38.0"), ("n1", "v1.34.0")]);
+        both_show(
+            &app,
+            &[
+                "▶× n0   v1.38.0 1 newer  no",
+                " ✓ n1   v1.34.0 3 older  yes",
+            ],
+        );
+        crate::app::apply_version(&mut app, "v1.38.0".into());
+        refresh_reports(&mut app);
+        both_show(
+            &app,
+            &[
+                "Versions · API server v1.38.0 · 2 nodes",
+                "× n1   v1.34.0 4 older  no",
+                "✓ n0   v1.38.0 same     yes",
+            ],
+        );
+        for (width, header) in [(80, "kind-k8rs · v1.38.0"), (120, "kubernetes v1.38.0")] {
+            assert!(screen(width, 36, &app)[0].contains(header));
+        }
+        press(&mut app, '1');
+        let overview = screen(120, 36, &app)[1..].join("\n");
+        assert!(overview.contains("v1.38.0") && !overview.contains("v1.37.0"));
+    }
+
+    #[test]
     fn versions_keeps_its_columns_beside_long_names_and_versions() {
         let long = format!("v1.37.0-{}", "y".repeat(200));
         let app = on_versions(&[(&"x".repeat(200), &long)]);

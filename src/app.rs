@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
@@ -35,11 +36,14 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use reports::{
-    Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports,
-    judged_ingresses, open_rows, out_of_date, refresh_reports, report_state, unchecked,
-    waste_unread,
+    Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
+    judged_ingresses, open_rows, out_of_date, refresh_reports, report_state, retry_version,
+    unchecked, wants_version_retry, waste_unread,
 };
-use reports::{analysis_key, close_node, close_reports, report_keys, report_len, request_reports};
+use reports::{
+    analysis_key, ask_for_newer_kubelets, close_node, close_reports, report_keys, report_len,
+    request_reports,
+};
 pub use resources::{
     KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
     pods_known, retry_kind, visible_rows,
@@ -151,6 +155,13 @@ pub struct App {
     pub capacity: Vec<CapacityRow>,
     pub waste: Vec<WasteRow>,
     pub versions: Vec<VersionRow>,
+    // The event loop reads the API server's version again and clears it.
+    pub version_request: bool,
+    // How many of those reads each newer kubelet version asked for: a few each, not one per
+    // update of the node.
+    pub version_reads: BTreeMap<String, u8>,
+    // A timer for one more read is running.
+    pub version_retry_pending: bool,
     // Set by a key; the event loop starts the lists' watches and clears it.
     pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
@@ -254,6 +265,7 @@ pub fn namespaces(app: &App) -> Vec<String> {
 }
 
 pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
+    ask_for_newer_kubelets(app, &update);
     keeping_selection(app, |app| {
         let rows = update.map(|n| NodeRow::from(n));
         app.nodes_listed |= matches!(update, KindUpdate::Listed(_));
@@ -888,6 +900,7 @@ mod tests {
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
         assert!(a.report == Report::Drain && a.capacity.is_empty() && a.waste.is_empty());
         assert!(a.versions.is_empty());
+        assert!(!a.version_request && !a.version_retry_pending && a.version_reads.is_empty());
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -1309,6 +1322,86 @@ mod tests {
         assert!(a.versions.is_empty() && a.report == Report::Drain);
     }
 
+    fn node_on(name: &str, kubelet: &str) -> Node {
+        let mut node = Node::default();
+        node.metadata.name = Some(name.into());
+        node.status.get_or_insert_default().node_info =
+            Some(k8s_openapi::api::core::v1::NodeSystemInfo {
+                kubelet_version: kubelet.into(),
+                ..Default::default()
+            });
+        node
+    }
+
+    #[test]
+    fn a_newer_kubelet_asks_for_the_api_servers_version_once() {
+        let mut a = connected(app());
+        apply_version(&mut a, "v1.37.0".into());
+        let mut asks = |update| {
+            apply_nodes(&mut a, update);
+            std::mem::take(&mut a.version_request)
+        };
+        let nodes = ["v1.37.4", "v1.36.0", "odd"].map(|v| node_on(v, v));
+        assert!(!asks(KindUpdate::Listed(nodes.into())), "none is newer");
+        let newer = |name| KindUpdate::Applied(node_on(name, "v1.38.0"));
+        assert!(asks(newer("n1")));
+        assert!(!asks(newer("n1")) && !asks(newer("n2")), "asked already");
+        assert!(asks(KindUpdate::Listed(vec![node_on("n3", "v1.39.0")])));
+        assert!(!asks(KindUpdate::Deleted(node_on("n4", "v1.40.0"))));
+    }
+
+    #[test]
+    fn a_newer_kubelet_gets_three_reads_and_none_once_the_answer_explains_it() {
+        let newer = || {
+            let mut a = connected(app());
+            apply_version(&mut a, "v1.37.0".into());
+            apply_nodes(&mut a, KindUpdate::Listed(vec![node_on("n1", "v1.38.0")]));
+            assert!(std::mem::take(&mut a.version_request), "read 1");
+            a
+        };
+        let mut a = newer();
+        for read in 2..=3 {
+            assert!(wants_version_retry(&mut a));
+            assert!(!wants_version_retry(&mut a), "one timer at a time");
+            retry_version(&mut a);
+            assert!(std::mem::take(&mut a.version_request), "read {read}");
+        }
+        assert!(!wants_version_retry(&mut a), "no fourth read");
+        apply_version(&mut a, "v1.38.0".into());
+        apply_version(&mut a, "v1.37.0".into());
+        assert!(
+            wants_version_retry(&mut a),
+            "explained once, so it starts over"
+        );
+
+        let mut a = newer();
+        apply_version(&mut a, "v1.38.0".into());
+        assert!(!wants_version_retry(&mut a), "the first answer was enough");
+
+        let mut a = newer();
+        assert!(wants_version_retry(&mut a));
+        apply_version(&mut a, "v1.38.0".into());
+        retry_version(&mut a);
+        assert!(!a.version_request, "another read answered meanwhile");
+        assert!(!a.version_retry_pending);
+    }
+
+    #[test]
+    fn opening_the_analysis_tab_asks_for_the_api_servers_version_each_time() {
+        let mut a = connected(app());
+        for _ in 0..2 {
+            press(&mut a, KeyCode::Char('5'));
+            assert!(std::mem::take(&mut a.version_request));
+            press(&mut a, KeyCode::Char('1'));
+            assert!(!a.version_request);
+        }
+        apply_version(&mut a, "v1.37.0".into());
+        apply_nodes(&mut a, KindUpdate::Applied(node_on("n1", "v1.38.0")));
+        press(&mut a, KeyCode::Char('5'));
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.version_request, "the header and Overview show it too");
+    }
+
     fn every_store_filled() -> App {
         let mut a = app();
         a.reports.id = 8;
@@ -1324,6 +1417,9 @@ mod tests {
         a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
         a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], &[], false);
         a.versions = crate::versions::version_rows("", &[Node::default()]);
+        a.version_request = true;
+        a.version_reads = [("v1.38.0".to_owned(), 1)].into();
+        a.version_retry_pending = true;
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,

@@ -76,7 +76,7 @@ pub(crate) use summary::{gauge_fact, plain};
 pub use watch::{KindUpdate, apply_update, apply_watched, by_key, watch_kind, watch_with_relist};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
-const API_TIMEOUT: Duration = Duration::from_secs(10);
+pub const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
 const PAGE_SIZE: u32 = 500;
@@ -628,21 +628,30 @@ async fn created_at(namespaces: &Api<Namespace>) -> Result<Option<Timestamp>> {
     }
 }
 
+async fn git_version(client: &Client) -> Result<String> {
+    let version = client.apiserver_version().await.context("get /version")?;
+    Ok(bounded(&version.git_version))
+}
+
+// `None` keeps the last known version: a failing API server already shows on the watches.
+// The limit covers the whole read; the client's own timeouts bound only its steps.
+pub async fn read_version_again(client: &Client, limit: Duration) -> Option<String> {
+    let read = tokio::time::timeout(limit, git_version(client)).await;
+    read.ok()?.ok().filter(|v| !v.is_empty())
+}
+
 // `load` fills in the counts, from the lists the rows come from.
 async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     let client = &cluster.client;
     let namespaces = Api::<Namespace>::all(client.clone());
     let (namespace_names, fetched) = tokio::join!(namespace_names(&namespaces), async {
-        tokio::try_join!(
-            async { client.apiserver_version().await.context("get /version") },
-            created_at(&namespaces),
-        )
+        tokio::try_join!(git_version(client), created_at(&namespaces),)
     });
-    let (version, created) = fetched?;
+    let (k8s_version, created) = fetched?;
     Ok(Overview {
         context: bounded(&cluster.context),
         server: strip_control(&cluster.server),
-        k8s_version: bounded(&version.git_version),
+        k8s_version,
         counts: Counts::default(),
         namespaces: namespace_names,
         created,
@@ -1094,6 +1103,42 @@ mod tests {
         assert_eq!((counts.nodes_ready, counts.nodes_total), (1, 1));
         assert_eq!((counts.pods.running, counts.pods.total()), (1, 1));
         assert_eq!(loaded.fallback, None);
+    }
+
+    // What a second read of /version gives when the server sends `reply`, or never answers.
+    fn version_from(reply: Option<&'static str>, limit: Duration) -> Option<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let sent = lines.map_while(Result::ok).take_while(|l| !l.is_empty());
+            assert!(sent.count() > 0);
+            match reply {
+                Some(text) => write!(stream, "{text}").unwrap(),
+                None => std::thread::sleep(Duration::from_secs(60)),
+            }
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let client = Client::try_from(Config::new(url.parse().unwrap())).unwrap();
+            read_version_again(&client, limit).await
+        })
+    }
+
+    #[test]
+    fn a_second_version_read_gives_nothing_when_it_fails_or_takes_too_long() {
+        const OK: &str = "HTTP/1.1 200 X\r\nconnection: close\r\n\r\n{\"major\":\"1\",\
+            \"minor\":\"38\",\"gitVersion\":\"v1.38.0\\u001b\",\"gitCommit\":\"\",\
+            \"gitTreeState\":\"\",\"buildDate\":\"\",\"goVersion\":\"\",\"compiler\":\"\",\
+            \"platform\":\"\"}";
+        const DENIED: &str = "HTTP/1.1 403 X\r\nconnection: close\r\n\r\n{}";
+        let read = |reply| version_from(reply, Duration::from_secs(20));
+        assert_eq!(read(Some(OK)).as_deref(), Some("v1.38.0"));
+        assert_eq!(read(Some(DENIED)), None);
+        let started = std::time::Instant::now();
+        assert_eq!(version_from(None, Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

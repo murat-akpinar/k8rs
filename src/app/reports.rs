@@ -1,12 +1,22 @@
+use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+
+use k8s_openapi::api::core::v1::Node;
 use k8s_openapi::api::networking::v1::Ingress;
 use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::capacity_report;
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
-use crate::k8s::{ApiFailure, Failure, INGRESSES, KindLoaded, PDBS, PVCS, ReportUpdate, SERVICES};
-use crate::versions::version_rows;
+use crate::k8s::{
+    ApiFailure, Failure, INGRESSES, KindLoaded, KindUpdate, PDBS, PVCS, ReportUpdate, SERVICES,
+    bounded,
+};
+use crate::versions::{Skew, kubelet_skew, kubelet_version, version_rows};
 use crate::waste::{WasteRow, waste_report};
+
+// For one kubelet version that is newer than the API server.
+const VERSION_READS_MAX: u8 = 3;
 
 pub struct ReportRequest {
     pub id: u64,
@@ -106,9 +116,64 @@ pub fn out_of_date(app: &App) -> bool {
     app.nodes_error.is_some() || app.pods_error.is_some()
 }
 
-// What the API server said when k8rs connected; empty until then.
+// What the API server said last; empty until k8rs is connected.
 pub fn api_version(app: &App) -> &str {
     app.overview.as_ref().map_or("", |o| &o.k8s_version)
+}
+
+pub fn apply_version(app: &mut App, version: String) {
+    if let Some(o) = app.overview.as_mut() {
+        app.version_reads
+            .retain(|k, _| matches!(kubelet_skew(&version, k), Skew::Newer(_)));
+        o.k8s_version = version;
+        app.drain.stale = true;
+    }
+}
+
+fn newer_kubelets(app: &App, nodes: &[Node]) -> BTreeSet<String> {
+    let kubelets = nodes.iter().map(kubelet_version);
+    kubelets
+        .filter(|k| matches!(kubelet_skew(api_version(app), k), Skew::Newer(_)))
+        .map(bounded)
+        .collect()
+}
+
+// A kubelet newer than the API server mostly means that the control plane was upgraded.
+pub fn ask_for_newer_kubelets(app: &mut App, update: &KindUpdate<Node>) {
+    let nodes = match update {
+        KindUpdate::Listed(nodes) => nodes.as_slice(),
+        KindUpdate::Applied(node) => std::slice::from_ref(node),
+        KindUpdate::Deleted(_) | KindUpdate::Failed(_) => return,
+    };
+    for kubelet in newer_kubelets(app, nodes) {
+        if let Entry::Vacant(reads) = app.version_reads.entry(kubelet) {
+            reads.insert(1);
+            app.version_request = true;
+        }
+    }
+}
+
+fn kubelets_to_ask_for(app: &App) -> BTreeSet<String> {
+    let reads = |k: &String| app.version_reads.get(k).copied().unwrap_or(0);
+    let mut kubelets = newer_kubelets(app, &app.node_objs);
+    kubelets.retain(|k| reads(k) < VERSION_READS_MAX);
+    kubelets
+}
+
+// After a read, answered or not: true when the caller should start the timer for one more. The
+// read may have failed, or reached an API server that is not upgraded yet.
+pub fn wants_version_retry(app: &mut App) -> bool {
+    let start = !app.version_retry_pending && !kubelets_to_ask_for(app).is_empty();
+    app.version_retry_pending |= start;
+    start
+}
+
+pub fn retry_version(app: &mut App) {
+    app.version_retry_pending = false;
+    for kubelet in kubelets_to_ask_for(app) {
+        *app.version_reads.entry(kubelet).or_default() += 1;
+        app.version_request = true;
+    }
 }
 
 pub fn unchecked(app: &App) -> Unchecked {
@@ -234,6 +299,7 @@ pub fn close_node(app: &mut App) {
 pub fn request_reports(app: &mut App) {
     app.reports = app.reports.restarted();
     app.drain.stale = true;
+    app.version_request = true;
     app.report_request = Some(ReportRequest {
         id: app.reports.id,
         namespace: app.fallback.as_ref().map(|f| f.namespace.clone()),

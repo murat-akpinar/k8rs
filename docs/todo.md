@@ -1827,11 +1827,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Checked on `kind-k8rs` at 120×36 and 80×24, as admin and with `limited-kubeconfig`: v1.37.0 on both sides, as `kubectl version` and `get nodes` print. Only in unit tests: every other skew, nodes denied (`limited-kubeconfig` may list them), a failing node watch.
   - Decided (user, 2026-12-25): a kubelet below 1.25 keeps its own limit of 2; `same minor` is told apart from `same`; the new texts are in `docs/screens.md`.
 
-- [ ] Fix: the API server's version is read once, at connect
+- [x] Fix: the API server's version is read once, at connect
   - Found in the Versions box, read in the source (`apply_loaded` is the only place that sets `Overview`): when the control plane is upgraded while k8rs is open, the header and Overview keep the old version, and Versions calls each upgraded kubelet `× Newer than the API server`. The reverse too: a kubelet that is now 4 minors behind stays `✓ 3 older`. Reopening the tab does not correct it.
   - Ask first: when to read `/version` again (when the Analysis tab opens, after a node watch had to reconnect, or when a kubelet looks newer)
   - Acceptance: a unit test: after a new version arrives, the header, Overview and Versions all show it
   - Acceptance: the read has a timeout, and a failure keeps the last known version
+  - Decided (user, 2026-12-25): read when Analysis opens, and for each kubelet version newer than the API server at most 3 times, 30 s apart. Until Analysis is opened or a newer kubelet appears, the header and Overview can show the old version.
 
 - [ ] Certificates report
   - Uses: `CertInfo` from Phase 2 for the kubeconfig rows, and its days-left colour thresholds (> 30 ok, 7–30 warn, < 7 or expired error). If Phase 2 kept them inline, this box extracts them as `cert_level(days_left: i64) -> Level` and lists it in MAP. Also uses `ReportData`.

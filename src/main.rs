@@ -47,11 +47,12 @@ use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
     apply_kind, apply_load_failure, apply_loaded, apply_log, apply_nodes, apply_pods,
-    apply_reports, apply_yaml, handle_key, open_contexts, refresh_problems, refresh_reports,
-    reset_for_context, resume_view, retry_kind, wake_in, wants_retry,
+    apply_reports, apply_version, apply_yaml, handle_key, open_contexts, refresh_problems,
+    refresh_reports, reset_for_context, resume_view, retry_kind, retry_version, wake_in,
+    wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
-use crate::k8s::bounded;
+use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
 use crate::k8s::{
     Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow, CronJobRow,
     DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow, IngressClassRow,
@@ -143,6 +144,9 @@ enum Msg {
     KindRetry(u64),
     Report(u64, ReportUpdate),
     Retry(u64),
+    // `None` when the read failed.
+    Version(u64, Option<String>),
+    VersionRetry(u64),
     Stop,
     Contexts(Result<Vec<String>, String>),
 }
@@ -166,6 +170,7 @@ struct Session {
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
+    version_task: RefCell<Option<JoinHandle<()>>>,
 }
 
 // The watches of the open describe view; aborting them ends the forwarders too.
@@ -198,6 +203,35 @@ fn begin_load(session: &Session) {
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::Loaded(epoch, Box::new(result)));
     });
+}
+
+// A newer read replaces a running one, so an older answer never lands on top of it.
+fn begin_version(session: &Session) {
+    stop_version(session);
+    let (cluster, tx) = (session.cluster(), session.tx.clone());
+    let epoch = session.epoch.get();
+    let handle = session.runtime.spawn(async move {
+        let version = read_version_again(&cluster.client, API_TIMEOUT).await;
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::Version(epoch, version));
+    });
+    *session.version_task.borrow_mut() = Some(handle);
+}
+
+fn on_version(app: &mut App, session: &Session, version: Option<String>) {
+    if let Some(version) = version {
+        apply_version(app, version);
+    }
+    if wants_version_retry(app) {
+        let retry = Msg::VersionRetry(session.epoch.get());
+        retry_later(session.tx.clone(), retry);
+    }
+}
+
+fn stop_version(session: &Session) {
+    if let Some(handle) = session.version_task.borrow_mut().take() {
+        handle.abort();
+    }
 }
 
 fn begin_log(session: &Session, request: LogRequest) {
@@ -767,6 +801,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_yaml(session);
     stop_kind(session);
     stop_reports(session);
+    stop_version(session);
     stop_watchers(session);
     *session.target.borrow_mut() = name.to_owned();
     reset_for_context(app, bounded(name));
@@ -812,6 +847,7 @@ fn drop_requests_until_connected(app: &mut App, session: &Session) {
     if !session.connected.get() {
         app.kind_request = None;
         app.report_request = None;
+        app.version_request = false;
         app.log_request = None;
         app.describe_request = None;
         app.yaml_request = None;
@@ -934,6 +970,7 @@ fn start(options: Options) -> Result<(), String> {
         yaml_task: RefCell::new(None),
         kind_task: RefCell::new(None),
         report_task: RefCell::new(None),
+        version_task: RefCell::new(None),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -1073,6 +1110,8 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         | Msg::Loaded(epoch, _)
         | Msg::Connected(epoch, _)
         | Msg::Retry(epoch)
+        | Msg::Version(epoch, _)
+        | Msg::VersionRetry(epoch)
             if epoch != session.epoch.get() => {}
         Msg::Nodes(..) | Msg::Pods(..) | Msg::Events(..) | Msg::Jobs(..) | Msg::Hpas(..) => {
             apply_store_msg(app, msg);
@@ -1088,6 +1127,8 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Report(id, update) => apply_reports(app, id, update),
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(session),
         Msg::Retry(_) => {}
+        Msg::Version(_, version) => on_version(app, session, version),
+        Msg::VersionRetry(_) => retry_version(app),
         Msg::Stop => app.quit = true,
         Msg::Contexts(read) if app.contexts_loading => {
             open_contexts(app, read, &session.target.borrow());
@@ -1175,6 +1216,9 @@ fn start_requests(app: &mut App, session: &Session) {
         begin_reports(session, request);
     }
     sync_reports(app, session);
+    if std::mem::take(&mut app.version_request) {
+        begin_version(session);
+    }
 }
 
 #[cfg(test)]
@@ -1223,6 +1267,7 @@ mod tests {
             yaml_task: RefCell::new(None),
             kind_task: RefCell::new(None),
             report_task: RefCell::new(None),
+            version_task: RefCell::new(None),
         }
     }
 
@@ -1497,6 +1542,7 @@ mod tests {
         *session.watch_tasks.borrow_mut() = vec![pending(), pending(), pending()];
         *session.kind_task.borrow_mut() = Some((1, pending()));
         *session.yaml_task.borrow_mut() = Some((1, pending()));
+        *session.version_task.borrow_mut() = Some(pending());
         *session.report_task.borrow_mut() = Some((1, std::array::from_fn(|_| pending())));
         *session.describe_task.borrow_mut() = Some(DescribeTask {
             id: 1,
@@ -1508,6 +1554,7 @@ mod tests {
         assert!(session.kind_task.borrow().is_none() && session.yaml_task.borrow().is_none());
         assert!(session.report_task.borrow().is_none());
         assert!(session.describe_task.borrow().is_none());
+        assert!(session.version_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
         assert_eq!(app.context, "dead[2J");
         assert_eq!(retry_target(&session), "dead\x1b[2J");
@@ -1590,6 +1637,37 @@ mod tests {
             .take()
             .expect("the kind watch is requested");
         assert_eq!(request.namespace.as_deref(), Some("shop"));
+    }
+
+    #[test]
+    fn a_version_read_again_is_shown_unless_its_context_was_left() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        app.overview = Some(loaded_in("shop").overview);
+        apply_msg(&mut app, &session, Msg::Version(0, Some("v1.38.0".into())));
+        assert_eq!(app::api_version(&app), "v1.38.0");
+        apply_msg(&mut app, &session, Msg::Version(0, None));
+        assert_eq!(app::api_version(&app), "v1.38.0", "a failed read");
+        app.version_retry_pending = true;
+        session.epoch.set(1);
+        apply_msg(&mut app, &session, Msg::VersionRetry(0));
+        assert!(app.version_retry_pending, "a timer of the old context");
+        apply_msg(&mut app, &session, Msg::Version(0, Some("v1.20.0".into())));
+        assert_eq!(app::api_version(&app), "v1.38.0");
+    }
+
+    #[test]
+    fn an_asked_for_version_read_starts_once_and_only_when_connected() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        app.version_request = true;
+        session.connected.set(false);
+        start_requests(&mut app, &session);
+        assert!(!app.version_request && session.version_task.borrow().is_none());
+        session.connected.set(true);
+        app.version_request = true;
+        start_requests(&mut app, &session);
+        assert!(!app.version_request && session.version_task.borrow().is_some());
     }
 
     #[test]

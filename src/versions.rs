@@ -59,9 +59,14 @@ fn max_skew(kubelet: &str) -> u32 {
     }
 }
 
-fn row(apiserver: &str, node: &Node) -> VersionRow {
+// As the API sent it; empty when the node does not say.
+pub fn kubelet_version(node: &Node) -> &str {
     let info = node.status.as_ref().and_then(|s| s.node_info.as_ref());
-    let kubelet = info.map(|i| i.kubelet_version.as_str()).unwrap_or_default();
+    info.map(|i| i.kubelet_version.as_str()).unwrap_or_default()
+}
+
+fn row(apiserver: &str, node: &Node) -> VersionRow {
+    let kubelet = kubelet_version(node);
     let skew = kubelet_skew(apiserver, kubelet);
     VersionRow {
         node: node.metadata.name.clone().unwrap_or_default(),
