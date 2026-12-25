@@ -1853,10 +1853,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Checked on `kind-k8rs` at 120×36 and 80×24, as admin and with `limited-kubeconfig`. Also with temporary objects, removed afterwards: CSRs that kubectl prints as `Denied`, `Approved,Failed` and `Approved,Issued`, and a stand-in cert-manager CRD (no controller) with five Certificates. Only in unit tests: the fallback to one namespace, an unreadable kubeconfig certificate, no certificate at all.
   - Decided (user, 2026-12-25): the kubeadm text as in the mockup; `The signer could not issue the certificate.` for a failed request; the namespace in NAME, and the texts of a certificate that is not ready; the namespace in the title when k8rs is limited to one.
 
-- [ ] Fix: a Role with shell characters in its name puts a second command on the `$` line
+- [x] Fix: a Role with shell characters in its name puts a second command on the `$` line
   - Found in the Certificates box: the API server accepts the Role name `a; echo b` (tried on `kind-k8rs` with `--dry-run=server`), and the describe and YAML commands (`src/app/describe.rs`) show it unquoted, ready to be pasted into a shell. Names of kinds that must be DNS names are safe.
   - Uses: `shell_word` (`src/k8s.rs`), which the CSR command already uses
   - Acceptance: unit tests: the YAML command of a Role, RoleBinding, ClusterRole and ClusterRoleBinding named `a; echo b` quotes it, and one named `--server=x` is not read as an option (the CSR command puts `--` before it; here `-n` follows the name); `pod-reader` and `system:node` stay as they are
+  - Found while doing it: no such command could be on screen. The Access kinds are list only (`has_yaml`, `src/k8s/kinds.rs`), so `d` and `y` open nothing on them (pressed on a Role of `kind-k8rs`). The change protects the day one of them gets a YAML view.
+  - Done with `named_command` (`src/k8s.rs`), shared by the describe, YAML, CSR and budget commands: when a name starts with `-` the flags go first and the names after `--`. Both forms found their Role on `kind-k8rs`.
+  - Two that could be on screen, from the security review, fixed here:
+    - Drain safety put PodDisruptionBudget names unquoted into `kubectl describe pdb`; the API server accepts one named `a; echo b` or `--server=x` (`--dry-run=server`).
+    - The quotes of the CSR command did not hold in fish, which reads `\'` inside single quotes as an escape: the name `a\'; b #` ran a second command there (reproduced in fish).
+
+- [ ] Fix: a `/` filter with a space or a shell character gives a wrong `$` line
+  - Read in the source, not run: `src/ui/pods.rs` and `src/ui/resources.rs` print `| grep -i {filter}` with the typed text as it is. `a b` makes grep search a file called `b`, `-v` is read as an option, and `.` matches any character while the filter looks for a dot.
+  - Uses: `shell_word` (`src/k8s.rs`)
+  - Acceptance: unit tests on both tabs for `a b`, `-v`, `a.b` and `a; b`; `web` still gives `| grep -i web`
 
 - [ ] Fix: a cluster address with a badly written password can be shown in the header
   - From the security review of the proxy box, read in the source, not run: `display_server` (`src/k8s.rs`) splits at the first `/`, so a kubeconfig `server: https://u:s3/cret@host:6443` is drawn whole in the header and the Overview; a query (`https://host/?token=x`) is drawn too.

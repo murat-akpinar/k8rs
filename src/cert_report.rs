@@ -4,7 +4,7 @@ use kube::api::DynamicObject;
 
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
-use crate::k8s::{Mark, Summary, bounded, items, plain, shell_word, text_at};
+use crate::k8s::{Mark, Summary, bounded, items, named_command, plain, text_at};
 use crate::ui::format_age;
 
 const NOT_KNOWN: &str = "–";
@@ -315,11 +315,7 @@ impl CertRow {
     // `--raw` is never suggested: it prints the private key.
     pub fn command(&self) -> String {
         match self {
-            CertRow::Csr(csr) => {
-                // Without `--` kubectl reads a name like `--server=x` as an option.
-                let end = if csr.name.starts_with('-') { "-- " } else { "" };
-                format!("kubectl describe csr {end}{}", shell_word(&csr.name))
-            }
+            CertRow::Csr(csr) => named_command("kubectl describe csr", &[&csr.name], ""),
             CertRow::Kubeconfig(_) => "kubectl config view --minify".into(),
             CertRow::CertManager(cert) => format!(
                 "kubectl describe certificate {} -n {}",
@@ -441,7 +437,15 @@ mod tests {
         assert_eq!(command("csr-a.b:c"), "kubectl describe csr csr-a.b:c");
         assert_eq!(command("--server=x"), "kubectl describe csr -- --server=x");
         assert_eq!(command("a; rm b"), "kubectl describe csr 'a; rm b'");
+        // zsh replaces `=ls` with the path of `ls`.
+        assert_eq!(command("=ls"), "kubectl describe csr '=ls'");
         assert_eq!(command("a'$(b)"), r"kubectl describe csr 'a'\''$(b)'");
+        // fish reads `\'` and `\\` inside single quotes as escapes; bash and zsh do not.
+        assert_eq!(
+            command(r"a\'; b #"),
+            r"kubectl describe csr 'a'\\''\''; b #'"
+        );
+        assert_eq!(command(r"a\"), r"kubectl describe csr 'a'\\''");
     }
 
     #[test]

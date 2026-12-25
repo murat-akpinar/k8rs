@@ -324,12 +324,32 @@ pub(crate) fn bounded(text: &str) -> String {
 }
 
 // A name for the `$` line, which people paste into a shell: a CSR may be called `a; rm b`.
-pub(crate) fn shell_word(name: &str) -> String {
+// Backslashes stay outside the single quotes: fish reads `\'` and `\\` inside them as escapes.
+fn shell_word(name: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/@%+=".contains(c);
-    if !name.is_empty() && name.chars().all(plain) {
-        name.to_owned()
+    if !name.is_empty() && !name.starts_with('=') && name.chars().all(plain) {
+        return name.to_owned();
+    }
+    let quoted: String = name
+        .chars()
+        .map(|c| match c {
+            '\'' => r"'\''".into(),
+            '\\' => r"'\\'".into(),
+            _ => c.to_string(),
+        })
+        .collect();
+    format!("'{quoted}'")
+}
+
+// `kubectl <verb> <kind>` with names and flags, each flag with a leading space. Without `--`
+// kubectl reads a name like `--server=x` as an option, and after it nothing is one.
+pub(crate) fn named_command<S: AsRef<str>>(base: &str, names: &[S], flags: &str) -> String {
+    let words: Vec<String> = names.iter().map(|n| shell_word(n.as_ref())).collect();
+    let words = words.join(" ");
+    if names.iter().any(|n| n.as_ref().starts_with('-')) {
+        format!("{base}{flags} -- {words}")
     } else {
-        format!("'{}'", name.replace('\'', r"'\''"))
+        format!("{base} {words}{flags}")
     }
 }
 // --- END FEATURE: safe-error-text ---

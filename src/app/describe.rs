@@ -17,7 +17,8 @@ use crate::describe::{
     policies_section,
 };
 use crate::k8s::{
-    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, apply_update, trim_events,
+    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, apply_update,
+    named_command, trim_events,
 };
 use crate::rules::Kind;
 
@@ -90,14 +91,6 @@ impl Subject {
         }
     }
 
-    // `kubectl` writes the kind in lower case: `deployment`, `statefulset`.
-    fn noun(&self) -> Option<String> {
-        match self {
-            Self::Kind { kind, .. } => Some(api_kind(*kind).to_lowercase()),
-            _ => None,
-        }
-    }
-
     // The events of this object: a pod by its uid; a node by kind and name, because kubelet
     // writes some node events with no uid at all.
     pub fn event_selector(&self, uid: &str) -> String {
@@ -122,35 +115,26 @@ impl Subject {
         }
     }
 
-    fn kind_command(&self, verb: &str, name: &str, namespace: Option<&String>) -> String {
+    // `kubectl` writes the kind in lower case: `deployment`, `statefulset`.
+    fn kubectl(&self, verb: &str, output: &str) -> String {
+        let (noun, namespace) = match self {
+            Self::Pod { namespace, .. } => ("pod".into(), Some(namespace)),
+            Self::Node { .. } => ("node".into(), None),
+            Self::Kind {
+                kind, namespace, ..
+            } => (api_kind(*kind).to_lowercase(), namespace.as_ref()),
+        };
         let scope = namespace.map(|ns| format!(" -n {ns}")).unwrap_or_default();
-        let noun = self.noun().unwrap_or_default();
-        format!("kubectl {verb} {noun} {name}{scope}")
+        let base = format!("kubectl {verb} {noun}");
+        named_command(&base, &[self.name()], &format!("{scope}{output}"))
     }
 
     pub fn yaml_command(&self) -> String {
-        match self {
-            Self::Pod { namespace, name } => {
-                format!("kubectl get pod {name} -n {namespace} -o yaml")
-            }
-            Self::Node { name } => format!("kubectl get node {name} -o yaml"),
-            Self::Kind {
-                namespace, name, ..
-            } => {
-                let base = self.kind_command("get", name, namespace.as_ref());
-                format!("{base} -o yaml")
-            }
-        }
+        self.kubectl("get", " -o yaml")
     }
 
     pub fn command(&self) -> String {
-        match self {
-            Self::Pod { namespace, name } => format!("kubectl describe pod {name} -n {namespace}"),
-            Self::Node { name } => format!("kubectl describe node {name}"),
-            Self::Kind {
-                namespace, name, ..
-            } => self.kind_command("describe", name, namespace.as_ref()),
-        }
+        self.kubectl("describe", "")
     }
 }
 

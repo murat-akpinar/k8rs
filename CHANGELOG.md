@@ -164,6 +164,7 @@
 - Hide the user and password of a proxy address in errors
 - Keep the Resources and Analysis rows when r asks for a new list
 - Read the API server's version again after an upgrade
+- Quote object names in the kubectl commands on the $ line
 
 ### Maintenance
 

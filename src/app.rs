@@ -3051,6 +3051,45 @@ mod tests {
     }
 
     #[test]
+    fn an_access_name_cannot_add_a_command_or_an_option_to_the_dollar_line() {
+        for (kind, noun, namespace) in [
+            (KindId::Role, "role", Some("lab")),
+            (KindId::RoleBinding, "rolebinding", Some("lab")),
+            (KindId::ClusterRole, "clusterrole", None),
+            (KindId::ClusterRoleBinding, "clusterrolebinding", None),
+        ] {
+            let subject = |name: &str| Subject::Kind {
+                kind,
+                namespace: namespace.map(str::to_owned),
+                name: name.into(),
+            };
+            let scope = namespace.map_or_else(String::new, |ns| format!(" -n {ns}"));
+            for (name, word) in [
+                ("pod-reader", "pod-reader"),
+                ("system:node", "system:node"),
+                ("a; echo b", "'a; echo b'"),
+            ] {
+                assert_eq!(
+                    subject(name).yaml_command(),
+                    format!("kubectl get {noun} {word}{scope} -o yaml")
+                );
+                assert_eq!(
+                    subject(name).command(),
+                    format!("kubectl describe {noun} {word}{scope}")
+                );
+            }
+            assert_eq!(
+                subject("--server=x").yaml_command(),
+                format!("kubectl get {noun}{scope} -o yaml -- --server=x")
+            );
+            assert_eq!(
+                subject("--server=x").command(),
+                format!("kubectl describe {noun}{scope} -- --server=x")
+            );
+        }
+    }
+
+    #[test]
     fn a_row_without_a_name_opens_nothing_and_events_of_a_recreated_object_are_dropped() {
         let mut a = connected(resources());
         a.selected = 0;

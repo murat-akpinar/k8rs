@@ -23,7 +23,7 @@ use crate::cert_report::CertRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
 use crate::k8s::{
     CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow,
-    bounded, pod_scope,
+    bounded, named_command, pod_scope,
 };
 use crate::versions::{VersionRow, or_unknown};
 use crate::waste::WasteRow;
@@ -98,11 +98,14 @@ fn can_i(app: &App, resource: &str) -> String {
 }
 
 fn pod_command(row: &DrainRow) -> String {
-    let (kind, name) = match row.budgets.as_slice() {
-        [] => ("pod", row.name.clone()),
-        budgets => ("pdb", budgets[..budgets.len().min(NAMES_SHOWN)].join(" ")),
-    };
-    format!("kubectl describe {kind} {name} -n {}", row.namespace)
+    let scope = format!(" -n {}", row.namespace);
+    match row.budgets.as_slice() {
+        [] => named_command("kubectl describe pod", &[&row.name], &scope),
+        budgets => {
+            let shown = &budgets[..budgets.len().min(NAMES_SHOWN)];
+            named_command("kubectl describe pdb", shown, &scope)
+        }
+    }
 }
 
 pub(super) fn command(app: &App) -> String {
@@ -771,5 +774,34 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
             (Report::Drain, Some((node, pods))) => draw_pods(frame, area, app, node, pods),
             (Report::Drain, None) => draw_nodes(frame, area, app),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_budget_name_cannot_add_a_command_or_an_option_to_the_dollar_line() {
+        let command = |budgets: &[&str]| {
+            pod_command(&DrainRow {
+                namespace: "lab".into(),
+                name: "web-0".into(),
+                mark: Mark::Error,
+                drain: "",
+                why: String::new(),
+                budgets: budgets.iter().map(|b| (*b).to_owned()).collect(),
+            })
+        };
+        assert_eq!(command(&[]), "kubectl describe pod web-0 -n lab");
+        assert_eq!(command(&["a", "b"]), "kubectl describe pdb a b -n lab");
+        assert_eq!(
+            command(&["web", "a; echo b"]),
+            "kubectl describe pdb web 'a; echo b' -n lab"
+        );
+        assert_eq!(
+            command(&["web", "--server=x"]),
+            "kubectl describe pdb -n lab -- web --server=x"
+        );
     }
 }
