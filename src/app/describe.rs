@@ -17,8 +17,8 @@ use crate::describe::{
     policies_section,
 };
 use crate::k8s::{
-    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, apply_update,
-    named_command, trim_events,
+    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, ShellCommand,
+    apply_update, named_command, trim_events,
 };
 use crate::rules::Kind;
 
@@ -116,7 +116,7 @@ impl Subject {
     }
 
     // `kubectl` writes the kind in lower case: `deployment`, `statefulset`.
-    fn kubectl(&self, verb: &str, output: &str) -> String {
+    fn kubectl(&self, verb: &'static str, output: &'static str) -> ShellCommand {
         let (noun, namespace) = match self {
             Self::Pod { namespace, .. } => ("pod".into(), Some(namespace)),
             Self::Node { .. } => ("node".into(), None),
@@ -124,16 +124,18 @@ impl Subject {
                 kind, namespace, ..
             } => (api_kind(*kind).to_lowercase(), namespace.as_ref()),
         };
-        let scope = namespace.map(|ns| format!(" -n {ns}")).unwrap_or_default();
-        let base = format!("kubectl {verb} {noun}");
-        named_command(&base, &[self.name()], &format!("{scope}{output}"))
+        let base = ShellCommand::from("kubectl").word(verb).word(&noun);
+        let flags = ShellCommand::default()
+            .namespace(namespace.map(String::as_str))
+            .then(output);
+        named_command(base, &[self.name()], flags)
     }
 
-    pub fn yaml_command(&self) -> String {
+    pub fn yaml_command(&self) -> ShellCommand {
         self.kubectl("get", " -o yaml")
     }
 
-    pub fn command(&self) -> String {
+    pub fn command(&self) -> ShellCommand {
         self.kubectl("describe", "")
     }
 }

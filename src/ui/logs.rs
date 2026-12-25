@@ -6,7 +6,7 @@ use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
 
 use super::{draw_message, draw_scrollbar, fit_text, popup_block, selectable_table, titled_block};
 use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
-use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState};
+use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState, ShellCommand, named_command};
 use crate::theme::Theme;
 
 const PICKER_ROWS_PADDING: u16 = 2;
@@ -15,15 +15,17 @@ const BORDERS: u16 = 2;
 const PICKER_SPACING: usize = 3;
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
-pub(super) fn command(view: &LogView) -> String {
+pub(super) fn command(view: &LogView) -> ShellCommand {
     let previous = if view.previous { " --previous" } else { "" };
     let follow = if view.live { " -f" } else { "" };
-    format!(
-        "kubectl logs {} -n {} -c {}{previous} --tail={LOG_TAIL}{follow}",
-        view.pod,
-        view.namespace,
-        view.target().name
-    )
+    let flags = ShellCommand::default()
+        .namespace(Some(&view.namespace))
+        .then(" -c")
+        .word(&view.target().name)
+        .then(previous)
+        .word(&format!("--tail={LOG_TAIL}"))
+        .then(follow);
+    named_command("kubectl logs", &[&view.pod], flags)
 }
 
 pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
@@ -157,6 +159,8 @@ fn not_started_text(view: &LogView) -> Vec<(String, bool)> {
 fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, bool)> {
     let at = format!("{}/{}", view.namespace, view.pod);
     if failure.kind == ApiFailure::Denied {
+        let check = ShellCommand::from("kubectl auth can-i get pods/log");
+        let check = check.namespace(Some(&view.namespace));
         return vec![
             (format!("× You may not read the log of {at}"), true),
             ("Kubernetes answered 403 Forbidden.".into(), false),
@@ -167,13 +171,7 @@ fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, b
                 ),
                 false,
             ),
-            (
-                format!(
-                    "Check it yourself:  kubectl auth can-i get pods/log -n {}",
-                    view.namespace
-                ),
-                false,
-            ),
+            (format!("Check it yourself:  {check}"), false),
         ];
     }
     vec![

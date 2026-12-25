@@ -13,7 +13,7 @@ use super::{
 use crate::app::{
     App, Picker, findings_of, in_scope, namespaces, picker_row, pod_object, visible_pods,
 };
-use crate::k8s::{Health, PodRow, filtered_command};
+use crate::k8s::{Health, PodRow, ShellCommand, filtered_command, named_command};
 use crate::rules::{Finding, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -101,15 +101,15 @@ fn title(app: &App, shown: usize, total: usize) -> String {
     format!("Pods · {} · {count}", scope_text(app.scope.as_deref()))
 }
 
-pub(super) fn command(app: &App) -> String {
+pub(super) fn command(app: &App) -> ShellCommand {
     let pods = visible_pods(app);
     match pods.get(app.selected) {
         _ if app.picker.is_some() => "kubectl get namespaces".into(),
-        Some(p) if app.detail => format!("kubectl describe pod {} -n {}", p.name, p.namespace),
+        Some(p) if app.detail => describe_command(p),
         _ => {
-            let base = match &app.scope {
-                Some(ns) => format!("kubectl get pods -n {ns}"),
+            let base = match app.scope.as_deref() {
                 None => "kubectl get pods -A".into(),
+                scope => ShellCommand::from("kubectl get pods").namespace(scope),
             };
             filtered_command(base, &app.filter)
         }
@@ -269,22 +269,25 @@ fn why_lines(app: &App, pod: &PodRow, width: usize) -> Vec<String> {
     lines
 }
 
-fn next_step(pod: &PodRow) -> (String, &'static str) {
+fn describe_command(pod: &PodRow) -> ShellCommand {
+    let scope = ShellCommand::default().namespace(Some(&pod.namespace));
+    named_command("kubectl describe pod", &[&pod.name], scope)
+}
+
+fn next_step(pod: &PodRow) -> (ShellCommand, &'static str) {
     let all = if pod.containers.len() > 1 {
         " --all-containers"
     } else {
         ""
     };
-    let logs = format!("kubectl logs {} -n {}{all}", pod.name, pod.namespace);
+    let flags = ShellCommand::default().namespace(Some(&pod.namespace));
+    let logs = named_command("kubectl logs", &[&pod.name], flags.then(all));
     let crashed = pod.containers.iter().any(|c| c.last_run.is_some());
     match pod.health {
-        Health::Failing if crashed => (
-            format!("{logs} --previous"),
-            "shows why the last run crashed",
-        ),
+        Health::Failing if crashed => (logs.then(" --previous"), "shows why the last run crashed"),
         Health::Fine | Health::Done => (logs, "shows what the container printed"),
         _ => (
-            format!("kubectl describe pod {} -n {}", pod.name, pod.namespace),
+            describe_command(pod),
             "its Events list says what Kubernetes is waiting on",
         ),
     }

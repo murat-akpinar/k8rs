@@ -4,7 +4,7 @@ use kube::api::DynamicObject;
 
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
-use crate::k8s::{Mark, Summary, bounded, items, named_command, plain, text_at};
+use crate::k8s::{Mark, ShellCommand, Summary, bounded, items, named_command, plain, text_at};
 use crate::ui::format_age;
 
 const NOT_KNOWN: &str = "–";
@@ -313,13 +313,18 @@ impl CertRow {
     }
 
     // `--raw` is never suggested: it prints the private key.
-    pub fn command(&self) -> String {
+    pub fn command(&self) -> ShellCommand {
         match self {
-            CertRow::Csr(csr) => named_command("kubectl describe csr", &[&csr.name], ""),
+            CertRow::Csr(csr) => named_command(
+                "kubectl describe csr",
+                &[&csr.name],
+                ShellCommand::default(),
+            ),
             CertRow::Kubeconfig(_) => "kubectl config view --minify".into(),
-            CertRow::CertManager(cert) => format!(
-                "kubectl describe certificate {} -n {}",
-                cert.name, cert.namespace
+            CertRow::CertManager(cert) => named_command(
+                "kubectl describe certificate",
+                &[&cert.name],
+                ShellCommand::default().namespace(Some(&cert.namespace)),
             ),
         }
     }

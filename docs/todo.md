@@ -1914,7 +1914,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for the sum (no node, several nodes, a node without a size, finished and unscheduled pods), for each state in the mockup text, and for the colour at 89/90%
   - Acceptance: tui-snapshot at 120×36, 80×24 and 120×24; the numbers match `kubectl --context kind-k8rs describe nodes`
 
-- [ ] A type for the command on the `$` line (user, 2026-12-25)
+- [x] A type for the command on the `$` line (user, 2026-12-25)
   - Why: shell quoting was fixed twice in Phase 5 (object names, then the `/` filter), because the `$` line takes any text. The write commands of this phase would add more places to forget it.
   - Uses: `named_command`, `filtered_command`, `draw_command` (`src/k8s.rs`, `src/ui.rs`)
   - Produces: a type for a `$` command that only the quoting functions and fixed texts can build; `draw_command` takes nothing else. No text on screen changes for names that need no quotes.

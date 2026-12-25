@@ -17,8 +17,8 @@ use crate::app::{
     App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
 };
 use crate::k8s::{
-    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, filtered_command, has_describe,
-    has_yaml, pods_mark, with_pods,
+    Fact, KindEntry, KindId, KindLoaded, Mark, ShellCommand, TableRow, columns, filtered_command,
+    has_describe, has_yaml, pods_mark, with_pods,
 };
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -182,24 +182,22 @@ fn group_label(group: &str) -> &str {
     if group.is_empty() { "core" } else { group }
 }
 
-fn scope_args(kind: &KindEntry, scope: Option<&str>) -> String {
+fn scope_args(kind: &KindEntry, scope: Option<&str>) -> ShellCommand {
     match (kind.namespaced, scope) {
         (true, None) => " -A".into(),
-        (true, Some(ns)) => format!(" -n {ns}"),
-        (false, _) => String::new(),
+        (true, ns) => ShellCommand::default().namespace(ns),
+        (false, _) => ShellCommand::default(),
     }
 }
 
-fn can_i_command(kind: &KindEntry, scope: Option<&str>) -> String {
-    format!(
-        "kubectl auth can-i list {}{}",
-        kind.kubectl,
-        scope_args(kind, scope)
-    )
+fn can_i_command(kind: &KindEntry, scope: Option<&str>) -> ShellCommand {
+    ShellCommand::from("kubectl auth can-i list")
+        .word(kind.kubectl)
+        .join(&scope_args(kind, scope))
 }
 
 // The `$` line: what `kubectl` prints for the same state of the view.
-pub(super) fn command(app: &App) -> String {
+pub(super) fn command(app: &App) -> ShellCommand {
     let (r, scope) = (&app.resources, app.scope.as_deref());
     let kind = entry(r.kind);
     match kind_state(r) {
@@ -212,11 +210,10 @@ pub(super) fn command(app: &App) -> String {
             } else {
                 ""
             };
-            let base = format!(
-                "kubectl get {}{}{sort}",
-                kind.kubectl,
-                scope_args(kind, scope)
-            );
+            let base = ShellCommand::from("kubectl get")
+                .word(kind.kubectl)
+                .join(&scope_args(kind, scope))
+                .then(sort);
             filtered_command(base, &r.row_filter)
         }
     }

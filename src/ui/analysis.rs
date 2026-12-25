@@ -22,8 +22,8 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
 use crate::k8s::{
-    CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow,
-    bounded, named_command, pod_scope,
+    CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, ShellCommand,
+    TableRow, bounded, named_command, pod_scope,
 };
 use crate::versions::{VersionRow, or_unknown};
 use crate::waste::WasteRow;
@@ -84,31 +84,34 @@ fn limit(app: &App) -> Option<String> {
     fallback.map(|f| bounded(&f.namespace))
 }
 
-fn scope_flag(app: &App) -> String {
-    limit(app).map_or_else(|| "-A".into(), |ns| format!("-n {ns}"))
+fn waste_lists(app: &App) -> ShellCommand {
+    let lists = ShellCommand::from("kubectl get services,pvc,ingress,pods");
+    match limit(app) {
+        None => lists.then(" -A"),
+        ns => lists.namespace(ns.as_deref()),
+    }
 }
 
-fn can_i(app: &App, resource: &str) -> String {
-    let scope = match limit(app) {
-        Some(ns) => format!(" -n {ns}"),
-        None if resource == "pods" => " --all-namespaces".into(),
-        None => String::new(),
-    };
-    format!("kubectl auth can-i list {resource}{scope}")
+fn can_i(app: &App, resource: &str) -> ShellCommand {
+    let list = ShellCommand::from("kubectl auth can-i list").word(resource);
+    match limit(app) {
+        None if resource == "pods" => list.then(" --all-namespaces"),
+        ns => list.namespace(ns.as_deref()),
+    }
 }
 
-fn pod_command(row: &DrainRow) -> String {
-    let scope = format!(" -n {}", row.namespace);
+fn pod_command(row: &DrainRow) -> ShellCommand {
+    let scope = ShellCommand::default().namespace(Some(&row.namespace));
     match row.budgets.as_slice() {
-        [] => named_command("kubectl describe pod", &[&row.name], &scope),
+        [] => named_command("kubectl describe pod", &[&row.name], scope),
         budgets => {
             let shown = &budgets[..budgets.len().min(NAMES_SHOWN)];
-            named_command("kubectl describe pdb", shown, &scope)
+            named_command("kubectl describe pdb", shown, scope)
         }
     }
 }
 
-pub(super) fn command(app: &App) -> String {
+pub(super) fn command(app: &App) -> ShellCommand {
     if let ReportState::Denied { resource, .. } = report_state(app, app.report) {
         return can_i(app, resource);
     }
@@ -116,15 +119,15 @@ pub(super) fn command(app: &App) -> String {
         let node = app.capacity.get(app.selected);
         return node.map_or_else(
             || "kubectl get nodes,pods -A".into(),
-            |n| format!("kubectl describe node {}", bounded(&n.node)),
+            |n| {
+                let name = bounded(&n.node);
+                named_command("kubectl describe node", &[name], ShellCommand::default())
+            },
         );
     }
     if app.report == Report::Waste {
         let row = app.waste.get(app.selected);
-        return row.map_or_else(
-            || format!("kubectl get services,pvc,ingress,pods {}", scope_flag(app)),
-            |r| r.command.clone(),
-        );
+        return row.map_or_else(|| waste_lists(app), |r| r.command.clone());
     }
     if app.report == Report::Versions {
         return VERSIONS_COMMAND.into();
@@ -135,8 +138,8 @@ pub(super) fn command(app: &App) -> String {
     }
     let pod = open_rows(app).and_then(|(_, rows)| rows.get(app.selected).map(pod_command));
     let node = |n: &NodeDrain| {
-        let name = bounded(&n.name);
-        format!("kubectl drain {name} --ignore-daemonsets --dry-run=client")
+        let flags = " --ignore-daemonsets --dry-run=client".into();
+        named_command("kubectl drain", &[bounded(&n.name)], flags)
     };
     pod.or_else(|| app.drain.nodes.get(app.selected).map(node))
         .unwrap_or_else(|| "kubectl get nodes,pdb,pods -A".into())

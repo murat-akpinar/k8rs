@@ -8,7 +8,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use crate::k8s::{PRESSURES, bounded, bounded_message, strip_control};
+use crate::k8s::{PRESSURES, ShellCommand, bounded, bounded_message, named_command, strip_control};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
@@ -51,7 +51,7 @@ pub struct Finding {
     pub container: Option<String>,
     pub status: String,
     pub why: String,
-    pub commands: Vec<String>,
+    pub commands: Vec<ShellCommand>,
 }
 
 const CRASH_LOOP: &str = "CrashLoopBackOff";
@@ -202,8 +202,8 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
         status: status.unwrap_or_else(|| "Failed".to_owned()),
         why,
         commands: vec![
-            format!("kubectl describe job {name}{flags}"),
-            format!("kubectl logs job/{name}{flags}"),
+            named_command("kubectl describe job", &[&name], flags.clone()),
+            named_command("kubectl logs", &[format!("job/{name}")], flags),
         ],
         name,
         container: None,
@@ -248,7 +248,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
             reason
         },
         why: format!("{lead}{}", bounded_message(condition.message.as_deref())),
-        commands: vec![format!("kubectl describe hpa {name}{flags}")],
+        commands: vec![named_command("kubectl describe hpa", &[&name], flags)],
         name,
         container: None,
     }]
@@ -300,7 +300,11 @@ fn node_finding(node: &Node, severity: Severity, status: &str, why: String) -> F
         severity,
         kind: Kind::Node,
         namespace: None,
-        commands: vec![format!("kubectl describe node {name}")],
+        commands: vec![named_command(
+            "kubectl describe node",
+            &[&name],
+            ShellCommand::default(),
+        )],
         name,
         container: None,
         status: status.to_owned(),
@@ -439,7 +443,7 @@ fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str)
         container: None,
         status: PROBE_FAILED.to_owned(),
         why,
-        commands: vec![ALL_WARNINGS.to_owned()],
+        commands: vec![ALL_WARNINGS.into()],
     }
 }
 // --- END FEATURE: event-rules ---
@@ -474,7 +478,7 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
     })
 }
 
-fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<String>) -> Finding {
+fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<ShellCommand>) -> Finding {
     let name = bounded(pod.metadata.name.as_deref().unwrap_or_default());
     let namespace = pod.metadata.namespace.as_deref().map(bounded);
     let command = command.unwrap_or_else(|| describe_command(&name, namespace.as_deref()));
@@ -522,11 +526,9 @@ fn stuck_finding(pod: &Pod) -> Finding {
         ),
     };
     let name = bounded(pod.metadata.name.as_deref().unwrap_or_default());
-    let mut command = format!("kubectl get pod {name}");
-    if let Some(ns) = pod.metadata.namespace.as_deref() {
-        command += &format!(" -n {}", bounded(ns));
-    }
-    command += " -o jsonpath='{.metadata.finalizers}'";
+    let namespace = pod.metadata.namespace.as_deref().map(bounded);
+    let flags = namespace_flag(namespace.as_deref()).then(" -o jsonpath='{.metadata.finalizers}'");
+    let command = named_command("kubectl get pod", &[&name], flags);
     let d = Diagnosis {
         severity: Severity::Warn,
         status: "Terminating".to_owned(),
@@ -661,13 +663,12 @@ fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
     limits.get("memory").map(|q| bounded(&q.0))
 }
 
-fn namespace_flag(namespace: Option<&str>) -> String {
-    namespace.map_or_else(String::new, |ns| format!(" -n {ns}"))
+fn namespace_flag(namespace: Option<&str>) -> ShellCommand {
+    ShellCommand::default().namespace(namespace)
 }
 
-fn describe_command(pod: &str, namespace: Option<&str>) -> String {
-    let ns = namespace_flag(namespace);
-    format!("kubectl describe pod {pod}{ns}")
+fn describe_command(pod: &str, namespace: Option<&str>) -> ShellCommand {
+    named_command("kubectl describe pod", &[pod], namespace_flag(namespace))
 }
 
 fn logs_command(
@@ -675,18 +676,15 @@ fn logs_command(
     namespace: Option<&str>,
     container: Option<&str>,
     previous: bool,
-) -> String {
-    let mut cmd = format!("kubectl logs {pod}");
-    if let Some(ns) = namespace {
-        cmd += &format!(" -n {ns}");
-    }
+) -> ShellCommand {
+    let mut flags = namespace_flag(namespace);
     if let Some(c) = container {
-        cmd += &format!(" -c {c}");
+        flags = flags.then(" -c").word(c);
     }
     if previous {
-        cmd += " --previous";
+        flags = flags.then(" --previous");
     }
-    cmd
+    named_command("kubectl logs", &[pod], flags)
 }
 // --- END FEATURE: pod-rules ---
 
@@ -1320,8 +1318,9 @@ mod tests {
             for s in fields.into_iter().flatten() {
                 assert!(s.chars().count() <= max, "{s:.20}");
             }
-            let all = f.commands.iter().chain([&f.name]).chain(f.namespace.iter());
-            for s in all.chain(f.container.iter()) {
+            let commands = f.commands.iter().map(AsRef::<str>::as_ref);
+            let names = [Some(&f.name), f.namespace.as_ref(), f.container.as_ref()];
+            for s in commands.chain(names.into_iter().flatten().map(String::as_str)) {
                 assert!(!s.chars().any(char::is_control), "{s:.20}");
             }
         };

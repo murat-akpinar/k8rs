@@ -5,7 +5,7 @@ use k8s_openapi::api::networking::v1::{Ingress, IngressBackend};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 use crate::drain::{phase, rank};
-use crate::k8s::{Mark, Summary, bounded, matches_no_pod, plain};
+use crate::k8s::{Mark, ShellCommand, Summary, bounded, matches_no_pod, named_command, plain};
 
 // From this many evicted pods on, a namespace gets a row.
 const EVICTED_PILE: usize = 5;
@@ -37,7 +37,7 @@ pub struct WasteRow {
     // What tells the rows of one Ingress apart: path and Service. Empty for every other object.
     pub backend: String,
     pub why: String,
-    pub command: String,
+    pub command: ShellCommand,
 }
 
 // --- START FEATURE: waste-report ---
@@ -77,13 +77,17 @@ fn place(meta: &ObjectMeta) -> (&str, &str) {
     (namespace, meta.name.as_deref().unwrap_or_default())
 }
 
-fn described(kind: WasteKind, resource: &str, meta: &ObjectMeta, why: String) -> WasteRow {
+fn described(kind: WasteKind, resource: &'static str, meta: &ObjectMeta, why: String) -> WasteRow {
     let text = |s: &Option<String>| bounded(s.as_deref().unwrap_or_default());
     let (namespace, name) = (text(&meta.namespace), text(&meta.name));
     WasteRow {
         kind,
         why,
-        command: format!("kubectl describe {resource} {name} -n {namespace}"),
+        command: named_command(
+            ShellCommand::from("kubectl describe").word(resource),
+            &[&name],
+            ShellCommand::default().namespace(Some(&namespace)),
+        ),
         namespace,
         name,
         backend: String::new(),
@@ -189,9 +193,9 @@ fn evicted_piles(pods: &[Pod]) -> impl Iterator<Item = WasteRow> {
         WasteRow {
             kind: WasteKind::EvictedPile,
             why: format!("{count} evicted pods are still listed"),
-            command: format!(
-                "kubectl get pods -n {namespace} --field-selector=status.phase=Failed"
-            ),
+            command: ShellCommand::from("kubectl get pods")
+                .namespace(Some(&namespace))
+                .then(" --field-selector=status.phase=Failed"),
             namespace,
             name: String::new(),
             backend: String::new(),
@@ -576,7 +580,7 @@ mod tests {
             for text in row
                 .cells()
                 .into_iter()
-                .chain([row.key(), row.command, row.why])
+                .chain([row.key(), row.command.to_string(), row.why])
             {
                 assert!(!text.chars().any(char::is_control), "{text}");
                 assert!(text.chars().count() < 2000);

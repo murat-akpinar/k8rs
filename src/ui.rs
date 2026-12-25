@@ -23,7 +23,7 @@ use ratatui::widgets::{
 };
 
 use crate::app::{App, TABS, Tab, entry, has_unreadable, number};
-use crate::k8s::{Overview, strip_control};
+use crate::k8s::{Overview, ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use contexts::draw_contexts;
@@ -57,36 +57,37 @@ fn title(tab: Tab) -> &'static str {
     }
 }
 
-fn command(app: &App) -> Cow<'static, str> {
+fn command(app: &App) -> ShellCommand {
     match app.tab {
         _ if app.contexts.is_some() => contexts::COMMAND.into(),
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
         _ if app.yaml.is_some() => app
             .yaml
             .as_ref()
-            .map_or_else(String::new, yaml::command)
-            .into(),
+            .map_or_else(ShellCommand::default, yaml::command),
         _ if app.describe.is_some() => app
             .describe
             .as_ref()
-            .map_or_else(String::new, describe::command)
-            .into(),
+            .map_or_else(ShellCommand::default, describe::command),
         _ if app.log.is_some() => app
             .log
             .as_ref()
-            .map_or_else(String::new, logs::command)
-            .into(),
+            .map_or_else(ShellCommand::default, logs::command),
         Tab::Overview => {
             "kubectl cluster-info && kubectl describe nodes && kubectl get pods -A".into()
         }
         Tab::Nodes => match app.nodes.get(app.selected) {
-            Some(node) if app.detail => format!("kubectl describe node {}", node.name).into(),
+            Some(node) if app.detail => named_command(
+                "kubectl describe node",
+                &[&node.name],
+                ShellCommand::default(),
+            ),
             _ => "kubectl get nodes -o wide".into(),
         },
-        Tab::Pods => pods::command(app).into(),
+        Tab::Pods => pods::command(app),
         Tab::Problems => problems::command(app),
-        Tab::Analysis => analysis::command(app).into(),
-        Tab::Resources => resources::command(app).into(),
+        Tab::Analysis => analysis::command(app),
+        Tab::Resources => resources::command(app),
     }
 }
 
@@ -412,9 +413,12 @@ fn height(lines: &[Line]) -> u16 {
     u16::try_from(lines.len()).unwrap_or(u16::MAX)
 }
 
-fn draw_command(frame: &mut Frame, area: Rect, cmd: &str, t: &Theme) {
+fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
     let area = inset(area);
-    let line = Line::from(vec![Span::styled("$ ", t.muted), Span::styled(cmd, t.text)]);
+    let line = Line::from(vec![
+        Span::styled("$ ", t.muted),
+        Span::styled(cmd.as_ref(), t.text),
+    ]);
     frame.render_widget(&line, area);
     if line.width() + 1 + PARITY.len() <= usize::from(area.width) {
         frame.render_widget(
@@ -2846,16 +2850,17 @@ mod tests {
 
     fn sample_findings() -> Vec<crate::rules::Finding> {
         use crate::rules::{Finding, Kind, Severity};
-        let finding = |sev, ns: &str, name: &str, status: &str, why: &str, cmd: &str| Finding {
-            severity: sev,
-            kind: Kind::Pod,
-            namespace: Some(ns.into()),
-            name: name.into(),
-            container: None,
-            status: status.into(),
-            why: why.into(),
-            commands: vec![cmd.into()],
-        };
+        let finding =
+            |sev, ns: &str, name: &str, status: &str, why: &str, cmd: &'static str| Finding {
+                severity: sev,
+                kind: Kind::Pod,
+                namespace: Some(ns.into()),
+                name: name.into(),
+                container: None,
+                status: status.into(),
+                why: why.into(),
+                commands: vec![cmd.into()],
+            };
         let long = "it crashed (exit code 1); Kubernetes waits longer before each restart, and this sentence keeps going until it is cut";
         vec![
             finding(
@@ -3145,6 +3150,20 @@ mod tests {
         let view = app.log.as_ref().unwrap();
         assert!(matches!(view.state, crate::app::LogState::Failed(_)));
         assert!(!view.broke);
+    }
+
+    #[test]
+    fn a_namespace_cannot_add_a_command_to_the_check_of_a_denied_log() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'l');
+        let view = app.log.as_mut().unwrap();
+        view.namespace = "a; b".into();
+        view.state = crate::app::LogState::Failed(Failure {
+            kind: ApiFailure::Denied,
+            text: "pods/log is forbidden".into(),
+        });
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains("can-i get pods/log -n 'a; b'"), "{text}");
     }
 
     #[test]

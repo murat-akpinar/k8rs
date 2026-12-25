@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use super::{draw_message, draw_scrollbar, fit_text, titled_block};
 use crate::app::{App, DescribeView, EventsState, describe_of, line_count, log_rows};
 use crate::describe::{Describe, EventRow, KEY_WIDTH};
-use crate::k8s::{ApiFailure, strip_control};
+use crate::k8s::{ApiFailure, ShellCommand, strip_control};
 use crate::theme::Theme;
 
 const INDENT: &str = "  ";
@@ -16,7 +16,7 @@ const COLUMN_GAP: usize = 2;
 // The longest name of Kubernetes' own controllers fits; a provisioner's can be 98 characters.
 const FROM_MAX: usize = 28;
 
-pub(super) fn command(view: &DescribeView) -> String {
+pub(super) fn command(view: &DescribeView) -> ShellCommand {
     view.subject.command()
 }
 

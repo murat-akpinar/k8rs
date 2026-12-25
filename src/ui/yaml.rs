@@ -8,14 +8,14 @@ use crate::app::{
     App, CONTINUED, YamlView, log_rows, row_count, yaml_indent, yaml_max_top, yaml_rows, yaml_top,
     yaml_width,
 };
-use crate::k8s::LOG_LINE_MAX;
+use crate::k8s::{LOG_LINE_MAX, ShellCommand};
 use crate::theme::Theme;
 use crate::yaml::YamlLine;
 
 const INDENT: &str = " ";
 const KIB: usize = 1024;
 
-pub(super) fn command(view: &YamlView) -> String {
+pub(super) fn command(view: &YamlView) -> ShellCommand {
     view.subject.yaml_command()
 }
 

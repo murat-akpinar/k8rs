@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
@@ -11,7 +9,7 @@ use super::{
     selectable_table, titled_block,
 };
 use crate::app::{App, running_pods};
-use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow};
+use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow, ShellCommand};
 use crate::rules::{Finding, Kind, Severity};
 use crate::theme::Theme;
 
@@ -31,13 +29,13 @@ const BORDERS: u16 = 2;
 const SIDE_PADDING: u16 = 2;
 const ALL_PODS: &str = "kubectl get pods -A";
 
-pub(super) fn command(app: &App) -> Cow<'static, str> {
+pub(super) fn command(app: &App) -> ShellCommand {
     let first = app
         .problems
         .findings
         .get(app.selected)
         .and_then(|f| f.commands.first());
-    first.map_or(Cow::Borrowed(ALL_PODS), |c| Cow::Owned(c.clone()))
+    first.map_or_else(|| ALL_PODS.into(), ShellCommand::clone)
 }
 
 pub(super) fn symbol(severity: Severity) -> &'static str {
@@ -376,7 +374,11 @@ fn detail_lines(
     lines.push(Line::styled(format!("{INDENT}Next step to learn"), t.muted));
     for command in &f.commands {
         lines.push(plain(format!("{DEEP}$ {command}"), t.accent, width));
-        lines.push(plain(format!("{DEEP}{}", purpose(command)), t.muted, width));
+        lines.push(plain(
+            format!("{DEEP}{}", purpose(command.as_ref())),
+            t.muted,
+            width,
+        ));
     }
     if wide {
         lines.insert(0, Line::default());
