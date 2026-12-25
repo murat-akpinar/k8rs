@@ -1,5 +1,6 @@
 mod app;
 mod capacity;
+mod cert_report;
 mod certs;
 mod describe;
 mod drain;

@@ -8,6 +8,7 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::capacity::CapacityRow;
+use crate::cert_report::CertRow;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
     apply_update, apply_watched, by_key, trim_events,
@@ -37,8 +38,8 @@ pub use logs::{
 use logs::{close_log, log_key, open_log};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
-    judged_ingresses, open_rows, out_of_date, refresh_reports, report_state, retry_version,
-    unchecked, wants_version_retry, waste_unread,
+    certificates_unread, judged_ingresses, no_cert_manager, open_rows, out_of_date,
+    refresh_reports, report_state, retry_version, unchecked, wants_version_retry, waste_unread,
 };
 use reports::{
     analysis_key, ask_for_newer_kubelets, close_node, close_reports, report_keys, report_len,
@@ -150,11 +151,12 @@ pub struct App {
     // Loading except while the Analysis tab is open.
     pub reports: ReportData,
     pub report: Report,
-    // What Drain safety, Capacity, Waste and Versions show, worked out from the stores by `refresh_reports`.
+    // What Drain safety, Capacity, Waste, Versions and Certificates show, worked out from the stores by `refresh_reports`.
     pub drain: Drain,
     pub capacity: Vec<CapacityRow>,
     pub waste: Vec<WasteRow>,
     pub versions: Vec<VersionRow>,
+    pub certificates: Vec<CertRow>,
     // The event loop reads the API server's version again and clears it.
     pub version_request: bool,
     // How many of those reads each newer kubelet version asked for: a few each, not one per
@@ -899,7 +901,7 @@ mod tests {
         assert!(a.kind_request.is_none());
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
         assert!(a.report == Report::Drain && a.capacity.is_empty() && a.waste.is_empty());
-        assert!(a.versions.is_empty());
+        assert!(a.versions.is_empty() && a.certificates.is_empty());
         assert!(!a.version_request && !a.version_retry_pending && a.version_reads.is_empty());
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
@@ -1174,11 +1176,13 @@ mod tests {
         assert!(a.drain.open.is_none() && !a.detail);
         press(&mut a, KeyCode::Right);
         assert_eq!((a.report, a.selected), (Report::Waste, 0));
+        press(&mut a, KeyCode::Right);
+        assert_eq!((a.report, a.selected), (Report::Versions, 0));
         for _ in 0..2 {
             press(&mut a, KeyCode::Right);
-            assert_eq!((a.report, a.selected), (Report::Versions, 0));
+            assert_eq!((a.report, a.selected), (Report::Certificates, 0));
         }
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut a, KeyCode::Left);
         }
         assert_eq!((a.report, a.selected), (Report::Drain, 0));
@@ -1322,6 +1326,43 @@ mod tests {
         assert!(a.versions.is_empty() && a.report == Report::Drain);
     }
 
+    #[test]
+    fn certificates_follow_their_row_and_go_with_the_tab() {
+        let mut a = on_drain();
+        for _ in 0..4 {
+            press(&mut a, KeyCode::Right);
+        }
+        apply_loaded(&mut a, loaded_with(None));
+        let list = |a: &mut App, names: &[&str]| {
+            let csr = |name: &&str| {
+                let value = serde_json::json!({"metadata": {"name": name},
+                    "spec": {"request": "", "signerName": "s"}});
+                serde_json::from_value(value).unwrap()
+            };
+            let update = KindUpdate::Listed(names.iter().map(csr).collect());
+            let id = a.reports.id;
+            apply_reports(a, id, ReportUpdate::Csrs(Box::new(update)));
+            refresh_reports(a);
+        };
+        list(&mut a, &["b", "c"]);
+        assert_eq!(table_len(&a), 0, "cert-manager is not read yet");
+        let id = a.reports.id;
+        let none = ReportUpdate::Certificates(Box::new(KindUpdate::Listed(vec![])));
+        apply_reports(&mut a, id, none);
+        refresh_reports(&mut a);
+        assert_eq!(table_len(&a), 2);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.selected == 1 && !a.detail && a.drain.open.is_none());
+        list(&mut a, &["a", "b", "c"]);
+        assert_eq!(
+            (a.selected, a.certificates[2].title().as_str()),
+            (2, "CSR · c")
+        );
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.certificates.is_empty() && a.report == Report::Drain);
+    }
+
     fn node_on(name: &str, kubelet: &str) -> Node {
         let mut node = Node::default();
         node.metadata.name = Some(name.into());
@@ -1417,6 +1458,7 @@ mod tests {
         a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
         a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], &[], false);
         a.versions = crate::versions::version_rows("", &[Node::default()]);
+        a.certificates = crate::cert_report::cert_rows(&[Default::default()], &[], &[], a.now);
         a.version_request = true;
         a.version_reads = [("v1.38.0".to_owned(), 1)].into();
         a.version_retry_pending = true;

@@ -7,10 +7,11 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::capacity_report;
+use crate::cert_report::{CertRow, cert_rows};
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{
-    ApiFailure, Failure, INGRESSES, KindLoaded, KindUpdate, PDBS, PVCS, ReportUpdate, SERVICES,
-    bounded,
+    ApiFailure, CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, KindUpdate, PDBS, PVCS,
+    ReportUpdate, SERVICES, bounded,
 };
 use crate::versions::{Skew, kubelet_skew, kubelet_version, version_rows};
 use crate::waste::{WasteRow, waste_report};
@@ -30,13 +31,15 @@ pub enum Report {
     Capacity,
     Waste,
     Versions,
+    Certificates,
 }
 
-pub const REPORTS: [Report; 4] = [
+pub const REPORTS: [Report; 5] = [
     Report::Drain,
     Report::Capacity,
     Report::Waste,
     Report::Versions,
+    Report::Certificates,
 ];
 
 #[derive(Default)]
@@ -45,8 +48,8 @@ pub struct Drain {
     pub nodes: Vec<NodeDrain>,
     // The node whose pods are shown, by its raw name.
     pub open: Option<String>,
-    // A store a report reads has changed since `nodes`, `App.capacity`, `App.waste` and
-    // `App.versions` were worked out.
+    // A store a report reads has changed since `nodes`, `App.capacity`, `App.waste`,
+    // `App.versions` and `App.certificates` were worked out.
     pub stale: bool,
 }
 
@@ -64,14 +67,38 @@ pub enum ReportState<'a> {
     Ready,
 }
 
+// The lists only this report reads, whatever they answered.
+fn lists_answered(app: &App, report: Report) -> bool {
+    match report {
+        Report::Drain => app.reports.pdbs.state(PDBS).is_some(),
+        Report::Capacity => true,
+        Report::Waste => {
+            let r = &app.reports;
+            r.services.state(SERVICES).is_some()
+                && r.pvcs.state(PVCS).is_some()
+                && r.ingresses.state(INGRESSES).is_some()
+        }
+        Report::Versions => app.overview.is_some(),
+        // The kubeconfig's certificates come with the Overview.
+        Report::Certificates => {
+            let r = &app.reports;
+            app.overview.is_some()
+                && r.csrs.state(CSRS).is_some()
+                && r.certificates.state(CERTIFICATES).is_some()
+        }
+    }
+}
+
 pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
     let nodes = ("nodes", app.nodes_listed, &app.nodes_error);
     let pods = ("pods", app.pods_listed, &app.pods_error);
-    // Waste judges the objects of the pods' own scope, and no node; Versions reads no pod.
+    // Waste judges the objects of the pods' own scope, and no node; Versions reads no pod,
+    // Certificates neither.
     let reads = match report {
         Report::Drain | Report::Capacity => vec![nodes, pods],
         Report::Waste => vec![pods],
         Report::Versions => vec![nodes],
+        Report::Certificates => vec![],
     };
     let every_pod = matches!(report, Report::Drain | Report::Capacity);
     let denied = |f: &&Failure| f.kind == ApiFailure::Denied;
@@ -93,18 +120,7 @@ pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
             return ReportState::Unread { resource, reason };
         }
     }
-    let lists = match report {
-        Report::Drain => app.reports.pdbs.state(PDBS).is_some(),
-        Report::Capacity => true,
-        Report::Waste => {
-            let r = &app.reports;
-            r.services.state(SERVICES).is_some()
-                && r.pvcs.state(PVCS).is_some()
-                && r.ingresses.state(INGRESSES).is_some()
-        }
-        Report::Versions => app.overview.is_some(),
-    };
-    if lists && reads.iter().all(|(_, listed, _)| *listed) {
+    if lists_answered(app, report) && reads.iter().all(|(_, listed, _)| *listed) {
         ReportState::Ready
     } else {
         ReportState::Loading
@@ -204,6 +220,19 @@ pub fn waste_unread(app: &App) -> bool {
         || failed(r.ingresses.state(INGRESSES))
 }
 
+// Only a 404 says so: a 403 comes whether it is installed or not.
+pub fn no_cert_manager(app: &App) -> bool {
+    let state = app.reports.certificates.state(CERTIFICATES);
+    matches!(state, Some(KindLoaded::NotInstalled))
+}
+
+// A list Certificates reads is denied or could not be read; "not installed" is an answer.
+pub fn certificates_unread(app: &App) -> bool {
+    let r = &app.reports;
+    failed(r.csrs.state(CSRS))
+        || (failed(r.certificates.state(CERTIFICATES)) && !no_cert_manager(app))
+}
+
 // `None` while the Services are not known: every backend would look missing.
 pub fn judged_ingresses(app: &App) -> Option<&[Ingress]> {
     let r = &app.reports;
@@ -243,6 +272,14 @@ pub fn refresh_reports(app: &mut App) {
             ReportState::Ready => version_rows(api_version(app), &app.node_objs),
             _ => Vec::new(),
         };
+        app.certificates = match (report_state(app, Report::Certificates), &app.overview) {
+            (ReportState::Ready, Some(o)) => {
+                let csrs = rows_of(app.reports.csrs.state(CSRS));
+                let certs = rows_of(app.reports.certificates.state(CERTIFICATES));
+                cert_rows(csrs, &o.certs, certs, app.now)
+            }
+            _ => Vec::new(),
+        };
         if app.drain.open.is_some() && open_node(app).is_none() {
             (app.drain.open, app.selected) = (None, 0);
         }
@@ -266,6 +303,7 @@ pub fn report_len(app: &App) -> usize {
         Report::Capacity => app.capacity.len(),
         Report::Waste => app.waste.len(),
         Report::Versions => app.versions.len(),
+        Report::Certificates => app.certificates.len(),
     }
 }
 
@@ -275,6 +313,7 @@ pub fn report_keys(app: &App) -> Vec<String> {
         Report::Capacity => app.capacity.iter().map(|n| n.node.clone()).collect(),
         Report::Waste => app.waste.iter().map(WasteRow::key).collect(),
         Report::Versions => app.versions.iter().map(|n| n.node.clone()).collect(),
+        Report::Certificates => app.certificates.iter().map(CertRow::title).collect(),
     }
 }
 
@@ -344,6 +383,7 @@ pub fn close_reports(app: &mut App) {
     app.report_request = None;
     (app.report, app.drain) = Default::default();
     (app.capacity, app.waste, app.versions) = Default::default();
+    app.certificates = Vec::new();
 }
 
 pub fn apply_reports(app: &mut App, id: u64, update: ReportUpdate) {

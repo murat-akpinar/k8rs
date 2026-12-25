@@ -28,8 +28,8 @@ pub const PDBS: &str = "poddisruptionbudgets";
 pub const SERVICES: &str = "services";
 pub const PVCS: &str = "persistentvolumeclaims";
 pub const INGRESSES: &str = "ingresses";
-const CSRS: &str = "certificatesigningrequests";
-const CERTIFICATES: &str = "certificates";
+pub const CSRS: &str = "certificatesigningrequests";
+pub const CERTIFICATES: &str = "certificates";
 
 // --- START FEATURE: report-data ---
 // The lists only the Analysis reports read, watched while that tab is open.
@@ -286,7 +286,10 @@ pub fn slim_certificate(cert: &DynamicObject) -> DynamicObject {
     let not_after = text_at(&cert.data, "/status/notAfter").map(bounded);
     DynamicObject {
         types: None,
-        metadata: name_only(&cert.metadata),
+        metadata: ObjectMeta {
+            creation_timestamp: cert.metadata.creation_timestamp.clone(),
+            ..name_only(&cert.metadata)
+        },
         data: json!({"status": {
             "notAfter": not_after,
             "conditions": ready.into_iter().collect::<Vec<_>>(),

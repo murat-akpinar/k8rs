@@ -18,7 +18,6 @@ const PEM_HEADER: &[u8] = b"-----BEGIN";
 pub struct CertInfo {
     pub not_before: Timestamp,
     pub not_after: Timestamp,
-    pub days_left: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +47,23 @@ pub fn level(days_left: i64) -> Level {
     }
 }
 
+// Floor, so a certificate that expired a second ago is -1, not 0.
+pub fn days_left(not_after: Timestamp, now: Timestamp) -> i64 {
+    (not_after.as_second() - now.as_second()).div_euclid(SECONDS_PER_DAY)
+}
+
+pub fn days_text(days_left: i64) -> String {
+    match days_left {
+        d if d < 0 => "expired".into(),
+        1 => "1 day left".into(),
+        _ => format!("{days_left} days left"),
+    }
+}
+
+pub fn date_text(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%d").to_string()
+}
+
 // Share of the whole validity still ahead, for the gauge; 0 once expired.
 pub fn share_left(info: &CertInfo, now: Timestamp) -> f64 {
     let whole = info.not_after.as_second() - info.not_before.as_second();
@@ -69,7 +85,7 @@ fn timestamp(time: &ASN1Time) -> Result<Timestamp> {
     Timestamp::from_second(time.timestamp()).context("certificate date out of range")
 }
 
-pub fn cert_info(pem_or_der: &[u8], now: Timestamp) -> Result<CertInfo> {
+pub fn cert_info(pem_or_der: &[u8]) -> Result<CertInfo> {
     let pem = pem_or_der.trim_ascii_start().starts_with(PEM_HEADER);
     let der = if pem {
         pem_contents(pem_or_der)?
@@ -83,8 +99,6 @@ pub fn cert_info(pem_or_der: &[u8], now: Timestamp) -> Result<CertInfo> {
     Ok(CertInfo {
         not_before: timestamp(&validity.not_before)?,
         not_after,
-        // Floor, so a certificate that expired a second ago is -1, not 0.
-        days_left: (not_after.as_second() - now.as_second()).div_euclid(SECONDS_PER_DAY),
     })
 }
 
@@ -118,11 +132,11 @@ fn kube_cert(kind: CertKind, info: Result<CertInfo>) -> KubeCert {
 // --- START FEATURE: kubeconfig-certs ---
 // Reads only certificate bytes from the config: never the client key, token or exec output.
 // ponytail: the first CA of a bundle only; list each when a multi-CA kubeconfig needs it.
-pub fn kubeconfig_certs(config: &Config, now: Timestamp) -> Vec<KubeCert> {
+pub fn kubeconfig_certs(config: &Config) -> Vec<KubeCert> {
     let ca = config.root_cert.as_ref().and_then(|bundle| bundle.first());
-    let ca = ca.map(|der| kube_cert(CertKind::ClusterCa, cert_info(der, now)));
+    let ca = ca.map(|der| kube_cert(CertKind::ClusterCa, cert_info(der)));
     let client = client_cert_bytes(config)
-        .map(|bytes| kube_cert(CertKind::Client, bytes.and_then(|b| cert_info(&b, now))));
+        .map(|bytes| kube_cert(CertKind::Client, bytes.and_then(|b| cert_info(&b))));
     ca.into_iter().chain(client).collect()
 }
 // --- END FEATURE: kubeconfig-certs ---
@@ -142,20 +156,21 @@ mod tests {
 
     #[test]
     fn reads_the_fixture_dates() {
-        let info = cert_info(FIXTURE, at(NOT_BEFORE)).unwrap();
+        let info = cert_info(FIXTURE).unwrap();
         assert_eq!(
             info,
             CertInfo {
                 not_before: at(NOT_BEFORE),
                 not_after: at(NOT_AFTER),
-                days_left: 365,
             }
         );
     }
 
     #[test]
     fn days_left_is_exact_and_negative_once_expired() {
-        let days = |now| cert_info(FIXTURE, at(now)).unwrap().days_left;
+        let not_after = cert_info(FIXTURE).unwrap().not_after;
+        let days = |now| days_left(not_after, at(now));
+        assert_eq!(days(NOT_BEFORE), 365);
         assert_eq!(days(NOT_AFTER - 31 * SECONDS_PER_DAY), 31);
         assert_eq!(days(NOT_AFTER - SECONDS_PER_DAY - 1), 1);
         assert_eq!(days(NOT_AFTER - 1), 0);
@@ -167,16 +182,13 @@ mod tests {
     #[test]
     fn reads_der_the_same_as_pem() {
         let der = pem_contents(FIXTURE).unwrap();
-        assert_eq!(
-            cert_info(&der, at(NOT_BEFORE)).unwrap(),
-            cert_info(FIXTURE, at(NOT_BEFORE)).unwrap()
-        );
+        assert_eq!(cert_info(&der).unwrap(), cert_info(FIXTURE).unwrap());
     }
 
     #[test]
     fn rejects_bytes_that_are_not_a_certificate() {
-        assert!(cert_info(b"not a cert", at(NOT_BEFORE)).is_err());
-        assert!(cert_info(b"-----BEGIN CERTIFICATE-----\n!!\n", at(NOT_BEFORE)).is_err());
+        assert!(cert_info(b"not a cert").is_err());
+        assert!(cert_info(b"-----BEGIN CERTIFICATE-----\n!!\n").is_err());
     }
 
     #[test]
@@ -196,7 +208,7 @@ mod tests {
 
     #[test]
     fn share_left_runs_from_one_to_zero() {
-        let info = cert_info(FIXTURE, at(NOT_BEFORE)).unwrap();
+        let info = cert_info(FIXTURE).unwrap();
         let share = |now| share_left(&info, at(now));
         assert_eq!(share(NOT_BEFORE), 1.0);
         assert_eq!(share((NOT_BEFORE + NOT_AFTER) / 2), 0.5);

@@ -108,6 +108,7 @@
 - List Services without pods, unbound claims and piles of evicted pods
 - List the Ingress paths that lead to no Service or no pod
 - Compare each node's kubelet version with the API server
+- List signing requests and certificate expiry in Analysis
 
 ### Fixes
 

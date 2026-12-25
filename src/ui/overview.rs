@@ -7,7 +7,7 @@ use ratatui::widgets::{LineGauge, Padding, Paragraph};
 use super::problems::{status_why, style, symbol, target};
 use super::{fit_text, titled_block};
 use crate::app::{App, running_pods};
-use crate::certs::{CertKind, KubeCert, Level, level, share_left};
+use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level, share_left};
 use crate::k8s::{Overview, PodGroups};
 use crate::rules::{Finding, overview_findings};
 use crate::theme::Theme;
@@ -280,14 +280,6 @@ fn cert_name(kind: CertKind, look: Look) -> &'static str {
     }
 }
 
-fn days_text(days_left: i64) -> String {
-    if days_left < 0 {
-        "expired".into()
-    } else {
-        format!("{days_left} days left")
-    }
-}
-
 fn cert_right(days: &str, expires: &str, look: Look) -> String {
     if look.wide {
         format!("{days:>CERT_DAYS_WIDE$}   expires {expires} ")
@@ -319,12 +311,9 @@ fn draw_cert(frame: &mut Frame, row: Rect, cert: &KubeCert, now: Timestamp, look
             return frame.render_widget(line, row);
         }
     };
-    let style = level_style(level(info.days_left), t);
-    let right = cert_right(
-        &days_text(info.days_left),
-        &info.not_after.strftime(DATE).to_string(),
-        look,
-    );
+    let days = days_left(info.not_after, now);
+    let style = level_style(level(days), t);
+    let right = cert_right(&days_text(days), &date_text(info.not_after), look);
     let right_width = u16::try_from(right.chars().count()).unwrap_or(u16::MAX);
     let [gauge, text] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_width)]).areas(row);
@@ -515,6 +504,7 @@ mod tests {
     fn cert_text_names_days_or_expired() {
         let t = crate::theme::theme(crate::theme::Flavour::Mocha, true);
         assert_eq!(days_text(365), "365 days left");
+        assert_eq!(days_text(1), "1 day left");
         assert_eq!(days_text(0), "0 days left");
         assert_eq!(days_text(-1), "expired");
         assert_eq!(

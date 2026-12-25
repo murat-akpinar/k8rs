@@ -1,5 +1,6 @@
 use std::iter;
 
+use k8s_openapi::jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{Cell, Row, TableState};
@@ -14,13 +15,15 @@ use super::{
     titled_block, view_block,
 };
 use crate::app::{
-    App, REPORTS, Report, ReportState, api_version, judged_ingresses, open_rows, out_of_date,
-    report_state, unchecked, waste_unread,
+    App, REPORTS, Report, ReportState, api_version, certificates_unread, judged_ingresses,
+    no_cert_manager, open_rows, out_of_date, report_state, unchecked, waste_unread,
 };
 use crate::capacity::CapacityRow;
+use crate::cert_report::CertRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
 use crate::k8s::{
-    Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow, bounded, pod_scope,
+    CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow,
+    bounded, pod_scope,
 };
 use crate::versions::{VersionRow, or_unknown};
 use crate::waste::WasteRow;
@@ -45,6 +48,18 @@ const POD_HEADS: [&str; 4] = ["NAMESPACE", "NAME", "DRAIN", "WHY"];
 const WASTE_HEADS: [&str; 4] = ["KIND", "NAMESPACE", "NAME", "WHY"];
 const VERSION_HEADS: [&str; 4] = ["NODE", "KUBELET", "COMPARED", "SUPPORTED"];
 const VERSIONS_COMMAND: &str = "kubectl version && kubectl get nodes";
+const CERT_HEADS: [&str; 5] = ["SOURCE", "NAME", "STATE", "EXPIRES", "AGE"];
+const NO_CERT_MANAGER: &str = "cert-manager is not installed";
+const KUBEADM_WIDE: [&str; 2] = [
+    "   Control-plane certificates (kubeadm) are files on the control-plane node, not reachable over the API.",
+    "   Check them with kubeadm certs check-expiration and renew them with kubeadm certs renew all, on that node.",
+];
+const KUBEADM_NARROW: [&str; 4] = [
+    "   Control-plane certificates (kubeadm) are files on the control-plane node,",
+    "   not reachable over the API. Check them with",
+    "   kubeadm certs check-expiration and renew them with",
+    "   kubeadm certs renew all, on that node.",
+];
 const NAMESPACE_MAX: usize = 24;
 // A long pod name gives way until WHY has this much.
 const WHY_MIN: usize = 22;
@@ -58,6 +73,7 @@ fn name(report: Report) -> &'static str {
         Report::Capacity => "Capacity",
         Report::Waste => "Waste",
         Report::Versions => "Versions",
+        Report::Certificates => "Certificates",
     }
 }
 
@@ -110,6 +126,10 @@ pub(super) fn command(app: &App) -> String {
     if app.report == Report::Versions {
         return VERSIONS_COMMAND.into();
     }
+    if app.report == Report::Certificates {
+        let row = app.certificates.get(app.selected);
+        return row.map_or_else(|| "kubectl get csr".into(), CertRow::command);
+    }
     let pod = open_rows(app).and_then(|(_, rows)| rows.get(app.selected).map(pod_command));
     let node = |n: &NodeDrain| {
         let name = bounded(&n.name);
@@ -135,6 +155,7 @@ pub(super) fn hints(app: &App) -> &'static [&'static str] {
         Report::Capacity => (app.capacity.is_empty(), false),
         Report::Waste => (app.waste.is_empty(), waste_unread(app)),
         Report::Versions => (app.versions.is_empty(), false),
+        Report::Certificates => (app.certificates.is_empty(), certificates_unread(app)),
     };
     match (empty, ready && failed) {
         (false, false) if app.report != Report::Drain => {
@@ -188,6 +209,13 @@ fn list_notes(app: &App) -> Vec<String> {
             trouble(r.ingresses.state(INGRESSES))
                 .map(|what| format!("Ingresses {what}, so they are not checked.")),
         ],
+        Report::Certificates => vec![
+            trouble(r.certificates.state(CERTIFICATES))
+                .filter(|_| !no_cert_manager(app))
+                .map(|what| format!("cert-manager Certificates {what}.")),
+            trouble(r.csrs.state(CSRS))
+                .map(|what| format!("CSRs {what}, so requests are not shown.")),
+        ],
     };
     notes.into_iter().flatten().collect()
 }
@@ -198,8 +226,10 @@ fn notes(app: &App) -> Vec<String> {
         Some(format!("{what} {why}, so this may be out of date."))
     };
     let stale = [
-        stale("Nodes", &app.nodes_error).filter(|_| app.report != Report::Waste),
-        stale("Pods", &app.pods_error).filter(|_| app.report != Report::Versions),
+        stale("Nodes", &app.nodes_error)
+            .filter(|_| !matches!(app.report, Report::Waste | Report::Certificates)),
+        stale("Pods", &app.pods_error)
+            .filter(|_| !matches!(app.report, Report::Versions | Report::Certificates)),
     ];
     let lists = list_notes(app).into_iter();
     lists.chain(stale.into_iter().flatten()).collect()
@@ -304,6 +334,17 @@ fn version_grid(nodes: &[VersionRow], apiserver: &str, stale: bool, room: usize)
     widths[0] = widths[0].min(left_of(room, &widths[1..]));
     Grid {
         heads: &VERSION_HEADS,
+        widths,
+        rows,
+    }
+}
+
+fn certificate_grid(rows: &[CertRow], now: Timestamp, room: usize) -> Grid<'static> {
+    let rows: Vec<_> = rows.iter().map(|r| (r.mark(now), r.cells(now))).collect();
+    let mut widths = natural_widths(&CERT_HEADS, rows.iter().map(|(_, cells)| cells));
+    widths[1] = widths[1].min(left_of(room, &[widths[0], widths[2], widths[3], widths[4]]));
+    Grid {
+        heads: &CERT_HEADS,
         widths,
         rows,
     }
@@ -521,6 +562,75 @@ fn draw_waste(frame: &mut Frame, area: Rect, app: &App) {
     draw_summary(frame, panes.summary, &row, app);
 }
 
+// cert-manager is read in one namespace only when the pods are.
+fn certificates_title(app: &App) -> String {
+    let title = format!(
+        "{} · {}",
+        name(Report::Certificates),
+        app.certificates.len()
+    );
+    let listed = rows_in(app.reports.certificates.state(CERTIFICATES));
+    match app.fallback.as_ref().filter(|_| listed.is_some()) {
+        Some(f) => format!(
+            "{title} · cert-manager in namespace {}",
+            bounded(&f.namespace)
+        ),
+        None => title,
+    }
+}
+
+// Under the last row: whether cert-manager is there, then the certificates no API can show.
+fn draw_certificate_notes(frame: &mut Frame, inner: Rect, below: u16, app: &App) {
+    let missing = u16::from(no_cert_manager(app));
+    if missing > 0 {
+        draw_note_row(frame, inner, below, &format!(" · {NO_CERT_MANAGER}"), app);
+    }
+    let lines: &[&str] = if frame.area().width >= WIDE {
+        &KUBEADM_WIDE
+    } else {
+        &KUBEADM_NARROW
+    };
+    let first = below + missing + 1;
+    if usize::from(inner.bottom().saturating_sub(first)) >= lines.len() {
+        for (y, line) in (first..).zip(lines) {
+            draw_note_row(frame, inner, y, line, app);
+        }
+    }
+}
+
+fn draw_certificates(frame: &mut Frame, area: Rect, app: &App) {
+    let (rows, now) = (&app.certificates, app.now);
+    let panes = draw_frame(frame, area, certificates_title(app), rows.len(), app);
+    let inner = panes.inner;
+    let Some(row) = rows.get(app.selected) else {
+        let mut lines = vec![
+            ("No certificate to show.".into(), true),
+            (String::new(), false),
+            ("This kubeconfig names none.".into(), false),
+        ];
+        if no_cert_manager(app) {
+            lines.push((format!("{NO_CERT_MANAGER}."), false));
+        }
+        return draw_message(frame, inner, &lines, &app.theme);
+    };
+    let table = Rect {
+        height: inner.height.saturating_sub(u16::from(no_cert_manager(app))),
+        ..inner
+    };
+    let grid = certificate_grid(rows, now, table_room(inner));
+    draw_grid(frame, panes.table, table, &grid, app);
+    let lines = u16::try_from(rows.len() + 1).unwrap_or(u16::MAX);
+    let below = table.y + lines.min(table.height);
+    draw_certificate_notes(frame, inner, below, app);
+    let row = TableRow {
+        name: row.title(),
+        mark: row.mark(now),
+        summary: row.summary(now),
+        ..TableRow::default()
+    };
+    draw_summary(frame, panes.summary, &row, app);
+}
+
 fn pods_title(node: &NodeDrain, unchecked: Unchecked, wide: bool) -> String {
     let title = format!(
         "{DRAIN} · {} · {} blocked",
@@ -575,6 +685,8 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason:
             "A Service is judged by the pods behind it, so this report needs the pods."
         }
         Report::Versions => "Each node says which version it runs, so this report needs the nodes.",
+        // Each of its lists can be missing without the others.
+        Report::Certificates => "",
     };
     let block = titled_block(
         format!("You may not list {resource} in {scope}"),
@@ -605,6 +717,31 @@ fn draw_note(frame: &mut Frame, area: Rect, main: String, more: String, app: &Ap
     draw_message(frame, inner, &lines, t);
 }
 
+fn loading_text(report: Report) -> (&'static str, &'static str) {
+    match report {
+        Report::Drain => (
+            "Reading nodes, pods and budgets…",
+            "No node is called safe until this finishes.",
+        ),
+        Report::Capacity => (
+            "Reading nodes and pods…",
+            "Nothing is added up until this finishes.",
+        ),
+        Report::Waste => (
+            "Reading services, claims, ingresses and pods…",
+            "Nothing is called wasted until this finishes; the list is not empty yet.",
+        ),
+        Report::Versions => (
+            "Reading nodes…",
+            "No version is compared until this finishes.",
+        ),
+        Report::Certificates => (
+            "Reading certificates…",
+            "The list is not complete until this finishes.",
+        ),
+    }
+}
+
 pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
     let t = &app.theme;
     let [reports, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
@@ -616,24 +753,7 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
     frame.render_widget(tab_row(titles.into(), at, t.accent, t), inset(reports));
     match report_state(app, app.report) {
         ReportState::Loading => {
-            let (what, more) = match app.report {
-                Report::Drain => (
-                    "Reading nodes, pods and budgets…",
-                    "No node is called safe until this finishes.",
-                ),
-                Report::Capacity => (
-                    "Reading nodes and pods…",
-                    "Nothing is added up until this finishes.",
-                ),
-                Report::Waste => (
-                    "Reading services, claims, ingresses and pods…",
-                    "Nothing is called wasted until this finishes; the list is not empty yet.",
-                ),
-                Report::Versions => (
-                    "Reading nodes…",
-                    "No version is compared until this finishes.",
-                ),
-            };
+            let (what, more) = loading_text(app.report);
             draw_note(frame, area, what.into(), more.into(), app);
         }
         ReportState::Unread { resource, reason } => {
@@ -647,6 +767,7 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
             (Report::Capacity, _) => draw_capacity(frame, area, app),
             (Report::Waste, _) => draw_waste(frame, area, app),
             (Report::Versions, _) => draw_versions(frame, area, app),
+            (Report::Certificates, _) => draw_certificates(frame, area, app),
             (Report::Drain, Some((node, pods))) => draw_pods(frame, area, app, node, pods),
             (Report::Drain, None) => draw_nodes(frame, area, app),
         },

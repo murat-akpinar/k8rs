@@ -558,10 +558,12 @@ mod tests {
     use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
     use crate::k8s::{KindUpdate, ReportUpdate};
     use crate::theme::{Flavour, theme};
+    use k8s_openapi::api::certificates::v1::CertificateSigningRequest;
     use k8s_openapi::api::core::v1::Pod;
     use k8s_openapi::api::policy::v1::PodDisruptionBudget;
     use k8s_openapi::jiff::Timestamp;
     use k8s_openapi::serde_json::{from_value, json};
+    use kube::api::DynamicObject;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
@@ -734,7 +736,6 @@ mod tests {
             info: Ok(CertInfo {
                 not_before: day(20_800 - age),
                 not_after: day(20_800 + left),
-                days_left: left,
             }),
         };
         o.certs = vec![
@@ -2146,6 +2147,152 @@ mod tests {
                 "$ kubectl auth can-i list pods -n lab",
             ],
         );
+    }
+
+    fn csrs(update: KindUpdate<CertificateSigningRequest>) -> ReportUpdate {
+        ReportUpdate::Csrs(Box::new(update))
+    }
+
+    fn cert_manager(update: KindUpdate<DynamicObject>) -> ReportUpdate {
+        ReportUpdate::Certificates(Box::new(update))
+    }
+
+    fn pending(names: &[&str]) -> ReportUpdate {
+        let csr = |name: &&str| {
+            from_value(json!({"metadata": {"name": name},
+                "spec": {"request": "", "username": "kubernetes-admin",
+                    "signerName": "kubernetes.io/kube-apiserver-client"}}))
+            .unwrap()
+        };
+        csrs(KindUpdate::Listed(names.iter().map(csr).collect()))
+    }
+
+    fn not_installed() -> ReportUpdate {
+        cert_manager(KindUpdate::Failed(broken(ApiFailure::NotFound, "404")))
+    }
+
+    // Neither the nodes nor the pods are ever read here.
+    fn on_certificates(lists: [ReportUpdate; 2]) -> App {
+        let mut app = seeded();
+        press(&mut app, '5');
+        for _ in 0..4 {
+            right(&mut app);
+        }
+        let id = app.reports.id;
+        for list in lists {
+            crate::app::apply_reports(&mut app, id, list);
+        }
+        refresh_reports(&mut app);
+        app
+    }
+
+    #[test]
+    fn certificates_shows_requests_kubeconfig_and_that_cert_manager_is_missing() {
+        let mut app = on_certificates([pending(&["k8rs-pending"]), not_installed()]);
+        both_show(
+            &app,
+            &[
+                "─ Certificates · 3 ─",
+                "  SOURCE     NAME               STATE          EXPIRES    AGE",
+                "│▶◷ CSR        k8rs-pending       Pending        –          <unknown>",
+                "│ ✓ kubeconfig client certificate 365 days left  2027-12-13 –",
+                "│ ✓ kubeconfig cluster CA         3650 days left 2036-12-10 –",
+                "│ · cert-manager is not installed ",
+                "│   Control-plane certificates (kubeadm) are files on the control-plane node,",
+                "on that node. ",
+                "─ CSR · k8rs-pending ─",
+                "◷ Waiting for approval: kubernetes-admin asks for a client certificate.",
+                "$ kubectl describe csr k8rs-pending ",
+            ],
+        );
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(wide.contains("Requester   kubernetes-admin") && !wide.contains("try again"));
+        assert!(!wide.contains("Note"));
+        press(&mut app, 'j');
+        both_show(
+            &app,
+            &[
+                "─ kubeconfig · client certificate ─",
+                "✓ 365 days left; it expires on 20",
+                "$ kubectl config view --minify ",
+            ],
+        );
+    }
+
+    #[test]
+    fn certificates_with_both_lists_denied_says_so_and_not_that_none_is_installed() {
+        let denied = || broken(ApiFailure::Denied, "forbidden");
+        let mut app = on_certificates([
+            csrs(KindUpdate::Failed(denied())),
+            cert_manager(KindUpdate::Failed(denied())),
+        ]);
+        both_show(
+            &app,
+            &[
+                "─ Certificates · 2 ─",
+                "│ Note  cert-manager Certificates are denied (403: list + watch).",
+                "│ Note  CSRs are denied (403: list + watch), so requests are not shown.",
+                "│▶✓ kubeconfig client certificate",
+                "r try again",
+            ],
+        );
+        assert!(!screen(80, 24, &app).join("\n").contains("not installed"));
+        app.nodes_error = Some(denied());
+        app.pods_error = Some(denied());
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        let text = screen(120, 36, &app).join("\n");
+        assert!(text.contains("Certificates · 2") && !text.contains("out of date"));
+    }
+
+    #[test]
+    fn certificates_waits_for_its_lists_and_says_when_there_is_nothing() {
+        let mut app = on_certificates([pending(&[]), pending(&[])]);
+        both_show(&app, &["Reading certificates…", "$ kubectl get csr "]);
+        app.overview.as_mut().unwrap().certs.clear();
+        let id = app.reports.id;
+        crate::app::apply_reports(&mut app, id, not_installed());
+        refresh_reports(&mut app);
+        both_show(
+            &app,
+            &[
+                "No certificate to show.",
+                "cert-manager is not installed.",
+                "1-6 tabs",
+            ],
+        );
+    }
+
+    #[test]
+    fn certificates_of_one_namespace_say_so_and_long_lists_keep_the_note_row() {
+        let tls = from_value(json!({
+            "apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+            "metadata": {"name": "x".repeat(200), "namespace": "shop"},
+            "status": {"conditions": [{"type": "Ready", "status": "False"}]}}));
+        let installed = cert_manager(KindUpdate::Listed(vec![tls.unwrap()]));
+        let mut app = on_certificates([pending(&[]), installed]);
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        });
+        both_show(
+            &app,
+            &[
+                "─ Certificates · 3 · cert-manager in namespace shop ─",
+                "│▶× cert-manager shop/xxx",
+                "… not ready",
+                "× Not ready: cert-manager has no valid certificate for it right now.",
+            ],
+        );
+        let names: Vec<String> = (0..60).map(|i| format!("csr-{i:02}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut app = on_certificates([pending(&names), not_installed()]);
+        press(&mut app, 'G');
+        both_show(
+            &app,
+            &["│▶✓ kubeconfig cluster CA", "cert-manager is not installed"],
+        );
+        assert!(!screen(80, 24, &app).join("\n").contains("kubeadm"));
     }
 
     #[test]

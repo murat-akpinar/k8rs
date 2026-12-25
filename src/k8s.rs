@@ -65,8 +65,8 @@ pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, cordoned, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
-    INGRESSES, PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES, certificate_api,
-    slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,
+    CERTIFICATES, CSRS, INGRESSES, PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES,
+    certificate_api, slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub use setup::SetupError;
@@ -322,6 +322,16 @@ pub(crate) fn bounded(text: &str) -> String {
     let kept: String = strip_control(text).chars().take(MAX_ERROR_CHARS).collect();
     strip_control(&kept)
 }
+
+// A name for the `$` line, which people paste into a shell: a CSR may be called `a; rm b`.
+pub(crate) fn shell_word(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/@%+=".contains(c);
+    if !name.is_empty() && name.chars().all(plain) {
+        name.to_owned()
+    } else {
+        format!("'{}'", name.replace('\'', r"'\''"))
+    }
+}
 // --- END FEATURE: safe-error-text ---
 
 // --- START FEATURE: hide-in-message ---
@@ -559,7 +569,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     let watch_config = watch_config(&config);
     let server = display_server(&config.cluster_url.to_string());
     let namespace = strip_control(&config.default_namespace);
-    let certs = kubeconfig_certs(&config, Timestamp::now());
+    let certs = kubeconfig_certs(&config);
     let client = Client::try_from(config).context("could not build the API client")?;
     let watch_client = Client::try_from(watch_config).context("could not build the API client")?;
     Ok(Cluster {

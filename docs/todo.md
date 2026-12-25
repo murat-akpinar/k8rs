@@ -1834,7 +1834,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: the read has a timeout, and a failure keeps the last known version
   - Decided (user, 2026-12-25): read when Analysis opens, and for each kubelet version newer than the API server at most 3 times, 30 s apart. Until Analysis is opened or a newer kubelet appears, the header and Overview can show the old version.
 
-- [ ] Certificates report
+- [x] Certificates report
   - Uses: `CertInfo` from Phase 2 for the kubeconfig rows, and its days-left colour thresholds (> 30 ok, 7–30 warn, < 7 or expired error). If Phase 2 kept them inline, this box extracts them as `cert_level(days_left: i64) -> Level` and lists it in MAP. Also uses `ReportData`.
   - Produces:
     - `CsrState { Pending, Approved, Denied, Issued }`, plus the `Failed` condition, which kubectl prints as `Approved,Failed`; its sentence is not in `docs/screens.md` yet
@@ -1849,6 +1849,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: with `limited-kubeconfig`, the CSR section shows the 403 note naming `list certificatesigningrequests`. Then `rm` the kubeconfig.
   - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
   - Acceptance: unit tests: CSR states; cert-manager expiry with a fixed `now`; `loaded_failure` with a 403 on certificates
+  - As built: `CsrRow.created` and `CertManagerRow.created` instead of an `age` text, and no `days_left` field in `CertManagerRow` or `CertInfo`: both depend on the time, so they are worked out while drawing. The Overview's days left were fixed at connect until now.
+  - Checked on `kind-k8rs` at 120×36 and 80×24, as admin and with `limited-kubeconfig`. Also with temporary objects, removed afterwards: CSRs that kubectl prints as `Denied`, `Approved,Failed` and `Approved,Issued`, and a stand-in cert-manager CRD (no controller) with five Certificates. Only in unit tests: the fallback to one namespace, an unreadable kubeconfig certificate, no certificate at all.
+  - Decided (user, 2026-12-25): the kubeadm text as in the mockup; `The signer could not issue the certificate.` for a failed request; the namespace in NAME, and the texts of a certificate that is not ready; the namespace in the title when k8rs is limited to one.
+
+- [ ] Fix: a Role with shell characters in its name puts a second command on the `$` line
+  - Found in the Certificates box: the API server accepts the Role name `a; echo b` (tried on `kind-k8rs` with `--dry-run=server`), and the describe and YAML commands (`src/app/describe.rs`) show it unquoted, ready to be pasted into a shell. Names of kinds that must be DNS names are safe.
+  - Uses: `shell_word` (`src/k8s.rs`), which the CSR command already uses
+  - Acceptance: unit tests: the YAML command of a Role, RoleBinding, ClusterRole and ClusterRoleBinding named `a; echo b` quotes it, and one named `--server=x` is not read as an option (the CSR command puts `--` before it; here `-n` follows the name); `pod-reader` and `system:node` stay as they are
 
 - [ ] Fix: a cluster address with a badly written password can be shown in the header
   - From the security review of the proxy box, read in the source, not run: `display_server` (`src/k8s.rs`) splits at the first `/`, so a kubeconfig `server: https://u:s3/cret@host:6443` is drawn whole in the header and the Overview; a query (`https://host/?token=x`) is drawn too.
