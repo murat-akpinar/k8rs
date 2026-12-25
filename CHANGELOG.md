@@ -103,6 +103,7 @@
 - List the NetworkPolicies that select a pod in its describe view
 - Show on the Analysis tab why a node cannot be drained
 - Say when data is incomplete and let r ask for a new full list
+- Say when no other node can take the pods of a drain
 
 ### Fixes
 

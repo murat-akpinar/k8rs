@@ -979,14 +979,14 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 
 | Report | Mark and sentence | `$` line |
 |---|---|---|
-| Drain safety, a node | `×` Not safe to drain now: 16 of its 31 pods block it. · `✓` Safe to drain: nothing on it blocks. · `·` Cannot tell: budgets could not be checked. (budgets not readable, and nothing else blocks) · `·` Cannot tell: the pods or nodes are out of date. (their watch is failing, and nothing blocks) | `kubectl drain <node> --ignore-daemonsets --dry-run=client` |
-| Drain safety, a pod of the node | in WHY: `blocked` no controller: nothing starts it again · `blocked` budget lab/web allows no eviction right now · `blocked` its emptyDir data would be lost · `can move` its controller starts a new one · `not known` budgets could not be checked · `stays` run by a DaemonSet: the drain leaves it · `stays` static pod: the node itself runs it · `removed` finished: the drain deletes it and its logs · `blocked` 2 budgets match it, so Kubernetes refuses to evict it: lab/a, lab/b (from 5 on: `more than 4 budgets match it, …`, with the first 4 names) | `kubectl describe pdb <budget> -n <ns>` when a budget blocks (up to 4 are named when more than one matches), else `kubectl describe pod <pod> -n <ns>` |
+| Drain safety, a node | `×` Not safe to drain now: 16 of its 31 pods block it. · `◷` Nothing blocks a drain, but no other node can take its pods. · `✓` Nothing blocks a drain. · `·` Cannot tell: budgets could not be checked. (budgets not readable, and nothing else blocks) · `·` Cannot tell: the pods or nodes are out of date. (their watch is failing, and nothing blocks) | `kubectl drain <node> --ignore-daemonsets --dry-run=client` |
+| Drain safety, a pod of the node | in WHY: `blocked` no controller: nothing starts it again · `blocked` budget lab/web allows no eviction right now · `blocked` its emptyDir data would be lost · `can move` its controller starts a new one · `waits` no other node can take its new pod · `not known` budgets could not be checked · `stays` run by a DaemonSet: the drain leaves it · `stays` static pod: the node itself runs it · `removed` finished: the drain deletes it and its logs · `blocked` 2 budgets match it, so Kubernetes refuses to evict it: lab/a, lab/b (from 5 on: `more than 4 budgets match it, …`, with the first 4 names) | `kubectl describe pdb <budget> -n <ns>` when a budget blocks (up to 4 are named when more than one matches), else `kubectl describe pod <pod> -n <ns>` |
 | Capacity | `✓` Room left: 11050m CPU, 22.8Gi of memory and 82 pods. · `◷` Almost full: 94% of its CPU is requested. (from 90% of CPU, memory or pods; the fullest one is named) · `·` Cannot tell: the node reports no capacity. | `kubectl describe node <node>` |
 | Waste | `×` a Service that matches no pod, an Ingress path to a Service that does not exist or matches no pod · `◷` a claim that is not bound, a namespace with 5 or more evicted pods (`7 evicted pods are still listed`) | `kubectl describe service/pvc/ingress <name> -n <ns>`; evicted pods: `kubectl get pods -n <ns> --field-selector=status.phase=Failed` |
 | Versions | `✓` Same version as the API server. · `✓` 1 minor version older than the API server, which is supported. · `×` 4 minor versions older than the API server, which is not supported. · `×` Newer than the API server, which is not supported. · `·` Cannot compare these versions. | `kubectl version && kubectl get nodes` |
 | Certificates | CSR: `◷` Waiting for approval: … · `◷` Approved, but no certificate was issued yet. · `✓` Approved, and the certificate was issued. · `×` Denied. · kubeconfig and cert-manager: `✓` `◷` `×` by the days left, with the limits of Overview; a cert-manager certificate that is not ready is `×` | `kubectl describe csr <name>` · `kubectl config view --minify` · `kubectl describe certificate <name> -n <ns>` |
 
-- **Drain safety.** The first table has one row per node. `Enter` opens the pods of that node, one row per pod; `Esc` goes back to the node. PODS is BLOCKED + CAN MOVE + FINISHED + STAY. A finished pod never blocks, but `kubectl drain` evicts it, and its logs go with it (tried on `kind-k8rs`). That includes a finished pod of a DaemonSet (read in kubectl v1.37.0, `daemonSetFilter`), but not a static one. A pod with more than one reason to block shows the budget first. `kubectl drain --dry-run=client` does not check budgets (tried on `kind-k8rs`: it "evicts" both `lab/web` pods, whose budget allows none), so this report can say `×` where that command passes. Kubernetes never evicts a pod that two or more budgets match, whatever they allow; WHY says that instead of `allows no eviction right now`.
+- **Drain safety.** The first table has one row per node. `Enter` opens the pods of that node, one row per pod; `Esc` goes back to the node. PODS is BLOCKED + CAN MOVE + FINISHED + STAY, except when no other node can take the pods: CAN MOVE is then 0, the pods that nothing blocks are `◷ waits`, and the title of the node's pods counts them as `6 wait`. Another node can take them when it is Ready and not cordoned (user, 2026-12-25). The report does not check whether the pods fit there: free CPU and memory, taints, affinity and volumes bound to a node are not looked at, so a tainted control-plane node counts too. A finished pod never blocks, but `kubectl drain` evicts it, and its logs go with it (tried on `kind-k8rs`). That includes a finished pod of a DaemonSet (read in kubectl v1.37.0, `daemonSetFilter`), but not a static one. A pod with more than one reason to block shows the budget first. `kubectl drain --dry-run=client` does not check budgets (tried on `kind-k8rs`: it "evicts" both `lab/web` pods, whose budget allows none), so this report can say `×` where that command passes. Kubernetes never evicts a pod that two or more budgets match, whatever they allow; WHY says that instead of `allows no eviction right now`.
 - **Capacity** counts the pods and requests `kubectl describe node` counts, so finished pods are left out. Limits are `n/a` when a container on the node has none: kubectl adds up only the limits that are set, so its sum is lower than what the pods may use.
 - **Certificates.** STATE is kubectl's CONDITION for a CSR and the days left for a certificate. For a signer other than `kubernetes.io/kube-apiserver-client` the sentence reads `Waiting for approval: <requester> asks <signer> for a certificate.` The kubeconfig rows have no kubectl command that prints their dates; `kubectl config view --minify` shows which entries they come from, with the certificate data left out. `--raw` is never suggested, because it prints the private key. The two lines about kubeadm are fixed text; their final wording belongs to the Certificates box.
 
@@ -998,7 +998,7 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 
 - **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Drain safety: `Reading nodes, pods and budgets…` and `No node is called safe until this finishes.`, with `kubectl get nodes,pdb,pods -A` on the `$` line. Other reports that have their lists are shown.
 - **Denied (403)** on one of the report lists: a `Note` line at the top of the reports that need it, and what depends on it is `–` or `·`, never `✓`. Nothing else changes and the header stays `● connected`. No retry on its own.
-- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away with the next full list, not with a change to one object. When one object could not be read, the header says `◌ data incomplete`, and `r` asks only for that list, beside its running watch; a list that is denied at the same time is asked again after that (user, 2026-12-25, decision 013). Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
+- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away with the next full list, not with a change to one object. When one object could not be read, the header says `◌ data incomplete`, and `r` asks only for that list, beside its running watch; a list that is denied at the same time is asked again after that (user, 2026-12-25, decision 013). Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows (`blocked`, `can move` and `waits` too), and no node is `✓` or `◷`. If they were never read, the block says `The pods could not be read.` and the reason.
 - **Notes**, one per list: `PDBs …, so budgets are not checked.` · `Services …, so Services and Ingresses are not checked.` · `Claims …, so they are not checked.` · `Ingresses …, so they are not checked.` · `CSRs …, so requests are not shown.` · `cert-manager Certificates …` (each `are denied (403: list + watch)` or `could not be read (<reason>)`). With Services unreadable, no Ingress path is called dead.
 - **cert-manager not installed** is the normal muted line `· cert-manager is not installed`, not a Note and not an error. A user who may not list its certificates gets a 403 whether it is installed or not (tried on `kind-k8rs`), so then the denied Note is shown instead.
 - **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. The block names the missing permission, says why the report needs it, and gives `kubectl auth can-i list pods --all-namespaces` (or `list nodes`), which is the `$` line too. Versions needs only the nodes. Certificates needs neither.
@@ -1015,7 +1015,7 @@ Drain safety, 120×36:
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────────────────────────────────────────────╮
 │   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                                                             │
-│▶× k8rs-control-plane 31   16      6        3        6                                                                │
+│▶× k8rs-control-plane 31   16      0        3        6                                                                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1056,7 +1056,7 @@ Drain safety, 80×24:
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────╮
 │   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                     │
-│▶× k8rs-control-plane 31   16      6        3        6                        │
+│▶× k8rs-control-plane 31   16      0        3        6                        │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -1083,34 +1083,34 @@ The pods of a node (`Enter`), 120×36. The selected row is a pod that a budget h
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
-╭─ Drain safety · k8rs-control-plane · 16 blocked · 6 can move · 3 finished · 6 stay ──────────────────────────────────╮
-│   NAMESPACE          NAME                                       DRAIN    WHY                                         ▲
-│ × demo               api                                        blocked  no controller: nothing starts it again      █
-│ × lab                bad-config                                 blocked  no controller: nothing starts it again      █
-│ × lab                bad-image                                  blocked  no controller: nothing starts it again      █
-│ × lab                bad-name                                   blocked  no controller: nothing starts it again      █
-│ × lab                chatty                                     blocked  no controller: nothing starts it again      █
-│ × lab                clean-exit                                 blocked  no controller: nothing starts it again      █
-│ × lab                crash                                      blocked  no controller: nothing starts it again      █
-│ × lab                http                                       blocked  no controller: nothing starts it again      █
-│ × lab                init-crash                                 blocked  no controller: nothing starts it again      █
-│ × lab                killed                                     blocked  no controller: nothing starts it again      █
-│ × lab                oom                                        blocked  no controller: nothing starts it again      █
-│ × lab                stopped                                    blocked  no controller: nothing starts it again      █
-│ × lab                unhealthy                                  blocked  no controller: nothing starts it again      █
-│▶× lab                web-55ff88695f-l9gft                       blocked  budget lab/web allows no eviction right now █
-│ × lab                web-55ff88695f-xdqzr                       blocked  budget lab/web allows no eviction right now █
-│ × lab                with-volume                                blocked  no controller: nothing starts it again      █
-│ ✓ demo               web-b695798d4-25xqp                        can move its controller starts a new one             █
-│ ✓ demo               web-b695798d4-scmv5                        can move its controller starts a new one             █
-│ ✓ kube-system        coredns-559f6c778d-5rd7p                   can move its controller starts a new one             █
-│ ✓ kube-system        coredns-559f6c778d-m6j58                   can move its controller starts a new one             █
-│ ✓ lab                db-0                                       can move its controller starts a new one             █
-│ ✓ local-path-storage local-path-provisioner-75f7fc7dc5-nhzbc    can move its controller starts a new one             █
-│ · kube-system        etcd-k8rs-control-plane                    stays    static pod: the node itself runs it         ║
-│ · kube-system        kindnet-447qh                              stays    run by a DaemonSet: the drain leaves it     ║
-│ · kube-system        kube-apiserver-k8rs-control-plane          stays    static pod: the node itself runs it         ║
-│ · kube-system        kube-controller-manager-k8rs-control-plane stays    static pod: the node itself runs it         ▼
+╭─ Drain safety · k8rs-control-plane · 16 blocked · 6 wait · 3 finished · 6 stay ──────────────────────────────────────╮
+│   NAMESPACE          NAME                                       DRAIN   WHY                                          ▲
+│ × demo               api                                        blocked no controller: nothing starts it again       █
+│ × lab                bad-config                                 blocked no controller: nothing starts it again       █
+│ × lab                bad-image                                  blocked no controller: nothing starts it again       █
+│ × lab                bad-name                                   blocked no controller: nothing starts it again       █
+│ × lab                chatty                                     blocked no controller: nothing starts it again       █
+│ × lab                clean-exit                                 blocked no controller: nothing starts it again       █
+│ × lab                crash                                      blocked no controller: nothing starts it again       █
+│ × lab                http                                       blocked no controller: nothing starts it again       █
+│ × lab                init-crash                                 blocked no controller: nothing starts it again       █
+│ × lab                killed                                     blocked no controller: nothing starts it again       █
+│ × lab                oom                                        blocked no controller: nothing starts it again       █
+│ × lab                stopped                                    blocked no controller: nothing starts it again       █
+│ × lab                unhealthy                                  blocked no controller: nothing starts it again       █
+│▶× lab                web-55ff88695f-l9gft                       blocked budget lab/web allows no eviction right now  █
+│ × lab                web-55ff88695f-xdqzr                       blocked budget lab/web allows no eviction right now  █
+│ × lab                with-volume                                blocked no controller: nothing starts it again       █
+│ ◷ demo               web-b695798d4-25xqp                        waits   no other node can take its new pod           █
+│ ◷ demo               web-b695798d4-scmv5                        waits   no other node can take its new pod           █
+│ ◷ kube-system        coredns-559f6c778d-5rd7p                   waits   no other node can take its new pod           █
+│ ◷ kube-system        coredns-559f6c778d-m6j58                   waits   no other node can take its new pod           █
+│ ◷ lab                db-0                                       waits   no other node can take its new pod           █
+│ ◷ local-path-storage local-path-provisioner-75f7fc7dc5-nhzbc    waits   no other node can take its new pod           █
+│ · kube-system        etcd-k8rs-control-plane                    stays   static pod: the node itself runs it          ║
+│ · kube-system        kindnet-447qh                              stays   run by a DaemonSet: the drain leaves it      ║
+│ · kube-system        kube-apiserver-k8rs-control-plane          stays   static pod: the node itself runs it          ║
+│ · kube-system        kube-controller-manager-k8rs-control-plane stays   static pod: the node itself runs it          ▼
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────── esc back ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pdb web -n lab                                                                       kubectl parity
@@ -1125,21 +1125,21 @@ The pods of a node (`Enter`), 80×24. The selected row is a pod that a budget ho
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · k8rs-control-plane · 16 blocked ─────────────────────────────╮
-│   NAMESPACE          NAME                     DRAIN    WHY                   ▲
-│ × demo               api                      blocked  no controller: nothin…█
-│ × lab                bad-config               blocked  no controller: nothin…█
-│ × lab                bad-image                blocked  no controller: nothin…█
-│ × lab                bad-name                 blocked  no controller: nothin…█
-│ × lab                chatty                   blocked  no controller: nothin…█
-│ × lab                clean-exit               blocked  no controller: nothin…█
-│ × lab                crash                    blocked  no controller: nothin…█
-│ × lab                http                     blocked  no controller: nothin…║
-│ × lab                init-crash               blocked  no controller: nothin…║
-│ × lab                killed                   blocked  no controller: nothin…║
-│ × lab                oom                      blocked  no controller: nothin…║
-│ × lab                stopped                  blocked  no controller: nothin…║
-│ × lab                unhealthy                blocked  no controller: nothin…║
-│▶× lab                web-55ff88695f-l9gft     blocked  budget lab/web allows…▼
+│   NAMESPACE          NAME                      DRAIN   WHY                   ▲
+│ × demo               api                       blocked no controller: nothin…█
+│ × lab                bad-config                blocked no controller: nothin…█
+│ × lab                bad-image                 blocked no controller: nothin…█
+│ × lab                bad-name                  blocked no controller: nothin…█
+│ × lab                chatty                    blocked no controller: nothin…█
+│ × lab                clean-exit                blocked no controller: nothin…█
+│ × lab                crash                     blocked no controller: nothin…█
+│ × lab                http                      blocked no controller: nothin…║
+│ × lab                init-crash                blocked no controller: nothin…║
+│ × lab                killed                    blocked no controller: nothin…║
+│ × lab                oom                       blocked no controller: nothin…║
+│ × lab                stopped                   blocked no controller: nothin…║
+│ × lab                unhealthy                 blocked no controller: nothin…║
+│▶× lab                web-55ff88695f-l9gft      blocked budget lab/web allows…▼
 ╰─────────────────────────────────────────────────────────────────── esc back ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pdb web -n lab                               kubectl parity

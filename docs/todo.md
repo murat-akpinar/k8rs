@@ -1754,11 +1754,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per place: after an unreadable object `r` keeps the rows; `docs/screens.md` updated
   - Decided (user, 2026-12-25): the table stays and the header says `◌ data incomplete`, on Analysis too; `r` as in decision 012 (decision 013).
 
-- [ ] Drain safety: say when no other node can take the pods
+- [x] Drain safety: say when no other node can take the pods
   - From the design review (user, 2026-12-25): a node that nothing blocks is `✓ Safe to drain` even when it is the only node, and `can move` promises a new pod that has nowhere to run (`src/drain.rs`).
   - Decided (user, 2026-12-25): the `✓` sentence becomes `Nothing blocks a drain.`; when pods have to move and no other node can take them, the node is `◷` and the sentence says `no other node can take its pods`. A `×` stays `×`.
   - Out of scope: whether the pods fit on the other nodes (free CPU and memory, taints, affinity, node-bound volumes). `docs/screens.md` says so.
-  - Settle first: which nodes count as another node; the likely rule is Ready and not cordoned. Uses: `drain_nodes`, `drain_rows`, `NodeDrain` (`src/drain.rs`).
+  - Settled (user, 2026-12-25): another node counts when it is Ready and not cordoned. While there is none, the pods that nothing blocks are `◷ waits`, also on a `×` node, and CAN MOVE is 0. Uses: `drain_nodes`, `drain_rows`, `NodeDrain` (`src/drain.rs`).
   - Acceptance: unit tests: the only node, a second usable node, a second one that is cordoned, one that is not Ready, a node with nothing to move, a blocked node; `docs/screens.md` updated; `tui-snapshot` at 120×36 and 80×24
 
 - [ ] Capacity

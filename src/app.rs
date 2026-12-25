@@ -981,7 +981,9 @@ mod tests {
     fn on_drain() -> App {
         let mut a = connected(app());
         press(&mut a, KeyCode::Char('5'));
-        let nodes = serde_json::json!([{"metadata": {"name": "n0"}}, {"metadata": {"name": "n1"}}]);
+        let ready = serde_json::json!({"conditions": [{"type": "Ready", "status": "True"}]});
+        let nodes = serde_json::json!([{"metadata": {"name": "n0"}, "status": ready},
+            {"metadata": {"name": "n1"}, "status": ready}]);
         apply_nodes(
             &mut a,
             KindUpdate::Listed(serde_json::from_value(nodes).unwrap()),
@@ -1135,7 +1137,12 @@ mod tests {
         let mut a = app();
         a.reports.id = 8;
         apply_reports(&mut a, 8, listed_services());
-        a.drain.nodes = crate::drain::drain_nodes(&[Node::default()], &[], &[]);
+        a.drain.nodes = crate::drain::drain_nodes(
+            &[Node::default()],
+            &[],
+            &[],
+            crate::drain::Unchecked::Nothing,
+        );
         a.drain.open = Some("n1".into());
         a.report_request = Some(ReportRequest {
             id: 8,

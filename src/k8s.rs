@@ -62,7 +62,7 @@ pub use logs::{
     default_container, log_targets, stream_logs,
 };
 pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
-pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
+pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, cordoned, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
     PDBS, ReportData, ReportList, ReportUpdate, certificate_api, slim_certificate, slim_csr,
@@ -705,7 +705,7 @@ pub async fn load(cluster: &Cluster) -> Result<Loaded> {
     })
 }
 
-fn is_ready(node: &Node) -> bool {
+pub fn is_ready(node: &Node) -> bool {
     let conditions = node.status.as_ref().and_then(|s| s.conditions.as_deref());
     conditions
         .unwrap_or_default()

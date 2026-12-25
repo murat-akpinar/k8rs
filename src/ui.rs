@@ -1286,12 +1286,21 @@ mod tests {
         .unwrap()
     }
 
+    // `n0` and `n1`, both ready; `n0` can be cordoned.
+    fn drain_nodes_listed(n0_cordoned: bool) -> KindUpdate<k8s_openapi::api::core::v1::Node> {
+        let node = |name: &str, cordoned: bool| {
+            json!({"metadata": {"name": name}, "spec": {"unschedulable": cordoned},
+                "status": {"conditions": [{"type": "Ready", "status": "True"}]}})
+        };
+        let nodes = json!([node("n0", n0_cordoned), node("n1", false)]);
+        KindUpdate::Listed(from_value(nodes).unwrap())
+    }
+
     // `n1` holds a pod of a full budget, one on its own, one that can move and a DaemonSet's.
     fn on_drain() -> App {
         let mut app = connected();
         press(&mut app, '5');
-        let nodes = json!([{"metadata": {"name": "n0"}}, {"metadata": {"name": "n1"}}]);
-        crate::app::apply_nodes(&mut app, KindUpdate::Listed(from_value(nodes).unwrap()));
+        crate::app::apply_nodes(&mut app, drain_nodes_listed(false));
         let pods = vec![
             drain_pod("web", "web", "n1", "ReplicaSet"),
             drain_pod("alone", "x", "n1", ""),
@@ -1386,6 +1395,26 @@ mod tests {
         );
         press(&mut app, 'j');
         both_show(&app, &["$ kubectl describe pdb web -n lab"]);
+    }
+
+    #[test]
+    fn a_cordon_elsewhere_turns_can_move_into_waits_until_it_is_lifted() {
+        let mut app = on_drain();
+        crate::app::apply_nodes(&mut app, drain_nodes_listed(true));
+        refresh_drain(&mut app);
+        both_show(&app, &["│▶× n1   4    2       0        0        1    "]);
+        enter(&mut app);
+        both_show(
+            &app,
+            &["│ ◷ lab       db    waits   no other node can take its new pod"],
+        );
+        assert!(screen(120, 36, &app)[4].contains("· 2 blocked · 1 wait · 0 finished · 1 stay ─"));
+        crate::app::apply_nodes(&mut app, drain_nodes_listed(false));
+        refresh_drain(&mut app);
+        both_show(
+            &app,
+            &["│ ✓ lab       db    can move its controller starts a new one"],
+        );
     }
 
     #[test]

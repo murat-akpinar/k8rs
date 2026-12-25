@@ -86,7 +86,7 @@ pub fn refresh_drain(app: &mut App) {
             _ => &[],
         };
         app.drain.nodes = match drain_state(app) {
-            DrainState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs),
+            DrainState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs, unchecked(app)),
             _ => Vec::new(),
         };
         if app.drain.open.is_some() && open_node(app).is_none() {
@@ -103,7 +103,7 @@ fn open_node(app: &App) -> Option<&NodeDrain> {
 // The open node and its pods; `None` while the table of nodes is shown.
 pub fn open_rows(app: &App) -> Option<(&NodeDrain, Vec<DrainRow>)> {
     let node = open_node(app)?;
-    Some((node, drain_rows(&node.report, unchecked(app))))
+    Some((node, drain_rows(node, unchecked(app))))
 }
 
 pub fn drain_len(app: &App) -> usize {

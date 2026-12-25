@@ -138,7 +138,7 @@ fn node_grid(nodes: &[NodeDrain], unchecked: Unchecked, room: usize) -> Grid<'st
         let can_move = if unchecked.budgets() {
             NOT_KNOWN.into()
         } else {
-            (n.report.evicted.len() - n.blocked).to_string()
+            n.can_move().to_string()
         };
         let cells = vec![
             bounded(&n.name),
@@ -222,9 +222,11 @@ fn pods_title(node: &NodeDrain, unchecked: Unchecked, wide: bool) -> String {
     if !wide {
         return title;
     }
-    let left = node.report.evicted.len() - node.blocked;
+    let left = node.not_blocked();
     let what = if unchecked.budgets() {
         "not known"
+    } else if node.nowhere_to_go {
+        "wait"
     } else {
         "can move"
     };

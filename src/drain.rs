@@ -4,7 +4,10 @@ use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
-use crate::k8s::{MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, labels_match, plain};
+use crate::k8s::{
+    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
+    plain,
+};
 
 pub const NAMES_SHOWN: usize = 4;
 
@@ -197,6 +200,8 @@ pub struct NodeDrain {
     // As the API sent it.
     pub name: String,
     pub blocked: usize,
+    // No other node is ready and open to new pods.
+    pub nowhere_to_go: bool,
     pub report: DrainReport,
 }
 
@@ -227,8 +232,27 @@ pub struct DrainRow {
     pub budgets: Vec<String>,
 }
 
-// The nodes that something blocks come first; `nodes` are sorted by name.
-pub fn drain_nodes(nodes: &[Node], pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> Vec<NodeDrain> {
+fn rank(mark: Mark) -> u8 {
+    match mark {
+        Mark::Error => 0,
+        Mark::Warn => 1,
+        Mark::Ok => 2,
+        Mark::None => 3,
+    }
+}
+
+fn takes_pods(node: &Node) -> bool {
+    is_ready(node) && !cordoned(node)
+}
+
+// Sorted by mark; `nodes` are sorted by name.
+pub fn drain_nodes(
+    nodes: &[Node],
+    pods: &[Pod],
+    pdbs: &[PodDisruptionBudget],
+    unchecked: Unchecked,
+) -> Vec<NodeDrain> {
+    let open = nodes.iter().filter(|n| takes_pods(n)).count();
     let mut on: HashMap<Option<&str>, Vec<&Pod>> = HashMap::new();
     for pod in pods {
         on.entry(node_name(pod)).or_default().push(pod);
@@ -240,11 +264,12 @@ pub fn drain_nodes(nodes: &[Node], pods: &[Pod], pdbs: &[PodDisruptionBudget]) -
         NodeDrain {
             name: name.unwrap_or_default().to_owned(),
             blocked: report.blocked(),
+            nowhere_to_go: open == usize::from(takes_pods(node)),
             report,
         }
     };
     let mut rows: Vec<NodeDrain> = nodes.iter().map(row).collect();
-    rows.sort_by_key(|r| r.blocked == 0);
+    rows.sort_by_key(|r| rank(r.mark(unchecked)));
     rows
 }
 
@@ -288,7 +313,8 @@ fn skip_why(reason: SkipReason) -> &'static str {
 }
 
 // The pods of one node, sorted as docs/screens.md (Marks and order) says.
-pub fn drain_rows(report: &DrainReport, unchecked: Unchecked) -> Vec<DrainRow> {
+pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
+    let report = &node.report;
     let mut held = budgets_of(report);
     let alone = |b: &Blocker| match b {
         Blocker::NoController(pod) => Some(pod.clone()),
@@ -315,6 +341,10 @@ pub fn drain_rows(report: &DrainReport, unchecked: Unchecked) -> Vec<DrainRow> {
             let why = "budgets could not be checked".into();
             row(pod, Mark::None, "not known", why)
         }
+        None if node.nowhere_to_go => {
+            let why = "no other node can take its new pod".into();
+            row(pod, Mark::Warn, "waits", why)
+        }
         None => {
             let why = "its controller starts a new one".into();
             row(pod, Mark::Ok, "can move", why)
@@ -330,12 +360,6 @@ pub fn drain_rows(report: &DrainReport, unchecked: Unchecked) -> Vec<DrainRow> {
         };
         row(pod, Mark::None, drain, skip_why(*reason).into())
     }));
-    let rank = |mark| match mark {
-        Mark::Error => 0,
-        Mark::Warn => 1,
-        Mark::Ok => 2,
-        Mark::None => 3,
-    };
     rows.sort_by(|a, b| {
         (rank(a.mark), &a.namespace, &a.name).cmp(&(rank(b.mark), &b.namespace, &b.name))
     });
@@ -423,9 +447,23 @@ impl NodeDrain {
         self.report.skipped.len() - self.finished()
     }
 
+    // The pods that have to go and that nothing holds back.
+    pub fn not_blocked(&self) -> usize {
+        self.report.evicted.len() - self.blocked
+    }
+
+    pub fn can_move(&self) -> usize {
+        if self.nowhere_to_go {
+            0
+        } else {
+            self.not_blocked()
+        }
+    }
+
     pub fn mark(&self, unchecked: Unchecked) -> Mark {
         match (self.blocked, unchecked) {
             (1.., _) => Mark::Error,
+            (0, Unchecked::Nothing) if self.can_move() < self.not_blocked() => Mark::Warn,
             (0, Unchecked::Nothing) => Mark::Ok,
             (0, _) => Mark::None,
         }
@@ -439,14 +477,17 @@ impl NodeDrain {
                 pods_text(self.pods()),
                 if n == 1 { "blocks" } else { "block" }
             ),
-            (0, Unchecked::Nothing) => "Safe to drain: nothing on it blocks.".into(),
+            (0, Unchecked::Nothing) if self.mark(unchecked) == Mark::Warn => {
+                "Nothing blocks a drain, but no other node can take its pods.".into()
+            }
+            (0, Unchecked::Nothing) => "Nothing blocks a drain.".into(),
             (0, Unchecked::OutOfDate) => "Cannot tell: the pods or nodes are out of date.".into(),
             (0, _) => "Cannot tell: budgets could not be checked.".into(),
         }
     }
 
     pub fn summary(&self, unchecked: Unchecked) -> Summary {
-        let rows = drain_rows(&self.report, unchecked);
+        let rows = drain_rows(self, unchecked);
         let (mut alone, mut local) = (Vec::new(), Vec::new());
         for blocker in &self.report.blockers {
             match blocker {
@@ -751,8 +792,17 @@ mod tests {
         assert!(report(&[other], &budgets).blockers.is_empty());
     }
 
-    fn whys(report: &DrainReport, unchecked: Unchecked) -> Vec<(String, &'static str, String)> {
-        let rows = drain_rows(report, unchecked).into_iter();
+    fn node_of(report: DrainReport) -> NodeDrain {
+        NodeDrain {
+            name: "n1".into(),
+            blocked: report.blocked(),
+            nowhere_to_go: false,
+            report,
+        }
+    }
+
+    fn whys(node: &NodeDrain, unchecked: Unchecked) -> Vec<(String, &'static str, String)> {
+        let rows = drain_rows(node, unchecked).into_iter();
         rows.map(|r| (r.name, r.drain, r.why)).collect()
     }
 
@@ -772,7 +822,7 @@ mod tests {
             free(alone("a")),
             in_phase("done", "Succeeded"),
         ];
-        let r = report(&pods, &[full_budget()]);
+        let r = node_of(report(&pods, &[full_budget()]));
         let want = [
             ("a", "blocked", "no controller: nothing starts it again"),
             ("b", "blocked", "its emptyDir data would be lost"),
@@ -803,7 +853,7 @@ mod tests {
         let mut second = full_budget();
         second.metadata.name = Some("all".into());
         second.status.as_mut().unwrap().disruptions_allowed = Some(1);
-        let r = report(&[pod("a")], &[second, full_budget()]);
+        let r = node_of(report(&[pod("a")], &[second, full_budget()]));
         let rows = drain_rows(&r, Unchecked::Nothing);
         assert_eq!(rows[0].budgets, ["all", "web"]);
         assert_eq!(
@@ -824,8 +874,8 @@ mod tests {
             b
         };
         let budgets: Vec<PodDisruptionBudget> = (0..1000).map(numbered).collect();
-        let r = report(&[pod("a")], &budgets);
-        assert_eq!((r.blockers.len(), r.blocked()), (NAMES_SHOWN + 1, 1));
+        let r = node_of(report(&[pod("a")], &budgets));
+        assert_eq!((r.report.blockers.len(), r.blocked), (NAMES_SHOWN + 1, 1));
         assert_eq!(
             drain_rows(&r, Unchecked::Nothing)[0].why,
             "more than 4 budgets match it, so Kubernetes refuses to evict it: \
@@ -841,19 +891,14 @@ mod tests {
         p.metadata.namespace = Some("lab".into());
         let mut b = full_budget();
         b.metadata.name = Some(raw);
-        let r = report(&[p], &[b]);
+        let r = node_of(report(&[p], &[b]));
         let row = &drain_rows(&r, Unchecked::Nothing)[0];
         for text in [&row.name, &row.budgets[0]] {
             assert_eq!(bounded(text), *text);
         }
         assert!(!row.why.contains('\x1b'));
-        let node = NodeDrain {
-            name: "n1".into(),
-            blocked: r.blocked(),
-            report: r,
-        };
         let now = k8s_openapi::jiff::Timestamp::UNIX_EPOCH;
-        for fact in node.summary(Unchecked::Nothing).facts {
+        for fact in r.summary(Unchecked::Nothing).facts {
             let text = fact.value.text(now);
             assert_eq!(bounded(&text), text);
         }
@@ -866,14 +911,7 @@ mod tests {
             in_phase("failed", "Failed"),
             owned_by("ds", "apps/v1", "DaemonSet"),
         ];
-        let node = |pods: &[Pod]| {
-            let report = report(pods, &[]);
-            NodeDrain {
-                name: "n1".into(),
-                blocked: report.blocked(),
-                report,
-            }
-        };
+        let node = |pods: &[Pod]| node_of(report(pods, &[]));
         let all = node(&pods);
         assert_eq!((all.pods(), all.finished(), all.stay()), (3, 2, 1));
         assert_eq!(
@@ -893,5 +931,117 @@ mod tests {
         let pods: Vec<&PodRef> = pods.iter().collect();
         assert_eq!(name_list(&pods[..4]), "lab/a, lab/b, lab/c, lab/d");
         assert_eq!(name_list(&pods), "lab/a, lab/b, lab/c, lab/d and 2 more");
+    }
+
+    fn node(name: &str, ready: &str, cordoned: bool) -> Node {
+        object(
+            json!({"metadata": {"name": name}, "spec": {"unschedulable": cordoned},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}}),
+        )
+    }
+
+    // `n1` with one pod that nothing blocks, next to `others`.
+    fn n1_beside(others: &[Node]) -> NodeDrain {
+        let nodes = [&[node("n1", "True", false)], others].concat();
+        let mut rows = drain_nodes(&nodes, &[pod("a")], &[], Unchecked::Nothing);
+        rows.remove(rows.iter().position(|r| r.name == "n1").unwrap())
+    }
+
+    #[test]
+    fn a_pod_can_move_only_when_another_node_is_ready_and_not_cordoned() {
+        let usable = node("n2", "True", false);
+        let row = n1_beside(&[node("n3", "False", false), usable]);
+        assert_eq!(
+            (row.mark(Unchecked::Nothing), row.can_move()),
+            (Mark::Ok, 1)
+        );
+        assert_eq!(row.sentence(Unchecked::Nothing), "Nothing blocks a drain.");
+        assert_eq!(whys(&row, Unchecked::Nothing)[0].1, "can move");
+
+        let silent: Node = object(json!({"metadata": {"name": "n2"}}));
+        for others in [
+            vec![],
+            vec![node("n2", "True", true)],
+            vec![node("n2", "False", false), node("n3", "Unknown", false)],
+            vec![silent],
+        ] {
+            let row = n1_beside(&others);
+            assert_eq!(
+                (row.mark(Unchecked::Nothing), row.can_move()),
+                (Mark::Warn, 0)
+            );
+            assert_eq!(
+                row.sentence(Unchecked::Nothing),
+                "Nothing blocks a drain, but no other node can take its pods."
+            );
+            let pod = &drain_rows(&row, Unchecked::Nothing)[0];
+            assert_eq!((pod.mark, pod.drain), (Mark::Warn, "waits"));
+            assert_eq!(pod.why, "no other node can take its new pod");
+        }
+    }
+
+    #[test]
+    fn a_node_whose_pods_all_stay_needs_no_other_node() {
+        let pods = [
+            owned_by("ds", "apps/v1", "DaemonSet"),
+            in_phase("done", "Succeeded"),
+        ];
+        let rows = drain_nodes(&[node("n1", "True", false)], &pods, &[], Unchecked::Nothing);
+        assert_eq!(rows[0].mark(Unchecked::Nothing), Mark::Ok);
+        assert_eq!(
+            rows[0].sentence(Unchecked::Nothing),
+            "Nothing blocks a drain."
+        );
+    }
+
+    #[test]
+    fn a_blocked_node_stays_blocked_and_its_free_pods_wait() {
+        let pods = [pod("a"), alone("b")];
+        let rows = drain_nodes(&[node("n1", "True", false)], &pods, &[], Unchecked::Nothing);
+        assert_eq!(rows[0].mark(Unchecked::Nothing), Mark::Error);
+        assert_eq!(
+            rows[0].sentence(Unchecked::Nothing),
+            "Not safe to drain now: 1 of its 2 pods blocks it."
+        );
+        let whys = whys(&rows[0], Unchecked::Nothing);
+        assert_eq!([whys[0].1, whys[1].1], ["blocked", "waits"]);
+    }
+
+    #[test]
+    fn unread_budgets_and_old_lists_are_said_before_a_missing_node() {
+        let row = n1_beside(&[]);
+        for unchecked in [
+            Unchecked::BudgetsDenied,
+            Unchecked::BudgetsUnread,
+            Unchecked::OutOfDate,
+        ] {
+            assert_eq!(row.mark(unchecked), Mark::None);
+            assert!(row.sentence(unchecked).starts_with("Cannot tell: "));
+        }
+        assert_eq!(whys(&row, Unchecked::BudgetsDenied)[0].1, "not known");
+        // The last known rows stay, under the Note that they may be out of date.
+        assert_eq!(whys(&row, Unchecked::OutOfDate)[0].1, "waits");
+    }
+
+    #[test]
+    fn nodes_are_sorted_by_mark_and_then_by_name() {
+        // `c` is the only usable node, so its own pod has nowhere to go.
+        let nodes = [
+            node("a", "True", true),
+            node("b", "True", true),
+            node("c", "True", false),
+            node("d", "True", true),
+        ];
+        let on = |mut p: Pod, node: &str| {
+            p.spec.as_mut().unwrap().node_name = Some(node.into());
+            p
+        };
+        let pods = [on(pod("a"), "a"), on(pod("c"), "c"), on(alone("d"), "d")];
+        let names = |unchecked| {
+            let rows = drain_nodes(&nodes, &pods, &[], unchecked).into_iter();
+            rows.map(|r| r.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(Unchecked::Nothing), ["d", "c", "a", "b"]);
+        assert_eq!(names(Unchecked::BudgetsDenied), ["d", "a", "b", "c"]);
     }
 }

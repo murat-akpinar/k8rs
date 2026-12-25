@@ -143,12 +143,16 @@ fn status_words(node: &Node, conditions: &[NodeCondition]) -> Vec<&'static str> 
         Some(_) => "NotReady",
         None => "Unknown",
     }];
-    if node.spec.as_ref().and_then(|s| s.unschedulable) == Some(true) {
+    if cordoned(node) {
         words.push("SchedulingDisabled");
     }
     words
 }
 // --- END FEATURE: node-row ---
+
+pub fn cordoned(node: &Node) -> bool {
+    node.spec.as_ref().and_then(|s| s.unschedulable) == Some(true)
+}
 
 fn first_ip(addresses: &[NodeAddress], kind: &str) -> String {
     addresses
