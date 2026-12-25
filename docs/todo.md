@@ -1639,12 +1639,24 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The `$` line. Options: (a) `kubectl get pdb,services,pvc,csr -A`; (b) with `certificates` too. Taken: (a), (b) fails as a whole when cert-manager is not installed.
   - For the later boxes: object names, selectors and the Service `type` are stored as the API sent them, so a report runs them through `bounded` before drawing.
 
-- [ ] Drain safety: the pure part
+- [x] Drain safety: the pure part
   - Produces:
     - `labels_match(selector: &LabelSelector, labels: &BTreeMap<String, String>) -> bool`: matchLabels plus `In`, `NotIn`, `Exists`, `DoesNotExist`. It is a shared helper and goes in MAP.
-    - `drain_report(node: &Node, pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport`, with `DrainReport { evicted: Vec<PodRef>, skipped: Vec<(PodRef, SkipReason)>, blockers: Vec<Blocker> }`, `PodRef { namespace: String, name: String, uid: String }`, `SkipReason { DaemonSet, Static, Finished }` and `Blocker { Pdb { namespace, name, pods: Vec<PodRef> }, NoController(PodRef), EmptyDir(PodRef) }`; `pods` are the budget's pods on this node, because the screen marks each of them (`docs/screens.md`, Analysis)
+    - `drain_report(node: &Node, pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport`, with `DrainReport { evicted: Vec<PodRef>, skipped: Vec<(PodRef, SkipReason)>, blockers: Vec<Blocker> }`, `PodRef { namespace: String, name: String, uid: String }`, `SkipReason { DaemonSet, Static, Finished }` and `Blocker { Pdb { namespace, name, pods: Vec<PodRef> }, NoController(PodRef), EmptyDir(PodRef) }`; `pods` are the budget's pods on this node, because the screen marks each of them (`docs/screens.md`, Analysis). As built, `pods` is any iterator over `&Pod`, so the caller can group them by node.
   - A PDB blocks when it matches a pod and its `status.disruptionsAllowed == 0`. That value is read from the PDB, never recomputed.
   - Acceptance: unit tests for every `labels_match` operator, and for `drain_report` on hand-built inputs (each skip reason and each blocker)
+  - Found: the pod store (`slim`, `src/k8s/pods.rs`) dropped the annotations and volumes, so no static pod and no emptyDir could be seen. It now keeps those two facts and no value of them.
+  - Checked against the Kubernetes v1.37.0 source (`kubectl/pkg/drain/filters.go`, `registry/core/pod/storage/eviction.go`).
+  - Decided by recommendation (unattended run), user to review:
+    - Where the report is used. Nothing would call it until the "Analysis tab" box, and clippy refuses unused code. Options: (a) one `Drain safety` line on the block that Analysis shows for now; (b) a lint suppression with a TODO (decision 010); (c) wait and do both boxes at once. Taken: (a), (b) needs the user's approval and (c) is more than one box. The cost: a line and its texts that the next Analysis box replaces.
+    - The texts of that line, and the intro `What the reports read. Their tables are not here yet.`: as in `docs/screens.md`. Any failed read of pods or nodes, also a passing one, says `cannot tell`, never `✓`.
+    - What `evicted` holds. Options: (a) every pod that has to leave, the blocked ones too; (b) only those that nothing blocks. Taken: (a): the Phase 6 drain evicts "once per pod in `evicted`" and must reach the pods a budget holds, or it would leave them behind without a word. CAN MOVE on the screen is then `evicted` minus the blocked pods.
+    - A budget and a pod that is pending or being deleted. Options: (a) it does not block; (b) it blocks, as "a PDB blocks when it matches a pod" says to the letter. Taken: (a), the API server evicts such a pod without asking the budget (`canIgnorePDB`).
+    - A pod that is not ready while its budget allows nothing. Options: (a) follow the server: it may leave when `unhealthyPodEvictionPolicy` is `AlwaysAllow` or the healthy pods are enough; (b) blocked. Taken: (a), (b) calls a node unsafe because of a crashing pod the server lets go. `disruptionsAllowed` itself is still read, not recomputed.
+    - A pod that two or more budgets match. Options: (a) each of them is a `Pdb` blocker, whatever it allows; (b) not reported. Taken: (a), the server cannot evict it (it answers 500), and (b) would show a wrong `✓`.
+    - A budget without `disruptionsAllowed`, or whose `observedGeneration` is behind. Options: (a) it blocks; (b) it does not. Taken: (a), the controller has not counted yet and the server refuses. `slim_pdb` keeps the fields these rules read.
+    - Which DaemonSet counts. Options: (a) only `apps/v1`; (b) any owner of that kind. Taken: (a), as kubectl; OpenKruise has a DaemonSet of its own.
+    - `labels_match`. Options: (a) kube's own `Selector`; (b) written here. Taken: (a), already a dependency. A selector it cannot parse matches nothing.
 
 - [ ] NetworkPolicies that select a pod
   - Uses: `labels_match`; `describe_pod`; `watch_kind`; `reset_for_context`
@@ -1661,6 +1673,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Analysis tab and the Drain safety report
   - Uses: `drain_report`, `ReportData`, the screens box (`docs/screens.md`, "Analysis (tab 5)"; ask the user to review it first if they have not)
+  - From the pure part: it also replaces the `Drain safety` line (`drain_text`). It is computed on every draw: 0.3 s in a release build for 1,000 nodes, 30,000 pods and 500 budgets, so keep the result between draws or group the budgets by namespace. The texts of a `PodRef` and of a budget are raw: run them through `bounded` before drawing. A pod that two or more budgets match blocks under each of them, also when they allow an eviction; decide whether its WHY says so, because `allows no eviction right now` is not the reason.
   - One row per node; `Enter` opens the pods of that node, `Esc` goes back. The tab, its key `5`, `r` and the watches exist since the Report data box; this box replaces the plain list of states (`draw_analysis`, `src/ui/analysis.rs`, and its paragraph in `docs/screens.md`).
   - Produces: the Analysis tab and its report list, with Drain safety as the first report. The `$` line is `kubectl drain <node> --ignore-daemonsets --dry-run=client`, which is display only.
   - Acceptance: against kind with `seed` + `seed-extra`, the report for `k8rs-control-plane`:

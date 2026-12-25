@@ -20,7 +20,7 @@ use super::gateway::{items, text_at};
 use super::watch::by_key;
 use super::{Failure, KindUpdate, apply_update, bounded, loaded_failure};
 
-const PDBS: &str = "poddisruptionbudgets";
+pub const PDBS: &str = "poddisruptionbudgets";
 const PVCS: &str = "persistentvolumeclaims";
 const CSRS: &str = "certificatesigningrequests";
 const CERTIFICATES: &str = "certificates";
@@ -135,14 +135,23 @@ fn name_only(meta: &ObjectMeta) -> ObjectMeta {
 }
 
 pub fn slim_pdb(pdb: &PodDisruptionBudget) -> PodDisruptionBudget {
+    let (spec, status) = (pdb.spec.as_ref(), pdb.status.as_ref());
     PodDisruptionBudget {
-        metadata: name_only(&pdb.metadata),
+        metadata: ObjectMeta {
+            generation: pdb.metadata.generation,
+            ..name_only(&pdb.metadata)
+        },
         spec: Some(PodDisruptionBudgetSpec {
-            selector: pdb.spec.as_ref().and_then(|s| s.selector.clone()),
+            selector: spec.and_then(|s| s.selector.clone()),
+            unhealthy_pod_eviction_policy: spec
+                .and_then(|s| s.unhealthy_pod_eviction_policy.clone()),
             ..PodDisruptionBudgetSpec::default()
         }),
         status: Some(PodDisruptionBudgetStatus {
-            disruptions_allowed: pdb.status.as_ref().and_then(|s| s.disruptions_allowed),
+            disruptions_allowed: status.and_then(|s| s.disruptions_allowed),
+            current_healthy: status.and_then(|s| s.current_healthy),
+            desired_healthy: status.and_then(|s| s.desired_healthy),
+            observed_generation: status.and_then(|s| s.observed_generation),
             ..PodDisruptionBudgetStatus::default()
         }),
     }
@@ -318,16 +327,20 @@ mod tests {
     }
 
     #[test]
-    fn a_pdb_keeps_its_selector_and_the_allowed_disruptions() {
+    fn a_pdb_keeps_what_decides_whether_it_allows_an_eviction() {
         let full = json!({
-            "metadata": {"name": "web", "namespace": "lab", "annotations": {"a": "b"}},
-            "spec": {"minAvailable": 2, "selector": {"matchLabels": {"app": "web"}}},
+            "metadata": {"name": "web", "namespace": "lab", "annotations": {"a": "b"},
+                "generation": 3},
+            "spec": {"minAvailable": 2, "selector": {"matchLabels": {"app": "web"}},
+                "unhealthyPodEvictionPolicy": "AlwaysAllow"},
             "status": {"disruptionsAllowed": 0, "currentHealthy": 2, "desiredHealthy": 2,
-                "expectedPods": 2}});
+                "expectedPods": 2, "observedGeneration": 3}});
         let kept: PodDisruptionBudget = object(json!({
-            "metadata": {"name": "web", "namespace": "lab"},
-            "spec": {"selector": {"matchLabels": {"app": "web"}}},
-            "status": {"disruptionsAllowed": 0}}));
+            "metadata": {"name": "web", "namespace": "lab", "generation": 3},
+            "spec": {"selector": {"matchLabels": {"app": "web"}},
+                "unhealthyPodEvictionPolicy": "AlwaysAllow"},
+            "status": {"disruptionsAllowed": 0, "currentHealthy": 2, "desiredHealthy": 2,
+                "observedGeneration": 3}}));
         assert_eq!(slim_pdb(&object(full)), kept);
     }
 

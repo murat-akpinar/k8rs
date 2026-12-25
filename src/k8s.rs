@@ -1,14 +1,16 @@
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::api::ListParams;
 use kube::config::{KubeConfigOptions, Kubeconfig};
-use kube::core::NamespaceResourceScope;
+use kube::core::{NamespaceResourceScope, Selector, SelectorExt};
 use kube::{Api, Client, Config, Resource};
 use ratatui::buffer::CellWidth;
 use ratatui::text::Span;
@@ -61,10 +63,10 @@ pub use logs::{
 };
 pub use network_policies::NetworkPolicyRow;
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
-pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
+pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
-    ReportData, ReportUpdate, certificate_api, slim_certificate, slim_csr, slim_pdb, slim_pvc,
-    slim_service,
+    PDBS, ReportData, ReportUpdate, certificate_api, slim_certificate, slim_csr, slim_pdb,
+    slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, service_pods};
 pub use setup::SetupError;
@@ -653,6 +655,11 @@ pub fn summarise(nodes: &[Node], pods: &[Pod], now: Timestamp) -> Counts {
     }
 }
 
+// An empty selector matches everything; one with an unknown operator matches nothing.
+pub fn labels_match(selector: &LabelSelector, labels: &BTreeMap<String, String>) -> bool {
+    Selector::try_from(selector.clone()).is_ok_and(|s| s.matches(labels))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1194,5 +1201,44 @@ mod tests {
     fn strip_control_keeps_joiners_between_letters() {
         let text = "न\u{94d}\u{200d}त\u{94d}\u{200d}र";
         assert_eq!(strip_control(text), text);
+    }
+
+    #[test]
+    fn labels_match_reads_every_operator_as_kubernetes_does() {
+        use k8s_openapi::serde_json::{Value, from_value, json};
+        let labels = [("app", "web"), ("tier", "front")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into();
+        let rule = |key: &str, op: &str, values: Value| json!({"matchExpressions": [{"key": key, "operator": op, "values": values}]});
+        let none = || Value::Null;
+        for (selector, want) in [
+            (json!({}), true),
+            (json!({"matchLabels": {"app": "web"}}), true),
+            (
+                json!({"matchLabels": {"app": "web", "tier": "back"}}),
+                false,
+            ),
+            (json!({"matchLabels": {"missing": "x"}}), false),
+            (rule("app", "In", json!(["api", "web"])), true),
+            (rule("app", "In", json!(["api"])), false),
+            (rule("missing", "In", json!(["x"])), false),
+            (rule("app", "NotIn", json!(["api"])), true),
+            (rule("app", "NotIn", json!(["api", "web"])), false),
+            (rule("missing", "NotIn", json!(["x"])), true),
+            (rule("app", "Exists", none()), true),
+            (rule("missing", "Exists", none()), false),
+            (rule("app", "DoesNotExist", none()), false),
+            (rule("missing", "DoesNotExist", none()), true),
+            (rule("app", "Near", json!(["web"])), false),
+            (
+                json!({"matchLabels": {"app": "web"},
+                    "matchExpressions": [{"key": "tier", "operator": "DoesNotExist"}]}),
+                false,
+            ),
+        ] {
+            let text = selector.to_string();
+            let selector: LabelSelector = from_value(selector).unwrap();
+            assert_eq!(labels_match(&selector, &labels), want, "{text}");
+        }
     }
 }

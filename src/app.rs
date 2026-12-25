@@ -107,6 +107,7 @@ pub struct App {
     pub job_objs: Vec<Job>,
     pub hpa_objs: Vec<HorizontalPodAutoscaler>,
     pub pods_listed: bool,
+    pub nodes_listed: bool,
     pub problems: Problems,
     pub loading: bool,
     pub failure: Option<Failure>,
@@ -240,6 +241,7 @@ pub fn namespaces(app: &App) -> Vec<String> {
 pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
     keeping_selection(app, |app| {
         let rows = update.map(|n| NodeRow::from(n));
+        app.nodes_listed |= matches!(update, KindUpdate::Listed(_));
         apply_update(&mut app.node_objs, update, by_key);
         app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
     });
@@ -825,7 +827,8 @@ mod tests {
         reset_for_context(&mut a, "dead".into());
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
-        assert!(a.node_objs.is_empty() && a.event_objs.is_empty() && !a.pods_listed);
+        assert!(a.node_objs.is_empty() && a.event_objs.is_empty());
+        assert!(!a.pods_listed && !a.nodes_listed);
         assert!(a.job_objs.is_empty() && a.jobs_error.is_none());
         assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
@@ -923,6 +926,7 @@ mod tests {
         a.hpa_objs = vec![HorizontalPodAutoscaler::default()];
         a.hpas_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.pods_listed = true;
+        a.nodes_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
         a.picker = Some(Picker { at: 0, name: None });

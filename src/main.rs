@@ -1,6 +1,7 @@
 mod app;
 mod certs;
 mod describe;
+mod drain;
 mod k8s;
 mod rules;
 mod theme;

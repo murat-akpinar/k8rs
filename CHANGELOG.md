@@ -98,6 +98,7 @@
 - Hide more copies of the object in annotations
 - Show Pods, Object and External metrics of an HPA
 - Watch the lists of the Analysis reports while the tab is open
+- Tell on the Analysis tab whether a node can be drained
 
 ### Fixes
 

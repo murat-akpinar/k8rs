@@ -1192,6 +1192,58 @@ mod tests {
     }
 
     #[test]
+    fn the_analysis_tab_says_whether_a_node_can_be_drained_only_when_it_knows() {
+        use crate::k8s::{KindUpdate, ReportUpdate};
+        use k8s_openapi::serde_json::{from_value, json};
+        let failed = |kind| Failure {
+            kind,
+            text: "x".into(),
+        };
+        let budgets = |app: &mut App, update| {
+            app.reports.apply(ReportUpdate::Pdbs(Box::new(update)));
+        };
+        let line = |app: &App, want: &str| {
+            for (width, height) in [(80, 24), (120, 36)] {
+                let rows = screen(width, height, app);
+                let want = format!("│ {:<28}{want} ", "Drain safety");
+                assert!(rows[12].contains(&want), "{}", rows[12]);
+            }
+        };
+        let mut app = connected();
+        app.tab = Tab::Analysis;
+        line(&app, "◌ loading");
+        app.pods_listed = true;
+        budgets(&mut app, KindUpdate::Listed(vec![]));
+        line(&app, "◌ loading");
+        crate::app::apply_nodes(&mut app, KindUpdate::Listed(vec![]));
+        line(&app, "· the cluster has no nodes");
+        app.node_objs = from_value(json!([
+            {"metadata": {"name": "n1"}}, {"metadata": {"name": "n2"}}]))
+        .unwrap();
+        line(&app, "✓ nothing blocks a drain of any node");
+        let denied = || KindUpdate::Failed(failed(ApiFailure::Denied));
+        budgets(&mut app, denied());
+        line(&app, "· cannot tell: budgets not readable");
+        app.pod_objs = from_value(json!([{"metadata": {"name": "a", "namespace": "lab"},
+            "spec": {"nodeName": "n1", "containers": []}}]))
+        .unwrap();
+        line(&app, "× nodes not safe to drain now: at least 1 of 2");
+        budgets(&mut app, KindUpdate::Listed(vec![]));
+        line(&app, "× nodes not safe to drain now: 1 of 2");
+        app.nodes_error = Some(failed(ApiFailure::Unreachable));
+        line(&app, "· cannot tell: pods or nodes not readable");
+        app.nodes_error = None;
+        app.pods_error = Some(failed(ApiFailure::Unreachable));
+        line(&app, "· cannot tell: pods or nodes not readable");
+        app.pods_error = None;
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        });
+        line(&app, "· cannot tell: pods or nodes not readable");
+    }
+
+    #[test]
     fn the_analysis_header_names_a_namespace_only_when_the_lists_are_limited_to_it() {
         let mut app = connected();
         app.tab = Tab::Analysis;

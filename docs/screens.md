@@ -967,17 +967,19 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 Five reports about the whole cluster, one at a time, on a row of sub-tabs like the kinds of Resources: Drain safety, Capacity, Waste, Versions, Certificates. A report has its sub-tab only once its box has landed; the mockups show the final row.
 
-**Until the first report lands** (by recommendation, 2026-12-25; not reviewed by the user) the tab has one block that names each list and its state: `◌ loading`, `✓ 3 read`, `× denied (403: list + watch)`, `· not installed`, `× login expired` or `× could not be read (<reason>)`. The Drain safety box replaces it. `r` and the key line work as under Keys below.
+**Until the first report lands** (by recommendation, 2026-12-25; not reviewed by the user) the tab has one block that names each list and its state: `◌ loading`, `✓ 3 read`, `× denied (403: list + watch)`, `· not installed`, `× login expired` or `× could not be read (<reason>)`. Under them one line says whether the nodes can be drained: `◌ loading`, `✓ nothing blocks a drain of any node`, `× nodes not safe to drain now: 1 of 3` (`at least 1 of 3` when the budgets could not be read), `· cannot tell: budgets not readable`, `· cannot tell: pods or nodes not readable` or `· the cluster has no nodes`. The Analysis tab box replaces the block. `r` and the key line work as under Keys below.
 
 ```text
 ╭─ Analysis ───────────────────────────────────────────────────────────────────╮
-│ What the reports will read. The reports themselves are not here yet.         │
+│ What the reports read. Their tables are not here yet.                        │
 │                                                                              │
 │ PodDisruptionBudgets        ✓ 1 read                                         │
 │ Services                    ✓ 3 read                                         │
 │ PersistentVolumeClaims      ✓ 2 read                                         │
 │ CertificateSigningRequests  ✓ 1 read                                         │
 │ cert-manager Certificates   · not installed                                  │
+│                                                                              │
+│ Drain safety                × nodes not safe to drain now: 1 of 1            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ```
 

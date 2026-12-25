@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use k8s_openapi::api::core::v1::{
-    Container, ContainerState, ContainerStateTerminated, ContainerStatus, Pod, PodCondition,
-    PodSpec, PodStatus,
+    Container, ContainerState, ContainerStateTerminated, ContainerStatus, EmptyDirVolumeSource,
+    Pod, PodCondition, PodSpec, PodStatus, Volume,
 };
 use k8s_openapi::jiff::Timestamp;
 use kube::Client;
@@ -9,6 +11,8 @@ use kube::Client;
 use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 
 const NONE: &str = "<none>";
+// The kubelet sets it on the API copy of a static pod.
+pub const MIRROR_ANNOTATION: &str = "kubernetes.io/config.mirror";
 const NODE_LOST: &str = "NodeLost";
 const SCHEDULING_GATED: &str = "SchedulingGated";
 const SIDECAR_POLICY: &str = "Always";
@@ -107,7 +111,7 @@ fn waiting_reason(state: &ContainerState) -> Option<&str> {
     non_empty(state.waiting.as_ref()?.reason.as_deref())
 }
 
-pub(super) fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
+pub fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
     conditions
         .iter()
         .any(|c| c.type_ == kind && c.status == "True")
@@ -299,17 +303,26 @@ impl From<&Pod> for PodRow {
     }
 }
 
-// What the store keeps of a watched pod: everything the rules and `PodRow::from` read, and none
-// of the fields that can be huge or secret-bearing (annotations, env values, command,
-// probes, hooks, volumes).
+// What the store keeps of a watched pod: everything the rules, the drain report and
+// `PodRow::from` read, and none of the fields that can be huge or secret-bearing (annotations,
+// env values, command, probes, hooks, volumes). Of the annotations and volumes only two facts
+// stay, both without a value: that the pod is a static one, and that it has an emptyDir.
 // Owner references stay: a Job's describe finds its pods by them, and they are small.
 pub fn slim(pod: &Pod) -> Pod {
     let mut pod = pod.clone();
     let meta = &mut pod.metadata;
     // The labels stay: a Service finds its pods by them.
-    meta.annotations = None;
+    let mirror = |a: &BTreeMap<String, String>| a.contains_key(MIRROR_ANNOTATION);
+    let mirrored = meta.annotations.as_ref().is_some_and(mirror);
+    meta.annotations = mirrored.then(|| [(MIRROR_ANNOTATION.to_owned(), String::new())].into());
     if let Some(spec) = pod.spec.as_mut() {
-        (spec.volumes, spec.ephemeral_containers) = (None, None);
+        let mut volumes = spec.volumes.iter().flatten();
+        let local = volumes.any(|v| v.empty_dir.is_some()).then(|| Volume {
+            empty_dir: Some(EmptyDirVolumeSource::default()),
+            ..Volume::default()
+        });
+        spec.volumes = local.map(|v| vec![v]);
+        spec.ephemeral_containers = None;
         let all = spec.containers.iter_mut();
         for c in all.chain(spec.init_containers.iter_mut().flatten()) {
             (c.env, c.env_from, c.command, c.args) = (None, None, None, None);
@@ -612,6 +625,26 @@ mod tests {
         let c = &slim.spec.as_ref().unwrap().containers[0];
         assert!(c.command.is_none() && c.env.is_none());
         assert_eq!(PodRow::from(&slim), PodRow::from(&p));
+    }
+
+    #[test]
+    fn slim_keeps_that_a_pod_is_static_and_has_an_empty_dir_but_no_value() {
+        use k8s_openapi::serde_json;
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        p.metadata.annotations = Some(
+            [(MIRROR_ANNOTATION, "hash"), ("other", "x")]
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .into(),
+        );
+        p.spec.as_mut().unwrap().volumes = serde_json::from_value(serde_json::json!([
+            {"name": "s", "secret": {"secretName": "token"}},
+            {"name": "tmp", "emptyDir": {"medium": "Memory"}}]))
+        .unwrap();
+        let kept = slim(&p);
+        let annotations = [(MIRROR_ANNOTATION.to_owned(), String::new())].into();
+        assert_eq!(kept.metadata.annotations, Some(annotations));
+        let volumes = serde_json::to_value(kept.spec.unwrap().volumes).unwrap();
+        assert_eq!(volumes, serde_json::json!([{"name": "", "emptyDir": {}}]));
     }
 
     #[test]
