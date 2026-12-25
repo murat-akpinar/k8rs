@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use super::{draw_message, draw_scrollbar, fit_text, titled_block};
 use crate::app::{App, DescribeView, EventsState, describe_of, line_count, log_rows};
 use crate::describe::{Describe, EventRow, KEY_WIDTH};
-use crate::k8s::ApiFailure;
+use crate::k8s::{ApiFailure, strip_control};
 use crate::theme::Theme;
 
 const INDENT: &str = "  ";
@@ -70,11 +70,12 @@ fn section_lines<'a>(d: &Describe, width: usize, t: &Theme) -> Vec<Line<'a>> {
     lines
 }
 
-fn events_heading(d: &Describe, state: &EventsState) -> String {
+fn events_heading(d: &Describe, state: &EventsState, namespace: &str) -> String {
     match state {
         EventsState::Reading => "Events  ◌ reading…".into(),
         EventsState::Failed(f) if f.kind == ApiFailure::Denied => {
-            format!("Events  × cannot be read: 403 Forbidden ({})", f.text)
+            let missing = format!("list + watch events in {}", strip_control(namespace));
+            format!("Events  × cannot be read: 403 Forbidden ({missing})")
         }
         EventsState::Failed(f) => format!("Events  × cannot be read: {}", f.text),
         EventsState::Ready if d.events.is_empty() => "Events  none".into(),
@@ -119,15 +120,14 @@ fn event_lines<'a>(rows: &[EventRow], width: usize, t: &Theme) -> Vec<Line<'a>> 
 pub(super) fn lines<'a>(
     d: &Describe,
     state: &EventsState,
+    namespace: &str,
     width: usize,
     t: &Theme,
 ) -> Vec<Line<'a>> {
     let mut lines = section_lines(d, width, t);
     lines.push(Line::default());
-    lines.push(Line::styled(
-        format!("{INDENT}{}", events_heading(d, state)),
-        t.accent,
-    ));
+    let heading = format!("{INDENT}{}", events_heading(d, state, namespace));
+    lines.push(Line::styled(fit_text(&heading, width), t.accent));
     if matches!(state, EventsState::Ready) && !d.events.is_empty() {
         lines.extend(event_lines(&d.events, width, t));
     }
@@ -156,7 +156,8 @@ pub(super) fn draw_describe(frame: &mut Frame, body: Rect, app: &App, view: &Des
     };
     let rows = log_rows(app).min(usize::from(inner.height));
     let width = usize::from(inner.width).saturating_sub(1);
-    let all = lines(&d, &view.events_state, width, t);
+    let namespace = view.subject.event_namespace();
+    let all = lines(&d, &view.events_state, namespace, width, t);
     debug_assert_eq!(all.len(), line_count(&d, &view.events_state));
     let room = all.len().saturating_sub(rows);
     let top = view.top.min(room);

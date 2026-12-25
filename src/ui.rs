@@ -3486,12 +3486,12 @@ mod tests {
         assert!(heading(&app).contains("Events  none"));
         let denied = Failed(crate::k8s::Failure {
             kind: ApiFailure::Denied,
-            text: "list events in namespace lab".into(),
+            text: "events is forbidden: User \"dev\" cannot list resource \"events\"".into(),
         });
         feed_describe(&mut app, Events(Box::new(denied)));
         let text = heading(&app);
         assert!(
-            text.contains("Events  × cannot be read: 403 Forbidden (list events in namespace lab)")
+            text.contains("Events  × cannot be read: 403 Forbidden (list + watch events in lab)")
         );
         assert!(text.contains("Containers"));
         let mut fresh = on_logs(&["crash"], 36);
