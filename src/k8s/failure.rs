@@ -73,12 +73,15 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
     }
 }
 
-// TODO: drop the allow when Phase 5 "Report data" uses it.
-#[allow(dead_code)]
-pub fn loaded_from<T>(result: Result<T, kube::Error>, verb: &str, resource: &str) -> Loaded<T> {
-    match result {
-        Ok(value) => Loaded::Ready(value),
-        Err(e) => loaded_failure(&Failure::from_error(&e.into()), verb, resource),
+impl<T> Loaded<T> {
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Loaded<U> {
+        match self {
+            Self::Ready(value) => Loaded::Ready(f(value)),
+            Self::Denied { verb, resource } => Loaded::Denied { verb, resource },
+            Self::NotInstalled => Loaded::NotInstalled,
+            Self::LoginExpired => Loaded::LoginExpired,
+            Self::Failed(text) => Loaded::Failed(text),
+        }
     }
 }
 // --- END FEATURE: loaded-state ---
@@ -156,9 +159,15 @@ mod tests {
     }
 
     #[test]
-    fn loaded_from_maps_each_failure_to_its_state() {
-        let load = |r| loaded_from::<u8>(r, "list", "deployments");
-        assert_eq!(load(Ok(1)), Loaded::Ready(1));
+    fn a_kube_error_becomes_the_state_of_its_list() {
+        let load = |r: Result<u8, kube::Error>| match r {
+            Ok(value) => Loaded::Ready(value).map(|n| n + 1),
+            Err(e) => {
+                let failure = Failure::from_error(&e.into());
+                loaded_failure::<u8>(&failure, "list", "deployments").map(|n| n + 1)
+            }
+        };
+        assert_eq!(load(Ok(1)), Loaded::Ready(2));
         assert_eq!(load(Err(api(401, "x"))), Loaded::LoginExpired);
         assert_eq!(
             load(Err(api(403, "x"))),

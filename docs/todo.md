@@ -1618,7 +1618,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Namespace. Options: (a) reports ignore `n`, like Problems; (b) they follow it. Taken: (a), a drain or a node's capacity has no namespace.
     - All sentences, column names and the `r` key on a denied list are as drawn in `docs/screens.md`.
 
-- [ ] Report data: PDBs, Services, PVCs, CSRs, cert-manager Certificates
+- [x] Report data: PDBs, Services, PVCs, CSRs, cert-manager Certificates
   - Cadence (decided by recommendation 2026-12-25, user to review): watched while the Analysis tab is open. The "On open" variant below is not built. The watches stop, and `ReportData` goes back to loading, when the tab is left or the context changes (tests for both, `state.md`). They have the scope of the pod store, like Jobs and HPAs. Each store keeps only the fields a report reads; a CSR's `spec.request` is dropped.
   - Uses: the cadence decision; `connect`; `watch_kind` (if watched); `Loaded<T>` and `loaded_from(result, verb, resource)` from Phase 4. Its Service and PVC lists are its own typed fetch, a second one next to the Resources views, which watch only the selected kind.
   - Produces:
@@ -1628,6 +1628,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - **Watched:** five watches (six with Ingresses, from the Waste backends box) built like the Phase 2 ones, which fill the same `ReportData`.
   - cert-manager is listed through an `ApiResource` for `cert-manager.io/v1` `Certificate`, built by hand with no discovery call.
   - Acceptance: against kind with `seed` + `seed-extra`, all five load; `certificates` is `NotInstalled`. With `limited-kubeconfig` all five are `Denied` and nothing crashes (`certificates` too: the API server answers 403 before 404, tried 2026-12-25). Checked by `cargo test --locked -- --ignored report_data`, which refuses to run unless the context is `kind-k8rs` and asserts each `Loaded` variant (all `Ready` with the seeds, `certificates == NotInstalled`, all five `Denied` under `limited-kubeconfig`). Then `rm` the kubeconfig.
+  - Checked on `kind-k8rs`: the ignored test passes with the admin context (four `Ready`, `certificates` `NotInstalled`) and with `limited-kubeconfig` (five `Denied`), and refuses a kubeconfig of another cluster. The same states show on the running tab.
+  - Decided by recommendation (unattended run), user to review:
+    - The Analysis tab. The watches run while it is open, so it has to exist now. Options: (a) add the tab in this box with a plain list of the five states; (b) leave the watches unused behind a lint suppression until the Drain safety box. Taken: (a), (b) needs the user's approval, and (a) can be tried live. The cost: until the first report lands, `5` opens a tab without a report.
+    - The shape of `ReportData`. Options: (a) each list is a `ReportList<T>`, whose `state(resource)` gives `Option<Loaded<&[T]>>`; (b) `Loaded<Vec<T>>` as written above. Taken: (a): (b) has no loading state, and loses the rows when a watch fails once and goes on.
+    - When a failure ends. Options: (a) only a new LIST ends it, as in Resources; (b) any later change does, as in the Jobs and HPA stores. Taken: (a), a change to one object does not say that the unread one is fine. The cost: after one object that could not be read, the note stays until the next LIST or `r`.
+    - `r` with a denied, failed or not-installed list. Options: (a) start all five watches again; (b) only the broken ones. Taken: (a), one id and one place to start and stop. The cost: the good lists load again too.
+    - `loaded_from`. Options: (a) remove it; (b) keep it unused. Taken: (a): a watch delivers a `Failure`, which `loaded_failure` maps, so nothing would call it. Its test now checks the same errors through `Failure::from_error` and `loaded_failure`.
+    - The header. Options: (a) a namespace picked on Pods is not named on Analysis; (b) it is, as on Problems. Taken: (a), the lists ignore the pick, so the header would be wrong. The fallback namespace is still named.
+    - The `$` line. Options: (a) `kubectl get pdb,services,pvc,csr -A`; (b) with `certificates` too. Taken: (a), (b) fails as a whole when cert-manager is not installed.
+  - For the later boxes: object names, selectors and the Service `type` are stored as the API sent them, so a report runs them through `bounded` before drawing.
 
 - [ ] Drain safety: the pure part
   - Produces:
@@ -1651,7 +1661,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Analysis tab and the Drain safety report
   - Uses: `drain_report`, `ReportData`, the screens box (`docs/screens.md`, "Analysis (tab 5)"; ask the user to review it first if they have not)
-  - One row per node; `Enter` opens the pods of that node, `Esc` goes back. `5` and `Tab` reach the new tab, and the tab bar and its text in `docs/screens.md` lose their "until Phase 5" notes.
+  - One row per node; `Enter` opens the pods of that node, `Esc` goes back. The tab, its key `5`, `r` and the watches exist since the Report data box; this box replaces the plain list of states (`draw_analysis`, `src/ui/analysis.rs`, and its paragraph in `docs/screens.md`).
   - Produces: the Analysis tab and its report list, with Drain safety as the first report. The `$` line is `kubectl drain <node> --ignore-daemonsets --dry-run=client`, which is display only.
   - Acceptance: against kind with `seed` + `seed-extra`, the report for `k8rs-control-plane`:
     - names the `lab/web` PDB, which shows ALLOWED DISRUPTIONS 0 in `kubectl --context kind-k8rs get pdb -A`
@@ -1690,10 +1700,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
 
 - [ ] Waste: Ingress backends that lead nowhere
-  - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`, `loaded_from`; the orphan-Service check in `waste_report` (if it is inline, this box extracts `orphan_service(svc: &Service, pods: &[Pod]) -> bool`)
+  - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`; the orphan-Service check in `waste_report` (if it is inline, this box extracts `orphan_service(svc: &Service, pods: &[Pod]) -> bool`)
   - Produces:
     - `WasteKind` gains `DeadIngressBackend`
-    - `ReportData` gains `ingresses: Loaded<Vec<Ingress>>`: its own typed list, loaded by the same cadence as the other report lists
+    - `ReportData` gains `ingresses: ReportList<Ingress>`: its own typed list, loaded by the same cadence as the other report lists
     - `waste_report(services: &[Service], pods: &[Pod], pvcs: &[PersistentVolumeClaim], ingresses: &[Ingress]) -> Vec<WasteRow>`
   - One row per Ingress backend that names a Service that does not exist, or a Service that matches no pod. The command is `kubectl describe ingress <i> -n <ns>`.
   - Acceptance: against kind with `seed` + `seed-extra`, Waste lists `lab/orphan`, `lab/unbound`, and `lab/dead-end` twice (`nothing-here` and `orphan`), and nothing else
@@ -1726,7 +1736,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: against kind with `seed` + `seed-extra`, `k8rs-pending` shows and matches `kubectl --context kind-k8rs get csr`, and the cert-manager line says "not installed"
   - Acceptance: with `limited-kubeconfig`, the CSR section shows the 403 note naming `list certificatesigningrequests`. Then `rm` the kubeconfig.
   - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
-  - Acceptance: unit tests: CSR states; cert-manager expiry with a fixed `now`; `loaded_from` with a 403 on certificates
+  - Acceptance: unit tests: CSR states; cert-manager expiry with a fixed `now`; `loaded_failure` with a 403 on certificates
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of each of the five reports (Waste with the `lab/dead-end` rows) and of a `lab/web-*` pod describe with its Network policies section, at 120×36 and 80×24, and re-run the Secret grep.

@@ -97,6 +97,7 @@
 - Hide recorded commands and zipped object copies in annotations
 - Hide more copies of the object in annotations
 - Show Pods, Object and External metrics of an HPA
+- Watch the lists of the Analysis reports while the tab is open
 
 ### Fixes
 

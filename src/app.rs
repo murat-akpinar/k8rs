@@ -7,8 +7,8 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
-    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, TableRow,
-    apply_update, trim_events,
+    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
+    apply_update, by_key, trim_events,
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
@@ -16,6 +16,7 @@ use crate::theme::Theme;
 mod contexts;
 mod describe;
 mod logs;
+mod reports;
 mod resources;
 mod yaml;
 use contexts::contexts_key;
@@ -30,6 +31,8 @@ pub use logs::{
     stale_failure,
 };
 use logs::{close_log, log_key, open_log};
+pub use reports::{ReportRequest, apply_reports};
+use reports::{analysis_key, close_reports, request_reports};
 pub use resources::{
     KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
     pods_known, retry_kind, visible_rows,
@@ -48,24 +51,27 @@ pub enum Tab {
     Nodes,
     Pods,
     Problems,
+    Analysis,
     Resources,
 }
 
-pub const TABS: [Tab; 5] = [
+pub const TABS: [Tab; 6] = [
     Tab::Overview,
     Tab::Nodes,
     Tab::Pods,
     Tab::Problems,
+    Tab::Analysis,
     Tab::Resources,
 ];
 
-// The key and the bar's label; 5 is kept for Analysis.
+// The key and the bar's label.
 pub fn number(tab: Tab) -> u32 {
     match tab {
         Tab::Overview => 1,
         Tab::Nodes => 2,
         Tab::Pods => 3,
         Tab::Problems => 4,
+        Tab::Analysis => 5,
         Tab::Resources => 6,
     }
 }
@@ -127,6 +133,10 @@ pub struct App {
     pub resources: Resources,
     // Set by a key; the event loop starts the kind's watch and clears it.
     pub kind_request: Option<KindRequest>,
+    // Loading except while the Analysis tab is open.
+    pub reports: ReportData,
+    // Set by a key; the event loop starts the lists' watches and clears it.
+    pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
     // Set by a key; the event loop starts the read and clears it.
     pub log_request: Option<LogRequest>,
@@ -230,9 +240,7 @@ pub fn namespaces(app: &App) -> Vec<String> {
 pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
     keeping_selection(app, |app| {
         let rows = update.map(|n| NodeRow::from(n));
-        apply_update(&mut app.node_objs, update, |a, b| {
-            a.metadata.name.cmp(&b.metadata.name)
-        });
+        apply_update(&mut app.node_objs, update, by_key);
         app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
     });
 }
@@ -241,10 +249,6 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
     keeping_selection(app, |app| {
         let rows = update.map(|p| PodRow::from(p));
         app.pods_listed |= matches!(update, KindUpdate::Listed(_));
-        let by_key = |a: &Pod, b: &Pod| {
-            let key = |p: &Pod| (p.metadata.namespace.clone(), p.metadata.name.clone());
-            key(a).cmp(&key(b))
-        };
         apply_update(&mut app.pod_objs, update, by_key);
         let by_name =
             |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
@@ -253,29 +257,16 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
 }
 
 pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
-    let by_key = |a: &Event, b: &Event| {
-        let key = |e: &Event| (e.metadata.namespace.clone(), e.metadata.name.clone());
-        key(a).cmp(&key(b))
-    };
     app.events_error = apply_update(&mut app.event_objs, update, by_key);
     app.event_objs.retain(is_probe_event);
     trim_events(&mut app.event_objs);
 }
 
 pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
-    let by_key = |a: &HorizontalPodAutoscaler, b: &HorizontalPodAutoscaler| {
-        let key =
-            |h: &HorizontalPodAutoscaler| (h.metadata.namespace.clone(), h.metadata.name.clone());
-        key(a).cmp(&key(b))
-    };
     app.hpas_error = apply_update(&mut app.hpa_objs, update, by_key);
 }
 
 pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
-    let by_key = |a: &Job, b: &Job| {
-        let key = |j: &Job| (j.metadata.namespace.clone(), j.metadata.name.clone());
-        key(a).cmp(&key(b))
-    };
     app.jobs_error = apply_update(&mut app.job_objs, update, by_key);
 }
 
@@ -367,7 +358,7 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
                 ))
             })
             .collect(),
-        Tab::Overview => vec![],
+        Tab::Overview | Tab::Analysis => vec![],
     }
 }
 
@@ -392,7 +383,7 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
 // The rows of the open tab's table, after scope and filter.
 pub fn table_len(app: &App) -> usize {
     match app.tab {
-        Tab::Overview => 0,
+        Tab::Overview | Tab::Analysis => 0,
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
@@ -455,6 +446,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             Tab::Pods => pod_key(app, code),
             Tab::Problems => problem_key(app, code),
             Tab::Resources => resources_key(app, key),
+            Tab::Analysis => analysis_key(app, code),
             Tab::Overview => tab_key(app, code),
         },
     }
@@ -625,17 +617,18 @@ fn tab_key(app: &mut App, code: KeyCode) {
 }
 
 fn go_to(app: &mut App, tab: Tab) {
-    (app.tab, app.selected) = (tab, 0);
-    if tab == Tab::Resources {
-        request_kind(app);
+    if app.tab == Tab::Analysis {
+        close_reports(app);
     }
+    (app.tab, app.selected) = (tab, 0);
+    resume_view(app);
 }
 // --- END FEATURE: key-map ---
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, KINDS, KindId, KindLoaded, bounded};
+    use crate::k8s::{ApiFailure, KINDS, KindId, KindLoaded, ReportUpdate, bounded};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -842,6 +835,7 @@ mod tests {
         assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
         assert!(a.resources.last_kinds.is_empty());
         assert!(a.kind_request.is_none());
+        assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
         assert_eq!((a.tab, a.width, a.height), (Tab::Resources, 90, 30));
@@ -849,8 +843,74 @@ mod tests {
         assert!(a.quit);
     }
 
+    fn reports_are_loading(a: &App) -> bool {
+        a.reports.counts().iter().all(|(_, state)| state.is_none())
+    }
+
+    fn listed_services() -> ReportUpdate {
+        ReportUpdate::Services(Box::new(KindUpdate::Listed(vec![])))
+    }
+
+    #[test]
+    fn leaving_the_analysis_tab_puts_the_reports_back_to_loading() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('5'));
+        let id = a
+            .report_request
+            .as_ref()
+            .expect("the lists are asked for")
+            .id;
+        apply_reports(&mut a, id, listed_services());
+        assert_eq!(a.reports.counts()[1].1, Some(KindLoaded::Ready(0)));
+        press(&mut a, KeyCode::Char('1'));
+        assert!(reports_are_loading(&a) && a.report_request.is_none());
+        press(&mut a, KeyCode::Char('5'));
+        assert!(a.report_request.is_some());
+        apply_reports(&mut a, id, listed_services());
+        assert!(reports_are_loading(&a), "a late answer is dropped");
+    }
+
+    #[test]
+    fn r_asks_for_the_lists_again_only_while_one_of_them_failed() {
+        let mut a = connected(app());
+        press(&mut a, KeyCode::Char('5'));
+        let id = a.report_request.take().unwrap().id;
+        apply_reports(&mut a, id, listed_services());
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.report_request.is_none());
+        let denied = Failure {
+            kind: crate::k8s::ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        let update = ReportUpdate::Pdbs(Box::new(KindUpdate::Failed(denied)));
+        apply_reports(&mut a, id, update);
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.report_request.is_some() && reports_are_loading(&a));
+    }
+
+    #[test]
+    fn the_report_lists_follow_the_fallback_namespace_and_not_the_pick() {
+        let mut a = app();
+        a.scope = Some("picked".into());
+        press(&mut a, KeyCode::Char('5'));
+        assert_eq!(a.report_request.as_ref().unwrap().namespace, None);
+        a.fallback = Some(Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        });
+        resume_view(&mut a);
+        let request = a.report_request.as_ref().unwrap();
+        assert_eq!(request.namespace.as_deref(), Some("shop"));
+    }
+
     fn every_store_filled() -> App {
         let mut a = app();
+        a.reports.id = 8;
+        apply_reports(&mut a, 8, listed_services());
+        a.report_request = Some(ReportRequest {
+            id: 8,
+            namespace: None,
+        });
         a.tab = Tab::Resources;
         a.server = "https://old".into();
         a.nodes = vec![NodeRow::default()];
@@ -902,6 +962,8 @@ mod tests {
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Problems);
         press(&mut a, KeyCode::Tab);
+        assert_eq!(a.tab, Tab::Analysis);
+        press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Resources);
         press(&mut a, KeyCode::Tab);
         assert_eq!(a.tab, Tab::Overview);
@@ -910,8 +972,9 @@ mod tests {
         press(&mut a, KeyCode::Char('1'));
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Char('0'));
-        press(&mut a, KeyCode::Char('5'));
         assert_eq!(a.tab, Tab::Overview);
+        press(&mut a, KeyCode::Char('5'));
+        assert_eq!(a.tab, Tab::Analysis);
         press(&mut a, KeyCode::Char('4'));
         assert_eq!(a.tab, Tab::Problems);
         press(&mut a, KeyCode::Char('6'));
@@ -930,7 +993,7 @@ mod tests {
         shift(&mut a, KeyCode::BackTab);
         assert_eq!(a.tab, Tab::Resources);
         assert!(a.kind_request.is_some());
-        for want in [Tab::Problems, Tab::Pods, Tab::Nodes] {
+        for want in [Tab::Analysis, Tab::Problems, Tab::Pods, Tab::Nodes] {
             shift(&mut a, KeyCode::BackTab);
             assert_eq!(a.tab, want);
         }

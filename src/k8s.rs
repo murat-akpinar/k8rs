@@ -29,6 +29,7 @@ mod logs;
 mod network_policies;
 mod nodes;
 mod pods;
+mod reports;
 mod services;
 mod setup;
 mod storage;
@@ -61,11 +62,15 @@ pub use logs::{
 pub use network_policies::NetworkPolicyRow;
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, PodRow, list_pods, slim};
+pub use reports::{
+    ReportData, ReportUpdate, certificate_api, slim_certificate, slim_csr, slim_pdb, slim_pvc,
+    slim_service,
+};
 pub use services::{ServicePods, ServiceRow, external_ip_text, service_pods};
 pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, pods_mark, with_pods};
-pub use watch::{KindUpdate, apply_update, watch_kind};
+pub use watch::{KindUpdate, apply_update, by_key, watch_kind};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);

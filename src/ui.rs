@@ -1,3 +1,4 @@
+mod analysis;
 mod contexts;
 mod describe;
 mod failure;
@@ -24,6 +25,7 @@ use ratatui::widgets::{
 use crate::app::{App, TABS, Tab, entry, number};
 use crate::k8s::{Overview, strip_control};
 use crate::theme::Theme;
+use analysis::draw_analysis;
 use contexts::draw_contexts;
 use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
@@ -50,6 +52,7 @@ fn title(tab: Tab) -> &'static str {
         Tab::Nodes => "Nodes",
         Tab::Pods => "Pods",
         Tab::Problems => "Problems",
+        Tab::Analysis => "Analysis",
         Tab::Resources => "Resources",
     }
 }
@@ -80,6 +83,7 @@ fn command(app: &App) -> Cow<'static, str> {
         },
         Tab::Pods => pods::command(app).into(),
         Tab::Problems => problems::command(app),
+        Tab::Analysis => analysis::command(app).into(),
         Tab::Resources => resources::command(app).into(),
     }
 }
@@ -157,6 +161,7 @@ fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
         (Some(_), Tab::Nodes) => draw_nodes(frame, body, app, app.now),
         (Some(_), Tab::Pods) => draw_pods_tab(frame, body, app, app.now),
         (Some(_), Tab::Problems) => draw_problems(frame, body, app),
+        (Some(_), Tab::Analysis) => draw_analysis(frame, body, app),
         (Some(_), Tab::Resources) => draw_resources(frame, body, app),
         _ => match &app.failure {
             Some(failure) => draw_failure(frame, body, app, failure),
@@ -233,7 +238,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Some(o) => cluster_spans(o, wide, t),
         None => target_spans(app, wide, t),
     });
-    let scoped = app.tab != Tab::Resources || entry(app.resources.kind).namespaced;
+    let scoped = match app.tab {
+        Tab::Resources => entry(app.resources.kind).namespaced,
+        // The reports ignore the namespace picked on Pods.
+        Tab::Analysis => app.fallback.is_some(),
+        Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => true,
+    };
     if let Some(ns) = app.scope.as_ref().filter(|_| scoped) {
         let label = if app.fallback.is_some() {
             "  scope: ns "
@@ -459,6 +469,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "? help",
             "q quit",
         ],
+        Tab::Analysis => analysis::hints(app),
         _ => &["1-6 tabs", "? help", "q quit"],
     }
 }
@@ -1131,6 +1142,67 @@ mod tests {
             assert_eq!(rows[35].trim_end(), "  ? close help   q quit", "{view}");
             app.help = false;
         }
+    }
+
+    #[test]
+    fn the_analysis_tab_shows_the_state_of_each_list() {
+        use crate::k8s::{KindUpdate, ReportUpdate};
+        let mut app = connected();
+        app.tab = Tab::Analysis;
+        let failure = |kind, text: &str| Failure {
+            kind,
+            text: text.into(),
+        };
+        let denied = failure(ApiFailure::Denied, "forbidden");
+        app.reports
+            .apply(ReportUpdate::Pdbs(Box::new(KindUpdate::Failed(denied))));
+        app.reports
+            .apply(ReportUpdate::Services(Box::new(KindUpdate::Listed(vec![]))));
+        let broken = failure(ApiFailure::Unreachable, &"refused ".repeat(20));
+        app.reports
+            .apply(ReportUpdate::Pvcs(Box::new(KindUpdate::Failed(broken))));
+        let missing = failure(ApiFailure::NotFound, "404");
+        app.reports
+            .apply(ReportUpdate::Certificates(Box::new(KindUpdate::Failed(
+                missing,
+            ))));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(rows[1].contains(" 5 Analysis "));
+            for (row, name, state) in [
+                (6, "PodDisruptionBudgets", "× denied (403: list + watch)"),
+                (7, "Services", "✓ 0 read"),
+                (8, "PersistentVolumeClaims", "× could not be read (refused"),
+                (9, "CertificateSigningRequests", "◌ loading"),
+                (10, "cert-manager Certificates", "· not installed"),
+            ] {
+                let want = format!("│ {name:<28}{state}");
+                assert!(rows[row].contains(&want), "{}", rows[row]);
+                assert!(rows[row].trim_end().ends_with('│'));
+            }
+        }
+        let command = "$ kubectl get pdb,services,pvc,csr -A";
+        assert!(screen(80, 24, &app)[23].contains("r try again"));
+        app.reports = app.reports.restarted();
+        let missing = failure(ApiFailure::NotFound, "404");
+        let missing = Box::new(KindUpdate::Failed(missing));
+        app.reports.apply(ReportUpdate::Certificates(missing));
+        assert!(!screen(80, 24, &app)[23].contains("r try again"));
+        assert!(screen(80, 24, &app)[22].contains(command));
+    }
+
+    #[test]
+    fn the_analysis_header_names_a_namespace_only_when_the_lists_are_limited_to_it() {
+        let mut app = connected();
+        app.tab = Tab::Analysis;
+        app.scope = Some("shop".into());
+        assert!(!screen(120, 36, &app)[0].contains("shop"));
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "shop".into(),
+            reason: "denied".into(),
+        });
+        assert!(screen(120, 36, &app)[0].contains("scope: ns shop"));
+        assert!(screen(120, 36, &app)[34].contains("pvc,csr -n shop"));
     }
 
     #[test]

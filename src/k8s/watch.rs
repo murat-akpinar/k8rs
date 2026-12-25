@@ -159,6 +159,12 @@ fn goes_on_after(err: &watcher::Error) -> bool {
 }
 // --- END FEATURE: watch-kind ---
 
+// The order of a store of whole objects.
+pub fn by_key<K: Resource>(a: &K, b: &K) -> Ordering {
+    let (a, b) = (a.meta(), b.meta());
+    (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name))
+}
+
 // Keeps `rows` sorted by `cmp`. Returns the failure, if the update was one.
 pub fn apply_update<R>(
     rows: &mut Vec<R>,

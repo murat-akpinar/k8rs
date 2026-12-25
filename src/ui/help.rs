@@ -98,7 +98,7 @@ fn tab_keys(app: &App) -> Keys {
     match app.tab {
         Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
         Tab::Problems if rows => vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML],
-        Tab::Overview | Tab::Nodes | Tab::Problems => vec![],
+        Tab::Overview | Tab::Nodes | Tab::Problems | Tab::Analysis => vec![],
         Tab::Pods => {
             let mut keys = vec![
                 DETAIL,

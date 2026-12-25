@@ -176,7 +176,7 @@ pub fn stale_failure(app: &App) -> Option<&Failure> {
         Tab::Nodes => app.nodes_error.as_ref(),
         Tab::Pods => app.pods_error.as_ref(),
         Tab::Problems => app.pods_error.as_ref().or(app.nodes_error.as_ref()),
-        Tab::Overview | Tab::Resources => None,
+        Tab::Overview | Tab::Analysis | Tab::Resources => None,
     };
     failure.filter(|f| f.kind == ApiFailure::Denied)
 }

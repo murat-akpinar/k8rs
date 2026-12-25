@@ -41,10 +41,10 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
-    Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs, apply_kind,
-    apply_load_failure, apply_loaded, apply_log, apply_nodes, apply_pods, apply_yaml, handle_key,
-    open_contexts, refresh_problems, reset_for_context, resume_view, retry_kind, wake_in,
-    wants_retry,
+    ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
+    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_nodes, apply_pods,
+    apply_reports, apply_yaml, handle_key, open_contexts, refresh_problems, reset_for_context,
+    resume_view, retry_kind, wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
@@ -52,9 +52,10 @@ use crate::k8s::{
     Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow, CronJobRow,
     DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow, IngressClassRow,
     IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, NetworkPolicyRow, PvRow,
-    PvcRow, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError, Signal,
-    StatefulSetRow, StorageClassRow, TableRow, connect, gateway_api, gateway_row, list_contexts,
-    load, row_of, scoped_api, slim, slim_event, slim_hpa, slim_job, slim_node, stream_logs,
+    PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError,
+    Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api, connect, gateway_api,
+    gateway_row, list_contexts, load, row_of, scoped_api, slim, slim_certificate, slim_csr,
+    slim_event, slim_hpa, slim_job, slim_node, slim_pdb, slim_pvc, slim_service, stream_logs,
     watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
@@ -137,6 +138,7 @@ enum Msg {
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
+    Report(u64, ReportUpdate),
     Retry(u64),
     Stop,
     Contexts(Result<Vec<String>, String>),
@@ -158,6 +160,7 @@ struct Session {
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
+    report_task: RefCell<Option<(u64, [JoinHandle<()>; 5])>>,
 }
 
 // The two watches of the open describe view; aborting them ends the forwarders too.
@@ -565,6 +568,68 @@ fn sync_kind(app: &App, session: &Session) {
     sync_task(&session.kind_task, wanted, |t| t.0, || stop_kind(session));
 }
 
+// The five lists of the Analysis tab, one watch each, so a denied one leaves the others.
+fn begin_reports(session: &Session, request: ReportRequest) {
+    stop_reports(session);
+    let ReportRequest { id, namespace } = request;
+    let _guard = session.runtime.enter();
+    let client = session.cluster().watch_client.clone();
+    let ns = namespace.as_deref();
+    let pdbs = scoped_api(&client, ns);
+    let services = scoped_api(&client, ns);
+    let pvcs = scoped_api(&client, ns);
+    let certificates = certificate_api(&client, ns);
+    let handles = [
+        watch_report(session, id, pdbs, slim_pdb, ReportUpdate::Pdbs),
+        watch_report(session, id, services, slim_service, ReportUpdate::Services),
+        watch_report(session, id, pvcs, slim_pvc, ReportUpdate::Pvcs),
+        watch_report(session, id, Api::all(client), slim_csr, ReportUpdate::Csrs),
+        watch_report(
+            session,
+            id,
+            certificates,
+            slim_certificate,
+            ReportUpdate::Certificates,
+        ),
+    ];
+    *session.report_task.borrow_mut() = Some((id, handles));
+}
+
+// Call it inside the runtime.
+fn watch_report<K>(
+    session: &Session,
+    id: u64,
+    api: Api<K>,
+    slim: fn(&K) -> K,
+    wrap: fn(Box<KindUpdate<K>>) -> ReportUpdate,
+) -> JoinHandle<()>
+where
+    K: kube::Resource + Clone + DeserializeOwned + Debug + Send + 'static,
+{
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    forward(&session.runtime, rx, session.tx.clone(), move |u| {
+        Msg::Report(id, wrap(Box::new(u)))
+    });
+    let config = watcher::Config::default().page_size(ROW_PAGE);
+    watch_kind(api, config, slim, tx)
+}
+
+fn stop_reports(session: &Session) {
+    if let Some((_, handles)) = session.report_task.borrow_mut().take() {
+        handles.iter().for_each(JoinHandle::abort);
+    }
+}
+
+fn sync_reports(app: &App, session: &Session) {
+    let wanted = (app.tab == app::Tab::Analysis).then_some(app.reports.id);
+    sync_task(
+        &session.report_task,
+        wanted,
+        |t| t.0,
+        || stop_reports(session),
+    );
+}
+
 fn stop_describe(session: &Session) {
     if let Some(task) = session.describe_task.borrow_mut().take() {
         task.handles.iter().for_each(JoinHandle::abort);
@@ -673,6 +738,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_describe(session);
     stop_yaml(session);
     stop_kind(session);
+    stop_reports(session);
     stop_watchers(session);
     *session.target.borrow_mut() = name.to_owned();
     reset_for_context(app, bounded(name));
@@ -717,6 +783,7 @@ fn begin_attempt(session: &Session) {
 fn drop_requests_until_connected(app: &mut App, session: &Session) {
     if !session.connected.get() {
         app.kind_request = None;
+        app.report_request = None;
         app.log_request = None;
         app.describe_request = None;
         app.yaml_request = None;
@@ -837,6 +904,7 @@ fn start(options: Options) -> Result<(), String> {
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
         kind_task: RefCell::new(None),
+        report_task: RefCell::new(None),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -993,6 +1061,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
+        Msg::Report(id, update) => apply_reports(app, id, update),
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(session),
         Msg::Retry(_) => {}
         Msg::Stop => app.quit = true,
@@ -1074,11 +1143,16 @@ fn start_requests(app: &mut App, session: &Session) {
         begin_kind(session, request);
     }
     sync_kind(app, session);
+    if let Some(request) = app.report_request.take() {
+        begin_reports(session, request);
+    }
+    sync_reports(app, session);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::KindLoaded;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -1119,6 +1193,7 @@ mod tests {
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
             kind_task: RefCell::new(None),
+            report_task: RefCell::new(None),
         }
     }
 
@@ -1253,6 +1328,91 @@ mod tests {
     }
 
     #[test]
+    fn the_report_watches_run_only_while_the_analysis_tab_is_open() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        apply_msg(
+            &mut app,
+            &session,
+            key(KeyCode::Char('5'), KeyModifiers::NONE),
+        );
+        start_requests(&mut app, &session);
+        let id = session.report_task.borrow().as_ref().map(|t| t.0);
+        assert_eq!(id, Some(app.reports.id));
+        start_requests(&mut app, &session);
+        assert!(session.report_task.borrow().is_some());
+        apply_msg(
+            &mut app,
+            &session,
+            key(KeyCode::Char('1'), KeyModifiers::NONE),
+        );
+        start_requests(&mut app, &session);
+        assert!(session.report_task.borrow().is_none());
+    }
+
+    // The context, and whether it is the user without rights; anything but the test cluster panics.
+    // The read error is not printed: it can quote the kubeconfig's lines.
+    fn test_cluster_context() -> (String, bool) {
+        let Ok(kubeconfig) = kube::config::Kubeconfig::read() else {
+            panic!("the kubeconfig could not be read");
+        };
+        let context = kubeconfig.current_context.unwrap_or_default();
+        let named = kubeconfig.contexts.iter().find(|c| c.name == context);
+        let cluster = named
+            .and_then(|c| c.context.as_ref())
+            .map(|c| c.cluster.as_str());
+        assert_eq!(cluster, Some("kind-k8rs"), "refused: not the test cluster");
+        match context.as_str() {
+            "kind-k8rs" => (context, false),
+            "limited" => (context, true),
+            other => panic!("refused: context {other}"),
+        }
+    }
+
+    // Run with `cargo test --locked -- --ignored report_data`; the context decides what is expected.
+    #[test]
+    #[ignore = "needs kind-k8rs with seed and seed-extra"]
+    fn report_data_loads_from_the_kind_cluster() {
+        let (context, limited) = test_cluster_context();
+        let mut session = session();
+        let (tx, rx) = mpsc::channel();
+        session.tx = tx;
+        let real = session.runtime.block_on(connect(Some(&context)));
+        *session.cluster.borrow_mut() =
+            Arc::new(real.unwrap_or_else(|e| panic!("{}", e.message())));
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        apply_msg(
+            &mut app,
+            &session,
+            key(KeyCode::Char('5'), KeyModifiers::NONE),
+        );
+        start_requests(&mut app, &session);
+        while app
+            .reports
+            .counts()
+            .iter()
+            .any(|(_, state)| state.is_none())
+        {
+            let msg = rx
+                .recv_timeout(Duration::from_secs(15))
+                .expect("every list answers");
+            apply_msg(&mut app, &session, msg);
+        }
+        for (name, state) in app.reports.counts() {
+            match state.unwrap() {
+                KindLoaded::Denied { verb, .. } if limited => assert_eq!(verb, "list"),
+                KindLoaded::NotInstalled if !limited => {
+                    assert_eq!(name, "cert-manager Certificates");
+                }
+                KindLoaded::Ready(n) if !limited => {
+                    assert!(n > 0 && name != "cert-manager Certificates", "{name}: {n}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn leaving_a_context_stops_every_watch_and_drops_answers_of_the_old_one() {
         let session = session();
         let mut app = App::new(theme(Flavour::Mocha, true), "old".into(), String::new());
@@ -1260,10 +1420,12 @@ mod tests {
         *session.watch_tasks.borrow_mut() = vec![pending(), pending(), pending()];
         *session.kind_task.borrow_mut() = Some((1, pending()));
         *session.yaml_task.borrow_mut() = Some((1, pending()));
+        *session.report_task.borrow_mut() = Some((1, std::array::from_fn(|_| pending())));
         let old = session.epoch.get();
         leave_context(&mut app, &session, "dead\x1b[2J");
         assert!(session.watch_tasks.borrow().is_empty());
         assert!(session.kind_task.borrow().is_none() && session.yaml_task.borrow().is_none());
+        assert!(session.report_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
         assert_eq!(app.context, "dead[2J");
         assert_eq!(retry_target(&session), "dead\x1b[2J");

@@ -54,14 +54,8 @@ A tab's number never changes. The final bar has six tabs:
   1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
 ```
 
-- The bar is 72 columns, so it fits at 80×24 (the bar before Phase 5 is 59).
-- A tab is on the bar only once its phase has landed. Until Phase 5 there is no `5 Analysis`, and the bar is:
-
-```text
-  1 Overview   2 Nodes  [3 Pods]   4 Problems   6 Resources
-```
-
-- `5` does nothing while the tab is not there: no message, no beep. `Tab` and `Shift+Tab` go to the next and the previous tab on the bar, wrap around, and so skip a tab that is not there.
+- The bar is 72 columns, so it fits at 80×24.
+- `Tab` and `Shift+Tab` go to the next and the previous tab on the bar and wrap around.
 - The mockups of the screens drawn before this section show the bar their phase had. The bar above is the final one, and each later screen box draws it.
 
 ### Header connection state
@@ -120,7 +114,7 @@ One table for every read key. A key listed under a state works only there, and a
 
 | Key | Action | Where |
 |---|---|---|
-| `1`–`6` | go to that tab (`5` does nothing until Phase 5) | everywhere except with a popup, picker or view open |
+| `1`–`6` | go to that tab | everywhere except with a popup, picker or view open |
 | `Tab` `Shift+Tab` | next / previous tab on the bar | same |
 | `j` `k` · `↑` `↓` | move the selection; scroll in a view | tables, lists, pickers, log / describe / YAML views |
 | `g` `G` | first / last row; top / bottom of a view | same |
@@ -972,6 +966,20 @@ Shown over Pods, which has the most keys of the screens that exist today:
 **Drawn 2026-12-25 by recommendation, in an unattended run; the user has not reviewed it yet.** The choices behind it are listed under this box in `docs/todo.md`. Sample data is `kind-k8rs` with `seed` + `seed-extra` on 2026-12-25; certificate dates are examples, as on Overview.
 
 Five reports about the whole cluster, one at a time, on a row of sub-tabs like the kinds of Resources: Drain safety, Capacity, Waste, Versions, Certificates. A report has its sub-tab only once its box has landed; the mockups show the final row.
+
+**Until the first report lands** (by recommendation, 2026-12-25; not reviewed by the user) the tab has one block that names each list and its state: `◌ loading`, `✓ 3 read`, `× denied (403: list + watch)`, `· not installed`, `× login expired` or `× could not be read (<reason>)`. The Drain safety box replaces it. `r` and the key line work as under Keys below.
+
+```text
+╭─ Analysis ───────────────────────────────────────────────────────────────────╮
+│ What the reports will read. The reports themselves are not here yet.         │
+│                                                                              │
+│ PodDisruptionBudgets        ✓ 1 read                                         │
+│ Services                    ✓ 3 read                                         │
+│ PersistentVolumeClaims      ✓ 2 read                                         │
+│ CertificateSigningRequests  ✓ 1 read                                         │
+│ cert-manager Certificates   · not installed                                  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
 
 ### Rules
 
