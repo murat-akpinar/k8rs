@@ -10,6 +10,8 @@
 
 **Analysis tab (Phase 5) drawn and approved by the user 2026-12-25** (section "Analysis (tab 5)").
 
+**Write dialogs (Phase 6) drawn and approved by the user 2026-12-25** (section "Write dialogs (Phase 6)").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -33,7 +35,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | tabs | 1 | the tab bar (see Tab bar), selected tab highlighted | `Tabs` |
 | rule | 1 | `─` across | `Block` top border |
 | body | rest | the tab's blocks | `Block::bordered().border_type(Rounded)` + widget |
-| rule | 1 | `─` across | |
+| rule | 1 | `─` across; in write mode it also holds the status line (section "Write dialogs") | |
 | `$` line | 1 | `$ <kubectl command>` for the current view · `kubectl parity` on the right | `Line` |
 | keys | 1 | key hints valid **in the current state** | `Line` |
 
@@ -72,6 +74,8 @@ A tab's number never changes. The final bar has six tabs:
 | `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
 | `× error` (error) | any other failure, with its text |
+| `read-only` (muted), left of the state | `--read-only` was given |
+| `PROTECTED · writes off` / `writes ON` / `read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
 | `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403) |
 
 ## Palette
@@ -112,7 +116,7 @@ The flavour is chosen with `--theme latte|frappe|macchiato|mocha`, and the defau
 
 ## Keys
 
-One table for every read key. A key listed under a state works only there, and a key is never bound twice in the same state. While a popup, picker or view is open only its own keys work, plus `?` and `q`.
+One table for every read key. A key listed under a state works only there, and a key is never bound twice in the same state. While a popup, picker or view is open only its own keys work, plus `?` and `q`; the exceptions, text inputs and a running drain, are in "Write dialogs".
 
 | Key | Action | Where |
 |---|---|---|
@@ -149,20 +153,22 @@ One table for every read key. A key listed under a state works only there, and a
 
 ### Write keys
 
-For Phase 6, drawn only in write mode, and final since decision 014 (user, 2026-12-25). Each takes a letter outside the read list, so none shares a letter with a read key, and none has a read meaning in any state.
+For Phase 6, not offered under `--read-only`, and final since decision 014 (user, 2026-12-25). Their dialogs are in the section "Write dialogs (Phase 6)". Each takes a letter outside the read list, so none shares a letter with a read key, and none has a read meaning in any state.
 
-| Key | Operation |
-|---|---|
-| `s` | scale |
-| `t` | rollout restart |
-| `u` | rollout undo |
-| `Delete` | delete pod |
-| `o` | cordon / uncordon |
-| `i` | drain |
-| `e` | exec |
-| `w` | port-forward |
-| `m` | edit |
-| `a` | approve CSR |
+| Key | Operation | Where |
+|---|---|---|
+| `s` | scale | Deployments, StatefulSets; a pod: its owner |
+| `t` | rollout restart | Deployments, StatefulSets, DaemonSets; a pod: its owner |
+| `u` | rollout undo | Deployments; Problems, on a pod of the newest revision when an older one exists |
+| `Delete` | delete pod | a pod |
+| `o` | cordon / uncordon | a node |
+| `i` | drain | a node |
+| `e` | exec | a pod |
+| `w` | port-forward; again to stop it | a pod |
+| `m` | edit | Deployments, StatefulSets, DaemonSets (other kinds: the edit decision); a pod: its owner |
+| `a` | approve CSR | Analysis, Certificates, on a pending request |
+
+"A pod" is a pod row in Pods or Problems, or its open popup; "a node" is a row in Nodes, or its open popup. In the context picker `p` protects a context or removes the protection. In every dialog `Enter` confirms and `Esc` cancels.
 
 ## Overview (tab 1)
 
@@ -918,7 +924,7 @@ Events denied (403):
 
 ## Help popup (`?`)
 
-The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. No write key is listed until write mode exists.
+The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
 
 A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x` or `r` there. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
 
@@ -2565,7 +2571,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 
 ### Context picker (`x`)
 
-A centred `List` popup that shows names only, with the current one marked `current`. The names are sorted, as `kubectl config get-contexts` prints them; the picker opens on the current one. A name with control characters or over the length cap is drawn cleaned or cut with `…`, and a name with nothing printable is drawn as `(unprintable name)`; the name `Enter` picks is always the raw one. While the names are being read only `Esc`, `q` and Ctrl+C work. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged.
+A centred `List` popup that shows names only, with the current one marked `current`. The names are sorted, as `kubectl config get-contexts` prints them; the picker opens on the current one. A name with control characters or over the length cap is drawn cleaned or cut with `…`, and a name with nothing printable is drawn as `(unprintable name)`; the name `Enter` picks is always the raw one. While the names are being read only `Esc`, `q` and Ctrl+C work. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged. Protected contexts and the key `p` are in "Write dialogs".
 
 Context picker (`x`) over Resources, 120×36:
 
@@ -3434,6 +3440,907 @@ A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the s
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get configmap long-cut -n lab -o yaml                  kubectl parity
   v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+```
+
+## Write dialogs (Phase 6)
+
+**Drawn and approved by the user 2026-12-25,** with three answers: the Problems and Nodes popups take their keys too, removing a protection asks for the context's name, and a running drain keeps the screen until it ends or `Esc` stops it. Drawn for `docs/decisions/014-write-operations.md`. Sample data is `kind-k8rs` with `seed` + `seed-extra` on that day; `worker-2` and `prod-eu` are made-up names, because that cluster has one node and its context is not a production one.
+
+A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at 120×36 and at 80×24**, centred over the tab. The first dialog is drawn in its frame at both sizes; the others are drawn once, as the box alone. The `$` line shows the kubectl command that does the same thing.
+
+### Rules for every dialog
+
+- **One order from top to bottom:** what will happen, warnings (`◷`), the context it happens in, the API server's verdict, the input if there is one. The keys that work are in the bottom border and on the key line.
+- **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`.
+- **The target is fixed when the dialog opens.** A change in the list behind it does not change it. A context switch closes it.
+- **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
+- **While a call is on its way** (`◌ Sending…`) no key works except Ctrl+C.
+- **After it:** on success the dialog closes and the status line says so. On failure it stays open and says why, so a failure is never missed.
+- **The server's reason** goes through `strip_control` and `bounded` like all API text, and takes at most 3 rows.
+- A long name is cut with `…` in the title; in the name prompt it goes on in the next row, because it has to be typed.
+
+The verdict row:
+
+| State | Text |
+|---|---|
+| asking | `◌ Asking Kubernetes whether it would accept this (dry-run)…` |
+| accepted | `✓ Dry-run passed: Kubernetes would accept this.` |
+| rejected | `× Dry-run rejected, so nothing was changed.` and the server's reason under it |
+| 403 | `× You may not do this: 403, patch deployments in namespace lab.` |
+| not answered | `× Kubernetes did not answer the dry-run, so nothing was changed.` and the reason |
+| sending | `◌ Sending…` |
+| failed after an accepted dry-run | `× Not done.` and the reason |
+| no answer after sending | `× No answer. It may have been done; check the list before you try again.` |
+| the audit log cannot be written | `× Not sent: the audit log cannot be written.` and the path and reason |
+
+### Confirmation
+
+Restart (`t`) on a Deployment, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Config   Access   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   HorizontalPodAutoscalers
+╭─ Deployments · deploy · all namespaces · 4 ───────────────────────────────────────────────── / filter · n namespace ─╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE                                           │
+│ ✓ demo               web                    2/2   2          2         8d                                            │
+│ ✓ kube-system        coredns                2/2   2          2         8d                                            │
+│▶✓ lab                web                    2/2   2          2         23h                                           │
+│ ✓ local-path-storage local-path-provisioner 1/1   1          1         8d                                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                       ╭─ Restart · Deployment · lab/web ─────────────────────────────────────╮                       │
+│                       │                                                                      │                       │
+│                       │  Kubernetes replaces the 2 pods of lab/web with new ones, a few at   │                       │
+│                       │  a time. Nothing else about lab/web changes.                         │                       │
+│                       │                                                                      │                       │
+│                       │  Context  kind-k8rs                                                  │                       │
+│                       │                                                                      │                       │
+│                       │  ✓ Dry-run passed: Kubernetes would accept this.                     │                       │
+│                       │                                                                      │                       │
+│                       ╰───────────────────────────────────────────── ⏎ restart   esc cancel ─╯                       │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                                                             │
+│                                                                                                                      │
+│  Ready       ████████████████████████  2 / 2                                                                         │
+│  Image       busybox:1.36.1                                                                                          │
+│  Strategy    RollingUpdate · max surge 25% · max unavailable 25%                                                     │
+│  Selector    app=web                                                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl rollout restart deployment web -n lab                                                         kubectl parity
+  ⏎ restart   esc cancel   ? help   q quit
+```
+
+Restart (`t`) on a Deployment, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Config   Access   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
+╭─ Deployments · deploy · all namespaces · 4 ──────────────────────────────────╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE   │
+│ ✓ ╭─ Restart · Deployment · lab/web ─────────────────────────────────────╮   │
+│ ✓ │                                                                      │   │
+│▶✓ │  Kubernetes replaces the 2 pods of lab/web with new ones, a few at   │   │
+│ ✓ │  a time. Nothing else about lab/web changes.                         │   │
+│   │                                                                      │   │
+│   │  Context  kind-k8rs                                                  │   │
+│   │                                                                      │   │
+│   │  ✓ Dry-run passed: Kubernetes would accept this.                     │   │
+│   │                                                                      │   │
+│   ╰───────────────────────────────────────────── ⏎ restart   esc cancel ─╯   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl rollout restart deployment web -n lab                 kubectl parity
+  ⏎ restart  esc cancel  ? help  q quit
+```
+
+Dry-run rejected. There is no way on from here:
+
+```text
+╭─ Scale · Deployment · lab/web ───────────────────────────────────────╮
+│                                                                      │
+│  2 → 3: one more pod is started.                                     │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  × Dry-run rejected, so nothing was changed.                         │
+│    exceeded quota: pods, requested: pods=1, used: pods=20, limited:  │
+│    pods=20                                                           │
+│                                                                      │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+What will happen, per operation. `N` is the number of pods wanted:
+
+| Operation | Text |
+|---|---|
+| Restart, RollingUpdate Deployment | Kubernetes replaces the N pods of lab/web with new ones, a few at a time. |
+| Restart, Recreate Deployment | Kubernetes stops all N pods of lab/web first and then starts new ones. In between the app is down. |
+| Restart, StatefulSet | Kubernetes replaces the N pods of lab/db one after the other, the last one first. |
+| Restart, DaemonSet | Kubernetes replaces the pod of kube-system/kindnet on every node, a few nodes at a time. |
+| Restart, `OnDelete` strategy | Nothing restarts by itself: lab/db replaces a pod only after you delete it. The new pod then uses the new template. |
+| Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
+| Scale up / down | 2 → 3: one more pod is started. · 3 → 1: 2 pods are stopped. |
+| Scale to 0 | 2 → 0: every web pod stops. |
+| Cordon | No new pods are placed on worker-2. The pods that run there stay. |
+| Uncordon | worker-2 takes new pods again. Pods that left it do not come back by themselves. |
+
+When a dialog was opened on a pod, its first row says whose pod it is: `web-55ff88695f-l9gft belongs to the Deployment lab/web.`
+
+### Scale: the number
+
+`s` first asks for the number. It opens with the current one, marked: the first digit replaces it, `Backspace` edits it. `Enter` runs the dry-run and shows the confirmation above; `Esc` there comes back to the number.
+
+```text
+╭─ Scale · Deployment · lab/web ───────────────────────────────────────╮
+│                                                                      │
+│  How many pods should lab/web have? Now 2.                           │
+│                                                                      │
+│  Pods     3▏                                                         │
+│                                                                      │
+│  ◷ The HPA lab/web also sets this number (1 to 10) and may change it │
+│    back.                                                             │
+│                                                                      │
+╰─────────────────────────────────────────────── ⏎ check   esc cancel ─╯
+```
+
+A refused value stays as typed, and `Enter` does nothing:
+
+```text
+╭─ Scale · Deployment · lab/web ───────────────────────────────────────╮
+│                                                                      │
+│  How many pods should lab/web have? Now 2.                           │
+│                                                                      │
+│  Pods     250▏                                                       │
+│                                                                      │
+│  × Only a number from 0 to 100.                                      │
+│                                                                      │
+╰───────────────────────────────────────────────────────── esc cancel ─╯
+```
+
+### Delete a pod: type its name
+
+`Enter` appears only when the name matches exactly. Before that the row under it says `Type the pod's name to delete it.`
+
+```text
+╭─ Delete · Pod · lab/crash ───────────────────────────────────────────╮
+│                                                                      │
+│  lab/crash is gone for good: nothing starts it again.                │
+│                                                                      │
+│  ◷ It keeps crashing (CrashLoopBackOff). Deleting it will probably   │
+│    not fix that; read its logs first.                                │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+│  Name     cra▏                                                       │
+│           Type the pod's name to delete it.                          │
+│                                                                      │
+╰───────────────────────────────────────────────────────── esc cancel ─╯
+```
+
+```text
+╭─ Delete · Pod · lab/web-55ff88695f-l9gft ────────────────────────────╮
+│                                                                      │
+│  A new pod replaces it: the Deployment lab/web starts one.           │
+│                                                                      │
+│  ◷ It is the last running pod of lab/web. The service stops until    │
+│    the new one is ready.                                             │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+│  Name     web-55ff88695f-l9gft▏                                      │
+│                                                                      │
+╰────────────────────────────────────────────── ⏎ delete   esc cancel ─╯
+```
+
+| Pod | Text |
+|---|---|
+| has a controller | A new pod replaces it: the Deployment lab/web starts one. |
+| has none | lab/crash is gone for good: nothing starts it again. |
+| belongs to a Job | The Job lab/migrate may start a new one, but that is not certain. |
+| the last running copy | `◷` It is the last running pod of lab/web. The service stops until the new one is ready. |
+| CrashLoopBackOff | `◷` It keeps crashing (CrashLoopBackOff). Deleting it will probably not fix that; read its logs first. |
+
+A pod can have both warnings.
+
+### Rollout undo (`u`)
+
+On a Deployment in Resources, and in Problems on a pod of the newest revision when an older one exists. The dialog names the image, and says that the rest of the template goes back too.
+
+```text
+╭─ Go back · Deployment · lab/web ─────────────────────────────────────╮
+│                                                                      │
+│  lab/web goes back to its previous version, revision 1. Kubernetes   │
+│  replaces its pods a few at a time.                                  │
+│                                                                      │
+│  Image    busybox:doesnotexist → busybox:1.36.1                      │
+│           Everything else in the pod template goes back as well.     │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ go back   esc cancel ─╯
+```
+
+Same image in both: `Image    busybox:1.36.1 in both; other settings of the template differ.` More than one container: one row each, changed ones first. No older revision: `× lab/web has no previous version to go back to.`
+
+### Cordon and uncordon (`o`)
+
+```text
+╭─ Close to new pods · Node · worker-2 ────────────────────────────────╮
+│                                                                      │
+│  No new pods are placed on worker-2. The pods that run there stay.   │
+│  Kubernetes calls this cordon.                                       │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰────────────────────────────────────────────── ⏎ cordon   esc cancel ─╯
+```
+
+### Drain (`i`)
+
+On a node, in the Nodes tab and its popup. The facts are those of the Drain safety report.
+
+```text
+╭─ Drain · Node · worker-2 ────────────────────────────────────────────╮
+│                                                                      │
+│  worker-2 is closed to new pods, then its 8 pods are evicted one     │
+│  after the other. Their controllers start new ones on other nodes.   │
+│                                                                      │
+│  Stay     2 from DaemonSets                                          │
+│  Removed  1 finished pod, with its logs                              │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would close the node.                  │
+│                                                                      │
+│  Name     worker-2▏                                                  │
+│                                                                      │
+╰─────────────────────────────────────────────── ⏎ drain   esc cancel ─╯
+```
+
+Refused, on the sample node. `Enter` is never offered:
+
+```text
+╭─ Drain · Node · k8rs-control-plane ──────────────────────────────────╮
+│                                                                      │
+│  × k8rs does not drain this node: 14 of its pods would be lost.      │
+│                                                                      │
+│  No controller  demo/api, lab/bad-config, lab/bad-image,             │
+│                 lab/bad-name and 10 more                             │
+│  Local data     none                                                 │
+│  Budgets        lab/web allows no eviction right now (2 pods)        │
+│                                                                      │
+│  k8rs has no --force and deletes no local data. Delete or move these │
+│  pods yourself first.                                                │
+│                                                                      │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+Only pods without a controller and pods with emptyDir data refuse a drain. A budget alone does not, because it can change while the drain runs; it is a warning: `◷ The budget lab/web allows no eviction right now. The drain will probably stop there.` Without another node that takes pods: `◷ No other node can take its pods. The new ones will wait.`
+
+While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120 s) before the next one. Only the last two finished ones are listed:
+
+```text
+╭─ Draining · Node · worker-2 ─────────────────────────────────────────╮
+│                                                                      │
+│  5 of 8 pods are gone   ━━━━━━━━━━━━━━━━━━──────────                 │
+│                                                                      │
+│  ✓ closed to new pods                                                │
+│  ✓ shop/cart-7d9f5c6b8-2kq4x                                         │
+│  ✓ shop/web-6b8f9d7c5-p8zlm                                          │
+│  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 120 s               │
+│  · 2 more to go                                                      │
+│                                                                      │
+│  Esc stops before the next pod. worker-2 then stays closed.          │
+│                                                                      │
+╰─────────────────────────────────────────────────────────── esc stop ─╯
+```
+
+- **`Esc`** stops: the eviction already sent is finished, no other one is sent. The row says `◌ Stopping after shop/web-6b8f9d7c5-xw2vd…`.
+- **`q`, `x`, `?` and the tab keys do nothing** while a drain runs, so it cannot be left half done by accident.
+- **Ctrl+C** quits at once. No other eviction is sent, and the node stays closed; the audit log has every eviction sent so far.
+
+The end, in the same dialog:
+
+```text
+╭─ Drain done · Node · worker-2 ───────────────────────────────────────╮
+│                                                                      │
+│  ✓ worker-2 is drained: 8 pods evicted, 1 finished pod removed.      │
+│                                                                      │
+│  2 pods of DaemonSets stay.                                          │
+│  The node stays closed to new pods. Press o on it to open it again.  │
+│                                                                      │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+```text
+╭─ Drain stopped · Node · worker-2 ────────────────────────────────────╮
+│                                                                      │
+│  × Stopped at shop/db-0: the budget shop/db allows no eviction now.  │
+│                                                                      │
+│  5 of 8 pods were evicted. Still there:                              │
+│  shop/db-0, shop/db-1, shop/web-6b8f9d7c5-xw2vd                      │
+│                                                                      │
+│  k8rs does not try again by itself. The node stays closed to new     │
+│  pods: press i to go on later, or o to open it again.                │
+│                                                                      │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+The first row for the other ends; the rest is as in "stopped":
+
+- by `Esc`: `◷ Stopped by you after 5 of 8 pods.`
+- timed out: `× Timed out: shop/web-6b8f9d7c5-xw2vd was still there after 120 s.`
+- any other error: `× Stopped at shop/db-0: <reason>.`
+
+More than 4 pods left are cut to `… and N more`.
+
+### Shell (`e`)
+
+A pod with more than one container first shows the container picker of the log view. There is no dry-run for a shell.
+
+```text
+╭─ Shell · Pod · lab/web-55ff88695f-l9gft ─────────────────────────────╮
+│                                                                      │
+│  Opens sh in the container c. k8rs steps aside until you type exit.  │
+│                                                                      │
+│  ◷ What you do in there changes the running container, and k8rs does │
+│    not check it. The audit log records only the start and the end.   │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+╰──────────────────────────────────────────────── ⏎ open   esc cancel ─╯
+```
+
+### Port-forward (`w`)
+
+Two inputs; `Tab` goes to the other one. The pod's port is filled in when a container names one. The local port is the same number, or that plus 8000 below 1024 (80 → 8080).
+
+```text
+╭─ Forward a port · Pod · lab/http ────────────────────────────────────╮
+│                                                                      │
+│  Opens a port on this computer that leads to the pod. Only this      │
+│  computer can reach it. It closes when k8rs quits, when you switch   │
+│  the context, or when the pod goes away.                             │
+│                                                                      │
+│  Pod port    80                                                      │
+│  Local port  8080▏                                                   │
+│                                                                      │
+│  Then open   http://127.0.0.1:8080                                   │
+│                                                                      │
+│  Context     kind-k8rs                                               │
+│                                                                      │
+╰─────────────────────────── ⏎ forward   tab other field   esc cancel ─╯
+```
+
+A local port already in use. Nothing was opened:
+
+```text
+╭─ Forward a port · Pod · lab/http ────────────────────────────────────╮
+│                                                                      │
+│  Opens a port on this computer that leads to the pod. Only this      │
+│  computer can reach it. It closes when k8rs quits, when you switch   │
+│  the context, or when the pod goes away.                             │
+│                                                                      │
+│  Pod port    80                                                      │
+│  Local port  8080▏                                                   │
+│                                                                      │
+│  × Port 8080 is already in use on this computer. Type another one.   │
+│                                                                      │
+╰─────────────────────────────────────── tab other field   esc cancel ─╯
+```
+
+A pod has at most one forward. `w` on a pod that has one asks to stop it:
+
+```text
+╭─ Stop the forward · Pod · lab/http ──────────────────────────────────╮
+│                                                                      │
+│  127.0.0.1:8080 no longer leads to port 80 of lab/http.              │
+│                                                                      │
+╰─────────────────────────────────────────────── ⏎ stop   esc keep it ─╯
+```
+
+A pod that goes away closes its forward: `× The forward to lab/http is closed: the pod is gone.` on the status line.
+
+### Approve a CSR (`a`)
+
+In the Certificates report, on a pending request.
+
+```text
+╭─ Approve · CSR · k8rs-pending ───────────────────────────────────────╮
+│                                                                      │
+│  Signs a client certificate for kubernetes-admin. Whoever holds it   │
+│  can use the cluster as that user until it expires, and it cannot be │
+│  taken back.                                                         │
+│                                                                      │
+│  User     kubernetes-admin                                           │
+│  Groups   system:masters, system:authenticated                       │
+│  Signer   kubernetes.io/kube-apiserver-client                        │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+│  Name     k8rs-pen▏                                                  │
+│           Type the request's name to approve it.                     │
+│                                                                      │
+╰───────────────────────────────────────────────────────── esc cancel ─╯
+```
+
+### Edit (`m`): the changes before they are sent
+
+`m` opens the object in `$EDITOR`. After the editor closes, a view (not a popup) shows what Kubernetes would change, from the dry-run. Lines without a sign are unchanged. Three unchanged lines are kept around each change, and `⋯` stands for the rest.
+
+- `+` lines are in the ok role, `-` lines in the error role, and the sign is always drawn.
+- Hidden values stay hidden here too, and `v` shows them. One that changed reads `<hidden, changed · v reveals>`.
+- `Enter` sends it, `Esc` throws the changes away.
+- Nothing changed: the status line says `· lab/web: no changes, nothing was sent.`
+
+120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────────────────────────────────────────────── values hidden ─╮
+│  ✓ Dry-run passed: Kubernetes would accept this.                                                                     │
+│  The pod template changes, so the 2 pods of lab/web are replaced.                                                    │
+│                                                                                                                      │
+│   spec:                                                                                                              │
+│     progressDeadlineSeconds: 600                                                                                     │
+│ -   replicas: 2                                                                                                      │
+│ +   replicas: 3                                                                                                      │
+│     revisionHistoryLimit: 10                                                                                         │
+│     selector:                                                                                                        │
+│       matchLabels:                                                                                                   │
+│ ⋯                                                                                                                    │
+│           - <hidden · v reveals>                                                                                     │
+│           - <hidden · v reveals>                                                                                     │
+│           - <hidden · v reveals>                                                                                     │
+│ -         image: busybox:1.36.1                                                                                      │
+│ +         image: busybox:1.37.0                                                                                      │
+│           imagePullPolicy: IfNotPresent                                                                              │
+│           name: c                                                                                                    │
+│           resources: {}                                                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰────────────────────────────────────────────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl edit deployment web -n lab                                                                    kubectl parity
+  ⏎ apply   esc discard   v reveal values   j/k scroll   g/G top / bottom   ? help   q quit
+```
+
+80×24. The view scrolls when the changes do not fit:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────── values hidden ─╮
+│  ✓ Dry-run passed: Kubernetes would accept this.                             │
+│  The pod template changes, so the 2 pods of lab/web are replaced.            │
+│                                                                              │
+│   spec:                                                                      │
+│     progressDeadlineSeconds: 600                                             │
+│ -   replicas: 2                                                              │
+│ +   replicas: 3                                                              │
+│     revisionHistoryLimit: 10                                                 │
+│     selector:                                                                │
+│       matchLabels:                                                           │
+│ ⋯                                                                            │
+│           - <hidden · v reveals>                                             │
+│           - <hidden · v reveals>                                             │
+│           - <hidden · v reveals>                                             │
+│ -         image: busybox:1.36.1                                              │
+│ +         image: busybox:1.37.0                                              │
+╰────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl edit deployment web -n lab                            kubectl parity
+  ⏎ apply  esc discard  v reveal values  j/k scroll  ? help  q quit
+```
+
+Rejected. `m` opens the same text again, so the work is not lost; `Esc` throws it away:
+
+```text
+╭─ Edit · Deployment · lab/web ────────────────────────────────────────╮
+│                                                                      │
+│  × Dry-run rejected, so nothing was changed.                         │
+│    spec.template.spec.containers[0].image: Required value            │
+│                                                                      │
+│  Your text is kept until you close this.                             │
+│                                                                      │
+╰───────────────────────────────────────── m edit again   esc discard ─╯
+```
+
+Someone else changed the object meanwhile: `× Someone else changed lab/web while you were editing, so nothing was changed.` There `m` is not offered, because the text is based on an old version.
+
+### Status line: what happened, and what is going on
+
+It takes the rule above the `$` line, so nothing moves and no row is lost. It never blocks the screen.
+
+120×36, after a restart:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Config   Access   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   HorizontalPodAutoscalers
+╭─ Deployments · deploy · all namespaces · 4 ───────────────────────────────────────────────── / filter · n namespace ─╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE                                           │
+│ ✓ demo               web                    2/2   2          2         8d                                            │
+│ ✓ kube-system        coredns                2/2   2          2         8d                                            │
+│▶✓ lab                web                    2/2   2          2         23h                                           │
+│ ✓ local-path-storage local-path-provisioner 1/1   1          1         8d                                            │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                                                             │
+│                                                                                                                      │
+│  Ready       ████████████████████████  2 / 2                                                                         │
+│  Image       busybox:1.36.1                                                                                          │
+│  Strategy    RollingUpdate · max surge 25% · max unavailable 25%                                                     │
+│  Selector    app=web                                                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+── ◌ lab/web: 1 of 2 new pods ready ────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get deployments -A                                                                            kubectl parity
+  ←/→ kind   j/k move   d describe   y YAML   t restart   s scale   u go back   m edit   / filter   ? help   q quit
+```
+
+80×24, after a restart:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
+────────────────────────────────────────────────────────────────────────────────
+ [Workloads]  Network   Storage   Config   Access   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
+╭─ Deployments · deploy · all namespaces · 4 ──────────────────────────────────╮
+│   NAMESPACE          NAME                   READY UP-TO-DATE AVAILABLE AGE   │
+│ ✓ demo               web                    2/2   2          2         8d    │
+│ ✓ kube-system        coredns                2/2   2          2         8d    │
+│▶✓ lab                web                    2/2   2          2         23h   │
+│ ✓ local-path-storage local-path-provisioner 1/1   1          1         8d    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ lab/web ────────────────────────────────────────────────────────────────────╮
+│  ✓ All 2 pods are ready.                                                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+── ◌ lab/web: 1 of 2 new pods ready ────────────────────────────────────────────
+ $ kubectl get deployments -A                                    kubectl parity
+  ←/→ kind  j/k move  d describe  y YAML  t restart  s scale  ? help  q quit
+```
+
+| State | Text |
+|---|---|
+| going on | `◌ lab/web: 1 of 2 new pods ready` · scaling down: `◌ lab/web: 2 pods still have to stop` |
+| stuck | `× lab/web: 0 of 1 new pods ready · ImagePullBackOff: the image busybox:doesnotexist could not be pulled…` (the sentence of Problems) |
+| done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` |
+| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
+| the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
+
+- A `✓`, and any line about something that is over, goes away with the next key press. `◌` and stuck stay until they change.
+- One line at a time: a new operation replaces the older one's line. A context switch clears it.
+
+### Keys on a pod: the popup
+
+The pod popup gets the owner and, under a rule, the keys that work on this pod. The same keys work on the row in the list, with the same meaning. A view or dialog opened from the popup comes back to the popup on `Esc`.
+
+- `t`, `s` and `m` act on the owner. They are left out when there is none, or when it is not a Deployment, StatefulSet or DaemonSet; a DaemonSet has no `s`.
+- Under `--read-only` only `l`, `d` and `y` are listed.
+- At 80×24 the blank lines go. When it is still too high, the container rows are cut first; the keys always stay.
+
+A pod with an owner, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · lab · 18 ─────────────────────────────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE NAME                 READY STATUS                     RESTARTS     AGE                                     │
+│ lab       bad-config           0/1   CreateContainerConfigError 0            23h                                     │
+│ lab       bad-image            0/1   ImagePullBackOff           0            23h                                     │
+│ lab       bad-name             0/1   InvalidImageName           0            23h                                     │
+│ lab       broken-job╭─ Pod · lab/web-55ff88695f-l9gft ─────────────────────────────────────────╮                     │
+│ lab       chatty    │                                                                          │                     │
+│ lab       clean-exit│  Status     Running                                                      │                     │
+│ lab       crash     │                                                                          │                     │
+│ lab       db-0      │  Container  c   busybox:1.36.1                                           │                     │
+│ lab       http      │    restarts 1   last run Terminated · Unknown · exit code 255            │                     │
+│ lab       init-crash│    ready    yes                                                          │                     │
+│ lab       killed    │                                                                          │                     │
+│ lab       oom       │  Where      node k8rs-control-plane   pod IP 10.244.0.21                 │                     │
+│ lab       stopped   │  Owner      Deployment lab/web                                           │                     │
+│ lab       stuck     │                                                                          │                     │
+│ lab       unhealthy │  Next step to learn                                                      │                     │
+│▶lab       web-55ff88│    $ kubectl describe pod web-55ff88695f-l9gft -n lab                    │                     │
+│ lab       web-55ff88│    shows its events and settings                                         │                     │
+│ lab       with-volum│                                                                          │                     │
+│                     ├──────────────────────────────────────────────────────────────────────────┤                     │
+│                     │  l logs     d describe   y YAML    e shell   w forward a port            │                     │
+│                     │  t restart  s scale      m edit    on the Deployment lab/web             │                     │
+│                     │  Delete  delete this pod                                                 │                     │
+│                     ╰────────────────────────────────────────────────────────────── esc close ─╯                     │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod web-55ff88695f-l9gft -n lab                                                      kubectl parity
+  esc close   ? help   q quit
+```
+
+A pod without one, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ P╭─ Pod · lab/crash ────────────────────────────────────────────────────╮───╮
+│ NA│  Status     CrashLoopBackOff                                         │  …│
+│ la│  What it means                                                       │  …│
+│ la│    It crashed (exit code 1); Kubernetes waits longer before each     │  …│
+│ la│    restart                                                           │  …│
+│ la│  Container  crash   busybox:1.36.1                                   │  …│
+│ la│    restarts 284   last run Terminated · Error · exit code 1          │) …│
+│ la│    ready    no                                                       │o)…│
+│▶la│  Where      node k8rs-control-plane   pod IP 10.244.0.8              │o)…│
+│ la│  Owner      none · nothing starts it again                           │) …│
+│ la│  Next step to learn                                                  │) …│
+│ la│    $ kubectl logs crash -n lab --previous                            │o)…│
+│ la│    shows why the last run crashed                                    │o)…│
+│ la├──────────────────────────────────────────────────────────────────────┤o)…│
+│ la│  l logs     d describe   y YAML    e shell   w forward a port        │o)…│
+│ la│  Delete  delete this pod                                             │  …│
+│ la╰────────────────────────────────────────────────────────── esc close ─╯o)…│
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod crash -n lab                             kubectl parity
+  esc close  ? help  q quit
+```
+
+### Keys on a problem and on a node: the popups
+
+Problems: the pod keys above on a finding that has a pod, and `u` when going back can help. The bottom of the popup of a `lab/web` pod whose new image does not exist:
+
+```text
+╭─ Problem · lab/web-6c9d8f7b54-tq8zs ─────────────────────────────────╮
+│  Status     × error · ImagePullBackOff                               │
+│  What it means                                                       │
+│    The image busybox:doesnotexist could not be pulled.               │
+│  Owner      Deployment lab/web · revision 2, the newest              │
+├──────────────────────────────────────────────────────────────────────┤
+│  u go back to revision 1 (busybox:1.36.1)                            │
+│  l logs     d describe   y YAML    e shell   w forward a port        │
+│  t restart  s scale      m edit    on the Deployment lab/web         │
+│  Delete  delete this pod                                             │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+Nodes. On a node that is closed, `o` reads `o open to new pods`:
+
+```text
+╭─ Node · worker-2 ────────────────────────────────────────────────────╮
+│  Runtime     containerd://2.3.4 · Debian GNU/Linux 13 (trixie)       │
+│  Kernel      7.3.8-1-cachyos (amd64)                                 │
+├──────────────────────────────────────────────────────────────────────┤
+│  d describe   y YAML   o close to new pods   i drain                 │
+╰────────────────────────────────────────────────────────── esc close ─╯
+```
+
+### Key lines and help in write mode
+
+The write keys come after the read keys of the row, and what does not fit is dropped from the right as always; the popup and the help have them all.
+
+```text
+  l logs   d describe   y YAML   ⏎ detail   e shell   t restart   s scale   m edit   w forward   ? help   q quit
+  ←/→ kind   j/k move   d describe   y YAML   t restart   s scale   u go back   m edit   / filter   ? help   q quit
+  d describe   y YAML   ⏎ detail   o cordon   i drain   j/k move   ? help   q quit
+  l logs  d describe  y YAML  ⏎ detail  e shell  t restart  ? help  q quit
+  ←/→ kind  j/k move  d describe  y YAML  t restart  s scale  ? help  q quit
+  d describe  y YAML  ⏎ detail  o cordon  i drain  j/k move  ? help  q quit
+```
+
+Help over Pods in write mode, 120×36 and 80×24:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · lab · 18 ─────────────────────────────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE NAME                 READY STATUS                     RESTARTS     AGE                                     │
+│ lab       bad-config           0/1   CreateContainerConfigError 0            23h                                     │
+│ lab       bad-image            ╭─ Keys ─────────────────────────────────────────────╮                                │
+│ lab       bad-name             │                                                    │                                │
+│ lab       broken-job-svvrd     │  Everywhere                                        │                                │
+│ lab       chatty               │  1-6 · Tab         switch tab                      │                                │
+│ lab       clean-exit           │  j k · ↑ ↓ · g G   move · first / last row         │                                │
+│▶lab       crash                │  x                 switch context                  │                                │
+│ lab       db-0                 │  r                 try again after a failure       │                                │
+│ lab       http                 │  ? · q             help · quit                     │                                │
+│ lab       init-crash           │                                                    │                                │
+│ lab       killed               │  On Pods                                           │                                │
+│ lab       oom                  │  Enter             open detail                     │                                │
+│ lab       stopped              │  Esc               close popup / clear filter      │                                │
+│ lab       stuck                │  /                 filter by name                  │                                │
+│ lab       unhealthy            │  n                 pick namespace, or all          │                                │
+│ lab       web-55ff88695f-l9gft │  l                 logs of the selected pod        │                                │
+│ lab       web-55ff88695f-xdqzr │  d · y             describe · YAML                 │                                │
+│ lab       with-volume          │  e · w             shell · forward a port          │                                │
+│                                │  t · s             restart · scale its owner       │                                │
+│                                │  m · Delete        edit its owner · delete the pod │                                │
+│                                │                                                    │                                │
+│                                │  k8rs changes the cluster only after you confirm.  │                                │
+│                                │  Every try is written to the audit log.            │                                │
+│                                │                                                    │                                │
+│                                ╰────────────────────────────────────────────────────╯                                │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab                                                                               kubectl parity
+  ? close help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · lab╭─ Keys ─────────────────────────────────────────────╮────────────╮
+│ NAMESPACE N│  Everywhere                                        │ESTARTS    …│
+│ lab       b│  1-6 · Tab         switch tab                      │           …│
+│ lab       b│  j k · ↑ ↓ · g G   move · first / last row         │           …│
+│ lab       b│  x                 switch context                  │           …│
+│ lab       b│  r                 try again after a failure       │           …│
+│ lab       c│  ? · q             help · quit                     │ (19h ago) …│
+│ lab       c│  On Pods                                           │84 (4m ago)…│
+│▶lab       c│  Enter             open detail                     │84 (3m ago)…│
+│ lab       d│  Esc               close popup / clear filter      │ (19h ago) …│
+│ lab       h│  /                 filter by name                  │ (19h ago) …│
+│ lab       i│  n                 pick namespace, or all          │86 (6m ago)…│
+│ lab       k│  l                 logs of the selected pod        │85 (3m ago)…│
+│ lab       o│  d · y             describe · YAML                 │85 (2m ago)…│
+│ lab       s│  e · w             shell · forward a port          │84 (2m ago)…│
+│ lab       s│  t · s             restart · scale its owner       │           …│
+│ lab       u│  m · Delete        edit its owner · delete the pod │62 (3m ago)…│
+╰────────────╰────────────────────────────────────────────────────╯────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab                                       kubectl parity
+  ? close help  q quit
+```
+
+The other write keys, each in its own group: Problems `u` go back to the previous version · Nodes `o · i` cordon · drain · Resources `t · s`, `u · m` on the workloads · Analysis, Certificates `a` approve the request. The closing lines at 120×36:
+
+| Mode | Lines |
+|---|---|
+| writes on | `k8rs changes the cluster only after you confirm.` · `Every try is written to the audit log.` |
+| `--read-only` | `k8rs only reads. It never changes your cluster.` · `The $ line shows the same view as kubectl.` (as today, without any write key) |
+| protected, writes off | `Writes are off: this context is protected.` · `Any write key asks for its name to turn them on.` |
+
+### Header: read-only, protected, forwards
+
+```text
+plain, --read-only, a forward:
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0  ⇄ lab/http:8080           ● connected
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ kind-k8rs · v1.37.0  ⇄ lab/http:8080                      ● connected
+a protected context: writes off, writes on, under --read-only (the whole row is red):
+ ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                      PROTECTED · writes off   ● connected
+ ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                       PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                       PROTECTED · read-only   ● connected
+ ⬢ k8rs │ prod-eu · v1.37.0                PROTECTED · writes off   ● connected
+ ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · read-only   ● connected
+```
+
+- **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
+- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`. The words about writes and the connection state always stay.
+- **Forwards** are named `⇄ namespace/pod:local port`, as many as fit, then `+2`.
+
+### Protected contexts (production guard)
+
+In the context picker `p` protects the highlighted context, at once and without a question. The context then starts with writes off; if it is the current one, they go off now.
+
+```text
+╭─ Context ──────────────────────────────────╮
+│                                            │
+│▶ kind-k8rs   current                       │
+│  kind-test                                 │
+│  prod-eu     protected                     │
+│                                            │
+╰─────────────────── ⏎ pick  p protect  esc ─╯
+```
+
+On a protected context the border says `p unprotect`. When the marks file cannot be read, `p` is not offered. When it cannot be written, the same place says so and the mark is not set:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│▶ kind-k8rs   current · protected                                     │
+│  kind-test   protected                                               │
+│  prod-eu     protected                                               │
+│                                                                      │
+│  × ~/.config/k8rs/marked-contexts could not be read (permission      │
+│    denied), so every context counts as protected.                    │
+│                                                                      │
+╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+```
+
+**Turning writes on** has no key of its own. Any write key in a protected context asks for the name:
+
+```text
+╭─ Writes are off · prod-eu ───────────────────────────────────────────╮
+│                                                                      │
+│  This context is protected, so k8rs only reads here.                 │
+│  Type its name to turn writes on until you leave it.                 │
+│                                                                      │
+│  Context  prod-eu                                                    │
+│  Name     prod▏                                                      │
+│                                                                      │
+╰────────────────────────────────────────────────── esc keep them off ─╯
+```
+
+With the right name the border says `⏎ turn writes on   esc keep them off`. The write key then has to be pressed again. Under `--read-only` a write key does nothing and this never opens.
+
+**Removing the protection** turns writes on as well, so it asks for the name in the same way:
+
+```text
+╭─ Remove the protection · prod-eu ────────────────────────────────────╮
+│                                                                      │
+│  k8rs will be able to change this cluster again, now and after every │
+│  start.                                                              │
+│                                                                      │
+│  Context  prod-eu                                                    │
+│  Name     prod-eu▏                                                   │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ remove   esc keep it ─╯
 ```
 
 ## States

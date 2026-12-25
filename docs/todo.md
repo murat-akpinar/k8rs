@@ -1941,7 +1941,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the todo.md rule "v1 is read-only"
   - Acceptance (manual): the user approved → `grep -n "write-operations" docs/PROJECT.md`; `grep -n "read-only" .claude/rules/kubernetes.md CLAUDE.md docs/todo.md` shows the new wording
 
-- [ ] Screen design: write dialogs
+- [x] Screen design: write dialogs
   - `docs/screens.md` first:
     - the confirmation dialog: the consequence in plain words, the API server's dry-run verdict, confirm or Esc
     - the typed-name prompt
@@ -1960,10 +1960,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the local port input of a port-forward, with a port already in use
     - one key per operation, as made final in the write decision (provisional in the Phase 4 key table)
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
+  - **Answers (user, 2026-12-25):** approved as drawn (`docs/screens.md`, "Write dialogs"). The Problems and Nodes popups take their keys too; removing a protection asks for the context's name; a running drain keeps the screen, `Esc` stops it, `q` and `x` do nothing.
 
 - [ ] Pod popup: the read keys (user, 2026-12-25)
   - Uses: the popup mockup; `open_log`, `open_describe`, `open_yaml`; the `app.detail` arm of `handle_key` (`src/app.rs`), which swallows every key today
-  - Produces: `l`, `d` and `y` work while the pod popup is open and act on the pod it shows; the popup lists them. The write keys join the row in their own boxes.
+  - Produces: `l`, `d` and `y` work while the pod popup is open and act on the pod it shows; the popup lists them. The Problems popup takes them too (a finding without a pod keeps the keys its row has), and the Node popup takes `d` and `y`. `Esc` from the view comes back to the popup. The write keys join the row in their own boxes.
   - Acceptance: a test per key through `handle_key` with the popup open; `Esc` from the view comes back as the mockup says; keys the popup does not list still do nothing
   - Acceptance: tui-snapshot at 120×36 and 80×24
 
@@ -1992,6 +1993,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Production guard (user, 2026-12-25)
   - Uses: the write decision; the context picker; `App.read_only`; the saved-theme file code (decision 005)
+  - Screen: `docs/screens.md`, "Protected contexts". `p` in the picker marks at once; removing the mark asks for the context's name. No key of its own turns writes on: a write key in a marked context opens the name prompt. Until the first write key exists, unit tests open that prompt.
   - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks". The action the decision names turns writes on for the current context only; under `--read-only` it does nothing.
   - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off; the action turns writes on, a context switch undoes it, and under `--read-only` it changes nothing
   - Acceptance: tui-snapshot of the header and the picker
@@ -2053,6 +2055,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Rollout restart from the UI
   - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
+  - Produces: the status line in the rule above the `$` line, with its `✓` texts, which goes away with the next key press; every later operation uses it.
   - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. In write mode the help line "k8rs only reads…" is replaced as the mockup says. A context switch drops the open `Confirm`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
   - Acceptance, with writes enabled (the default or its flag, per the decision):
     - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains a line
@@ -2068,6 +2071,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces:
     - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`: one patch, no read or update of the scale subresource, so a role that may `kubectl scale` may do it here (https://github.com/derailed/k9s/issues/4341)
     - a number input limited to `0..=SCALE_MAX` (= 100) that opens with the current number, not 1 (https://github.com/derailed/k9s/issues/288); anything else is refused, not filtered to its digits (https://github.com/derailed/k9s/issues/4292). A current number above `SCALE_MAX` is shown, but only a value in the range can be sent
+    - the warning when an HPA (the store Problems reads) also sets the number
     - `scale_consequence(name: &str, from: i32, to: i32) -> String`, for example "2 → 0: every web pod stops"
   - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with one audit line per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
   - Acceptance: unit tests for the input parsing, a current number above `SCALE_MAX`, a paste into the input (as decided in the paste box), and `scale_consequence`
@@ -2085,7 +2089,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Follow-up after a restart or a scale (user, 2026-12-25)
   - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules
-  - Produces: one status line, for example "lab/web: 2/3 new pods ready". It does not block the screen. When a new pod is stuck it shows the reason Problems gives; it goes away when the rollout is done, and on a context switch.
+  - Produces: progress in the status line of "Rollout restart from the UI", worded as in `docs/screens.md`, for example "lab/web: 1 of 2 new pods ready". It does not block the screen. When a new pod is stuck it shows the reason Problems gives; it goes away when the rollout is done, and on a context switch.
   - Acceptance: unit tests for progress, stuck, done, scale to 0, an object deleted meanwhile, and the line being cleared
   - Acceptance, with writes enabled: tui-snapshot of a restart of `lab/web`, and of a rollout stuck on an image that does not exist. Re-run `scripts/cluster.sh seed-extra` afterwards.
 
@@ -2102,7 +2106,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
 
 - [ ] Cordon and uncordon
-  - Uses: `Ops`, `Confirm`; the Nodes tab
+  - Uses: `Ops`, `Confirm`; the Nodes tab and its popup
   - Produces: `Op::Cordon { node: String, uid: String, cordon: bool }`, which patches `spec.unschedulable`; and `cordon_patch(cordon: bool) -> serde_json::Value` (via `k8s_openapi::serde_json`)
   - Acceptance, with writes enabled: `kubectl --context kind-k8rs get node k8rs-control-plane -o jsonpath='{.spec.unschedulable}'` follows both ways; audit lines written
   - Acceptance: unit test for `cordon_patch` and the consequence text, for both `true` and `false`
@@ -2114,7 +2118,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `evicted` leaves out finished pods, which `kubectl drain` evicts too. This drain evicts them as well: the approved Drain safety screen already says "the drain removes 3 finished pods" (`docs/screens.md`).
   - Produces: `Op::Drain { node: String, uid: String }`. The dialog shows `drain_report`.
     - It is refused while there are `NoController` or `EmptyDir` blockers, because k8rs offers neither `--force` nor emptyDir deletion.
-    - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each.
+    - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each. One pod at a time: the next eviction waits until the last pod is gone.
+    - While it runs the dialog keeps the screen: `Esc` stops before the next pod, `q`, `x`, `?` and the tab keys do nothing, Ctrl+C quits at once (user, 2026-12-25). Unit tests press each through `handle_key`.
     - A node that is already cordoned is drained too; the cordon step is skipped (https://github.com/derailed/k9s/issues/2273).
     - Evictions send no grace period of their own (`EvictParams.delete_options` stays `None`), so each pod keeps its own and its preStop hook runs. k9s sent 0 and killed pods at once (https://github.com/derailed/k9s/issues/2129).
     - Each eviction is dry-run first through `EvictParams.post_options` (`kube-core-5.3.0/src/subresource.rs`); a rejected dry-run, a 429 too, stops the drain like a refused eviction. Not verified: that the API server honours it on evictions. Try it on kind first; if it does not, ask the user.
@@ -2169,7 +2174,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
     - the header lists active forwards
-    - a key stops one, also for a pod with a single container (https://github.com/derailed/k9s/issues/1420)
+    - one forward per pod; `w` on a pod that has one asks to stop it, also for a pod with a single container (https://github.com/derailed/k9s/issues/1420)
     - a local port that is already in use is said before anything opens
     - quitting closes all, and so does a context switch
     - a pod that goes away closes its forward with a message
@@ -2205,6 +2210,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
     2. show the diff between the dry-run result and the current object
     3. confirm, then replace, then write the audit line
+  - After a rejected dry-run `m` opens the same text again, so the temp directory lives until that dialog closes; after a conflict it is not offered. Acceptance: a test or a run with the scratch `EDITOR` shows the text is kept, and that the directory is gone after `Esc`.
   - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.
   - security-reviewer
 
