@@ -7,8 +7,8 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
-    ApiFailure, Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow,
-    ReportData, TableRow, apply_update, apply_watched, by_key, trim_events,
+    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
+    apply_update, apply_watched, by_key, trim_events,
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
@@ -122,7 +122,7 @@ pub struct App {
     pub events_error: Option<Failure>,
     pub jobs_error: Option<Failure>,
     pub hpas_error: Option<Failure>,
-    // Set by `r`; the event loop asks the stores with an unreadable object for a new LIST and clears it.
+    // Set by `r`; the event loop asks the lists with an unreadable object for a new LIST and clears it.
     pub relist: bool,
     pub scope: Option<String>,
     pub filter: String,
@@ -283,7 +283,8 @@ pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
     apply_watched(&mut app.job_objs, &mut app.jobs_error, update, by_key);
 }
 
-// A store whose watch goes on although it could not read an object; only a new LIST clears it.
+// A list the screen reads whose watch goes on although it could not read an object; only a new
+// LIST clears it. The report lists are empty while their tab is closed.
 pub fn has_unreadable(app: &App) -> bool {
     let stores = [
         &app.nodes_error,
@@ -292,8 +293,9 @@ pub fn has_unreadable(app: &App) -> bool {
         &app.jobs_error,
         &app.hpas_error,
     ];
-    let unreadable = |f: &Failure| f.kind == ApiFailure::Unreadable;
-    stores.into_iter().flatten().any(unreadable)
+    let kind = (app.tab == Tab::Resources).then_some(&app.resources.error);
+    let mut read = stores.into_iter().chain(kind).flatten();
+    read.any(Failure::is_unreadable) || app.reports.any_unreadable()
 }
 
 // Once per batch of updates, and again when `next_wake` passes.
@@ -926,6 +928,38 @@ mod tests {
         apply_reports(&mut a, id, update);
         press(&mut a, KeyCode::Char('r'));
         assert!(a.report_request.is_some() && reports_are_loading(&a));
+    }
+
+    #[test]
+    fn r_asks_for_a_new_list_beside_the_watch_of_an_unreadable_report_list() {
+        let update = |kind| {
+            let text = "x".into();
+            ReportUpdate::Services(Box::new(KindUpdate::Failed(Failure { kind, text })))
+        };
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        let mut a = connected(app());
+        press(&mut a, KeyCode::Char('5'));
+        let id = a.report_request.take().unwrap().id;
+        apply_reports(&mut a, id, listed_services());
+        let pdbs = ReportUpdate::Pdbs(Box::new(KindUpdate::Failed(denied)));
+        apply_reports(&mut a, id, pdbs);
+        apply_reports(&mut a, id, update(ApiFailure::Unreadable));
+        press(&mut a, KeyCode::Char('r'));
+        assert!(std::mem::take(&mut a.relist));
+        assert!(a.report_request.is_none() && a.reports.id == id);
+        apply_reports(&mut a, id, listed_services());
+        press(&mut a, KeyCode::Char('r'));
+        assert!(
+            !a.relist && a.report_request.is_some(),
+            "only the denied one is left"
+        );
+        apply_reports(&mut a, id + 1, update(ApiFailure::Unreadable));
+        press(&mut a, KeyCode::Char('1'));
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!a.relist, "the tab was left");
     }
 
     #[test]
@@ -2393,6 +2427,33 @@ mod tests {
         a.resources.listed = false;
         press(&mut a, KeyCode::Char('r'));
         assert!(a.kind_request.is_none(), "loading");
+    }
+
+    #[test]
+    fn an_unreadable_object_keeps_the_table_and_r_asks_for_a_new_list_beside_the_watch() {
+        let mut a = connected(resources());
+        a.resources.id = 4;
+        let rows = vec![table_row("lab", "a"), table_row("lab", "b")];
+        apply_kind(&mut a, 4, KindUpdate::Listed(rows));
+        let unreadable = || KindUpdate::Failed(failure(ApiFailure::Unreadable));
+        assert!(!apply_kind(&mut a, 4, unreadable()), "no timer");
+        assert!(!a.resources.retry_pending);
+        press(&mut a, KeyCode::Char('r'));
+        assert!(std::mem::take(&mut a.relist));
+        assert!(a.kind_request.is_none() && a.resources.id == 4);
+        apply_kind(&mut a, 4, KindUpdate::Applied(table_row("lab", "c")));
+        assert!(matches!(kind_state(&a.resources), Some(KindLoaded::Ready(r)) if r.len() == 3));
+        assert!(a.resources.error.is_some(), "a change does not end it");
+        a.tab = Tab::Pods;
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!a.relist, "another tab does not read this list");
+        a.tab = Tab::Resources;
+        apply_kind(&mut a, 4, KindUpdate::Listed(vec![]));
+        press(&mut a, KeyCode::Char('r'));
+        assert!(!a.relist, "cleared by the list");
+        apply_kind(&mut a, 4, unreadable());
+        press(&mut a, KeyCode::Right);
+        assert!(a.resources.error.is_none(), "another kind starts clean");
     }
 
     #[test]

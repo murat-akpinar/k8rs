@@ -1747,11 +1747,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per variant with `http://u:s3cret@proxy:1`, through `error_text` and `classify` (`ProxyProtocolUnsupported` needs a scheme other than http, https, socks5 or socks5h)
   - security-reviewer (credentials on screen)
 
-- [ ] `r` on the Analysis lists and the Resources table after an unreadable object
+- [x] `r` on the Analysis lists and the Resources table after an unreadable object
   - From the box above, by reading only: their `r` starts the watch over (`request_reports`, `retry_kind` / `request_kind`), so while the object stays unreadable the LIST fails and the rows that were there are gone. `watch_with_relist` (`src/k8s/watch.rs`) already does it without losing them.
   - The Resources table also starts over by itself 30 s after such a failure (`apply_kind`, `retry_pending`).
   - Also: the header of Resources says `× error` for it, not `◌ data incomplete`.
   - Acceptance: a unit test per place: after an unreadable object `r` keeps the rows; `docs/screens.md` updated
+  - Decided (user, 2026-12-25): the table stays and the header says `◌ data incomplete`, on Analysis too; `r` as in decision 012 (decision 013).
 
 - [ ] Drain safety: say when no other node can take the pods
   - From the design review (user, 2026-12-25): a node that nothing blocks is `✓ Safe to drain` even when it is the only node, and `can move` promises a new pod that has nowhere to run (`src/drain.rs`).

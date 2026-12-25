@@ -94,6 +94,10 @@ impl<T> Loaded<T> {
 // --- END FEATURE: loaded-state ---
 
 impl Failure {
+    pub fn is_unreadable(&self) -> bool {
+        self.kind == ApiFailure::Unreadable
+    }
+
     pub fn from_error(err: &anyhow::Error) -> Self {
         let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
             let text = error_text(err);

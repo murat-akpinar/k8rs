@@ -987,6 +987,47 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_object_of_the_open_tabs_own_list_says_so_there_only() {
+        use crate::k8s::{KindUpdate, ReportUpdate, TableRow};
+        let unreadable = || Failure {
+            kind: ApiFailure::Unreadable,
+            text: "x".into(),
+        };
+        let row = TableRow {
+            name: "kept".into(),
+            ..TableRow::default()
+        };
+        let mut live = connected();
+        (live.nodes_listed, live.pods_listed) = (true, true);
+        live.resources.listed = true;
+        live.resources.rows = vec![row];
+        live.resources.error = Some(unreadable());
+        let failed = KindUpdate::Failed(unreadable());
+        live.reports.apply(ReportUpdate::Pdbs(Box::new(failed)));
+        for (width, height) in [(120, 36), (80, 24)] {
+            for tab in [Tab::Resources, Tab::Analysis] {
+                live.tab = tab;
+                let rows = screen(width, height, &live);
+                assert!(rows[0].trim_end().ends_with("◌ data incomplete"), "{tab:?}");
+                let keys = &rows[usize::from(height) - 1];
+                assert_eq!(keys.matches("r try again").count(), 1, "{tab:?}: {keys}");
+                assert_eq!(rows.join("").contains("kept"), tab == Tab::Resources);
+            }
+        }
+        live.reports = Default::default();
+        live.tab = Tab::Analysis;
+        let listed = KindUpdate::Listed(vec![]);
+        live.reports.apply(ReportUpdate::Pdbs(Box::new(listed)));
+        let failed = KindUpdate::Failed(unreadable());
+        live.reports.apply(ReportUpdate::Csrs(Box::new(failed)));
+        let rows = screen(80, 24, &live);
+        assert!(rows[0].contains("◌ data incomplete") && rows[23].contains("r try again"));
+        live.reports = Default::default();
+        live.tab = Tab::Pods;
+        assert!(screen(80, 24, &live)[0].contains("● connected"));
+    }
+
+    #[test]
     fn the_open_tabs_own_state_comes_before_data_incomplete() {
         let failure = |kind| {
             let text = "x".into();

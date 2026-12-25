@@ -156,6 +156,7 @@
 - Show a finished DaemonSet pod as removed by a drain
 - Hide commands and env values that some annotations and messages still showed
 - Hide the user and password of a proxy address in errors
+- Keep the Resources and Analysis rows when r asks for a new list
 
 ### Maintenance
 

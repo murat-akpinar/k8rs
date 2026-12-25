@@ -137,7 +137,8 @@ pub fn request_reports(app: &mut App) {
     });
 }
 
-// A denied list has no watch left to recover on its own, so `r` starts all of them again.
+// A denied list has no watch left to recover on its own, so `r` starts all of them again, but
+// not while one could not read an object: that would lose its rows (decision 013).
 pub fn analysis_key(app: &mut App, code: KeyCode) {
     use KeyCode::{Char, Down, Enter, Up};
     let len = drain_len(app);
@@ -150,7 +151,9 @@ pub fn analysis_key(app: &mut App, code: KeyCode) {
                 (app.drain.open, app.selected) = (Some(node.name.clone()), 0);
             }
         }
-        Char('r') if app.reports.any_failed() => request_reports(app),
+        Char('r') if app.reports.any_failed() && !app.reports.any_unreadable() => {
+            request_reports(app)
+        }
         _ => table_key(app, code, len),
     }
 }

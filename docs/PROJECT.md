@@ -65,6 +65,7 @@ Kept under `docs/decisions/`. Current list:
 - 010-dead-code-with-a-todo-box.md — `#[allow(dead_code)]` stays only under a `// TODO` that names an open box (accepted 2026-12-20)
 - 011-watch-restart.md — a watch starts over with a LIST only when its reconnect fails; tokio `time` feature, no new package (accepted 2026-12-24)
 - 012-relist-on-request.md — `r` asks for a new LIST beside the running watch after an unreadable object (accepted 2026-12-25)
+- 013-relist-on-every-list.md — the same for the Resources table and the Analysis lists (accepted 2026-12-25)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

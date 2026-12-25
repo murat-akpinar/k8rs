@@ -111,7 +111,8 @@ pub fn request_kind(app: &mut App) {
 
 // What the Resources table shows for the kind: `None` while the first answer is awaited.
 pub fn kind_state(r: &Resources) -> Option<KindLoaded<&[TableRow]>> {
-    match &r.error {
+    // After an unreadable object the watch goes on, so its rows stay; the header tells it.
+    match r.error.as_ref().filter(|f| !f.is_unreadable()) {
         Some(failure) => Some(loaded_failure(failure, "list", entry(r.kind).kubectl)),
         None => r.listed.then_some(KindLoaded::Ready(r.rows.as_slice())),
     }
@@ -146,7 +147,7 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
     let heals = r
         .error
         .as_ref()
-        .is_some_and(|f| f.kind.retries_on_its_own());
+        .is_some_and(|f| f.kind.retries_on_its_own() && !f.is_unreadable());
     let schedule = heals && !r.retry_pending;
     r.retry_pending |= schedule;
     schedule
@@ -207,11 +208,12 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
     };
     let kind = app.resources.kind;
     let rows = visible_rows(&app.resources).len();
+    let failed = |f: &Failure| !f.is_unreadable();
     match key.code {
         KeyCode::Left => step(app, -1),
         KeyCode::Right => step(app, 1),
         KeyCode::Char('/') => app.typing = true,
-        KeyCode::Char('r') if app.resources.error.is_some() => request_kind(app),
+        KeyCode::Char('r') if app.resources.error.as_ref().is_some_and(failed) => request_kind(app),
         KeyCode::Enter if kind == KindId::Event => table_key(app, key.code, rows),
         KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
         KeyCode::Enter | KeyCode::Char('y') if has_yaml(kind) => open_yaml(app),

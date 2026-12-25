@@ -156,7 +156,7 @@ struct Session {
     connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
     watch_tasks: RefCell<Vec<JoinHandle<()>>>,
-    // Asks the store watches for a new LIST; each ignores it unless it could not read an object.
+    // Asks the open watches for a new LIST; each ignores it unless it could not read an object.
     relist: watch::Sender<()>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
@@ -493,32 +493,39 @@ fn sync_yaml(app: &App, session: &Session) {
     sync_task(&session.yaml_task, wanted, |t| t.0, || stop_yaml(session));
 }
 
-fn watch_rows<R: KindRow + 'static>(
-    api: Api<R::Obj>,
-    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
-) -> JoinHandle<()> {
+// Where the rows of a Resources kind go, and the wish for a new LIST.
+type RowsOut = (
+    async_mpsc::Sender<KindUpdate<TableRow>>,
+    watch::Receiver<()>,
+);
+
+fn watch_rows<R: KindRow + 'static>(api: Api<R::Obj>, (tx, again): RowsOut) -> JoinHandle<()> {
     let config = watcher::Config::default().page_size(ROW_PAGE);
-    watch_kind(api, config, row_of::<R>, tx)
+    watch_with_relist(api, config, row_of::<R>, tx, again)
 }
 
 fn watch_gateway_rows(
     client: &kube::Client,
     kind: GatewayKind,
     namespace: Option<&str>,
-    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
+    (tx, again): RowsOut,
 ) -> JoinHandle<()> {
     let api = gateway_api(client, kind, namespace);
     let row = move |obj: &DynamicObject| gateway_row(kind, obj);
     let config = watcher::Config::default().page_size(ROW_PAGE);
-    watch_kind(api, config, row, tx)
+    watch_with_relist(api, config, row, tx, again)
 }
 
-fn watch_config_maps(
-    api: Api<ConfigMap>,
-    tx: async_mpsc::Sender<KindUpdate<TableRow>>,
-) -> JoinHandle<()> {
+fn watch_config_maps(api: Api<ConfigMap>, (tx, again): RowsOut) -> JoinHandle<()> {
     let config = watcher::Config::default().page_size(CONFIG_MAP_PAGE);
-    watch_kind(api, config, row_of::<ConfigMapRow>, tx)
+    watch_with_relist(api, config, row_of::<ConfigMapRow>, tx, again)
+}
+
+// Its page is the default 500: events can be many, and that keeps the round trips to a far cluster
+// few, at the price of a higher peak when events carry huge annotations (docs/todo.md).
+fn watch_event_rows(api: Api<CoreEvent>, (tx, again): RowsOut) -> JoinHandle<()> {
+    let config = watcher::Config::default();
+    watch_with_relist(api, config, row_of::<EventListRow>, tx, again)
 }
 
 // The one watch of the Resources tab's kind; a new kind or namespace replaces it.
@@ -533,37 +540,33 @@ fn begin_kind(session: &Session, request: KindRequest) {
     let _guard = runtime.enter();
     let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    let out = (tx, session.relist.subscribe());
     let ns = namespace.as_deref();
     let handle = match kind {
-        KindId::Deployment => watch_rows::<DeploymentRow>(scoped_api(&client, ns), tx),
-        KindId::StatefulSet => watch_rows::<StatefulSetRow>(scoped_api(&client, ns), tx),
-        KindId::DaemonSet => watch_rows::<DaemonSetRow>(scoped_api(&client, ns), tx),
-        KindId::Job => watch_rows::<JobRow>(scoped_api(&client, ns), tx),
-        KindId::CronJob => watch_rows::<CronJobRow>(scoped_api(&client, ns), tx),
-        KindId::Hpa => watch_rows::<HpaRow>(scoped_api(&client, ns), tx),
-        KindId::Service => watch_rows::<ServiceRow>(scoped_api(&client, ns), tx),
-        KindId::Ingress => watch_rows::<IngressRow>(scoped_api(&client, ns), tx),
-        KindId::IngressClass => watch_rows::<IngressClassRow>(Api::all(client), tx),
-        KindId::NetworkPolicy => watch_rows::<NetworkPolicyRow>(scoped_api(&client, ns), tx),
-        KindId::GatewayClass => watch_gateway_rows(&client, GatewayKind::Class, ns, tx),
-        KindId::Gateway => watch_gateway_rows(&client, GatewayKind::Gateway, ns, tx),
-        KindId::HttpRoute => watch_gateway_rows(&client, GatewayKind::Route, ns, tx),
-        KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), tx),
-        KindId::Pv => watch_rows::<PvRow>(Api::all(client), tx),
-        KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), tx),
-        KindId::ConfigMap => watch_config_maps(scoped_api(&client, ns), tx),
-        KindId::ServiceAccount => watch_rows::<ServiceAccountRow>(scoped_api(&client, ns), tx),
-        KindId::Role => watch_rows::<RoleRow>(scoped_api(&client, ns), tx),
-        KindId::RoleBinding => watch_rows::<RoleBindingRow>(scoped_api(&client, ns), tx),
-        KindId::ClusterRole => watch_rows::<ClusterRoleRow>(Api::all(client), tx),
-        KindId::ClusterRoleBinding => watch_rows::<ClusterRoleBindingRow>(Api::all(client), tx),
+        KindId::Deployment => watch_rows::<DeploymentRow>(scoped_api(&client, ns), out),
+        KindId::StatefulSet => watch_rows::<StatefulSetRow>(scoped_api(&client, ns), out),
+        KindId::DaemonSet => watch_rows::<DaemonSetRow>(scoped_api(&client, ns), out),
+        KindId::Job => watch_rows::<JobRow>(scoped_api(&client, ns), out),
+        KindId::CronJob => watch_rows::<CronJobRow>(scoped_api(&client, ns), out),
+        KindId::Hpa => watch_rows::<HpaRow>(scoped_api(&client, ns), out),
+        KindId::Service => watch_rows::<ServiceRow>(scoped_api(&client, ns), out),
+        KindId::Ingress => watch_rows::<IngressRow>(scoped_api(&client, ns), out),
+        KindId::IngressClass => watch_rows::<IngressClassRow>(Api::all(client), out),
+        KindId::NetworkPolicy => watch_rows::<NetworkPolicyRow>(scoped_api(&client, ns), out),
+        KindId::GatewayClass => watch_gateway_rows(&client, GatewayKind::Class, ns, out),
+        KindId::Gateway => watch_gateway_rows(&client, GatewayKind::Gateway, ns, out),
+        KindId::HttpRoute => watch_gateway_rows(&client, GatewayKind::Route, ns, out),
+        KindId::Pvc => watch_rows::<PvcRow>(scoped_api(&client, ns), out),
+        KindId::Pv => watch_rows::<PvRow>(Api::all(client), out),
+        KindId::StorageClass => watch_rows::<StorageClassRow>(Api::all(client), out),
+        KindId::ConfigMap => watch_config_maps(scoped_api(&client, ns), out),
+        KindId::ServiceAccount => watch_rows::<ServiceAccountRow>(scoped_api(&client, ns), out),
+        KindId::Role => watch_rows::<RoleRow>(scoped_api(&client, ns), out),
+        KindId::RoleBinding => watch_rows::<RoleBindingRow>(scoped_api(&client, ns), out),
+        KindId::ClusterRole => watch_rows::<ClusterRoleRow>(Api::all(client), out),
+        KindId::ClusterRoleBinding => watch_rows::<ClusterRoleBindingRow>(Api::all(client), out),
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX (10000 events: 37 MB); cap it in the watch if a cluster has far more.
-        // Events can be many: the default page of 500 keeps the round trips to a far cluster few,
-        // at the price of a higher peak when events carry huge annotations (docs/todo.md).
-        KindId::Event => {
-            let api = scoped_api::<CoreEvent>(&client, ns);
-            watch_kind(api, watcher::Config::default(), row_of::<EventListRow>, tx)
-        }
+        KindId::Event => watch_event_rows(scoped_api(&client, ns), out),
     };
     forward(runtime, rx, session.tx.clone(), move |u| {
         Msg::Kind(id, Box::new(u))
@@ -625,7 +628,7 @@ where
         Msg::Report(id, wrap(Box::new(u)))
     });
     let config = watcher::Config::default().page_size(ROW_PAGE);
-    watch_kind(api, config, slim, tx)
+    watch_with_relist(api, config, slim, tx, session.relist.subscribe())
 }
 
 fn stop_reports(session: &Session) {
@@ -1363,6 +1366,27 @@ mod tests {
         );
         start_requests(&mut app, &session);
         assert!(session.report_task.borrow().is_none());
+    }
+
+    #[test]
+    fn the_watch_of_every_kind_and_report_list_hears_the_request_for_a_new_list() {
+        for entry in crate::k8s::KINDS {
+            let session = session();
+            let request = KindRequest {
+                id: 1,
+                kind: entry.id,
+                namespace: None,
+            };
+            begin_kind(&session, request);
+            assert_eq!(session.relist.receiver_count(), 1, "{}", entry.title);
+        }
+        let session = session();
+        let request = ReportRequest {
+            id: 1,
+            namespace: None,
+        };
+        begin_reports(&session, request);
+        assert_eq!(session.relist.receiver_count(), 5);
     }
 
     #[test]

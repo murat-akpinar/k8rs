@@ -66,7 +66,7 @@ A tab's number never changes. The final bar has six tabs:
 | `○ not connected yet` (muted) | before the first connection attempt; only the App shell, before Phase 2 connects |
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
 | `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown |
-| `◌ data incomplete` (warn) | the watches go on, but one object (a node, pod, Warning event, Job or HPA) could not be read, so it may be missing or out of date; `r` asks for a new full list, and only a full list ends this state. A denied or dropped node or pod watch is shown first, and so are the open tab's own loading and error states |
+| `◌ data incomplete` (warn) | the watches go on, but one object (a node, pod, Warning event, Job or HPA; on Resources also one of the open kind, on Analysis one of any list the reports read) could not be read, so it may be missing or out of date; `r` asks for a new full list, and only a full list ends this state. A denied or dropped node or pod watch is shown first, and so are the open tab's own loading and error states |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
 | `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
@@ -137,7 +137,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
-| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line |
+| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
 | `?` | help popup, `?` again closes it | everywhere |
 | `q` | quit | everywhere; inside the filter prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
@@ -992,13 +992,13 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 
 ### Keys
 
-`←` `→` go to the previous / next report and stop at the first and last. `j` `k` `g` `G` move in the table. While there is only one report, `←` `→` do nothing and the key line leaves them out. `Enter` opens the pods of a node, in Drain safety only; there `←` `→`, `1`–`6`, `x` and `r` do nothing, as in any view, and `Esc` goes back to the node. `r` checks a denied, failed or not-installed list again, and is in the key line only while a list that the open report reads is denied or failed.
+`←` `→` go to the previous / next report and stop at the first and last. `j` `k` `g` `G` move in the table. While there is only one report, `←` `→` do nothing and the key line leaves them out. `Enter` opens the pods of a node, in Drain safety only; there `←` `→`, `1`–`6`, `x` and `r` do nothing, as in any view, and `Esc` goes back to the node. `r` checks a denied, failed or not-installed list again, and is in the key line only while a list that the open report reads is denied or failed, or any report list could not read one object.
 
 ### States
 
 - **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Drain safety: `Reading nodes, pods and budgets…` and `No node is called safe until this finishes.`, with `kubectl get nodes,pdb,pods -A` on the `$` line. Other reports that have their lists are shown.
 - **Denied (403)** on one of the report lists: a `Note` line at the top of the reports that need it, and what depends on it is `–` or `·`, never `✓`. Nothing else changes and the header stays `● connected`. No retry on its own.
-- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away with the next full list, not with a change to one object. Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
+- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away with the next full list, not with a change to one object. When one object could not be read, the header says `◌ data incomplete`, and `r` asks only for that list, beside its running watch; a list that is denied at the same time is asked again after that (user, 2026-12-25, decision 013). Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
 - **Notes**, one per list: `PDBs …, so budgets are not checked.` · `Services …, so Services and Ingresses are not checked.` · `Claims …, so they are not checked.` · `Ingresses …, so they are not checked.` · `CSRs …, so requests are not shown.` · `cert-manager Certificates …` (each `are denied (403: list + watch)` or `could not be read (<reason>)`). With Services unreadable, no Ingress path is called dead.
 - **cert-manager not installed** is the normal muted line `· cert-manager is not installed`, not a Note and not an error. A user who may not list its certificates gets a 403 whether it is installed or not (tried on `kind-k8rs`), so then the denied Note is shown instead.
 - **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. The block names the missing permission, says why the report needs it, and gives `kubectl auth can-i list pods --all-namespaces` (or `list nodes`), which is the `$` line too. Versions needs only the nodes. Certificates needs neither.
@@ -1865,6 +1865,9 @@ Loading and empty keep the table's title. The error states replace the title wit
 | login expired (401) | `× login expired` | every 30 s, and `r` | `r` |
 | not installed | `● connected` | none on its own; `r` checks again | `r` |
 | failed | `× error` | every 30 s, and `r` | `r` |
+| one object unreadable | `◌ data incomplete` | none on its own; `r` asks for a new full list beside the running watch | `r` first, then the kind's keys |
+
+After one unreadable object the table stays and keeps changing; only the count in its title is left out, because one may be missing (user, 2026-12-25, decision 013).
 
 At 120 columns the title's `/ filter · n namespace` is left out in a denied, not installed, login expired or failed state, where `/` does nothing (user, 2026-12-24). Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
 
