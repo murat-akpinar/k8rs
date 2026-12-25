@@ -19,6 +19,7 @@ use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::rules::{Severity, pod_findings};
 
 mod access;
+mod clashes;
 mod command;
 mod config_maps;
 mod events;
@@ -42,6 +43,7 @@ mod workloads;
 pub use access::{
     ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
 };
+pub use clashes::Clashes;
 pub use command::{ShellCommand, filtered_command, named_command};
 pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
@@ -91,6 +93,8 @@ pub struct Cluster {
     pub server: String,
     pub namespace: String,
     pub certs: Vec<KubeCert>,
+    // Another kubeconfig file means something else by a name this context uses (decision 015).
+    pub name_clash: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -497,11 +501,18 @@ pub fn context_names(config: &Kubeconfig) -> Vec<String> {
     names
 }
 
-pub fn list_contexts() -> Result<Vec<String>, SetupError> {
-    read_config().map(|(config, ..)| context_names(&config))
+pub fn list_contexts() -> Result<(Vec<String>, Clashes), SetupError> {
+    read_config().map(|read| (context_names(&read.kubeconfig), read.clashes))
 }
 
-fn read_config() -> Result<(Kubeconfig, Vec<PathBuf>, Option<PathBuf>), SetupError> {
+struct ReadConfig {
+    kubeconfig: Kubeconfig,
+    clashes: Clashes,
+    paths: Vec<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+fn read_config() -> Result<ReadConfig, SetupError> {
     let env = std::env::var_os("KUBECONFIG");
     let home = std::env::home_dir();
     let paths = setup::kubeconfig_paths(env.as_deref(), home.as_deref());
@@ -509,8 +520,13 @@ fn read_config() -> Result<(Kubeconfig, Vec<PathBuf>, Option<PathBuf>), SetupErr
         let looked_in = setup::looked_in(env.as_deref(), &paths, home.as_deref());
         return Err(SetupError::NoKubeconfig { looked_in });
     }
-    let kubeconfig = setup::read_kubeconfig(&paths, home.as_deref())?;
-    Ok((kubeconfig, paths, home))
+    let (kubeconfig, clashes) = setup::read_kubeconfig(&paths, home.as_deref())?;
+    Ok(ReadConfig {
+        kubeconfig,
+        clashes,
+        paths,
+        home,
+    })
 }
 // --- END FEATURE: context-names ---
 
@@ -526,7 +542,12 @@ fn watch_config(config: &Config) -> Config {
 
 // TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
 pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
-    let (kubeconfig, paths, home) = read_config()?;
+    let ReadConfig {
+        kubeconfig,
+        clashes,
+        paths,
+        home,
+    } = read_config()?;
     let context = resolve_context(context, kubeconfig.current_context.clone())?;
     if !kubeconfig.contexts.iter().any(|c| c.name == context) {
         let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
@@ -565,6 +586,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     Ok(Cluster {
         client,
         watch_client,
+        name_clash: clashes.contains_key(&context),
         context,
         server,
         namespace,
@@ -1151,6 +1173,7 @@ mod tests {
                 server: url,
                 namespace: "lab".into(),
                 certs: Vec::new(),
+                name_clash: false,
             };
             load(&cluster).await.unwrap()
         });

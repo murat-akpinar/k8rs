@@ -1,7 +1,7 @@
 use ratatui::crossterm::event::KeyCode;
 
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
-use crate::k8s::bounded;
+use crate::k8s::{Clashes, bounded};
 
 const UNPRINTABLE: &str = "(unprintable name)";
 
@@ -10,6 +10,8 @@ const UNPRINTABLE: &str = "(unprintable name)";
 pub struct ContextName {
     pub raw: String,
     pub shown: String,
+    // Why it may not be the context the user means (decision 015).
+    pub warnings: Vec<String>,
 }
 
 // Names only, as read from the kubeconfig when `x` was pressed; `error` is why that read failed.
@@ -22,10 +24,10 @@ pub struct ContextPicker {
 }
 
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
-pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>, current: &str) {
-    let (names, error) = match read {
-        Ok(names) => (names, None),
-        Err(text) => (Vec::new(), Some(text)),
+pub fn open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>, current: &str) {
+    let ((names, clashes), error) = match read {
+        Ok(read) => (read, None),
+        Err(text) => (Default::default(), Some(text)),
     };
     let names: Vec<ContextName> = names
         .into_iter()
@@ -33,6 +35,7 @@ pub fn open_contexts(app: &mut App, read: Result<Vec<String>, String>, current: 
             shown: Some(bounded(&raw))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| UNPRINTABLE.to_owned()),
+            warnings: clashes.get(&raw).cloned().unwrap_or_default(),
             raw,
         })
         .collect();

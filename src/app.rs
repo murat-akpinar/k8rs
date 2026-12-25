@@ -25,7 +25,7 @@ mod reports;
 mod resources;
 mod yaml;
 use contexts::contexts_key;
-pub use contexts::{ContextPicker, open_contexts, reset_for_context, resume_view};
+pub use contexts::{ContextName, ContextPicker, open_contexts, reset_for_context, resume_view};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
     describe_of, line_count, selected_subject,
@@ -106,6 +106,8 @@ pub struct App {
     pub theme: Theme,
     // `--read-only`: no write is offered or built, in any context.
     pub read_only: bool,
+    // The context the session is on may not be the one meant: no write is offered (decision 015).
+    pub name_clash: bool,
     // Set by the event loop before every draw; AGE and certificate days count from it.
     pub now: Timestamp,
     // What the header names before the first load has answered.
@@ -725,7 +727,7 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, KINDS, KindId, KindLoaded, ReportUpdate, bounded};
+    use crate::k8s::{ApiFailure, Clashes, KINDS, KindId, KindLoaded, ReportUpdate, bounded};
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -745,7 +747,10 @@ mod tests {
         assert!(std::mem::take(&mut a.contexts_request));
         open_contexts(
             &mut a,
-            Ok(names.iter().map(|n| (*n).to_owned()).collect()),
+            Ok((
+                names.iter().map(|n| (*n).to_owned()).collect(),
+                Clashes::new(),
+            )),
             current,
         );
         a
@@ -849,7 +854,7 @@ mod tests {
         let raw = ["a\x1b[2Jb".to_owned(), long.clone(), "ok".to_owned()];
         let mut a = app();
         a.context = bounded("a\x1b[2Jb");
-        open_contexts(&mut a, Ok(raw.to_vec()), "a\x1b[2Jb");
+        open_contexts(&mut a, Ok((raw.to_vec(), Clashes::new())), "a\x1b[2Jb");
         let p = a.contexts.as_ref().unwrap();
         assert_eq!(p.at, 0);
         assert!(p.names.iter().all(|n| bounded(&n.shown) == n.shown));
@@ -857,10 +862,34 @@ mod tests {
         assert_eq!(p.names.len(), 3);
         press(&mut a, KeyCode::Enter);
         assert!(a.switch_request.is_none());
-        open_contexts(&mut a, Ok(raw.to_vec()), "a\x1b[2Jb");
+        open_contexts(&mut a, Ok((raw.to_vec(), Clashes::new())), "a\x1b[2Jb");
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.switch_request.as_deref(), Some(long.as_str()));
+    }
+
+    #[test]
+    fn a_clashing_context_carries_its_warning_by_its_raw_name_and_can_still_be_picked() {
+        let mut a = app();
+        let clashes = Clashes::from([("d\x1bev".to_owned(), vec!["why".to_owned()])]);
+        let names = vec!["d\x1bev".to_owned(), "dev".to_owned()];
+        open_contexts(&mut a, Ok((names, clashes)), "dev");
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!(p.names[0].warnings, ["why"]);
+        assert!(p.names[1].warnings.is_empty());
+        press(&mut a, KeyCode::Char('k'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request.as_deref(), Some("d\x1bev"));
+    }
+
+    #[test]
+    fn a_context_name_repeated_in_one_file_has_its_warning_on_every_row() {
+        let mut a = app();
+        let clashes = Clashes::from([("dev".to_owned(), vec!["why".to_owned()])]);
+        let names = vec!["dev".to_owned(), "dev".to_owned()];
+        open_contexts(&mut a, Ok((names, clashes)), "");
+        let p = a.contexts.as_ref().unwrap();
+        assert!(p.names.iter().all(|n| n.warnings == ["why"]));
     }
 
     #[test]
@@ -868,7 +897,11 @@ mod tests {
         let (first, second) = ("p\x1bq".to_owned(), "p\x07q".to_owned());
         let mut a = app();
         a.context = bounded(&first);
-        open_contexts(&mut a, Ok(vec![first, second.clone()]), "p\x1bq");
+        open_contexts(
+            &mut a,
+            Ok((vec![first, second.clone()], Clashes::new())),
+            "p\x1bq",
+        );
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.switch_request.as_deref(), Some(second.as_str()));
@@ -877,7 +910,7 @@ mod tests {
     #[test]
     fn a_name_of_control_characters_only_is_not_a_blank_row() {
         let mut a = app();
-        open_contexts(&mut a, Ok(vec!["\x1b".into()]), "");
+        open_contexts(&mut a, Ok((vec!["\x1b".into()], Clashes::new())), "");
         assert_eq!(
             a.contexts.as_ref().unwrap().names[0].shown,
             "(unprintable name)"
@@ -902,7 +935,7 @@ mod tests {
     fn opening_the_picker_ends_the_loading_state() {
         let mut a = app();
         press(&mut a, KeyCode::Char('x'));
-        open_contexts(&mut a, Ok(vec!["a".into()]), "a");
+        open_contexts(&mut a, Ok((vec!["a".into()], Clashes::new())), "a");
         assert!(!a.contexts_loading && a.contexts.is_some());
     }
 
@@ -920,8 +953,9 @@ mod tests {
     fn a_context_switch_clears_every_store_and_keeps_the_counters() {
         let mut a = every_store_filled();
         a.read_only = true;
+        a.name_clash = true;
         reset_for_context(&mut a, "dead".into());
-        assert!(a.read_only);
+        assert!(a.read_only && !a.name_clash);
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty());

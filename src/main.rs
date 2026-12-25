@@ -58,14 +58,14 @@ use crate::app::{
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
 use crate::k8s::{
-    Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow, CronJobRow,
-    DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow, IngressClassRow,
-    IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, NetworkPolicyRow, PvRow,
-    PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError,
-    Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api, connect, gateway_api,
-    gateway_row, list_contexts, load, row_of, scoped_api, slim, slim_certificate, slim_csr,
-    slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc,
-    slim_service, stream_logs, watch_kind, watch_with_relist,
+    Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
+    CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
+    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer,
+    NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
+    ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
+    connect, gateway_api, gateway_row, list_contexts, load, row_of, scoped_api, slim,
+    slim_certificate, slim_csr, slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb,
+    slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -159,7 +159,7 @@ enum Msg {
     Version(u64, Option<String>),
     VersionRetry(u64),
     Stop,
-    Contexts(Result<Vec<String>, String>),
+    Contexts(Result<(Vec<String>, Clashes), String>),
 }
 
 struct Session {
@@ -881,6 +881,7 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
     match result {
         Ok(cluster) => {
             app.server = cluster.server.clone();
+            app.name_clash = cluster.name_clash;
             *session.cluster.borrow_mut() = Arc::new(cluster);
             session.connected.set(true);
             begin_load(session);
@@ -967,6 +968,7 @@ fn start(options: Options) -> Result<(), String> {
     let theme = theme(flavour, truecolor(colorterm.as_deref()));
     let app = App {
         read_only: options.read_only,
+        name_clash: cluster.name_clash,
         ..App::new(theme, bounded(&cluster.context), cluster.server.clone())
     };
     let (tx, rx) = mpsc::channel();
@@ -1065,14 +1067,14 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     }
 }
 
-fn contexts_text() -> Result<Vec<String>, String> {
+fn contexts_text() -> Result<(Vec<String>, Clashes), String> {
     list_contexts().map_err(|err| picker_error(&err))
 }
 
 // The kubeconfig may sit on a stalled mount: the read must never hold the loop, or `q` is dead.
 fn read_contexts(
     tx: mpsc::Sender<Msg>,
-    read: impl FnOnce() -> Result<Vec<String>, String> + Send + 'static,
+    read: impl FnOnce() -> Result<(Vec<String>, Clashes), String> + Send + 'static,
 ) {
     thread::spawn(move || {
         let _ = tx.send(Msg::Contexts(read()));
@@ -1267,6 +1269,7 @@ mod tests {
             server: String::new(),
             namespace: String::new(),
             certs: Vec::new(),
+            name_clash: false,
         };
         Session {
             target: RefCell::new(String::new()),
@@ -1302,7 +1305,7 @@ mod tests {
         let (release, gate) = mpsc::channel::<()>();
         read_contexts(tx, move || {
             gate.recv().ok();
-            Ok(vec!["a".into()])
+            Ok((vec!["a".into()], Clashes::new()))
         });
         assert!(rx.try_recv().is_err());
         for msg in [
@@ -1317,14 +1320,14 @@ mod tests {
         release.send(()).unwrap();
         assert!(matches!(
             rx.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Msg::Contexts(Ok(names))) if names == ["a"]
+            Ok(Msg::Contexts(Ok((names, _)))) if names == ["a"]
         ));
     }
 
     #[test]
     fn the_read_result_opens_the_picker_only_when_one_was_asked_for_and_only_once() {
         let mut app = App::new(theme(Flavour::Mocha, true), "b".into(), String::new());
-        let names = || Msg::Contexts(Ok(vec!["a".into(), "b".into()]));
+        let names = || Msg::Contexts(Ok((vec!["a".into(), "b".into()], Clashes::new())));
         let session = session();
         *session.target.borrow_mut() = "b".into();
         apply_msg(&mut app, &session, names());
@@ -1335,6 +1338,29 @@ mod tests {
         app.contexts.as_mut().unwrap().at = 0;
         apply_msg(&mut app, &session, names());
         assert_eq!(app.contexts.as_ref().map(|p| p.at), Some(0));
+    }
+
+    #[test]
+    fn a_name_clash_follows_the_connected_context_and_leaving_it_clears_it() {
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let session = session();
+        let cluster = |name_clash| Cluster {
+            client: session.cluster.borrow().client.clone(),
+            watch_client: session.cluster.borrow().client.clone(),
+            context: String::new(),
+            server: String::new(),
+            namespace: String::new(),
+            certs: Vec::new(),
+            name_clash,
+        };
+        let (clashing, plain) = (cluster(true), cluster(false));
+        on_connected(&mut app, &session, Ok(clashing));
+        assert!(app.name_clash);
+        leave_context(&mut app, &session, "plain");
+        assert!(!app.name_clash);
+        app.name_clash = true;
+        on_connected(&mut app, &session, Ok(plain));
+        assert!(!app.name_clash);
     }
 
     #[test]

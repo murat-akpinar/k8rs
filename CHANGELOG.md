@@ -116,6 +116,7 @@
 - Show how full the cluster is on Overview, certificates as plain numbers
 - Read keys in the pod, problem and node popups
 - Add the audit log and --read-only
+- Warn when two kubeconfig files use the same name
 
 ### Fixes
 

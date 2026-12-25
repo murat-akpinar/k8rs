@@ -75,6 +75,7 @@ A tab's number never changes. The final bar has six tabs:
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
 | `× error` (error) | any other failure, with its text |
 | `read-only` (muted), left of the state | `--read-only` was given |
+| `name clash` (warn), left of the state; `name clash · read-only` with `--read-only` | another kubeconfig file defines the same name differently, so this context may not be the one meant (section "Context picker") |
 | `PROTECTED · writes off` / `writes ON` / `read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
 | `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403) |
 
@@ -2643,6 +2644,43 @@ Context picker (`x`) over Resources, 80×24:
   j/k move  ⏎ pick  esc close  ? help  q quit
 ```
 
+### Context picker: two files that use the same name
+
+**Text, places and "writes off" chosen by the user 2026-12-25** (decision 015).
+
+With `$KUBECONFIG=a:b` the first file wins for every cluster, user and context name, as in kubectl. When a later file means something else by the same name, the contexts this touches are marked `! name clash` (warn), and the highlighted one says why under the list. The popup is then 72 wide, and as high as its longest warning needs, so it does not jump while moving. `Enter` still picks the context.
+
+A context whose cluster or user comes from another file (`user "admin"` for a user; one `!` line each when both do):
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│▶ dev   ! name clash                                                  │
+│  prod   current                                                      │
+│                                                                      │
+│  ! This context is from ~/b.yaml, but its cluster "kubernetes" is    │
+│    taken from ~/a.yaml. kubectl does the same.                       │
+│                                                                      │
+╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+```
+
+A context name that two files define differently, or with the same words but another cluster or user behind them:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  dev                                                                 │
+│▶ prod   current · ! name clash                                       │
+│                                                                      │
+│  ! Context "prod" is in ~/a.yaml and ~/b.yaml. The one in ~/a.yaml   │
+│    is used.                                                          │
+│                                                                      │
+╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+```
+
+- While k8rs is on such a context the header shows `name clash` on every tab, and writes are off. Nothing in k8rs turns them on: rename the entry, or start with one file. Any difference counts, `extensions` too.
+- A warning names the entry and the files, never anything else of the kubeconfig. A path over 60 characters loses its start (`…`), not its file name. A warning that does not fit the height ends with `…`.
+
 ## Logs, describe and YAML (Pods, Problems, Nodes)
 
 **Approved 2026-12-17 by the user**, as drawn.
@@ -4271,6 +4309,11 @@ plain, --read-only, a forward:
  ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
  ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
  ⬢ k8rs │ kind-k8rs · v1.37.0  ⇄ lab/http:8080                      ● connected
+a name clash, alone and with --read-only:
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0               name clash   ● connected
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0   name clash · read-only   ● connected
+ ⬢ k8rs │ kind-k8rs · v1.37.0                          name clash   ● connected
+ ⬢ k8rs │ kind-k8rs · v1.37.0              name clash · read-only   ● connected
 a protected context: writes off, writes on, under --read-only (the whole row is red):
  ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                      PROTECTED · writes off   ● connected
  ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                       PROTECTED · writes ON   ● connected
@@ -4281,7 +4324,7 @@ a protected context: writes off, writes on, under --read-only (the whole row is 
 ```
 
 - **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
-- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`. The words about writes and the connection state always stay.
+- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). The words about writes and the connection state always stay.
 - **Forwards** are named `⇄ namespace/pod:local port`, as many as fit, then `+2`.
 
 ### Protected contexts (production guard)

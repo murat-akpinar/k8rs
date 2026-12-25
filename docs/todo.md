@@ -1982,7 +1982,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: `cargo run --locked -- --read-only` shows the badge (tui-snapshot)
   - security-reviewer
 
-- [ ] Two kubeconfig files that use the same name (user, 2026-12-25)
+- [x] Two kubeconfig files that use the same name (user, 2026-12-25)
   - Why: with `$KUBECONFIG=a:b` the first file wins for every cluster, user and context name, and the second entry is dropped without a word (`read_kubeconfig`, `src/k8s/setup.rs`; `Kubeconfig::merge`, kube-client 5.3.0). When both files call their cluster `kubernetes`, a context of the second file connects to the first file's cluster. kubectl merges the same way, but with writes it means changing the wrong cluster. Comes before "Production guard", which marks contexts by name.
   - Ask the user first: the text of the warning, where it shows, and whether writes are off in an affected context. `docs/screens.md` is changed before the code.
   - Uses: `read_kubeconfig`, `kubeconfig_paths`, `tilde` (`src/k8s/setup.rs`); the context picker
@@ -1990,11 +1990,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: the same cluster, user and context name with different content; the same name with the same content (no warning); no shared name; one file; the warning of a user entry holds no token
   - Acceptance: tui-snapshot with two throwaway kubeconfig files that share a cluster name
   - security-reviewer
+  - **Answers (user, 2026-12-25):** the text says what happens; it shows in the picker and as `name clash` in the header; writes are off and cannot be turned on (decision 015, `docs/screens.md`).
 
 - [ ] Production guard (user, 2026-12-25)
   - Uses: the write decision; the context picker; `App.read_only`; the saved-theme file code (decision 005)
   - Screen: `docs/screens.md`, "Protected contexts". `p` in the picker marks at once; removing the mark asks for the context's name. No key of its own turns writes on: a write key in a marked context opens the name prompt. Until the first write key exists, unit tests open that prompt.
-  - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks". The action the decision names turns writes on for the current context only; under `--read-only` it does nothing.
+  - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks". The action the decision names turns writes on for the current context only; under `--read-only` it does nothing. On a context with a `name_clash` it does nothing either (decision 015).
+  - Ask the user first: the header of a context that is both marked and clashing, and the picker row of one that is current, protected and clashing.
   - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off; the action turns writes on, a context switch undoes it, and under `--read-only` it changes nothing
   - Acceptance: tui-snapshot of the header and the picker
   - security-reviewer
@@ -2025,15 +2027,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Verdict { allowed: bool, message: String }` and `Outcome { ok: bool, message: String }`
     - `Ops::new(client: Client, audit: AuditLog) -> Ops`
     - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
-    - `App.ops: Option<Ops>`, which is `None` when `read_only`
+    - `App.ops: Option<Ops>`, which is `None` when `read_only` or `name_clash` (decision 015)
     - without an audit path, or when `AuditLog::open` fails, every write is refused with the path and the reason (`{err:#}` through `bounded`; `{err}` prints only the path); the `#[allow(dead_code)]` on `mod audit` (`src/main.rs`) goes away here
-    - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster
+    - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster. The new one is built only in `on_connected`: until then `name_clash` is false while `session.cluster` is still the old one
   - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
   - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
   - Acceptance: a scratch `Api::patch` call and a scratch `Request::patch` builder call in another file each fail `cargo clippy --locked --all-targets -- -D warnings`. Try it, paste the output, revert it.
   - Acceptance: no raw write requests elsewhere → this prints nothing: `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"`
   - Acceptance: `cargo test --locked -- --ignored ops_restart`. The test refuses to run unless the context is `kind-k8rs`. Dry-run leaves `kubectl --context kind-k8rs rollout history deploy/web -n lab` unchanged; apply adds one revision; the audit log gains two lines.
-  - Acceptance: unit test: an `App` built with `read_only` has `ops == None`
+  - Acceptance: unit test: an `App` built with `read_only` has `ops == None`; so has one on a context with a `name_clash`, and picking a context without one builds it
   - Acceptance: unit test: leaving a context clears `App.ops`
   - Acceptance: unit test: when the audit line cannot be written, no API call is made
   - security-reviewer
@@ -2055,6 +2057,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: in tmux, `tmux paste-buffer -p` on Pods does nothing, and into `/` filters; after quitting, and after a panic (`K8RS_TEST_PANIC`), a paste into the shell shows no `200~`
 
 - [ ] Rollout restart from the UI
+  - Ask the user first: what a write key says on a context with a `name_clash`, and the closing lines of its Help popup (decision 015); `docs/screens.md` before the code.
   - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
   - Produces: the status line in the rule above the `$` line, with its `✓` texts, which goes away with the next key press; every later operation uses it.
   - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. In write mode the help line "k8rs only reads…" is replaced as the mockup says. A context switch drops the open `Confirm`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").

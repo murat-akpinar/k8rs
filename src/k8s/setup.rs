@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use kube::config::Kubeconfig;
 
+use super::clashes::{Clashes, KubeFile, name_clashes};
 use super::{bounded, strip_control};
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
@@ -43,16 +45,42 @@ pub fn kubeconfig_paths(env: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf
     }
 }
 
-// Like kubectl: entries that do not exist are skipped, the first file to set a value wins.
-pub fn read_kubeconfig(paths: &[PathBuf], home: Option<&Path>) -> anyhow::Result<Kubeconfig> {
-    paths
+// The same file under two spellings must not clash with itself. Only the directory is resolved: a
+// link in another directory finds other certificates beside it.
+fn same_file_key(path: &Path) -> PathBuf {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let resolved = dir.canonicalize().ok().zip(path.file_name());
+    resolved.map_or_else(|| path.to_path_buf(), |(dir, name)| dir.join(name))
+}
+
+// Like kubectl: entries that do not exist are skipped, the first file to set a value wins. What
+// that hides comes back as the clashes.
+pub fn read_kubeconfig(
+    paths: &[PathBuf],
+    home: Option<&Path>,
+) -> anyhow::Result<(Kubeconfig, Clashes)> {
+    let read = |path: &PathBuf| {
+        let shown = tilde(path, home);
+        let config =
+            Kubeconfig::read_from(path).with_context(|| format!("could not read {shown}"))?;
+        Ok((shown, config))
+    };
+    let mut seen = HashSet::new();
+    let files = paths
         .iter()
-        .filter(|p| p.exists())
-        .try_fold(Kubeconfig::default(), |merged, path| {
-            let next = Kubeconfig::read_from(path)
-                .with_context(|| format!("could not read {}", tilde(path, home)))?;
-            Ok(merged.merge(next)?)
-        })
+        .filter(|p| p.exists() && seen.insert(same_file_key(p)))
+        .map(read)
+        .collect::<anyhow::Result<Vec<KubeFile>>>()?;
+    let clashes = name_clashes(&files);
+    let merged = files
+        .into_iter()
+        .try_fold(Kubeconfig::default(), |merged, (_, next)| {
+            merged.merge(next)
+        })?;
+    Ok((merged, clashes))
 }
 
 pub fn tilde(path: &Path, home: Option<&Path>) -> String {
@@ -183,7 +211,7 @@ mod tests {
     fn a_missing_entry_is_skipped_wherever_it_stands() {
         let missing = PathBuf::from("/nonexistent/config");
         for paths in [[missing.clone(), minimal()], [minimal(), missing]] {
-            let config = read_kubeconfig(&paths, None).unwrap();
+            let (config, _) = read_kubeconfig(&paths, None).unwrap();
             assert_eq!(config.current_context.as_deref(), Some("fixture"));
         }
     }
@@ -194,10 +222,57 @@ mod tests {
             "other.yaml",
             "apiVersion: v1\nkind: Config\ncurrent-context: other\ncontexts:\n  - name: other\n    context: {cluster: c, user: u}\n",
         );
-        let config = read_kubeconfig(&[minimal(), other.clone()], None).unwrap();
+        let (config, _) = read_kubeconfig(&[minimal(), other.clone()], None).unwrap();
         std::fs::remove_file(other).unwrap();
         assert_eq!(config.current_context.as_deref(), Some("fixture"));
         assert_eq!(config.contexts.len(), 2);
+    }
+
+    #[test]
+    fn a_name_two_files_define_differently_comes_back_with_the_files_that_do() {
+        let text = std::fs::read_to_string(minimal()).unwrap();
+        let config: Kubeconfig = Kubeconfig::from_yaml(&text).unwrap();
+        let cluster = &config.clusters[0].name;
+        let other = scratch(
+            "clash.yaml",
+            &format!(
+                "contexts:\n  - name: other\n    context: {{cluster: {cluster}, user: u}}\nclusters:\n  - name: {cluster}\n    cluster: {{server: https://other}}\n"
+            ),
+        );
+        let (merged, clashes) = read_kubeconfig(&[minimal(), other.clone()], None).unwrap();
+        std::fs::remove_file(&other).unwrap();
+        assert_eq!(merged.clusters.len(), 1);
+        let warning = &clashes["other"][0];
+        assert!(warning.contains("clash.yaml"), "{warning}");
+        assert!(
+            warning.contains("/fixtures/kubeconfig/minimal.yaml"),
+            "{warning}"
+        );
+        assert_eq!(clashes.len(), 1);
+    }
+
+    #[test]
+    fn one_file_under_two_spellings_does_not_clash_but_a_link_elsewhere_can() {
+        let dir = std::env::temp_dir().join(format!("k8rs-{}-spelling", std::process::id()));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let config = dir.join("config");
+        std::fs::write(
+            &config,
+            "contexts:\n  - name: dev\n    context: {cluster: c, user: u}\nclusters:\n  - name: c\n    cluster: {server: https://c, certificate-authority: ca.crt}\n",
+        )
+        .unwrap();
+        // The certificate is looked for beside the link, so this is not the same cluster entry.
+        let link = sub.join("config");
+        std::os::unix::fs::symlink(&config, &link).unwrap();
+        let clashes = |other: PathBuf| read_kubeconfig(&[config.clone(), other], None).unwrap().1;
+        let (respelled, linked) = (clashes(sub.join("../config")), clashes(link.clone()));
+        std::fs::remove_file(link).unwrap();
+        std::fs::remove_file(&config).unwrap();
+        std::fs::remove_dir(sub).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(respelled.is_empty(), "{respelled:?}");
+        assert!(linked.contains_key("dev"));
     }
 
     #[test]

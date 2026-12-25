@@ -44,6 +44,7 @@ const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 120;
 const HEADER_GAP: u16 = 2;
 const CONTEXT_MIN: usize = 12;
+const NAMESPACE_MIN: usize = 4;
 const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
@@ -199,7 +200,7 @@ fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
 fn target_spans<'a>(
     app: &'a App,
     context: String,
-    with_server: bool,
+    parts: HeaderParts,
     wide: bool,
     t: &Theme,
 ) -> Vec<Span<'a>> {
@@ -211,11 +212,11 @@ fn target_spans<'a>(
         Span::styled(if wide { " context " } else { " " }, t.muted),
         Span::styled(context, t.text),
     ];
-    if wide && with_server {
+    if wide && parts.server {
         spans.push(Span::styled("  cluster ", t.muted));
         spans.push(Span::styled(server, t.text));
     }
-    if let Some(version) = version {
+    if let Some(version) = version.filter(|_| parts.version) {
         let label = if wide { "  kubernetes " } else { " · " };
         spans.push(Span::styled(label, t.muted));
         spans.push(Span::styled(version, t.text));
@@ -242,40 +243,59 @@ fn scope_spans(app: &App, ns: String, t: &Theme) -> Vec<Span<'static>> {
     vec![Span::styled(label, t.muted), Span::styled(ns, t.text)]
 }
 
-// The cluster address goes first, then the context name is cut, then the namespace.
+#[derive(Clone, Copy)]
+struct HeaderParts {
+    server: bool,
+    version: bool,
+}
+
+// The cluster address goes first, then the context name is cut, then the namespace; the version
+// goes when nothing readable of the namespace would be left.
 fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
     let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
     let ns = scope(app);
-    let line = |context_width, ns_width, with_server| {
+    let line = |context_width, ns_width, parts| {
         let context = fit_text(context, context_width);
         let mut spans = vec![
             Span::styled("⬢ k8rs", t.accent),
             Span::styled(" │", t.border),
         ];
-        spans.extend(target_spans(app, context, with_server, wide, t));
+        spans.extend(target_spans(app, context, parts, wide, t));
         spans.extend(ns.map_or(vec![], |ns| scope_spans(app, fit_text(ns, ns_width), t)));
         Line::from(spans)
     };
-    let full = line(usize::MAX, usize::MAX, true);
+    let parts = |server, version| HeaderParts { server, version };
+    let full = line(usize::MAX, usize::MAX, parts(true, true));
     if full.width() <= room {
         return full;
     }
-    let over = line(usize::MAX, usize::MAX, false)
-        .width()
-        .saturating_sub(room);
     let len = context.chars().count();
-    let kept = len.saturating_sub(over).max(len.min(CONTEXT_MIN));
-    let over = over.saturating_sub(len - kept);
     let ns_len = ns.map_or(0, |ns| ns.chars().count());
-    line(kept, ns_len.saturating_sub(over), false)
+    let widths = |parts| {
+        let all = line(usize::MAX, usize::MAX, parts).width();
+        let over = all.saturating_sub(room);
+        let kept = len.saturating_sub(over).max(len.min(CONTEXT_MIN));
+        (kept, ns_len.saturating_sub(over.saturating_sub(len - kept)))
+    };
+    let (kept, ns_kept) = widths(parts(false, true));
+    if ns_kept >= ns_len.min(NAMESPACE_MIN) {
+        return line(kept, ns_kept, parts(false, true));
+    }
+    let (kept, ns_kept) = widths(parts(false, false));
+    line(kept, ns_kept, parts(false, false))
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let area = inset(area);
     let (label, style) = state(app, t);
-    let badge = if app.read_only { "read-only   " } else { "" };
+    let (badge, badge_style) = match (app.name_clash, app.read_only) {
+        (true, true) => ("name clash · read-only   ", t.warn),
+        (true, false) => ("name clash   ", t.warn),
+        (false, true) => ("read-only   ", t.muted),
+        (false, false) => ("", t.muted),
+    };
     let right = Line::from(vec![
-        Span::styled(badge, t.muted),
+        Span::styled(badge, badge_style),
         Span::styled(label, style),
     ]);
     let [left, side] = Layout::horizontal([
@@ -653,6 +673,7 @@ mod tests {
     use super::*;
     use crate::app::refresh_reports;
     use crate::certs::{CertInfo, CertKind, KubeCert};
+    use crate::k8s::Clashes;
     use crate::k8s::Overview;
     use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
     use crate::k8s::{KindUpdate, ReportUpdate};
@@ -778,6 +799,44 @@ mod tests {
         let mut app = blank();
         app.read_only = true;
         assert!(screen(80, 24, &app)[0].ends_with("  read-only   ◌ loading "));
+    }
+
+    #[test]
+    fn a_name_clash_stands_left_of_read_only_and_the_state() {
+        for (width, height) in [(120, 36), (80, 24)] {
+            let mut app = connected();
+            app.name_clash = true;
+            let row = &screen(width, height, &app)[0];
+            assert!(row.ends_with("  name clash   ● connected "), "{row}");
+            app.read_only = true;
+            let row = &screen(width, height, &app)[0];
+            assert!(
+                row.ends_with("  name clash · read-only   ● connected "),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_longest_badge_leaves_the_namespace_on_screen_at_80_columns() {
+        let mut app = connected();
+        app.name_clash = true;
+        app.read_only = true;
+        app.scope = Some("lab".into());
+        app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
+        let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("│ prod-eu-wes"), "{row}");
+        assert!(row.contains("  ns lab "), "{row}");
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: "denied".into(),
+        });
+        let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("  scope: ns lab "), "{row}");
+        assert!(
+            row.ends_with("  name clash · read-only   ● connected "),
+            "{row}"
+        );
     }
 
     #[test]
@@ -2712,7 +2771,7 @@ mod tests {
             ("In a picker".into(), vec!["Enter".into(), "Esc".into()])
         );
         app.picker = None;
-        crate::app::open_contexts(&mut app, Ok(vec!["a".into()]), "a");
+        crate::app::open_contexts(&mut app, Ok((vec!["a".into()], Clashes::new())), "a");
         assert_eq!(help_group(&mut app).0, "In a picker");
     }
 
@@ -3045,7 +3104,7 @@ mod tests {
         let mut app = on_pods();
         crate::app::open_contexts(
             &mut app,
-            Ok(vec!["kind-k8rs".into(), "kind-test".into()]),
+            Ok((vec!["kind-k8rs".into(), "kind-test".into()], Clashes::new())),
             "kind-k8rs",
         );
         for (width, height) in [(80, 24), (120, 36)] {
@@ -3061,7 +3120,10 @@ mod tests {
         }
         crate::app::open_contexts(
             &mut app,
-            Ok(vec!["kind-k8rs".into(), "bad\x1b[2Jname".into()]),
+            Ok((
+                vec!["kind-k8rs".into(), "bad\x1b[2Jname".into()],
+                Clashes::new(),
+            )),
             "kind-k8rs",
         );
         let all = screen(80, 24, &app).join("\n");
@@ -3071,6 +3133,78 @@ mod tests {
             screen(80, 24, &app)
                 .join("\n")
                 .contains("no kubeconfig found")
+        );
+    }
+
+    fn clashing(warnings: &[String]) -> App {
+        let mut app = on_pods();
+        let clashes = Clashes::from([("dev".to_owned(), warnings.to_vec())]);
+        let names = vec!["dev".into(), "prod".into()];
+        crate::app::open_contexts(&mut app, Ok((names, clashes)), "prod");
+        app
+    }
+
+    #[test]
+    fn a_clashing_context_is_marked_and_explained_only_while_highlighted() {
+        let mut app = clashing(&["This context is from ~/b.yaml, but its cluster \"kubernetes\" is taken from ~/a.yaml. kubectl does the same.".to_owned()]);
+        for (width, height) in [(80, 24), (120, 36)] {
+            app.contexts.as_mut().unwrap().at = 1;
+            let before = screen(width, height, &app);
+            let all = before.join("\n");
+            assert!(all.contains("│  dev   ! name clash "), "{all}");
+            assert!(all.contains("│▶ prod   current "), "{all}");
+            assert!(!all.contains("This context"));
+            app.contexts.as_mut().unwrap().at = 0;
+            let after = screen(width, height, &app);
+            let all = after.join("\n");
+            assert!(
+                all.contains(
+                    "│  ! This context is from ~/b.yaml, but its cluster \"kubernetes\" is    │"
+                ),
+                "{all}"
+            );
+            assert!(
+                all.contains("│    taken from ~/a.yaml. kubectl does the same. "),
+                "{all}"
+            );
+            let bottom = |rows: &[String]| rows.iter().position(|r| r.contains(" ⏎ pick  esc ─╯"));
+            assert_eq!(bottom(&before), bottom(&after));
+        }
+    }
+
+    #[test]
+    fn the_current_clashing_context_carries_both_marks() {
+        let mut app = clashing(&["why".to_owned()]);
+        app.contexts.as_mut().unwrap().current = Some(0);
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("dev   current · ! name clash "), "{all}");
+    }
+
+    #[test]
+    fn a_warning_that_does_not_fit_ends_with_an_ellipsis_and_leaves_the_list() {
+        let mut app = clashing(&vec!["word ".repeat(80); 4]);
+        app.contexts.as_mut().unwrap().at = 0;
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains("▶ dev ") && all.contains("  prod   current"),
+            "{all}"
+        );
+        assert!(
+            all.contains("word…") && all.contains(" ⏎ pick  esc ─╯"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn many_contexts_leave_the_warning_and_the_highlighted_row_on_screen() {
+        let mut app = clashing(&["why".to_owned()]);
+        let names: Vec<String> = (0..60).map(|i| format!("ctx-{i:02}")).collect();
+        let clashes = Clashes::from([("ctx-59".to_owned(), vec!["why".to_owned()])]);
+        crate::app::open_contexts(&mut app, Ok((names, clashes)), "ctx-59");
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains("▶ ctx-59   current · ! name clash") && all.contains("│  ! why "),
+            "{all}"
         );
     }
 
