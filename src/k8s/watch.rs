@@ -190,6 +190,21 @@ pub fn apply_update<R>(
     None
 }
 
+// `apply_update` for a store that shows its failure. Only a new LIST clears `error`: a change
+// to one object does not bring back another that could not be read.
+pub fn apply_watched<R>(
+    rows: &mut Vec<R>,
+    error: &mut Option<Failure>,
+    update: KindUpdate<R>,
+    cmp: impl Fn(&R, &R) -> Ordering,
+) {
+    let listed = matches!(update, KindUpdate::Listed(_));
+    let failure = apply_update(rows, update, cmp);
+    if failure.is_some() || listed {
+        *error = failure;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1708,10 +1708,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - WHY at 80 columns is cut and has no box. Options: (a) as drawn; (b) a summary box under the pods too. Taken: (a), (b) takes 3 of 14 rows. The cost: the whole reason needs a wider terminal.
     - The two tests of the replaced list of states. Options: (a) replaced by tests of the new screen for the same cases (loading, denied, failed, not installed, login expired, no nodes, stale, fallback); (b) kept. Taken: (a), the screen they drew no longer exists.
 
-- [ ] Fix: a pod or node that could not be read is not forgotten at the next change
+- [x] Fix: a pod or node that could not be read is not forgotten at the next change
   - Found by the security review of the box above, by reading only: `apply_pods` and `apply_nodes` (`src/app.rs`) clear `pods_error` and `nodes_error` on any later change to one object. When the watch reports one object it cannot parse and goes on, the next change hides the note although that object is still missing, and Drain safety could call its node safe. `ReportList::apply` (`src/k8s/reports.rs`) already keeps the failure until the next LIST.
   - Ask first: do Jobs, HPAs and Events get the same rule? It keeps their notes longer, too.
   - Acceptance: a unit test: a failure, then a change to another object, keeps the error; the next LIST clears it
+  - The rule is one shared function, `apply_watched` (`src/k8s/watch.rs`), used by the five stores, the Analysis lists and the Resources table. Checked by unit tests only, not live: kind-k8rs was not made to send an object that cannot be parsed.
+  - Decided by recommendation (unattended run), user to review:
+    - Jobs, HPAs and Events. Options: (a) the same rule as pods and nodes; (b) any later change still clears their notes. Taken: (a), the object that could not be read is still missing, so `may be missing` stays true, and one rule is easier to trust than two. The cost: the note stays until the next full list, and nothing asks for one while the watch goes on. Until then, for pods and nodes: no node is `✓` in Drain safety, and a Service without a matching pod says `Cannot tell which pods answer`.
+    - The header while one node or pod cannot be read. Options: (a) it stays `◌ reconnecting`, now until the next full list, and `docs/screens.md` says so; (b) a label of its own. Taken: (a) for this fix, (b) is the box below.
+  - Also fixed, found by the code review: on Problems a pod failure of another kind hid the notice that the nodes are denied (`stale_failure`, `src/app/logs.rs`), and with this fix it would have hidden it for longer.
+
+- [ ] After an unreadable object: a true header, and a way to a new full list
+  - From the box above: after one unreadable node or pod the watch goes on, but the header says `◌ reconnecting` (`state`, `src/ui/failure.rs`) until the next full list, and no key asks for one. This holds even when that object is fixed or deleted later.
+  - Ask first: the label, and whether `r` starts the watch of such a store again. The code review proposed an automatic new LIST after every unreadable object; decision 011 says the open stream goes on, so that needs a new decision (by reading, not tried: while the object stays unreadable, the LIST may fail as a whole and the rows would stop updating).
+  - Acceptance: a unit test per case: an unreadable object, a dropped watch, a denied one; `docs/screens.md` updated
 
 - [ ] Capacity
   - Uses: the pods and nodes from the Phase 2 stores (or from `fetch_report_data`, per the cadence decision); the Analysis tab

@@ -18,7 +18,7 @@ use kube::{Api, Client, Resource};
 use super::failure::Loaded;
 use super::gateway::{items, text_at};
 use super::watch::by_key;
-use super::{Failure, KindUpdate, apply_update, bounded, loaded_failure};
+use super::{Failure, KindUpdate, apply_watched, bounded, loaded_failure};
 
 pub const PDBS: &str = "poddisruptionbudgets";
 const PVCS: &str = "persistentvolumeclaims";
@@ -46,13 +46,8 @@ impl<T> Default for ReportList<T> {
 
 impl<T: Resource> ReportList<T> {
     pub fn apply(&mut self, update: KindUpdate<T>) {
-        let listed = matches!(update, KindUpdate::Listed(_));
-        self.listed |= listed;
-        let failure = apply_update(&mut self.rows, update, by_key);
-        // A change to one object does not make the list whole again after a failure.
-        if failure.is_some() || listed {
-            self.error = failure;
-        }
+        self.listed |= matches!(update, KindUpdate::Listed(_));
+        apply_watched(&mut self.rows, &mut self.error, update, by_key);
     }
 
     // `None` while the first answer is awaited.

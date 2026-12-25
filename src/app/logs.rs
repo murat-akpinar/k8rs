@@ -172,13 +172,15 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
 
 // A watch the server refused after the first load worked. Its notice takes a row above the tab's body.
 pub fn stale_failure(app: &App) -> Option<&Failure> {
-    let failure = match app.tab {
-        Tab::Nodes => app.nodes_error.as_ref(),
-        Tab::Pods => app.pods_error.as_ref(),
-        Tab::Problems => app.pods_error.as_ref().or(app.nodes_error.as_ref()),
+    let denied = |f: &&Failure| f.kind == ApiFailure::Denied;
+    let nodes = app.nodes_error.as_ref().filter(denied);
+    let pods = app.pods_error.as_ref().filter(denied);
+    match app.tab {
+        Tab::Nodes => nodes,
+        Tab::Pods => pods,
+        Tab::Problems => pods.or(nodes),
         Tab::Overview | Tab::Analysis | Tab::Resources => None,
-    };
-    failure.filter(|f| f.kind == ApiFailure::Denied)
+    }
 }
 
 pub fn log_rows(app: &App) -> usize {

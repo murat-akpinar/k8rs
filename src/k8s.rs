@@ -73,7 +73,7 @@ pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub(crate) use summary::plain;
 pub use summary::{Fact, Summary, pods_mark, with_pods};
-pub use watch::{KindUpdate, apply_update, by_key, watch_kind};
+pub use watch::{KindUpdate, apply_update, apply_watched, by_key, watch_kind};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);

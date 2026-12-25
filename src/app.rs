@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, by_key, trim_events,
+    apply_update, apply_watched, by_key, trim_events,
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
@@ -249,7 +249,9 @@ pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
         app.nodes_listed |= matches!(update, KindUpdate::Listed(_));
         apply_update(&mut app.node_objs, update, by_key);
         app.drain.stale = true;
-        app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
+        apply_watched(&mut app.nodes, &mut app.nodes_error, rows, |a, b| {
+            a.name.cmp(&b.name)
+        });
     });
 }
 
@@ -261,22 +263,22 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
         app.drain.stale = true;
         let by_name =
             |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
-        app.pods_error = apply_update(&mut app.pods, rows, by_name);
+        apply_watched(&mut app.pods, &mut app.pods_error, rows, by_name);
     });
 }
 
 pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
-    app.events_error = apply_update(&mut app.event_objs, update, by_key);
+    apply_watched(&mut app.event_objs, &mut app.events_error, update, by_key);
     app.event_objs.retain(is_probe_event);
     trim_events(&mut app.event_objs);
 }
 
 pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
-    app.hpas_error = apply_update(&mut app.hpa_objs, update, by_key);
+    apply_watched(&mut app.hpa_objs, &mut app.hpas_error, update, by_key);
 }
 
 pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
-    app.jobs_error = apply_update(&mut app.job_objs, update, by_key);
+    apply_watched(&mut app.job_objs, &mut app.jobs_error, update, by_key);
 }
 
 // Once per batch of updates, and again when `next_wake` passes.
@@ -1694,6 +1696,42 @@ mod tests {
         assert!(a.jobs_error.is_some());
         apply_jobs(&mut a, KindUpdate::Listed(vec![Job::default()]));
         assert!(a.jobs_error.is_none() && a.job_objs.len() == 1);
+    }
+
+    #[test]
+    fn a_change_to_another_object_keeps_the_failure_of_every_store_until_the_next_list() {
+        fn check<K>(
+            object: fn() -> K,
+            apply: fn(&mut App, KindUpdate<K>),
+            error: fn(&App) -> &Option<Failure>,
+        ) {
+            let mut a = app();
+            apply(&mut a, KindUpdate::Listed(vec![]));
+            apply(&mut a, KindUpdate::Failed(refused()));
+            apply(&mut a, KindUpdate::Applied(object()));
+            assert_eq!(error(&a), &Some(refused()));
+            apply(&mut a, KindUpdate::Deleted(object()));
+            assert_eq!(error(&a), &Some(refused()));
+            apply(&mut a, KindUpdate::Listed(vec![object()]));
+            assert_eq!(error(&a), &None);
+        }
+        check(Node::default, apply_nodes, |a| &a.nodes_error);
+        check(Pod::default, apply_pods, |a| &a.pods_error);
+        check(Event::default, apply_events, |a| &a.events_error);
+        check(Job::default, apply_jobs, |a| &a.jobs_error);
+        check(HorizontalPodAutoscaler::default, apply_hpas, |a| {
+            &a.hpas_error
+        });
+    }
+
+    #[test]
+    fn a_denied_node_watch_is_told_on_problems_next_to_another_pod_failure() {
+        let mut a = app();
+        a.tab = Tab::Problems;
+        a.pods_error = Some(refused());
+        assert_eq!(stale_failure(&a), None);
+        a.nodes_error = Some(denied());
+        assert_eq!(stale_failure(&a), Some(&denied()));
     }
 
     #[test]

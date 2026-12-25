@@ -65,7 +65,7 @@ A tab's number never changes. The final bar has six tabs:
 | `● connected` (ok) | the last API call or watch event succeeded |
 | `○ not connected yet` (muted) | before the first connection attempt; only the App shell, before Phase 2 connects |
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
-| `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown |
+| `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown. Also shown when one node or pod could not be read, until the next full list |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
 | `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
@@ -665,10 +665,10 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
 - **Events denied (403):** one `Note` line at the top of the block that names the missing permission (user, 2026-12-24); pod and node findings still show, and probe failures are simply absent. No retry loop.
 - **Jobs denied (403):** a second `Note` line, `Jobs are denied (403: list + watch), so failed Jobs are not shown.`; other findings still show. No retry loop.
-- **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away when the watch recovers. With events denied too, each source has its own Note line.
+- **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away with the next full list, not with a change to one object. With events denied too, each source has its own Note line.
 - **HorizontalPodAutoscalers denied (403):** a `Note` line, `HPAs are denied (403: list + watch), so stuck HPAs are not shown.` (the short name, so it fits 80 columns; user, 2026-12-24); other findings still show. No retry loop.
-- **HorizontalPodAutoscalers unreadable (any other failure):** `HPAs could not be read (<reason>), so stuck HPAs may be missing.` It goes away when the watch recovers. Each source has its own Note line.
-- **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away when the watch recovers.
+- **HorizontalPodAutoscalers unreadable (any other failure):** `HPAs could not be read (<reason>), so stuck HPAs may be missing.` It goes away with the next full list, not with a change to one object. Each source has its own Note line.
+- **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away with the next full list, not with a change to one object.
 
 Loading, 120×36 and 80×24:
 
@@ -997,7 +997,7 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 
 - **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Drain safety: `Reading nodes, pods and budgets…` and `No node is called safe until this finishes.`, with `kubectl get nodes,pdb,pods -A` on the `$` line. Other reports that have their lists are shown.
 - **Denied (403)** on one of the report lists: a `Note` line at the top of the reports that need it, and what depends on it is `–` or `·`, never `✓`. Nothing else changes and the header stays `● connected`. No retry on its own.
-- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away when the watch recovers. Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
+- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away with the next full list, not with a change to one object. Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
 - **Notes**, one per list: `PDBs …, so budgets are not checked.` · `Services …, so Services and Ingresses are not checked.` · `Claims …, so they are not checked.` · `Ingresses …, so they are not checked.` · `CSRs …, so requests are not shown.` · `cert-manager Certificates …` (each `are denied (403: list + watch)` or `could not be read (<reason>)`). With Services unreadable, no Ingress path is called dead.
 - **cert-manager not installed** is the normal muted line `· cert-manager is not installed`, not a Note and not an error. A user who may not list its certificates gets a 403 whether it is installed or not (tried on `kind-k8rs`), so then the denied Note is shown instead.
 - **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. The block names the missing permission, says why the report needs it, and gives `kubectl auth can-i list pods --all-namespaces` (or `list nodes`), which is the `$` line too. Versions needs only the nodes. Certificates needs neither.

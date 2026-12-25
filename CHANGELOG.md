@@ -150,6 +150,7 @@
 - Clear a could-not-be-read note when the watch recovers
 - Group the help popup by where the keys work
 - Go to the previous tab with Shift+Tab
+- Keep the note about an unreadable object until the next full list
 
 ### Maintenance
 

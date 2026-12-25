@@ -6,7 +6,8 @@ use super::{
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, ServicePods, TableRow,
-    apply_update, has_describe, has_yaml, loaded_failure, row_order, service_pods, trim_event_rows,
+    apply_watched, has_describe, has_yaml, loaded_failure, row_order, service_pods,
+    trim_event_rows,
 };
 
 pub struct Resources {
@@ -130,10 +131,8 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
             let same = |r: &TableRow| (&r.namespace, &r.name) == (&row.namespace, &row.name);
             app.resources.rows.retain(|r| !same(r));
         }
-        let failure = apply_update(&mut app.resources.rows, update, row_order);
-        if failure.is_some() || listed {
-            app.resources.error = failure;
-        }
+        let r = &mut app.resources;
+        apply_watched(&mut r.rows, &mut r.error, update, row_order);
         if app.resources.kind == KindId::Event {
             trim_event_rows(&mut app.resources.rows);
             // The newest events are at the end; the table opens there.
