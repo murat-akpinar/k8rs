@@ -1884,7 +1884,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 ## Phase 6: Write operations
 
-- [ ] Think the management ideas through first (user, 2026-12-24)
+- [x] Think the management ideas through first (user, 2026-12-24)
   - Rule: this box comes before every other box of this phase. No write code and no write decision until the user has answered each idea below: take it, change it or drop it.
   - **Pod popup keys:** the popup (`Enter` on a pod) shows and accepts the action keys: logs, describe, YAML, shell, edit, restart, scale, delete. Today only the popup's own keys work while it is open, and `x` is the context picker, so the keys are chosen here together with the key table in `docs/screens.md`.
   - **From a pod to its owner:** most fields of a running pod cannot be changed, so edit, restart and scale act on the Deployment, StatefulSet or DaemonSet behind it, and the popup names it. A DaemonSet has no scale. A pod with no owner offers none of the three.
@@ -1896,6 +1896,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Left out on purpose: bulk delete and namespace delete.
   - Produces: each idea taken is written into the box it belongs to (write decision, screen design, restart, scale, delete, undo, edit) or becomes a box of its own; each idea dropped is noted here with the reason.
   - Acceptance (manual): the user answered every idea, and this box records each answer
+  - **Answers (user, 2026-12-25):**
+    - Pod popup keys: taken. `l d y e m t s Delete`, in the popup and in the Pods list, with the same meaning in both → "Pod popup: the read keys", then each operation's own box.
+    - From a pod to its owner: taken. Edit, restart and scale on a pod act on its owner → "The owner of a pod".
+    - Clearer delete warning: all three taken → "Delete pod".
+    - Follow-up after an action: taken, as one status line that does not block the screen → "Follow-up after a restart or a scale".
+    - Undo from Problems: taken, key `u`, also in the Deployments view → "Rollout undo".
+    - Production guard: taken for this phase, before the first write key → "Production guard".
+    - CronJob actions: later → "Look at last".
+    - Dropped: none. Bulk delete and namespace delete stay out, as above.
 
 - [ ] A type for the command on the `$` line (user, 2026-12-25)
   - Why: shell quoting was fixed twice in Phase 5 (object names, then the `/` filter), because the `$` line takes any text. The write commands of this phase would add more places to forget it.
@@ -1914,7 +1923,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - **Audit log:** `$XDG_STATE_HOME/k8rs/audit.log` (falling back to `~/.local/state/k8rs/audit.log`), mode 0600, append-only. Success, failure, refusal and cancel are all written. A write is refused when its line cannot be written.
     - **`--read-only`:** writes are unreachable at the type level. Whether writes are on or off by default is the user's call, and it is recorded here.
     - **Where writes live:** only in `src/ops.rs`. A `clippy.toml` `disallowed-methods` ban covers everything else.
-    - **Keys:** confirm or change the provisional write keys in the `docs/screens.md` key table (Phase 4), and mark them final.
+    - **Keys:** confirm or change the provisional write keys in the `docs/screens.md` key table (Phase 4), and mark them final. Already chosen (user, 2026-12-25): `e m t s Delete` on a pod, in the list and in the popup, and `u` in Problems and Deployments.
+    - **Production guard:** contexts the user marks start with writes off (see its box). The record says where the marks are stored and how writes are turned on for a marked context.
   - In the same box, with the user's approval, reword:
     - PROJECT.md: the write line leaves "Out of v1", and "works when" lines for writes are added
     - `.claude/rules/kubernetes.md:8`
@@ -1932,8 +1942,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - a read-only badge in the header
     - the help line "k8rs only reads…", replaced in write mode and kept under `--read-only`
     - active port-forwards in the header
+    - the pod popup with its row of action keys and the owner's name; ask whether the Problems and Nodes popups take their keys too
+    - the three extra delete warnings
+    - the follow-up status line: progress, stuck with its reason, done
+    - `u` in Problems, and the confirmation that names the image it goes back to
+    - the production guard: the red header (with a word, so colour is not the only signal), the mark in the context picker and its key, and turning writes on
     - one key per operation, as made final in the write decision (provisional in the Phase 4 key table)
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
+
+- [ ] Pod popup: the read keys (user, 2026-12-25)
+  - Uses: the popup mockup; `open_log`, `open_describe`, `open_yaml`; the `app.detail` arm of `handle_key` (`src/app.rs`), which swallows every key today
+  - Produces: `l`, `d` and `y` work while the pod popup is open and act on the pod it shows; the popup lists them. The write keys join the row in their own boxes.
+  - Acceptance: a test per key through `handle_key` with the popup open; `Esc` from the view comes back as the mockup says; keys the popup does not list still do nothing
+  - Acceptance: tui-snapshot at 120×36 and 80×24
 
 - [ ] Audit log and `--read-only`
   - Uses: the write decision
@@ -1946,6 +1967,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge
   - Acceptance: unit tests for `audit_line`, `audit_path`, and for `AuditLog` creating a 0600 file and appending (in `std::env::temp_dir()`, file removed by name)
   - Acceptance: `cargo run --locked -- --read-only` shows the badge (tui-snapshot)
+  - security-reviewer
+
+- [ ] Production guard (user, 2026-12-25)
+  - Uses: the write decision; the context picker; `App.read_only`; the saved-theme file code (decision 005)
+  - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks".
+  - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off
+  - Acceptance: tui-snapshot of the header and the picker
   - security-reviewer
 
 - [ ] Write gate: `src/ops.rs`, the clippy ban, rollout restart without UI
@@ -1983,8 +2011,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit test: an `App` built with `read_only` has `ops == None`
   - security-reviewer
 
+- [ ] The owner of a pod (user, 2026-12-25)
+  - Uses: `controller` (`src/drain.rs`), moved to where both can use it
+  - Produces: the Deployment, StatefulSet or DaemonSet behind a pod, with its uid. A Deployment is found through the pod's ReplicaSet, which is one more read. The popup names the owner. A pod without a controller, or with another kind of owner (a Job, a custom resource), offers no edit, restart or scale; a DaemonSet offers no scale.
+  - A 403 on ReplicaSets takes away these keys only and names the missing permission.
+  - Acceptance: unit tests for each owner kind, no owner, an unknown owner, and a ReplicaSet with no Deployment
+  - Acceptance: tui-snapshot of the popup of a `lab/web-*` pod and of `lab/crash`
+  - security-reviewer
+
 - [ ] Rollout restart from the UI
-  - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4
+  - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
   - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
   - Acceptance, with writes enabled (the default or its flag, per the decision):
     - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains a line
@@ -1994,7 +2030,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
 
 - [ ] Scale
-  - Uses: `Ops`, `Confirm`, the workload views
+  - Uses: `Ops`, `Confirm`, the workload views; the owner of a pod (`s` on a pod scales its owner)
   - Produces:
     - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`
     - a number input limited to `0..=SCALE_MAX` (= 100)
@@ -2003,14 +2039,22 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for the input parsing and `scale_consequence`
   - security-reviewer
 
+- [ ] Follow-up after a restart or a scale (user, 2026-12-25)
+  - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules
+  - Produces: one status line, for example "lab/web: 2/3 new pods ready". It does not block the screen. When a new pod is stuck it shows the reason Problems gives; it goes away when the rollout is done, and on a context switch.
+  - Acceptance: unit tests for progress, stuck, done, scale to 0, an object deleted meanwhile, and the line being cleared
+  - Acceptance, with writes enabled: tui-snapshot of a restart of `lab/web`, and of a rollout stuck on an image that does not exist. Re-run `scripts/cluster.sh seed-extra` afterwards.
+
 - [ ] Delete pod (type the name)
   - Uses: `Ops`, `Confirm` (with `needs_name: true`); the Pods and Problems views
   - Produces:
     - the typed-name prompt UI; `Confirm::can_confirm` is true only on an exact match
     - `Op::DeletePod { namespace: String, name: String, uid: String }` with `preconditions.uid`, so a pod re-created under the same name is not deleted
     - the consequence: "a new one replaces it" when the pod has a controller, "it is gone for good" when it does not
+    - three more warnings (user, 2026-12-25): the last running copy of its owner ("the service stops until the new one is ready"), CrashLoopBackOff ("deleting will probably not fix it, read the logs first"), a pod of a Job ("a new one is not certain", in place of "a new one replaces it")
   - Acceptance, with writes enabled: deleting `lab/crash` removes it, and deleting a `lab/web-*` pod gets it replaced (`kubectl --context kind-k8rs get pods -n lab`); audit lines written. Re-run `scripts/cluster.sh seed-extra` afterwards.
   - Acceptance: unit test: a mismatched or partial name never unlocks confirm
+  - Acceptance: unit tests for each warning, and for a pod that gets two of them
   - security-reviewer
 
 - [ ] Cordon and uncordon
@@ -2034,12 +2078,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
 
 - [ ] Rollout undo (Deployments)
-  - Uses: `Ops`, `Confirm`; the Deployments view
+  - Uses: `Ops`, `Confirm`; the Deployments view; the owner of a pod; the Problems view
   - Produces:
     - a pure `previous_template(deploy: &Deployment, rss: &[ReplicaSet]) -> Option<PodTemplateSpec>`: the owned ReplicaSet with the highest `deployment.kubernetes.io/revision` below the current one, with the `pod-template-hash` label removed, as kubectl does
     - `Op::RolloutUndo { namespace, name, uid, to_revision: i64 }`
+    - `u` in Problems (user, 2026-12-25), offered only when the failing pod belongs to the newest revision and an older one exists; the confirmation names the image it goes back to
   - Acceptance, with writes enabled: after `kubectl --context kind-k8rs set image deploy/web -n lab web=busybox:1.37.0`, undo brings `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{..image}'` back to `busybox:1.36.1`, and `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision
   - Acceptance: unit tests on hand-built ReplicaSet lists; with no previous revision, the undo is refused with a sentence
+  - Acceptance: unit test: a failing pod of an old revision, or of a StatefulSet or DaemonSet, offers no `u`
   - security-reviewer
 
 - [ ] Terminal hand-over: one way to leave and re-enter the TUI
@@ -2086,7 +2132,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved → `grep -n "edit" docs/PROJECT.md` shows the entry
 
 - [ ] Edit: open in `$EDITOR` and read back
-  - Uses: the edit decision; the YAML choice; `suspend_terminal` and `resume_terminal`; `shown`
+  - Uses: the edit decision; the YAML choice; `suspend_terminal` and `resume_terminal`; `shown`; the owner of a pod (`m` on a pod edits its owner)
   - Produces:
     - `edit_file(obj: &K) -> Result<PathBuf>`: YAML without `managedFields` or `status`, env handled as decided, mode 0600, a sanitised file name inside the new 0700 directory
     - `editor_argv(editor: &str, path: &Path) -> Vec<OsString>`: splits on whitespace, no shell; quoting is not supported, and the help says so
@@ -2146,3 +2192,6 @@ Short notes, looked at after every phase above is closed.
 - [ ] Does k8rs explain a volume that does not attach or mount after a restart?
   - Cases: the pod restarts and comes up on another node; its node is restarted. For example `FailedAttachVolume` (Multi-Attach), `FailedMount`, a pod stuck in `ContainerCreating`.
   - Check: Problems and the pod describe say which volume, which node and why, in clear words. What is missing becomes a box.
+
+- [ ] CronJob actions: run now, suspend and resume (user, 2026-12-25)
+  - Left out of Phase 6, which already has ten operations. Needs two keys; "run now" creates a Job.

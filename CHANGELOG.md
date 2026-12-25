@@ -37,6 +37,7 @@
 - Add the logo to the READMEs
 - Design the Analysis tab and how its reports load
 - Record the approved Analysis design and add a drain safety box
+- Record the answers on the management ideas
 
 ### Features
 
