@@ -45,7 +45,7 @@ impl<T> Default for ReportList<T> {
 }
 
 impl<T: Resource> ReportList<T> {
-    fn apply(&mut self, update: KindUpdate<T>) {
+    pub fn apply(&mut self, update: KindUpdate<T>) {
         let listed = matches!(update, KindUpdate::Listed(_));
         self.listed |= listed;
         let failure = apply_update(&mut self.rows, update, by_key);
@@ -126,7 +126,7 @@ fn count<T: Resource>(list: &ReportList<T>, resource: &str) -> Option<Loaded<usi
     list.state(resource).map(|state| state.map(<[T]>::len))
 }
 
-fn name_only(meta: &ObjectMeta) -> ObjectMeta {
+pub(super) fn name_only(meta: &ObjectMeta) -> ObjectMeta {
     ObjectMeta {
         name: meta.name.clone(),
         namespace: meta.namespace.clone(),

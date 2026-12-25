@@ -3009,11 +3009,23 @@ Stream ended by a dropped connection, with the dropped-lines counter and `r resu
 
 Plain language, in k8rs's own wording, like the Resources describe: facts first, conditions with `✓` (fine) and `×` (not), then events. It is not `kubectl describe`'s output; the `$` line names that command. A pod's "What it means" is the `why` sentence of its finding, the same text as the popup, and the section is left out for a pod no rule flags.
 
-- **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions, Events.
+- **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions, Network policies, Events.
 - **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
 - **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`, and what follows the `?` of an address in it, or a command it repeats, is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
 - **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list events in namespace demo)` when denied. The rest of the view stays.
-- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
+- **Network policies** (drafted 2026-12-25 in an unattended run; the user has not reviewed it yet). The policies of the pod's namespace whose selector matches its labels, one row each: the name and the directions the policy limits. They are watched only while the view is open. The rest of the view never waits for them. The `$` line stays `kubectl describe pod`, although kubectl prints no policies there; `kubectl get networkpolicy -n <namespace>` lists them all.
+
+  | State | Row |
+  |---|---|
+  | a policy selects the pod | `lab/web-allow-all (Ingress)`, `shop/api (Ingress, Egress)` |
+  | no policy selects it | `none` |
+  | loading | `◌ reading…` |
+  | 403 | `× cannot be read: 403 Forbidden (list + watch networkpolicies in lab)` |
+  | 401 | `× cannot be read: login expired` |
+  | 404 | `× cannot be read: this cluster has no networkpolicies` |
+  | anything else | `× cannot be read: <reason>` |
+
+- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe is three lines longer than 120×36 and scrolls further at 80×24.
 
 Pod describe (`d` on `demo/api`), 120×36:
 
@@ -3022,34 +3034,34 @@ Pod describe (`d` on `demo/api`), 120×36:
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  Name          api                                                                                                   │
-│  Namespace     demo                                                                                                  │
-│  Node          k8rs-control-plane   pod IP 10.244.0.5                                                                │
-│  Created       2026-12-16 21:50 UTC (18m ago)                                                                            │
-│  Status        CrashLoopBackOff   QoS BestEffort                                                                     │
-│  What it means                                                                                                       │
-│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             │
-│                                                                                                                      │
-│  Containers                                                                                                          │
-│    api   busybox:1.36.1   requests none   limits none                                                                │
-│      state     × waiting · CrashLoopBackOff                                                                          │
-│      last run  Terminated · Error · exit code 1 · ran 2s                                                             │
-│      restarts  8   ready no                                                                                          │
-│                                                                                                                      │
-│  Conditions                                                                                                          │
-│    ✓ PodScheduled     ✓ Initialized                                                                                  │
-│    × ContainersReady  containers with unready status: [api]                                                          │
-│    × Ready            containers with unready status: [api]                                                          │
-│                                                                                                                      │
-│  Events (7)                                                                                                          │
-│  TYPE    REASON     AGE        FROM              MESSAGE                                                             │
-│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/api to k8rs-control-plane                │
-│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36.1"                                      │
-│  Normal  Pulled     18m        kubelet           Successfully pulled image "busybox:1.36.1" in 6.81s (6.81s includin…│
-│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.36.1" already present on machine and can…│
-│  Normal  Created    99s (x9)   kubelet           Container created                                                   │
-│  Normal  Started    99s (x9)   kubelet           Container started                                                   │
-│  Warning BackOff    20s (x19)  kubelet           Back-off restarting failed container api in pod api_demo(55356fc3-9…│
+│  Name          api                                                                                                   ▲
+│  Namespace     demo                                                                                                  █
+│  Node          k8rs-control-plane   pod IP 10.244.0.5                                                                █
+│  Created       2026-12-16 21:50 UTC (18m ago)                                                                        █
+│  Status        CrashLoopBackOff   QoS BestEffort                                                                     █
+│  What it means                                                                                                       █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             █
+│                                                                                                                      █
+│  Containers                                                                                                          █
+│    api   busybox:1.36.1   requests none   limits none                                                                █
+│      state     × waiting · CrashLoopBackOff                                                                          █
+│      last run  Terminated · Error · exit code 1 · ran 2s                                                             █
+│      restarts  8   ready no                                                                                          █
+│                                                                                                                      █
+│  Conditions                                                                                                          █
+│    ✓ PodScheduled     ✓ Initialized                                                                                  █
+│    × ContainersReady  containers with unready status: [api]                                                          █
+│    × Ready            containers with unready status: [api]                                                          █
+│                                                                                                                      █
+│  Network policies                                                                                                    █
+│    none                                                                                                              █
+│                                                                                                                      █
+│  Events (7)                                                                                                          █
+│  TYPE    REASON     AGE        FROM              MESSAGE                                                             █
+│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/api to k8rs-control-plane                ║
+│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36.1"                                      ║
+│  Normal  Pulled     18m        kubelet           Successfully pulled image "busybox:1.36.1" in 6.81s (6.81s includin…║
+│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.36.1" already present on machine and can…▼
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                                                                       kubectl parity
@@ -3092,14 +3104,14 @@ At 80×24 after `G`: the Events table with MESSAGE cut:
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
-│      restarts  8   ready no                                                  ▲
-│                                                                              ║
-│  Conditions                                                                  ║
-│    ✓ PodScheduled     ✓ Initialized                                          ║
+│    ✓ PodScheduled     ✓ Initialized                                          ▲
 │    × ContainersReady  containers with unready status: [api]                  ║
 │    × Ready            containers with unready status: [api]                  ║
 │                                                                              ║
-│  Events (7)                                                                  █
+│  Network policies                                                            ║
+│    none                                                                      ║
+│                                                                              ║
+│  Events (7)                                                                  ║
 │  TYPE    REASON     AGE        FROM              MESSAGE                     █
 │  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/…█
 │  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36…█

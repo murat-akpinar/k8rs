@@ -1658,7 +1658,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Which DaemonSet counts. Options: (a) only `apps/v1`; (b) any owner of that kind. Taken: (a), as kubectl; OpenKruise has a DaemonSet of its own.
     - `labels_match`. Options: (a) kube's own `Selector`; (b) written here. Taken: (a), already a dependency. A selector it cannot parse matches nothing.
 
-- [ ] NetworkPolicies that select a pod
+- [x] NetworkPolicies that select a pod
   - Uses: `labels_match`; `describe_pod`; `watch_kind`; `reset_for_context`
   - `docs/screens.md` first: the "Network policies" section of the pod describe mockup, and its 403 note
   - Acceptance (manual): the user approved the screens.md lines
@@ -1670,6 +1670,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: empty selector, a match, no match, another namespace
   - Acceptance: against kind, `d` on a `lab/web-*` pod lists `lab/web-allow-all`, and on `lab/chatty` it lists none (tui-snapshot)
   - security-reviewer (API text on screen)
+  - Not met yet: the user has not seen the screens.md lines ("Describe (`d`)", Network policies). The box was closed under the advance permission of an unattended run (2026-12-25).
+  - Checked on `kind-k8rs` at 120×36 and 80×24: a `lab/web-*` pod lists `lab/web-allow-all (Ingress)`, `lab/chatty` says `none`. With `limited-kubeconfig` the section says 403 and the rest of the view shows.
+  - Decided by recommendation (unattended run), user to review:
+    - Where the section goes. Options: (a) after Conditions, before Events; (b) near the top, under Status. Taken: (a), the pod's own state comes first. The cost: at 80×24 it needs scrolling, and `demo/api` no longer fits at 120×36.
+    - No match. Options: (a) `none`; (b) a sentence such as "nothing limits its traffic". Taken: (a), a network plugin can have policy kinds of its own, so (b) could be wrong.
+    - The 403 note. Options: (a) `× cannot be read: 403 Forbidden (list + watch networkpolicies in lab)`; (b) the server's own message, as under Events. Taken: (a), it fits one line at 80 columns and names both verbs the watch needs.
+    - After a failed read. Options: (a) only a new LIST clears the note; (b) any later change does. Taken: (a), as in the Analysis lists, whose `ReportList` it reuses. The cost: after a 403 the view has to be closed and opened again.
+    - The directions of a policy that names no type. Options: (a) worked out as the API server does (`policy_types`); (b) left empty. Taken: (a), as in the NetworkPolicy describe.
+    - The `$` line. Options: (a) stays `kubectl describe pod`; (b) a second command for the policies. Taken: (a), the line holds one command. The cost: kubectl's describe does not print the policies; screens.md says so.
+    - The YAML view and the popup show no policies; only `d` does, as the box asks.
 
 - [ ] Analysis tab and the Drain safety report
   - Uses: `drain_report`, `ReportData`, the screens box (`docs/screens.md`, "Analysis (tab 5)"; ask the user to review it first if they have not)
@@ -1753,6 +1763,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of each of the five reports (Waste with the `lab/dead-end` rows) and of a `lab/web-*` pod describe with its Network policies section, at 120×36 and 80×24, and re-run the Secret grep.
+  - Found in the NetworkPolicies box: the pod and node describe mockups in `docs/screens.md` have `y YAML` in the key line; the running app shows no such key there (`hints`, `src/ui/describe.rs`). Decide which of the two is right.
 
 ## Phase 6: Write operations
 

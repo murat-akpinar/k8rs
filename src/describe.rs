@@ -4,12 +4,14 @@ use k8s_openapi::api::core::v1::{
     ContainerStatus, EnvVar, Event, ExecAction, HTTPGetAction, Lifecycle, Node, NodeCondition, Pod,
     PodCondition, PodSpec, Probe, ResourceRequirements,
 };
+use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::{
-    MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text, strip_control,
+    KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text, selects_pod,
+    strip_control,
 };
 use crate::rules::pod_findings;
 use crate::ui::{fit_text, format_age};
@@ -452,6 +454,39 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     }
 }
 // --- END FEATURE: describe-pod ---
+
+// The policies that select the pod; `policies` is None until the first answer.
+pub fn policies_section(pod: &Pod, policies: Option<KindLoaded<&[NetworkPolicy]>>) -> Section {
+    let cannot = |why: &str| vec![long_row("  ", &format!("× cannot be read: {why}"))];
+    let rows = match policies {
+        None => vec![row("", "  ◌ reading…")],
+        Some(KindLoaded::Ready(all)) => {
+            let selecting = all.iter().filter(|np| selects_pod(np, pod));
+            let rows: Vec<Row> = selecting.map(policy_row).collect();
+            if rows.is_empty() {
+                vec![row("", &format!("  {NONE}"))]
+            } else {
+                rows
+            }
+        }
+        Some(KindLoaded::Denied { verb, resource }) => {
+            let namespace = pod.metadata.namespace.as_deref().unwrap_or_default();
+            let missing = format!("{verb} + watch {resource} in {namespace}");
+            cannot(&format!("403 Forbidden ({missing})"))
+        }
+        Some(KindLoaded::NotInstalled) => cannot("this cluster has no networkpolicies"),
+        Some(KindLoaded::LoginExpired) => cannot("login expired"),
+        Some(KindLoaded::Failed(text)) => cannot(&text),
+    };
+    ("Network policies".into(), rows)
+}
+
+fn policy_row(np: &NetworkPolicy) -> Row {
+    let namespace = np.metadata.namespace.as_deref().unwrap_or_default();
+    let name = np.metadata.name.as_deref().unwrap_or_default();
+    let types = np.spec.as_ref().map(policy_types).unwrap_or_default();
+    long_row("  ", &format!("{namespace}/{name} ({})", types.join(", ")))
+}
 
 fn condition_state(c: &NodeCondition) -> (bool, String) {
     let bad_when_true = c.type_ != "Ready";

@@ -2403,6 +2403,79 @@ mod tests {
     }
 
     #[test]
+    fn a_pod_describe_lists_the_policies_that_select_it_or_says_why_not() {
+        use crate::app::DescribeEvent::Policies;
+        use crate::k8s::KindUpdate::{Applied, Failed, Listed};
+        let policy = |name: &str, selector| {
+            k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+                "metadata": {"name": name, "namespace": "lab"},
+                "spec": {"podSelector": {"matchLabels": selector},
+                    "policyTypes": ["Ingress", "Egress"]}
+            }))
+            .unwrap()
+        };
+        let labels = |app: &str| k8s_openapi::serde_json::json!({"app": app});
+        let all = k8s_openapi::serde_json::Value::Null;
+        // The section's rows, up to the blank line under it.
+        let section = |app: &App| -> Vec<String> {
+            let rows = screen(120, 50, app).into_iter();
+            rows.map(|r| r.trim_matches(['│', ' ']).to_owned())
+                .skip_while(|r| r != "Network policies")
+                .skip(1)
+                .take_while(|r| !r.is_empty())
+                .collect()
+        };
+        let mut app = describing(50);
+        assert_eq!(section(&app), ["◌ reading…"]);
+        let other = || policy("other", labels("x"));
+        feed_describe(&mut app, Policies(Box::new(Listed(vec![other()]))));
+        assert_eq!(section(&app), ["none"]);
+        let listed = Listed(vec![policy("a\u{1b}[2Jb", all), other()]);
+        feed_describe(&mut app, Policies(Box::new(listed)));
+        assert_eq!(section(&app), ["lab/a[2Jb (Ingress, Egress)"]);
+        for (kind, text) in [
+            (
+                ApiFailure::Denied,
+                "× cannot be read: 403 Forbidden (list + watch networkpolicies in lab)",
+            ),
+            (ApiFailure::LoginExpired, "× cannot be read: login expired"),
+            (
+                ApiFailure::NotFound,
+                "× cannot be read: this cluster has no networkpolicies",
+            ),
+            (ApiFailure::Unreachable, "× cannot be read: refused"),
+        ] {
+            let text_of = "refused".into();
+            let failed = Failed(crate::k8s::Failure {
+                kind,
+                text: text_of,
+            });
+            feed_describe(&mut app, Policies(Box::new(failed)));
+            assert_eq!(section(&app), [text]);
+            assert!(screen(120, 50, &app).join("\n").contains("Events (2)"));
+        }
+        // One changed policy does not make the list whole; a new LIST does.
+        feed_describe(&mut app, Policies(Box::new(Applied(other()))));
+        assert_eq!(section(&app), ["× cannot be read: refused"]);
+        feed_describe(&mut app, Policies(Box::new(Listed(vec![]))));
+        assert_eq!(section(&app), ["none"]);
+    }
+
+    #[test]
+    fn a_context_switch_closes_the_describe_view_and_drops_late_policies() {
+        use crate::app::DescribeEvent::Policies;
+        let mut app = describing(36);
+        let id = app.describe.as_ref().unwrap().id;
+        assert!(app.describe_request.is_some());
+        crate::app::reset_for_context(&mut app, "other".into());
+        assert!(app.describe.is_none() && app.describe_request.is_none());
+        assert_eq!(app.describe_ids, id);
+        let late = Policies(Box::new(crate::k8s::KindUpdate::Listed(vec![])));
+        crate::app::apply_describe(&mut app, id, late);
+        assert!(app.describe.is_none());
+    }
+
+    #[test]
     fn a_deleted_object_keeps_its_content_and_says_so() {
         use crate::app::DescribeEvent::Object;
         use crate::k8s::KindUpdate::Deleted;

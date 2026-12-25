@@ -61,12 +61,12 @@ pub use logs::{
     LOG_LINE_MAX, LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line,
     default_container, log_targets, stream_logs,
 };
-pub use network_policies::NetworkPolicyRow;
+pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
-    PDBS, ReportData, ReportUpdate, certificate_api, slim_certificate, slim_csr, slim_pdb,
-    slim_pvc, slim_service,
+    PDBS, ReportData, ReportList, ReportUpdate, certificate_api, slim_certificate, slim_csr,
+    slim_pdb, slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, service_pods};
 pub use setup::SetupError;

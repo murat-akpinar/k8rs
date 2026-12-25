@@ -1757,6 +1757,7 @@ mod tests {
             object_error: None,
             events: Vec::new(),
             events_state: EventsState::Ready,
+            policies: Default::default(),
             deleted: false,
             top: 0,
         };

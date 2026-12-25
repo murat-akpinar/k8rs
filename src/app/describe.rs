@@ -14,9 +14,10 @@ use crate::describe::{
     Describe, describe_configmap, describe_cronjob, describe_daemonset, describe_deployment,
     describe_gateway_api, describe_hpa, describe_ingress, describe_job, describe_network_policy,
     describe_node, describe_pod, describe_pvc, describe_service, describe_statefulset, pods_of_job,
+    policies_section,
 };
 use crate::k8s::{
-    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, apply_update, trim_events,
+    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, apply_update, trim_events,
 };
 use crate::rules::Kind;
 
@@ -183,6 +184,8 @@ pub struct DescribeView {
     pub object_error: Option<Failure>,
     pub events: Vec<Event>,
     pub events_state: EventsState,
+    // Filled for a pod only.
+    pub policies: ReportList<NetworkPolicy>,
     pub deleted: bool,
     pub top: usize,
 }
@@ -196,6 +199,7 @@ pub struct DescribeRequest {
 pub enum DescribeEvent {
     Object(Box<KindUpdate<Object>>),
     Events(Box<KindUpdate<Event>>),
+    Policies(Box<KindUpdate<NetworkPolicy>>),
 }
 
 // Events are selected by kind and name, so those of an object that was deleted and created
@@ -220,7 +224,12 @@ fn job_pods<'a>(app: &'a App, job: &Job) -> Option<Vec<&'a Pod>> {
 pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Describe> {
     let own = |meta: &ObjectMeta| own_events(&view.events, meta.uid.as_ref());
     match (&view.object, &view.subject) {
-        (Some(Object::Pod(pod)), _) => Some(describe_pod(pod, &view.events, now)),
+        (Some(Object::Pod(pod)), _) => {
+            let mut d = describe_pod(pod, &view.events, now);
+            let policies = view.policies.state("networkpolicies");
+            d.sections.push(policies_section(pod, policies));
+            Some(d)
+        }
         (Some(Object::Node(node)), Subject::Node { name }) => {
             // A pod list that is one namespace cannot say how many pods a node has.
             let on = |p: &&Pod| p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(name);
@@ -345,6 +354,7 @@ pub fn open_describe(app: &mut App) {
         object_error: None,
         events: Vec::new(),
         events_state: EventsState::Reading,
+        policies: ReportList::default(),
         deleted: false,
         top: 0,
     });
@@ -381,6 +391,7 @@ pub fn apply_describe(app: &mut App, id: u64, event: DescribeEvent) {
     match event {
         DescribeEvent::Object(update) => apply_object(view, *update),
         DescribeEvent::Events(update) => apply_events(view, *update),
+        DescribeEvent::Policies(update) => view.policies.apply(*update),
     }
 }
 

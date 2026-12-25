@@ -56,8 +56,8 @@ use crate::k8s::{
     PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow, ServiceRow, SetupError,
     Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api, connect, gateway_api,
     gateway_row, list_contexts, load, row_of, scoped_api, slim, slim_certificate, slim_csr,
-    slim_event, slim_hpa, slim_job, slim_node, slim_pdb, slim_pvc, slim_service, stream_logs,
-    watch_kind,
+    slim_event, slim_hpa, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service,
+    stream_logs, watch_kind,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -134,8 +134,7 @@ enum Msg {
     Connected(u64, Box<Result<Cluster, SetupError>>),
     LogSignal(u64, Signal),
     LogEnd(u64, Box<Result<(), Failure>>),
-    DescribeObject(u64, Box<KindUpdate<Object>>),
-    DescribeEvents(u64, Box<KindUpdate<CoreEvent>>),
+    Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
@@ -164,10 +163,10 @@ struct Session {
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 5])>>,
 }
 
-// The two watches of the open describe view; aborting them ends the forwarders too.
+// The watches of the open describe view; aborting them ends the forwarders too.
 struct DescribeTask {
     id: u64,
-    handles: [JoinHandle<()>; 2],
+    handles: Vec<JoinHandle<()>>,
 }
 
 // The one running log read: aborting it drops the connection.
@@ -252,7 +251,7 @@ fn drain_log(session: &Session, id: u64) -> LogBuffer {
         })
 }
 
-// The object and its events are watched only while the describe view is open.
+// The object, its events and a pod's NetworkPolicies are watched only while the describe view is open.
 fn begin_describe(session: &Session, request: DescribeRequest) {
     stop_describe(session);
     let DescribeRequest { id, subject, uid } = request;
@@ -280,15 +279,27 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
     let events = watch_kind(api, selector, slim_event, event_tx);
     let tx = &session.tx;
     forward(runtime, object_rx, tx.clone(), move |u| {
-        Msg::DescribeObject(id, Box::new(u))
+        Msg::Describe(id, DescribeEvent::Object(Box::new(u)))
     });
     forward(runtime, event_rx, tx.clone(), move |u| {
-        Msg::DescribeEvents(id, Box::new(u))
+        Msg::Describe(id, DescribeEvent::Events(Box::new(u)))
     });
-    *session.describe_task.borrow_mut() = Some(DescribeTask {
-        id,
-        handles: [object, events],
+    let mut handles = vec![object, events];
+    if let Subject::Pod { namespace, .. } = &subject {
+        handles.push(watch_policies(session, id, namespace));
+    }
+    *session.describe_task.borrow_mut() = Some(DescribeTask { id, handles });
+}
+
+// The NetworkPolicies that can select the described pod. Call it inside the runtime.
+fn watch_policies(session: &Session, id: u64, namespace: &str) -> JoinHandle<()> {
+    let client = session.cluster().watch_client.clone();
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    forward(&session.runtime, rx, session.tx.clone(), move |u| {
+        Msg::Describe(id, DescribeEvent::Policies(Box::new(u)))
     });
+    let config = watcher::Config::default().page_size(ROW_PAGE);
+    watch_kind(Api::namespaced(client, namespace), config, slim_policy, tx)
 }
 
 // Env values are blanked before the object is kept at all (security.md).
@@ -1053,12 +1064,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Loaded(_, result) => on_loaded(app, session, *result),
         Msg::Connected(_, result) => on_connected(app, session, *result),
         Msg::LogSignal(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
-        Msg::DescribeObject(id, update) => {
-            apply_describe(app, id, DescribeEvent::Object(update));
-        }
-        Msg::DescribeEvents(id, update) => {
-            apply_describe(app, id, DescribeEvent::Events(update));
-        }
+        Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
@@ -1351,6 +1357,33 @@ mod tests {
         assert!(session.report_task.borrow().is_none());
     }
 
+    #[test]
+    fn a_pod_describe_also_watches_policies_and_esc_stops_every_watch() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let pod: Pod =
+            k8s_openapi::serde_json::from_str(include_str!("../tests/fixtures/pods/web.json"))
+                .unwrap();
+        app.tab = app::Tab::Pods;
+        app.now = Timestamp::now();
+        apply_msg(
+            &mut app,
+            &session,
+            Msg::Pods(0, Box::new(KindUpdate::Listed(vec![pod]))),
+        );
+        let watches = |s: &Session| s.describe_task.borrow().as_ref().map(|t| t.handles.len());
+        apply_msg(
+            &mut app,
+            &session,
+            key(KeyCode::Char('d'), KeyModifiers::NONE),
+        );
+        start_requests(&mut app, &session);
+        assert_eq!(watches(&session), Some(3));
+        apply_msg(&mut app, &session, key(KeyCode::Esc, KeyModifiers::NONE));
+        start_requests(&mut app, &session);
+        assert_eq!(watches(&session), None);
+    }
+
     // The context, and whether it is the user without rights; anything but the test cluster panics.
     // The read error is not printed: it can quote the kubeconfig's lines.
     fn test_cluster_context() -> (String, bool) {
@@ -1422,11 +1455,16 @@ mod tests {
         *session.kind_task.borrow_mut() = Some((1, pending()));
         *session.yaml_task.borrow_mut() = Some((1, pending()));
         *session.report_task.borrow_mut() = Some((1, std::array::from_fn(|_| pending())));
+        *session.describe_task.borrow_mut() = Some(DescribeTask {
+            id: 1,
+            handles: vec![pending(), pending(), pending()],
+        });
         let old = session.epoch.get();
         leave_context(&mut app, &session, "dead\x1b[2J");
         assert!(session.watch_tasks.borrow().is_empty());
         assert!(session.kind_task.borrow().is_none() && session.yaml_task.borrow().is_none());
         assert!(session.report_task.borrow().is_none());
+        assert!(session.describe_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
         assert_eq!(app.context, "dead[2J");
         assert_eq!(retry_target(&session), "dead\x1b[2J");
