@@ -28,6 +28,7 @@ const RETRY: (&str, &str) = ("r", "try again after a failure");
 const HELP: (&str, &str) = ("? · q", "help · quit");
 const DETAIL: (&str, &str) = ("Enter", "open detail");
 const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
+const PROTECT: (&str, &str) = ("p", "protect / unprotect");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
 const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
@@ -64,7 +65,12 @@ fn help(app: &App) -> Help {
     } else if app.drain.open.is_some() {
         let own = vec![("Esc", "back to the nodes")];
         over(vec![MOVE, HELP], "In a node's pods", own)
-    } else if app.log.is_some() || app.contexts.is_some() || app.picker.is_some() {
+    } else if app.contexts.is_some() {
+        let mut own = vec![PICK];
+        own.extend(app.marks.unread.is_none().then_some(PROTECT));
+        own.push(CLOSE_POPUP);
+        over(vec![MOVE, HELP], "In a picker", own)
+    } else if app.log.is_some() || app.picker.is_some() {
         over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
     } else if app.detail {
         over(vec![HELP], "In a popup", popup_keys(app))

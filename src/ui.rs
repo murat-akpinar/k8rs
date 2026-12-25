@@ -2,6 +2,7 @@ mod analysis;
 mod contexts;
 mod describe;
 mod failure;
+mod guard;
 mod help;
 mod logs;
 mod nodes;
@@ -22,13 +23,16 @@ use ratatui::widgets::{
     ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, Subject, TABS, Tab, entry, has_unreadable, number, selected_subject};
+use crate::app::{
+    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, selected_subject,
+};
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use contexts::draw_contexts;
 use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
+use guard::draw_name_prompt;
 use help::draw_help;
 use k8s_openapi::jiff::Timestamp;
 use logs::draw_logs;
@@ -43,7 +47,9 @@ const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 120;
 const HEADER_GAP: u16 = 2;
+const WORDS_GAP: &str = "   ";
 const CONTEXT_MIN: usize = 12;
+const CONTEXT_LEAST: usize = 4;
 const NAMESPACE_MIN: usize = 4;
 const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
@@ -124,6 +130,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
     }
+    if let Some(p) = &app.name_prompt {
+        draw_name_prompt(frame, body, app, p);
+    }
     if app.help {
         draw_help(frame, body, app);
     }
@@ -179,7 +188,7 @@ fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
 fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
     let t = &app.theme;
     match (&app.yaml, &app.describe, &app.log) {
-        _ if app.help => draw_keys(frame, keys, &hints(app), t),
+        _ if app.help || app.name_prompt.is_some() => draw_keys(frame, keys, &hints(app), t),
         (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
         (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
         (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
@@ -250,7 +259,7 @@ struct HeaderParts {
 }
 
 // The cluster address goes first, then the context name is cut, then the namespace; the version
-// goes when nothing readable of the namespace would be left.
+// goes when nothing readable of the namespace would be left, then more of the context name.
 fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
     let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
     let ns = scope(app);
@@ -271,31 +280,58 @@ fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a>
     }
     let len = context.chars().count();
     let ns_len = ns.map_or(0, |ns| ns.chars().count());
-    let widths = |parts| {
+    let widths = |parts, least| {
         let all = line(usize::MAX, usize::MAX, parts).width();
         let over = all.saturating_sub(room);
-        let kept = len.saturating_sub(over).max(len.min(CONTEXT_MIN));
+        let kept = len.saturating_sub(over).max(len.min(least));
         (kept, ns_len.saturating_sub(over.saturating_sub(len - kept)))
     };
-    let (kept, ns_kept) = widths(parts(false, true));
-    if ns_kept >= ns_len.min(NAMESPACE_MIN) {
-        return line(kept, ns_kept, parts(false, true));
+    for (parts, least) in [
+        (parts(false, true), CONTEXT_MIN),
+        (parts(false, false), CONTEXT_MIN),
+    ] {
+        let (kept, ns_kept) = widths(parts, least);
+        let cut = line(kept, ns_kept, parts);
+        if ns_kept >= ns_len.min(NAMESPACE_MIN) && cut.width() <= room {
+            return cut;
+        }
     }
-    let (kept, ns_kept) = widths(parts(false, false));
+    let shortest = line(CONTEXT_MIN, NAMESPACE_MIN, parts(false, false)).width();
+    let least = CONTEXT_MIN.saturating_sub(shortest.saturating_sub(room));
+    let (kept, ns_kept) = widths(parts(false, false), least.max(CONTEXT_LEAST));
     line(kept, ns_kept, parts(false, false))
 }
 
+// The words left of the connection state: what stands in the way of a write.
+fn write_words(app: &App) -> String {
+    let protected = is_protected(app);
+    let own = match app.writes_on {
+        true => "writes ON",
+        false => "writes off",
+    };
+    let words = [
+        (protected, "PROTECTED"),
+        (app.name_clash, "name clash"),
+        (app.read_only, "read-only"),
+        (protected && !app.name_clash && !app.read_only, own),
+    ];
+    let shown = words
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, word)| word);
+    shown.collect::<Vec<_>>().join(" · ")
+}
+
 fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let row = area;
     let area = inset(area);
     let (label, style) = state(app, t);
-    let (badge, badge_style) = match (app.name_clash, app.read_only) {
-        (true, true) => ("name clash · read-only   ", t.warn),
-        (true, false) => ("name clash   ", t.warn),
-        (false, true) => ("read-only   ", t.muted),
-        (false, false) => ("", t.muted),
-    };
+    let words = write_words(app);
+    let gap = if words.is_empty() { "" } else { WORDS_GAP };
+    let words_style = if app.name_clash { t.warn } else { t.muted };
     let right = Line::from(vec![
-        Span::styled(badge, badge_style),
+        Span::styled(words, words_style),
+        Span::raw(gap),
         Span::styled(label, style),
     ]);
     let [left, side] = Layout::horizontal([
@@ -307,6 +343,9 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let wide = area.width + 2 >= WIDE;
     frame.render_widget(header_name(app, wide, left.width.into(), t), left);
     frame.render_widget(right, side);
+    if is_protected(app) {
+        frame.buffer_mut().set_style(row, t.protected);
+    }
 }
 
 fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
@@ -537,9 +576,14 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
 }
 
 fn hints(app: &App) -> Vec<&'static str> {
+    match (&app.name_prompt, &app.contexts) {
+        (Some(p), _) => return guard::hints(p),
+        (None, Some(p)) if !app.help => return contexts::hints(app, p),
+        _ => {}
+    }
     let own = app.tab == Tab::Resources
         && app.overview.is_some()
-        && !(app.help || app.typing || app.picker.is_some() || app.contexts.is_some());
+        && !(app.help || app.typing || app.picker.is_some());
     let mut hints = if own {
         resources::hints(app)
     } else {
@@ -565,7 +609,6 @@ fn on_table(app: &App) -> bool {
 fn tab_hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
-        _ if app.contexts.is_some() => &contexts::HINTS,
         _ if app.overview.is_none() && app.failure.is_some() => {
             &["r retry now", "? help", "q quit"]
         }
@@ -835,6 +878,77 @@ mod tests {
         assert!(row.contains("  scope: ns lab "), "{row}");
         assert!(
             row.ends_with("  name clash · read-only   ● connected "),
+            "{row}"
+        );
+    }
+
+    fn protected() -> App {
+        let mut app = connected();
+        app.raw_context = "prod-eu".into();
+        app.marks = crate::marks::Marks::of(&["prod-eu"]);
+        app.overview.as_mut().unwrap().context = "prod-eu".into();
+        app
+    }
+
+    #[test]
+    fn a_protected_context_says_what_stands_in_the_way_of_a_write() {
+        for (clash, read_only, writes_on, words) in [
+            (false, false, false, "PROTECTED · writes off"),
+            (false, false, true, "PROTECTED · writes ON"),
+            (false, true, false, "PROTECTED · read-only"),
+            (true, false, false, "PROTECTED · name clash"),
+            (true, true, false, "PROTECTED · name clash · read-only"),
+        ] {
+            let mut app = protected();
+            (app.name_clash, app.read_only, app.writes_on) = (clash, read_only, writes_on);
+            for (width, height) in [(120, 36), (80, 24)] {
+                let row = &screen(width, height, &app)[0];
+                assert!(row.ends_with(&format!("  {words}   ● connected ")), "{row}");
+                assert!(row.contains("prod-eu") && row.contains("v1.37.0"), "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_whole_header_row_of_a_protected_context_is_red_and_only_that_row() {
+        let row_style = |app: &App, y: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| draw(frame, app)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            (0..80)
+                .map(|x| buffer[(x, y)].style())
+                .collect::<Vec<Style>>()
+        };
+        let mut app = protected();
+        let red = |style: &Style| {
+            style.fg == app.theme.protected.fg
+                && style
+                    .add_modifier
+                    .contains(app.theme.protected.add_modifier)
+        };
+        assert!(row_style(&app, 0).iter().all(red));
+        assert!(!row_style(&app, 1).iter().any(red));
+        app.raw_context = "dev".into();
+        let theme = app.theme;
+        let red = |style: &Style| style.fg == theme.protected.fg;
+        assert!(!row_style(&app, 0).iter().any(red));
+    }
+
+    #[test]
+    fn the_longest_words_cut_the_header_cleanly_at_80_columns() {
+        let mut app = protected();
+        (app.name_clash, app.read_only) = (true, true);
+        app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
+        let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("│ prod-eu-west-1-pay…  PROTECTED ·"), "{row}");
+        app.scope = Some("lab".into());
+        let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("…  ns lab  PROTECTED ·"), "{row}");
+        app.scope = Some("n".repeat(40));
+        let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("│ prod-eu-w…  ns nnn…  PROTECTED ·"), "{row}");
+        assert!(
+            row.ends_with("name clash · read-only   ● connected "),
             "{row}"
         );
     }
@@ -3113,7 +3227,7 @@ mod tests {
             assert!(all.contains("╭─ Context ─"));
             assert!(all.contains("│▶ kind-k8rs   current"));
             assert!(all.contains("│  kind-test "));
-            assert!(all.contains(" ⏎ pick  esc ─╯"));
+            assert!(all.contains(" ⏎ pick  p protect  esc ─╯"));
             let last = rows.len();
             assert!(rows[last - 2].starts_with(" $ kubectl config get-contexts "));
             assert!(rows[last - 1].starts_with("  j/k move"));
@@ -3167,7 +3281,10 @@ mod tests {
                 all.contains("│    taken from ~/a.yaml. kubectl does the same. "),
                 "{all}"
             );
-            let bottom = |rows: &[String]| rows.iter().position(|r| r.contains(" ⏎ pick  esc ─╯"));
+            let bottom = |rows: &[String]| {
+                rows.iter()
+                    .position(|r| r.contains(" ⏎ pick  p protect  esc ─╯"))
+            };
             assert_eq!(bottom(&before), bottom(&after));
         }
     }
@@ -3190,7 +3307,7 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("word…") && all.contains(" ⏎ pick  esc ─╯"),
+            all.contains("word…") && all.contains(" ⏎ pick  p protect  esc ─╯"),
             "{all}"
         );
     }
@@ -3204,6 +3321,159 @@ mod tests {
         let all = screen(80, 24, &app).join("\n");
         assert!(
             all.contains("▶ ctx-59   current · ! name clash") && all.contains("│  ! why "),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_protected_context_is_marked_and_names_its_own_key() {
+        let mut app = clashing(&["why".to_owned()]);
+        app.marks = crate::marks::Marks::of(&["dev"]);
+        app.contexts.as_mut().unwrap().current = Some(0);
+        app.contexts.as_mut().unwrap().at = 0;
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        assert!(
+            all.contains("▶ dev   current · protected · ! name clash "),
+            "{all}"
+        );
+        assert!(all.contains(" ⏎ pick  p unprotect  esc ─╯"), "{all}");
+        assert_eq!(
+            rows[23].trim_end(),
+            "  j/k move  ⏎ pick  p unprotect  esc close  ? help  q quit"
+        );
+        app.contexts.as_mut().unwrap().at = 1;
+        assert!(
+            screen(80, 24, &app)
+                .join("\n")
+                .contains(" ⏎ pick  p protect  esc ─╯")
+        );
+        app.help = true;
+        assert!(
+            screen(80, 24, &app)
+                .join("\n")
+                .contains("p                 protect / unprotect")
+        );
+    }
+
+    #[test]
+    fn the_picker_says_why_the_marks_could_not_be_read_or_written() {
+        let mut app = on_pods();
+        let names = vec!["dev".into(), "prod".into()];
+        crate::app::open_contexts(&mut app, Ok((names, Clashes::new())), "dev");
+        let text = "~/.config/k8rs/marked-contexts could not be written (permission denied), so nothing changed.";
+        app.mark_error = Some(text.into());
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains(
+                "│  × ~/.config/k8rs/marked-contexts could not be written (permission   │"
+            ),
+            "{all}"
+        );
+        assert!(all.contains("so nothing changed."), "{all}");
+        app.mark_error = None;
+        app.marks.unread = Some("could not be read".into());
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("▶ dev   current · protected "), "{all}");
+        assert!(all.contains("  prod   protected "), "{all}");
+        assert!(all.contains("│  × could not be read "), "{all}");
+        assert!(all.contains(" ⏎ pick  esc ─╯"), "{all}");
+        app.help = true;
+        assert!(!screen(80, 24, &app).join("\n").contains("unprotect"));
+    }
+
+    #[test]
+    fn a_long_name_with_marks_widens_the_picker_instead_of_losing_its_end() {
+        let mut app = on_pods();
+        let name = "gke_project_europe-west1_payments";
+        crate::app::open_contexts(&mut app, Ok((vec![name.into()], Clashes::new())), name);
+        app.marks = crate::marks::Marks::of(&[name]);
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains(&format!("▶ {name}   current · protected ")),
+            "{all}"
+        );
+    }
+
+    fn prompt(ask: crate::app::Ask, shown: &str, typed: &str) -> crate::app::NamePrompt {
+        crate::app::NamePrompt {
+            ask,
+            raw: shown.into(),
+            shown: shown.into(),
+            name_clash: false,
+            typed: typed.into(),
+        }
+    }
+
+    #[test]
+    fn the_name_prompt_names_enter_only_when_the_name_is_right() {
+        use crate::app::Ask;
+        let mut app = protected();
+        app.name_prompt = Some(prompt(Ask::TurnWritesOn, "prod-eu", "prod"));
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        assert!(all.contains("╭─ Writes are off · prod-eu ─"), "{all}");
+        assert!(
+            all.contains("│  This context is protected, so k8rs only reads here. "),
+            "{all}"
+        );
+        assert!(all.contains("│  Context  prod-eu "), "{all}");
+        assert!(all.contains("│  Name     prod▏ "), "{all}");
+        assert!(all.contains("── esc keep them off ─╯"), "{all}");
+        assert_eq!(rows[23].trim_end(), "  esc keep them off");
+        app.name_prompt = Some(prompt(Ask::TurnWritesOn, "prod-eu", "prod-eu"));
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains("── ⏎ turn writes on   esc keep them off ─╯"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn removing_the_protection_says_what_that_changes_here() {
+        use crate::app::Ask;
+        let mut app = protected();
+        let mut shows = |clash, read_only, text: &str| {
+            let mut p = prompt(Ask::RemoveMark, "prod-eu", "prod-eu");
+            p.name_clash = clash;
+            app.read_only = read_only;
+            app.name_prompt = Some(p);
+            let all = screen(80, 24, &app).join("\n");
+            assert!(
+                all.contains("╭─ Remove the protection · prod-eu ─"),
+                "{all}"
+            );
+            assert!(all.contains("── ⏎ remove   esc keep it ─╯"), "{all}");
+            assert!(all.contains(text), "{all}");
+        };
+        shows(
+            false,
+            false,
+            "able to change this cluster again, now and after every │",
+        );
+        shows(
+            true,
+            false,
+            "Writes stay off here because of the name clash.",
+        );
+        shows(
+            true,
+            true,
+            "Writes stay off here because of the name clash.",
+        );
+        shows(false, true, "Writes stay off now because of --read-only.");
+    }
+
+    #[test]
+    fn the_longest_name_can_be_read_and_typed_at_80_columns() {
+        use crate::app::Ask;
+        let mut app = protected();
+        let name = format!("{}END", "a".repeat(390));
+        app.name_prompt = Some(prompt(Ask::TurnWritesOn, &name, &name));
+        let all = screen(80, 24, &app).join("\n");
+        assert_eq!(all.matches("aEND").count(), 2, "{all}");
+        assert!(
+            all.contains("aEND▏") && all.contains("⏎ turn writes on"),
             "{all}"
         );
     }

@@ -8,6 +8,7 @@ mod certs;
 mod describe;
 mod drain;
 mod k8s;
+mod marks;
 mod rules;
 mod theme;
 mod ui;
@@ -18,12 +19,13 @@ mod yaml;
 use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
@@ -47,13 +49,14 @@ use ratatui::crossterm::event::{self, Event, KeyEvent};
 use ratatui::crossterm::terminal::disable_raw_mode;
 use tokio::signal::unix::{SignalKind, signal};
 
+use crate::app::MarkRequest;
 use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
-    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_nodes, apply_pods,
-    apply_reports, apply_version, apply_yaml, handle_key, open_contexts, refresh_problems,
-    refresh_reports, reset_for_context, resume_view, retry_kind, retry_version, wake_in,
-    wants_retry, wants_version_retry,
+    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change, apply_marks,
+    apply_nodes, apply_pods, apply_reports, apply_version, apply_yaml, handle_key, open_contexts,
+    refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind, retry_version,
+    wake_in, wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -67,6 +70,7 @@ use crate::k8s::{
     slim_certificate, slim_csr, slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb,
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
+use crate::marks::{Marks, MarksFile};
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
@@ -136,6 +140,8 @@ const ROW_PAGE: u32 = 50;
 const CONFIG_MAP_PAGE: u32 = 20;
 // Updates a watcher may queue before the event loop catches up.
 const WATCH_BUFFER: usize = 64;
+// How long leaving waits for a mark that is still being written.
+const MARKS_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 enum Msg {
     Terminal(Event),
@@ -159,6 +165,10 @@ enum Msg {
     Version(u64, Option<String>),
     VersionRetry(u64),
     Stop,
+    // What the marks file holds now.
+    Marks(Marks),
+    // The same after a change, and why it was not written.
+    MarkChanged(Marks, Option<String>),
     Contexts(Result<(Vec<String>, Clashes), String>),
 }
 
@@ -176,6 +186,9 @@ struct Session {
     watch_tasks: RefCell<Vec<JoinHandle<()>>>,
     // Asks the open watches for a new LIST; each ignores it unless it could not read an object.
     relist: watch::Sender<()>,
+    marks: mpsc::Sender<MarkJob>,
+    // Changes sent to the marks worker and not answered yet; leaving waits for them.
+    marks_pending: Cell<usize>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
@@ -815,7 +828,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_version(session);
     stop_watchers(session);
     *session.target.borrow_mut() = name.to_owned();
-    reset_for_context(app, bounded(name));
+    reset_for_context(app, name.to_owned());
 }
 
 fn begin_connect(session: &Session, context: String) {
@@ -882,6 +895,8 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
         Ok(cluster) => {
             app.server = cluster.server.clone();
             app.name_clash = cluster.name_clash;
+            // The name may have been typed before the clash was known.
+            app.writes_on &= !cluster.name_clash;
             *session.cluster.borrow_mut() = Arc::new(cluster);
             session.connected.set(true);
             begin_load(session);
@@ -960,18 +975,20 @@ fn start(options: Options) -> Result<(), String> {
         .block_on(connect(options.context.as_deref()))
         .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
-    let saved = saved_theme_path(
-        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    );
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let saved = saved_theme_path(xdg.as_deref(), home.as_deref());
+    let marks = MarksFile::new(xdg.as_deref(), home.as_deref());
     let flavour = choose_flavour(options.flavour, saved.as_deref());
     let theme = theme(flavour, truecolor(colorterm.as_deref()));
     let app = App {
         read_only: options.read_only,
         name_clash: cluster.name_clash,
-        ..App::new(theme, bounded(&cluster.context), cluster.server.clone())
+        marks: marks.read(),
+        ..App::new(theme, cluster.context.clone(), cluster.server.clone())
     };
     let (tx, rx) = mpsc::channel();
+    let marks_jobs = start_marks_worker(marks, tx.clone());
     let session = Session {
         target: RefCell::new(cluster.context.clone()),
         runtime,
@@ -981,6 +998,8 @@ fn start(options: Options) -> Result<(), String> {
         tx,
         watch_tasks: RefCell::new(Vec::new()),
         relist: watch::channel(()).0,
+        marks: marks_jobs,
+        marks_pending: Cell::new(0),
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
@@ -1029,6 +1048,10 @@ fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Resul
             let result = run(&mut terminal, app, &session, &rx)
                 .map_err(|err| format!("terminal error: {err}"));
             leave_terminal(terminal);
+            if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
+                // Not eprintln: it panics when the terminal is gone.
+                let _ = writeln!(std::io::stderr(), "k8rs: {text}");
+            }
             result
         }
         Err(err) => {
@@ -1063,8 +1086,60 @@ fn wait(rx: &mpsc::Receiver<Msg>, wake: Option<Duration>) -> Wait {
 fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     handle_key(app, key);
     if std::mem::take(&mut app.contexts_request) {
+        let _ = session.marks.send(MarkJob::Read);
         read_contexts(session.tx.clone(), contexts_text);
     }
+    if let Some(request) = app.mark_request.take()
+        && session.marks.send(MarkJob::Change(request)).is_ok()
+    {
+        session.marks_pending.update(|n| n + 1);
+    }
+}
+
+enum MarkJob {
+    Read,
+    Change(MarkRequest),
+}
+
+// Off the loop for the same reason as `read_contexts`, and one job after the other: an older read
+// can never undo a mark set since.
+fn start_marks_worker(file: MarksFile, tx: mpsc::Sender<Msg>) -> mpsc::Sender<MarkJob> {
+    let (jobs, queue) = mpsc::channel();
+    thread::spawn(move || {
+        for job in queue {
+            let answer = match job {
+                MarkJob::Read => Msg::Marks(file.read()),
+                MarkJob::Change(request) => {
+                    let (marks, error) = file.change(&request.context, request.protect);
+                    Msg::MarkChanged(marks, error)
+                }
+            };
+            if tx.send(answer).is_err() {
+                return;
+            }
+        }
+    });
+    jobs
+}
+
+// A mark asked for just before leaving must not be lost without a word; a stalled disk must not
+// hold the exit either. The text says what went wrong.
+fn finish_marks(session: &Session, rx: &mpsc::Receiver<Msg>, limit: Duration) -> Option<String> {
+    let end = Instant::now() + limit;
+    let mut failed = None;
+    while session.marks_pending.get() > 0 {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(Msg::MarkChanged(marks, error)) => {
+                session.marks_pending.update(|n| n - 1);
+                failed = error.or(marks.unread).or(failed);
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Some("the last change to a protected context may not be saved".into());
+            }
+        }
+    }
+    failed
 }
 
 fn contexts_text() -> Result<(Vec<String>, Clashes), String> {
@@ -1148,6 +1223,11 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Stop => app.quit = true,
         Msg::Contexts(read) if app.contexts_loading => {
             open_contexts(app, read, &session.target.borrow());
+        }
+        Msg::Marks(marks) => apply_marks(app, marks),
+        Msg::MarkChanged(marks, error) => {
+            session.marks_pending.update(|n| n.saturating_sub(1));
+            apply_mark_change(app, marks, error);
         }
         Msg::Contexts(_) => {}
     }
@@ -1280,6 +1360,8 @@ mod tests {
             tx: mpsc::channel().0,
             watch_tasks: RefCell::new(Vec::new()),
             relist: watch::channel(()).0,
+            marks: mpsc::channel().0,
+            marks_pending: Cell::new(0),
             log_task: RefCell::new(None),
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
@@ -1361,6 +1443,130 @@ mod tests {
         app.name_clash = true;
         on_connected(&mut app, &session, Ok(plain));
         assert!(!app.name_clash);
+    }
+
+    #[test]
+    fn p_writes_the_mark_off_the_loop_and_a_new_start_reads_it() {
+        let dir = std::env::temp_dir().join(format!("k8rs-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = MarksFile::new(dir.to_str(), None);
+        let (tx, rx) = mpsc::channel();
+        let mut session = session();
+        session.marks = start_marks_worker(file.clone(), tx);
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        app.contexts_loading = true;
+        let names = Ok((vec!["prod".into()], Clashes::new()));
+        apply_msg(&mut app, &session, Msg::Contexts(names));
+        let press = |app: &mut App, code| {
+            apply_msg(app, &session, key(code, KeyModifiers::NONE));
+        };
+        let answer = |app: &mut App| {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            apply_msg(app, &session, msg);
+        };
+        session.marks.send(MarkJob::Read).unwrap();
+        press(&mut app, KeyCode::Char('p'));
+        assert!(!app.marks.covers("prod"));
+        answer(&mut app);
+        answer(&mut app);
+        assert!(app.marks.covers("prod") && file.read().covers("prod"));
+        press(&mut app, KeyCode::Char('p'));
+        for c in "prod".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        answer(&mut app);
+        assert!(!app.marks.covers("prod") && !file.read().covers("prod"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn leaving_waits_for_a_mark_being_written_but_not_for_ever() {
+        let mark = |app: &mut App, session: &Session| {
+            app.mark_request = Some(MarkRequest {
+                context: "prod".into(),
+                protect: true,
+            });
+            apply_key(
+                app,
+                session,
+                KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+            );
+        };
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let dir = std::env::temp_dir().join(format!("k8rs-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let long = Duration::from_secs(5);
+        for (xdg, saved) in [(dir.to_str(), true), (None, false)] {
+            let (tx, rx) = mpsc::channel();
+            let mut session = session();
+            session.marks = start_marks_worker(MarksFile::new(xdg, None), tx);
+            mark(&mut app, &session);
+            // Without a directory the file is unreadable.
+            assert_eq!(finish_marks(&session, &rx, long).is_none(), saved);
+            assert_eq!(session.marks_pending.get(), 0);
+            assert_eq!(
+                MarksFile::new(dir.to_str(), None).read().covers("prod"),
+                saved
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        let (jobs, _stalled) = mpsc::channel();
+        let (_tx, rx) = mpsc::channel();
+        let mut session = session();
+        session.marks = jobs;
+        assert!(finish_marks(&session, &rx, long).is_none());
+        mark(&mut app, &session);
+        assert!(finish_marks(&session, &rx, Duration::from_millis(20)).is_some());
+        session.tx = _tx;
+        session
+            .tx
+            .send(Msg::MarkChanged(Marks::default(), Some("full".into())))
+            .unwrap();
+        assert_eq!(finish_marks(&session, &rx, long).as_deref(), Some("full"));
+    }
+
+    fn with_writes_on(marks: Marks) -> App {
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        app.marks = marks;
+        app.writes_on = true;
+        app.contexts_loading = true;
+        app
+    }
+
+    #[test]
+    fn marks_read_again_turn_writes_off_only_when_they_changed_for_this_context() {
+        let unread = || MarksFile::new(None, None).read();
+        for (before, after, on) in [
+            (Marks::of(&["prod"]), Marks::of(&["dev", "prod"]), true),
+            (unread(), unread(), true),
+            (Marks::of(&["prod"]), unread(), false),
+            (Marks::of(&["prod"]), Marks::of(&[]), false),
+        ] {
+            let mut app = with_writes_on(before);
+            apply_msg(&mut app, &session(), Msg::Marks(after));
+            assert_eq!(app.writes_on, on);
+        }
+    }
+
+    #[test]
+    fn a_name_clash_found_on_connecting_turns_writes_off() {
+        let session = session();
+        let cluster = |name_clash| Cluster {
+            client: session.cluster.borrow().client.clone(),
+            watch_client: session.cluster.borrow().client.clone(),
+            context: String::new(),
+            server: String::new(),
+            namespace: String::new(),
+            certs: Vec::new(),
+            name_clash,
+        };
+        let (clashing, plain) = (cluster(true), cluster(false));
+        let mut app = with_writes_on(Marks::of(&["prod"]));
+        on_connected(&mut app, &session, Ok(plain));
+        assert!(app.writes_on);
+        on_connected(&mut app, &session, Ok(clashing));
+        assert!(!app.writes_on);
     }
 
     #[test]

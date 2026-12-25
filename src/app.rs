@@ -11,8 +11,9 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, apply_watched, by_key, trim_events,
+    apply_update, apply_watched, bounded, by_key, trim_events,
 };
+use crate::marks::Marks;
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
 use crate::versions::VersionRow;
@@ -20,6 +21,7 @@ use crate::waste::WasteRow;
 
 mod contexts;
 mod describe;
+mod guard;
 mod logs;
 mod reports;
 mod resources;
@@ -31,6 +33,8 @@ pub use describe::{
     describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
+use guard::prompt_key;
+pub use guard::{Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, is_protected};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
@@ -108,8 +112,19 @@ pub struct App {
     pub read_only: bool,
     // The context the session is on may not be the one meant: no write is offered (decision 015).
     pub name_clash: bool,
+    // The contexts the user protects, as last read from their file.
+    pub marks: Marks,
+    // Why the last change of a mark was not written, until the next change.
+    pub mark_error: Option<String>,
+    // The name was typed: writes are on although the context is protected, until it is left.
+    pub writes_on: bool,
+    pub name_prompt: Option<NamePrompt>,
+    // Set by a key; the event loop has the marks file written and clears it.
+    pub mark_request: Option<MarkRequest>,
     // Set by the event loop before every draw; AGE and certificate days count from it.
     pub now: Timestamp,
+    // The context's own name, which the marks are matched with; `context` is its copy for the screen.
+    pub raw_context: String,
     // What the header names before the first load has answered.
     pub context: String,
     pub server: String,
@@ -190,10 +205,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(theme: Theme, context: String, server: String) -> Self {
+    pub fn new(theme: Theme, raw_context: String, server: String) -> Self {
         Self {
             theme,
-            context,
+            context: bounded(&raw_context),
+            raw_context,
             server,
             loading: true,
             ..Self::default()
@@ -469,7 +485,7 @@ fn clamp_selection(app: &mut App) {
 }
 
 // --- START FEATURE: key-map ---
-// The keys of docs/screens.md. Inside the filter prompt every key but Ctrl+C is the prompt's;
+// The keys of docs/screens.md. Inside the name and filter prompts every key but Ctrl+C is the prompt's;
 // while a popup is open only the popup's own keys, ? and q work.
 // While the context names load only Esc (cancel), q and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -478,6 +494,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        code if app.name_prompt.is_some() => prompt_key(app, code),
         code if app.typing => filter_key(app, code),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => close(app),
@@ -949,13 +966,163 @@ mod tests {
         assert!(a.contexts.is_none() && a.switch_request.is_none());
     }
 
+    // On `context` with `prod` protected.
+    fn guarded(context: &str) -> App {
+        let mut a = App::new(theme(Flavour::Mocha, true), context.into(), String::new());
+        a.marks = Marks::of(&["prod"]);
+        a
+    }
+
+    fn turn_writes_on(a: &mut App) {
+        guard::ask_for_writes(a);
+        type_text(a, "prod");
+        press(a, KeyCode::Enter);
+    }
+
+    #[test]
+    fn the_guard_follows_the_context_and_a_switch_turns_writes_off_again() {
+        let mut a = guarded("prod");
+        assert!(is_protected(&a) && !a.writes_on);
+        turn_writes_on(&mut a);
+        assert!(a.writes_on && a.name_prompt.is_none());
+        reset_for_context(&mut a, "dev".into());
+        assert!(!is_protected(&a) && !a.writes_on);
+        guard::ask_for_writes(&mut a);
+        assert!(a.name_prompt.is_none());
+        reset_for_context(&mut a, "prod".into());
+        assert!(is_protected(&a) && !a.writes_on);
+        guard::ask_for_writes(&mut a);
+        reset_for_context(&mut a, "prod".into());
+        assert!(a.name_prompt.is_none());
+    }
+
+    #[test]
+    fn nothing_turns_writes_on_under_read_only_or_on_a_name_clash() {
+        for block in [(|a: &mut App| a.read_only = true) as fn(&mut App), |a| {
+            a.name_clash = true
+        }] {
+            let mut a = guarded("prod");
+            block(&mut a);
+            guard::ask_for_writes(&mut a);
+            assert!(a.name_prompt.is_none());
+            let mut a = guarded("prod");
+            guard::ask_for_writes(&mut a);
+            block(&mut a);
+            type_text(&mut a, "prod");
+            press(&mut a, KeyCode::Enter);
+            assert!(!a.writes_on);
+        }
+    }
+
+    #[test]
+    fn marks_that_could_not_be_read_protect_every_context_and_p_is_dead() {
+        let mut a = with_contexts(&["dev"], "dev");
+        a.raw_context = "dev".into();
+        a.marks.unread = Some("broken".into());
+        assert!(is_protected(&a));
+        press(&mut a, KeyCode::Char('p'));
+        assert!(a.mark_request.is_none() && a.name_prompt.is_none());
+    }
+
+    #[test]
+    fn in_the_name_prompt_every_key_is_text_and_only_the_exact_name_confirms() {
+        let mut a = guarded("prod");
+        guard::ask_for_writes(&mut a);
+        let typed = |a: &App| a.name_prompt.as_ref().map(|p| p.typed.clone());
+        type_text(&mut a, "q?rx2");
+        assert_eq!(typed(&a).as_deref(), Some("q?rx2"));
+        assert!(!a.quit && !a.help && !a.contexts_request && a.tab == Tab::Overview);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.name_prompt.is_some() && !a.writes_on);
+        (0..6).for_each(|_| press(&mut a, KeyCode::Backspace));
+        type_text(&mut a, "Prod");
+        press(&mut a, KeyCode::Enter);
+        assert!(a.name_prompt.is_some() && !a.writes_on);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.name_prompt.is_none() && !a.writes_on);
+        guard::ask_for_writes(&mut a);
+        assert_eq!(typed(&a).as_deref(), Some(""));
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        handle_key(&mut a, ctrl_c);
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_drawn_is_typed_as_it_is_shown() {
+        let mut a = guarded("\x1b");
+        a.marks = Marks::of(&["\x1b"]);
+        guard::ask_for_writes(&mut a);
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.writes_on);
+        type_text(&mut a, "(unprintable name)");
+        press(&mut a, KeyCode::Enter);
+        assert!(a.writes_on);
+    }
+
+    #[test]
+    fn p_protects_at_once_and_removing_the_mark_asks_for_the_raw_contexts_shown_name() {
+        let mut a = with_contexts(&["d\x1bev", "prod"], "prod");
+        a.marks = Marks::of(&["d\x1bev"]);
+        press(&mut a, KeyCode::Char('p'));
+        let asked = a.mark_request.take().unwrap();
+        assert!(asked.protect && asked.context == "prod" && a.name_prompt.is_none());
+        press(&mut a, KeyCode::Char('k'));
+        press(&mut a, KeyCode::Char('p'));
+        assert!(a.mark_request.is_none());
+        press(&mut a, KeyCode::Esc);
+        assert!(a.name_prompt.is_none() && a.contexts.is_some());
+        press(&mut a, KeyCode::Char('p'));
+        type_text(&mut a, "dev");
+        press(&mut a, KeyCode::Enter);
+        let asked = a.mark_request.take().unwrap();
+        assert!(!asked.protect && asked.context == "d\x1bev");
+        assert!(a.name_prompt.is_none() && a.contexts.is_some() && !a.writes_on);
+    }
+
+    #[test]
+    fn p_is_not_a_picker_key_under_the_help_popup() {
+        let mut a = with_contexts(&["dev"], "dev");
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Char('p'));
+        assert!(a.mark_request.is_none());
+    }
+
+    #[test]
+    fn a_changed_mark_turns_writes_off_only_in_its_own_context() {
+        let mut a = guarded("prod");
+        turn_writes_on(&mut a);
+        apply_mark_change(&mut a, Marks::of(&["dev", "prod"]), None);
+        assert!(a.writes_on);
+        apply_mark_change(&mut a, Marks::of(&["dev", "prod"]), Some("full".into()));
+        assert!(a.writes_on);
+        apply_mark_change(&mut a, Marks::of(&[]), None);
+        assert!(!a.writes_on && !is_protected(&a));
+        apply_mark_change(&mut a, Marks::of(&["prod"]), None);
+        assert!(!a.writes_on && is_protected(&a));
+    }
+
+    #[test]
+    fn why_a_mark_failed_waits_for_the_next_picker_and_goes_away_with_the_next_change() {
+        let mut a = with_contexts(&["dev"], "dev");
+        press(&mut a, KeyCode::Char('p'));
+        press(&mut a, KeyCode::Esc);
+        apply_mark_change(&mut a, Marks::default(), Some("full".into()));
+        reset_for_context(&mut a, "prod".into());
+        apply_marks(&mut a, Marks::default());
+        open_contexts(&mut a, Ok((vec!["dev".into()], Clashes::new())), "prod");
+        assert_eq!(a.mark_error.as_deref(), Some("full"));
+        apply_mark_change(&mut a, Marks::default(), None);
+        assert!(a.mark_error.is_none());
+    }
+
     #[test]
     fn a_context_switch_clears_every_store_and_keeps_the_counters() {
         let mut a = every_store_filled();
         a.read_only = true;
         a.name_clash = true;
+        a.marks = Marks::of(&["prod"]);
         reset_for_context(&mut a, "dead".into());
-        assert!(a.read_only && !a.name_clash);
+        assert!(a.read_only && !a.name_clash && a.marks.covers("prod"));
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty());

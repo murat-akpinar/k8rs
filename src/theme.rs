@@ -86,6 +86,8 @@ pub struct Theme {
     pub popup: Style,
     pub text: Style,
     pub tab_selected: Style,
+    // Laid over the whole header row of a protected context.
+    pub protected: Style,
 }
 
 struct Palette {
@@ -191,6 +193,7 @@ pub fn theme(flavour: Flavour, truecolor: bool) -> Theme {
         text: fg(p.text),
         // REVERSED over the accent foreground gives "base text on accent" without a base colour role.
         tab_selected: fg(p.accent).add_modifier(Modifier::REVERSED),
+        protected: fg(p.error).add_modifier(Modifier::REVERSED),
     }
 }
 

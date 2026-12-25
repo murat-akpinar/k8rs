@@ -44,6 +44,7 @@ pub use access::{
     ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
 };
 pub use clashes::Clashes;
+pub(crate) use clashes::path_end;
 pub use command::{ShellCommand, filtered_command, named_command};
 pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{EventListRow, event_time, slim_event, trim_event_rows, trim_events};
@@ -74,6 +75,7 @@ pub use reports::{
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub use setup::SetupError;
+pub(crate) use setup::tilde;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
 pub(crate) use summary::{gauge_fact, plain};

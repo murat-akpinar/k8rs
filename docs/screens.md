@@ -76,7 +76,7 @@ A tab's number never changes. The final bar has six tabs:
 | `× error` (error) | any other failure, with its text |
 | `read-only` (muted), left of the state | `--read-only` was given |
 | `name clash` (warn), left of the state; `name clash · read-only` with `--read-only` | another kubeconfig file defines the same name differently, so this context may not be the one meant (section "Context picker") |
-| `PROTECTED · writes off` / `writes ON` / `read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
+| `PROTECTED · writes off` / `writes ON` / `read-only` / `name clash` / `name clash · read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
 | `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403) |
 
 ## Palette
@@ -940,7 +940,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `In a describe view` | `Esc` close view |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
 | `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
-| `In a picker` | `Enter` pick the highlighted name · `Esc` close popup |
+| `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect |
 
 Shown over Pods, which has the most keys of the screens that exist today:
 
@@ -2592,12 +2592,12 @@ Context picker (`x`) over Resources, 120×36:
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                       ╭─ Context ────────────────────────────╮                                       │
-│                                       │                                      │                                       │
-│                                       │▶ kind-k8rs   current                 │                                       │
-│                                       │  kind-test                           │                                       │
-│                                       │                                      │                                       │
-│                                       ╰──────────────────────── ⏎ pick  esc ─╯                                       │
+│                                    ╭─ Context ──────────────────────────────────╮                                    │
+│                                    │                                            │                                    │
+│                                    │▶ kind-k8rs   current                       │                                    │
+│                                    │  kind-test                                 │                                    │
+│                                    │                                            │                                    │
+│                                    ╰─────────────────── ⏎ pick  p protect  esc ─╯                                    │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -2612,7 +2612,7 @@ Context picker (`x`) over Resources, 120×36:
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl config get-contexts                                                                           kubectl parity
-  j/k move   ⏎ pick   esc close   ? help   q quit
+  j/k move   ⏎ pick   p protect   esc close   ? help   q quit
 ```
 
 Context picker (`x`) over Resources, 80×24:
@@ -2627,12 +2627,12 @@ Context picker (`x`) over Resources, 80×24:
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                   ╭─ Context ────────────────────────────╮                   │
-│                   │                                      │                   │
-│                   │▶ kind-k8rs   current                 │                   │
-│                   │  kind-test                           │                   │
-│                   │                                      │                   │
-│                   ╰──────────────────────── ⏎ pick  esc ─╯                   │
+│                ╭─ Context ──────────────────────────────────╮                │
+│                │                                            │                │
+│                │▶ kind-k8rs   current                       │                │
+│                │  kind-test                                 │                │
+│                │                                            │                │
+│                ╰─────────────────── ⏎ pick  p protect  esc ─╯                │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -2641,7 +2641,7 @@ Context picker (`x`) over Resources, 80×24:
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl config get-contexts                                   kubectl parity
-  j/k move  ⏎ pick  esc close  ? help  q quit
+  j/k move  ⏎ pick  p protect  esc close  ? help  q quit
 ```
 
 ### Context picker: two files that use the same name
@@ -2661,7 +2661,7 @@ A context whose cluster or user comes from another file (`user "admin"` for a us
 │  ! This context is from ~/b.yaml, but its cluster "kubernetes" is    │
 │    taken from ~/a.yaml. kubectl does the same.                       │
 │                                                                      │
-╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+╰───────────────────────────────────────────── ⏎ pick  p protect  esc ─╯
 ```
 
 A context name that two files define differently, or with the same words but another cluster or user behind them:
@@ -2675,10 +2675,11 @@ A context name that two files define differently, or with the same words but ano
 │  ! Context "prod" is in ~/a.yaml and ~/b.yaml. The one in ~/a.yaml   │
 │    is used.                                                          │
 │                                                                      │
-╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+╰───────────────────────────────────────────── ⏎ pick  p protect  esc ─╯
 ```
 
 - While k8rs is on such a context the header shows `name clash` on every tab, and writes are off. Nothing in k8rs turns them on: rename the entry, or start with one file. Any difference counts, `extensions` too.
+- A context that is current, protected and clashing has all three marks: `prod-eu   current · protected · ! name clash` (user, 2026-12-25).
 - A warning names the entry and the files, never anything else of the kubeconfig. A path over 60 characters loses its start (`…`), not its file name. A warning that does not fit the height ends with `…`.
 
 ## Logs, describe and YAML (Pods, Problems, Nodes)
@@ -4321,10 +4322,15 @@ a protected context: writes off, writes on, under --read-only (the whole row is 
  ⬢ k8rs │ prod-eu · v1.37.0                PROTECTED · writes off   ● connected
  ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · writes ON   ● connected
  ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · read-only   ● connected
+a protected context with a name clash, alone and with --read-only (the whole row is red):
+ ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                      PROTECTED · name clash   ● connected
+ ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                          PROTECTED · name clash · read-only   ● connected
+ ⬢ k8rs │ prod-eu · v1.37.0                PROTECTED · name clash   ● connected
+ ⬢ k8rs │ prod-eu · v1.37.0    PROTECTED · name clash · read-only   ● connected
 ```
 
 - **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
-- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). The words about writes and the connection state always stay.
+- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). If that is not enough either, the context name is cut further. The words about writes and the connection state always stay.
 - **Forwards** are named `⇄ namespace/pod:local port`, as many as fit, then `+2`.
 
 ### Protected contexts (production guard)
@@ -4336,19 +4342,19 @@ In the context picker `p` protects the highlighted context, at once and without 
 │                                            │
 │▶ kind-k8rs   current                       │
 │  kind-test                                 │
-│  prod-eu     protected                     │
+│  prod-eu   protected                       │
 │                                            │
 ╰─────────────────── ⏎ pick  p protect  esc ─╯
 ```
 
-On a protected context the border says `p unprotect`. When the marks file cannot be read, `p` is not offered. When it cannot be written, the same place says so and the mark is not set:
+The word `protected` is in the error role, like the header (user, 2026-12-25). On a protected context the border says `p unprotect`. When the marks file cannot be read, `p` is not offered. When it cannot be written, the same place says so and nothing changes: `× ~/.config/k8rs/marked-contexts could not be written (permission denied), so nothing changed.` It stays there until the next change of a mark. The box is 46 columns wide, or 72 when a name with its marks, a message or a name clash needs more:
 
 ```text
 ╭─ Context ────────────────────────────────────────────────────────────╮
 │                                                                      │
 │▶ kind-k8rs   current · protected                                     │
 │  kind-test   protected                                               │
-│  prod-eu     protected                                               │
+│  prod-eu   protected                                                 │
 │                                                                      │
 │  × ~/.config/k8rs/marked-contexts could not be read (permission      │
 │    denied), so every context counts as protected.                    │
@@ -4385,6 +4391,15 @@ With the right name the border says `⏎ turn writes on   esc keep them off`. Th
 │                                                                      │
 ╰───────────────────────────────────────────── ⏎ remove   esc keep it ─╯
 ```
+
+Where that is not true, the first sentence says what is (user, 2026-12-25):
+
+| Context | Text |
+|---|---|
+| has a name clash, with or without `--read-only` | Writes stay off here because of the name clash. Once that is fixed, k8rs can change this cluster. |
+| `--read-only` | Writes stay off now because of --read-only. Without it, k8rs can change this cluster. |
+
+A context with a name clash never opens "Writes are off": typing its name would not turn them on (decision 015).
 
 ## States
 

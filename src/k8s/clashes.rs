@@ -53,7 +53,7 @@ fn warnings(files: &[KubeFile], context: &str) -> Vec<String> {
     other.into_iter().chain(moved).collect()
 }
 
-fn path_end(path: &str) -> String {
+pub fn path_end(path: &str) -> String {
     let len = path.chars().count();
     if len <= PATH_MAX {
         return bounded(path);

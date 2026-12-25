@@ -1,0 +1,129 @@
+use ratatui::crossterm::event::KeyCode;
+
+use super::App;
+use super::contexts::shown_name;
+use crate::k8s::MAX_ERROR_CHARS;
+use crate::marks::Marks;
+
+// --- START FEATURE: production-guard ---
+// A marked context starts with writes off, and only typing its name turns them on, until it is left
+// (decision 014). Under `--read-only` and on a name clash nothing does (decision 015).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ask {
+    TurnWritesOn,
+    RemoveMark,
+}
+
+// `raw` is what the marks hold; `shown` is what is drawn and has to be typed.
+pub struct NamePrompt {
+    pub ask: Ask,
+    pub raw: String,
+    pub shown: String,
+    pub name_clash: bool,
+    pub typed: String,
+}
+
+impl NamePrompt {
+    pub fn matches(&self) -> bool {
+        self.typed == self.shown
+    }
+}
+
+// Set by a key; the event loop has the marks file written and clears it.
+pub struct MarkRequest {
+    pub context: String,
+    pub protect: bool,
+}
+
+pub fn is_protected(app: &App) -> bool {
+    app.marks.covers(&app.raw_context)
+}
+
+// What a write key does in a protected context.
+// TODO: called by the first write key, box "Rollout restart from the UI" (docs/todo.md, Phase 6).
+#[allow(dead_code)]
+pub fn ask_for_writes(app: &mut App) {
+    if is_protected(app) && !app.writes_on && can_turn_on(app) {
+        app.name_prompt = Some(NamePrompt {
+            ask: Ask::TurnWritesOn,
+            raw: app.raw_context.clone(),
+            shown: shown_name(&app.raw_context),
+            name_clash: false,
+            typed: String::new(),
+        });
+    }
+}
+
+fn can_turn_on(app: &App) -> bool {
+    !app.read_only && !app.name_clash
+}
+
+pub fn prompt_key(app: &mut App, code: KeyCode) {
+    let Some(p) = app.name_prompt.as_mut() else {
+        return;
+    };
+    match code {
+        KeyCode::Esc => app.name_prompt = None,
+        KeyCode::Backspace => {
+            p.typed.pop();
+        }
+        KeyCode::Char(c) if !c.is_control() && p.typed.chars().count() < MAX_ERROR_CHARS => {
+            p.typed.push(c);
+        }
+        KeyCode::Enter if p.matches() => {
+            if let Some(p) = app.name_prompt.take() {
+                confirmed(app, p);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn confirmed(app: &mut App, p: NamePrompt) {
+    match p.ask {
+        Ask::TurnWritesOn => app.writes_on = can_turn_on(app),
+        Ask::RemoveMark => {
+            app.mark_request = Some(MarkRequest {
+                context: p.raw,
+                protect: false,
+            });
+        }
+    }
+}
+
+// `p` in the context picker: protecting needs no question, removing the protection does.
+pub fn mark_key(app: &mut App) {
+    let Some(name) = app.contexts.as_ref().and_then(|p| p.names.get(p.at)) else {
+        return;
+    };
+    if app.marks.unread.is_some() {
+        return;
+    }
+    if app.marks.covers(&name.raw) {
+        app.name_prompt = Some(NamePrompt {
+            ask: Ask::RemoveMark,
+            raw: name.raw.clone(),
+            shown: name.shown.clone(),
+            name_clash: !name.warnings.is_empty(),
+            typed: String::new(),
+        });
+    } else {
+        app.mark_request = Some(MarkRequest {
+            context: name.raw.clone(),
+            protect: true,
+        });
+    }
+}
+
+// Writes turned on earlier belong to the mark as it was: a changed one starts with them off.
+pub fn apply_marks(app: &mut App, marks: Marks) {
+    app.writes_on &= app.marks.agree(&marks, &app.raw_context);
+    app.marks = marks;
+}
+
+// The answer to a `MarkRequest`; the picker may be closed by now, so the reason waits for the next one.
+pub fn apply_mark_change(app: &mut App, marks: Marks, error: Option<String>) {
+    apply_marks(app, marks);
+    app.mark_error = error;
+}
+// --- END FEATURE: production-guard ---

@@ -1,5 +1,6 @@
 use ratatui::crossterm::event::KeyCode;
 
+use super::guard::mark_key;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
 use crate::k8s::{Clashes, bounded};
 
@@ -23,6 +24,13 @@ pub struct ContextPicker {
     pub error: Option<String>,
 }
 
+// A row, and a name to type, is never blank.
+pub fn shown_name(raw: &str) -> String {
+    Some(bounded(raw))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| UNPRINTABLE.to_owned())
+}
+
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
 pub fn open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>, current: &str) {
     let ((names, clashes), error) = match read {
@@ -32,9 +40,7 @@ pub fn open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>
     let names: Vec<ContextName> = names
         .into_iter()
         .map(|raw| ContextName {
-            shown: Some(bounded(&raw))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| UNPRINTABLE.to_owned()),
+            shown: shown_name(&raw),
             warnings: clashes.get(&raw).cloned().unwrap_or_default(),
             raw,
         })
@@ -60,6 +66,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('k') | KeyCode::Up => p.at = moved(p.at, len, -1),
         KeyCode::Char('g') => p.at = 0,
         KeyCode::Char('G') => p.at = len.saturating_sub(1),
+        KeyCode::Char('p') => mark_key(app),
         KeyCode::Enter => {
             let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));
             app.switch_request = chosen.map(|n| n.raw.clone());
@@ -71,12 +78,12 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
 
 // --- START FEATURE: context-reset ---
 // Nothing of the old context may show under the new name: the state is rebuilt from `Default`.
-// Kept: the theme, the clock and window size, the open tab, a quit already asked for, and every counter that tells a
+// Kept: the marks and why the last one was not written, the theme, the clock and window size, the open tab, a quit already asked for, and every counter that tells a
 // stale answer from a current one (log, describe, YAML, kind-watch and report ids only ever grow).
 // Not kept: `timer_pending`. A retry timer already sleeping carries the old epoch and is dropped
 // on arrival, so the flag would stay set with no timer behind it.
 // Every later box that adds a store or a watch adds it to the reset test.
-pub fn reset_for_context(app: &mut App, context: String) {
+pub fn reset_for_context(app: &mut App, raw_context: String) {
     let resources = Resources {
         id: app.resources.id + 1,
         ..Resources::default()
@@ -85,6 +92,8 @@ pub fn reset_for_context(app: &mut App, context: String) {
     *app = App {
         tab: app.tab,
         read_only: app.read_only,
+        marks: std::mem::take(&mut app.marks),
+        mark_error: app.mark_error.take(),
         now: app.now,
         width: app.width,
         height: app.height,
@@ -94,7 +103,7 @@ pub fn reset_for_context(app: &mut App, context: String) {
         yaml_ids: app.yaml_ids,
         resources,
         reports,
-        ..App::new(app.theme, context, String::new())
+        ..App::new(app.theme, raw_context, String::new())
     };
 }
 // --- END FEATURE: context-reset ---

@@ -1992,7 +1992,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
   - **Answers (user, 2026-12-25):** the text says what happens; it shows in the picker and as `name clash` in the header; writes are off and cannot be turned on (decision 015, `docs/screens.md`).
 
-- [ ] Production guard (user, 2026-12-25)
+- [x] Production guard (user, 2026-12-25)
   - Uses: the write decision; the context picker; `App.read_only`; the saved-theme file code (decision 005)
   - Screen: `docs/screens.md`, "Protected contexts". `p` in the picker marks at once; removing the mark asks for the context's name. No key of its own turns writes on: a write key in a marked context opens the name prompt. Until the first write key exists, unit tests open that prompt.
   - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks". The action the decision names turns writes on for the current context only; under `--read-only` it does nothing. On a context with a `name_clash` it does nothing either (decision 015).
@@ -2000,6 +2000,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off; the action turns writes on, a context switch undoes it, and under `--read-only` it changes nothing
   - Acceptance: tui-snapshot of the header and the picker
   - security-reviewer
+  - **Answers (user, 2026-12-25):** the header says `PROTECTED · name clash`, with ` · read-only` after it under `--read-only`; the picker row has all three marks; the text of "Remove the protection" says what is true under a name clash and under `--read-only`.
 
 - [ ] Write gate: `src/ops.rs`, the clippy ban, rollout restart without UI
   - Uses: `AuditLog`, `AuditEntry`, `App.read_only`
@@ -2028,6 +2029,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Ops::new(client: Client, audit: AuditLog) -> Ops`
     - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
     - `App.ops: Option<Ops>`, which is `None` when `read_only` or `name_clash` (decision 015)
+    - in a protected context (`is_protected`) no write is sent while `App.writes_on` is false; the check sits where the write starts, not only at the key: one predicate, `!read_only && !name_clash && (!is_protected || writes_on)`, never `writes_on` alone
     - without an audit path, or when `AuditLog::open` fails, every write is refused with the path and the reason (`{err:#}` through `bounded`; `{err}` prints only the path); the `#[allow(dead_code)]` on `mod audit` (`src/main.rs`) goes away here
     - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster. The new one is built only in `on_connected`: until then `name_clash` is false while `session.cluster` is still the old one
   - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
@@ -2058,6 +2060,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Rollout restart from the UI
   - Ask the user first: what a write key says on a context with a `name_clash`, and the closing lines of its Help popup (decision 015); `docs/screens.md` before the code.
+  - Uses: `ask_for_writes` (`src/app/guard.rs`): in a protected context `t` opens the name prompt; its `#[allow(dead_code)]` goes away here. The prompt can be opened over an open popup. The Help popup gets the "protected, writes off" closing lines.
   - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
   - Produces: the status line in the rule above the `$` line, with its `✓` texts, which goes away with the next key press; every later operation uses it.
   - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. In write mode the help line "k8rs only reads…" is replaced as the mockup says. A context switch drops the open `Confirm`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
