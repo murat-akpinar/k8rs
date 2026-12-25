@@ -212,8 +212,9 @@ fn taints(node: &Node) -> Vec<String> {
         .collect()
 }
 
-// What the store keeps of a watched node: everything the rules and `NodeRow::from` read, and
-// none of the fields that can be huge (annotations, the image list, volume lists).
+// What the store keeps of a watched node: everything the rules, the Analysis reports and
+// `NodeRow::from` read, and none of the fields that can be huge (annotations, the image list,
+// volume lists).
 pub fn slim_node(node: &Node) -> Node {
     let mut node = node.clone();
     node.metadata.annotations = None;

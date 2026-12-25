@@ -553,7 +553,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::refresh_drain;
+    use crate::app::refresh_reports;
     use crate::certs::{CertInfo, CertKind, KubeCert};
     use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
     use crate::k8s::{KindUpdate, ReportUpdate};
@@ -1265,7 +1265,7 @@ mod tests {
     fn budgets(app: &mut App, update: KindUpdate<PodDisruptionBudget>) {
         let id = app.reports.id;
         crate::app::apply_reports(app, id, ReportUpdate::Pdbs(Box::new(update)));
-        refresh_drain(app);
+        refresh_reports(app);
     }
 
     fn drain_pod(name: &str, app: &str, node: &str, owner: &str) -> Pod {
@@ -1401,7 +1401,7 @@ mod tests {
     fn a_cordon_elsewhere_turns_can_move_into_waits_until_it_is_lifted() {
         let mut app = on_drain();
         crate::app::apply_nodes(&mut app, drain_nodes_listed(true));
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         both_show(&app, &["│▶× n1   4    2       0        0        1    "]);
         enter(&mut app);
         both_show(
@@ -1410,7 +1410,7 @@ mod tests {
         );
         assert!(screen(120, 36, &app)[4].contains("· 2 blocked · 1 wait · 0 finished · 1 stay ─"));
         crate::app::apply_nodes(&mut app, drain_nodes_listed(false));
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         both_show(
             &app,
             &["│ ✓ lab       db    can move its controller starts a new one"],
@@ -1431,7 +1431,7 @@ mod tests {
         let long = "x".repeat(200);
         let pods = vec![drain_pod(&long, "web", "n1", "ReplicaSet")];
         crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         enter(&mut app);
         both_show(&app, &["… blocked budget lab/web allows"]);
     }
@@ -1514,12 +1514,12 @@ mod tests {
         both_show(&app, &loading);
         budgets(&mut app, KindUpdate::Listed(vec![]));
         crate::app::apply_pods(&mut app, KindUpdate::Listed(vec![]));
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         both_show(&app, &loading);
         app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
         both_show(&app, &["The nodes could not be read.", "refused"]);
         crate::app::apply_nodes(&mut app, KindUpdate::Listed(vec![]));
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         both_show(
             &app,
             &[
@@ -1534,7 +1534,7 @@ mod tests {
         let mut app = on_drain();
         app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
         app.drain.stale = true;
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         both_show(
             &app,
             &[
@@ -1565,11 +1565,182 @@ mod tests {
             reason: "denied".into(),
         });
         app.drain.stale = true;
-        refresh_drain(&mut app);
+        refresh_reports(&mut app);
         assert!(app.drain.nodes.is_empty());
         both_show(&app, &["─ You may not list pods in all namespaces ─"]);
         assert!(screen(120, 36, &app)[0].contains("scope: ns shop"));
         assert!(screen(120, 36, &app)[34].contains("can-i list pods --all-namespaces"));
+    }
+
+    fn right(app: &mut App) {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        crate::app::handle_key(app, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    }
+
+    // `n0` has room, `n1` is almost out of CPU and has a container without limits.
+    fn on_capacity() -> App {
+        let mut app = connected();
+        press(&mut app, '5');
+        let node = |name: &str| {
+            json!({"metadata": {"name": name}, "status": {"allocatable":
+                {"cpu": "4", "memory": "8Gi", "pods": "110"}}})
+        };
+        let nodes = from_value(json!([node("n0"), node("n1")])).unwrap();
+        crate::app::apply_nodes(&mut app, KindUpdate::Listed(nodes));
+        let pod = |name: &str, node: &str, resources: k8s_openapi::serde_json::Value| {
+            json!({"metadata": {"name": name, "namespace": "lab"}, "spec": {"nodeName": node,
+                "containers": [{"name": "c", "resources": resources}]}})
+        };
+        let pods = json!([
+            pod(
+                "a",
+                "n0",
+                json!({"requests": {"cpu": "950m", "memory": "322Mi"},
+                "limits": {"cpu": "2", "memory": "1Gi"}})
+            ),
+            pod("b", "n1", json!({"requests": {"cpu": "3800m"}}))
+        ]);
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(from_value(pods).unwrap()));
+        right(&mut app);
+        refresh_reports(&mut app);
+        app
+    }
+
+    #[test]
+    fn capacity_has_a_row_per_node_the_fullest_first() {
+        let mut app = on_capacity();
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(
+                rows[3].starts_with("  Drain safety  ‹Capacity› "),
+                "{}",
+                rows[3]
+            );
+            assert!(rows[4].starts_with("╭─ Capacity · requested / allocatable · 2 nodes ─"));
+            assert!(rows[5].starts_with("│   NODE CPU     CPU% MEMORY    MEM% PODS "));
+            assert!(rows[6].starts_with("│▶◷ n1   3800m/4 95%  0/8Gi     0%   1/110"));
+            assert!(rows[7].starts_with("│ ✓ n0   950m/4  23%  322Mi/8Gi 3%   1/110"));
+        }
+        let note = "Requested is what pods reserve, not what they use.";
+        both_show(
+            &app,
+            &[
+                note,
+                "◷ Almost full: 95% of its CPU is requested.",
+                "$ kubectl describe node n1 ",
+                "←/→ report",
+            ],
+        );
+        press(&mut app, 'j');
+        both_show(
+            &app,
+            &["✓ Room left: 3050m CPU, 7.7Gi of memory and 109 pods."],
+        );
+        let wide = screen(120, 36, &app).join("\n");
+        for text in [
+            "PODS  CPU LIMITS MEMORY LIMITS",
+            "1/110 2          1Gi ",
+            "950m / 4 · 23%",
+            "322Mi / 8Gi · 3%",
+            "Limits      2 CPU (50%) · 1Gi of memory (12%)",
+        ] {
+            assert!(wide.contains(text), "{text}: {wide}");
+        }
+    }
+
+    #[test]
+    fn capacity_names_the_columns_a_narrow_screen_hides_and_cuts_a_long_node_name() {
+        let mut app = on_capacity();
+        for (length, name) in [(100, "x…"), (35, "xx ")] {
+            app.capacity[0].node = "x".repeat(length);
+            let rows = screen(80, 24, &app);
+            assert!(rows[5].contains(" PODS "), "{}", rows[5]);
+            assert!(rows[6].contains(name), "{}", rows[6]);
+            assert!(rows[6].contains(" 1/110"), "{}", rows[6]);
+            let note = "→ CPU LIMITS, MEMORY LIMITS: a wider";
+            assert!(rows[8].contains(note), "{}", rows[8]);
+        }
+        assert!(!screen(120, 36, &app).join("\n").contains("→ CPU LIMITS"));
+    }
+
+    #[test]
+    fn capacity_with_many_nodes_keeps_the_selected_row_and_the_hidden_columns_on_screen() {
+        let mut app = on_capacity();
+        let mut row = app.capacity.remove(0);
+        row.node = "x".repeat(35);
+        app.capacity = (0..40).map(|_| row.clone()).collect();
+        press(&mut app, 'G');
+        both_show(&app, &["│▶◷ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx "]);
+        let rows = screen(80, 24, &app);
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("→ CPU LIMITS, MEMORY LIMITS"))
+        );
+        assert!(!rows.iter().any(|r| r.contains("Requested is what")));
+    }
+
+    #[test]
+    fn capacity_needs_the_nodes_and_pods_but_not_the_budgets() {
+        let mut app = on_capacity();
+        budgets(
+            &mut app,
+            KindUpdate::Failed(broken(ApiFailure::Denied, "x")),
+        );
+        assert!(!screen(120, 36, &app).join("\n").contains("PDBs"));
+        assert!(!screen(120, 36, &app).join("\n").contains("r try again"));
+        app.pods_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(
+            &app,
+            &[
+                "Note  Pods could not be read (refused), so this may be out",
+                "│▶· n1 ",
+                "· Cannot tell: the pods or nodes are out of date.",
+            ],
+        );
+        app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        assert!(app.capacity.is_empty());
+        both_show(
+            &app,
+            &[
+                "─ You may not list pods in all namespaces ─",
+                "$ kubectl auth can-i list pods --all-namespaces",
+                "1-6 tabs",
+            ],
+        );
+    }
+
+    #[test]
+    fn capacity_says_what_it_reads_and_that_there_are_no_nodes() {
+        let mut app = connected();
+        press(&mut app, '5');
+        right(&mut app);
+        both_show(
+            &app,
+            &[
+                "─ Capacity ─",
+                "Reading nodes and pods…",
+                "◌ loading",
+                "1-6 tabs",
+            ],
+        );
+        crate::app::apply_nodes(&mut app, KindUpdate::Listed(vec![]));
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(vec![]));
+        refresh_reports(&mut app);
+        let texts = [
+            "This cluster has no nodes.",
+            "$ kubectl get nodes,pods -A",
+            "● connected",
+        ];
+        both_show(&app, &texts);
+    }
+
+    #[test]
+    fn help_over_capacity_names_only_the_report_keys() {
+        let mut app = on_capacity();
+        let keys = ("On Analysis".into(), vec!["← →".into()]);
+        assert_eq!(help_group(&mut app), keys);
     }
 
     #[test]
@@ -1577,7 +1748,7 @@ mod tests {
         let mut app = on_drain();
         assert_eq!(
             help_group(&mut app),
-            ("On Analysis".into(), vec!["Enter".into()])
+            ("On Analysis".into(), vec!["← →".into(), "Enter".into()])
         );
         enter(&mut app);
         assert_eq!(

@@ -66,7 +66,7 @@ pub fn node_name(pod: &Pod) -> Option<&str> {
     pod.spec.as_ref().and_then(|s| s.node_name.as_deref())
 }
 
-fn phase(pod: &Pod) -> &str {
+pub fn phase(pod: &Pod) -> &str {
     let status = pod.status.as_ref();
     status.and_then(|s| s.phase.as_deref()).unwrap_or_default()
 }
@@ -232,7 +232,7 @@ pub struct DrainRow {
     pub budgets: Vec<String>,
 }
 
-fn rank(mark: Mark) -> u8 {
+pub fn rank(mark: Mark) -> u8 {
     match mark {
         Mark::Error => 0,
         Mark::Warn => 1,

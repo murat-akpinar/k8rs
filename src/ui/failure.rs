@@ -6,7 +6,7 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
 use crate::app::{
-    App, DrainState, RETRY_SECONDS, Tab, drain_state, has_unreadable, kind_state, stale_failure,
+    App, RETRY_SECONDS, ReportState, Tab, has_unreadable, kind_state, report_state, stale_failure,
 };
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
 use crate::theme::Theme;
@@ -38,7 +38,7 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
     if let Some(label) = resources_state(app, t).filter(|_| app.tab == Tab::Resources) {
         return label;
     }
-    if app.tab == Tab::Analysis && matches!(drain_state(app), DrainState::Loading) {
+    if app.tab == Tab::Analysis && matches!(report_state(app, app.report), ReportState::Loading) {
         return ("◌ loading", t.muted);
     }
     if has_unreadable(app) {

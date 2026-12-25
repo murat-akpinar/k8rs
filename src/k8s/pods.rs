@@ -303,7 +303,7 @@ impl From<&Pod> for PodRow {
     }
 }
 
-// What the store keeps of a watched pod: everything the rules, the drain report and
+// What the store keeps of a watched pod: everything the rules, the Analysis reports and
 // `PodRow::from` read, and none of the fields that can be huge or secret-bearing (annotations,
 // env values, command, probes, hooks, volumes). Of the annotations and volumes only two facts
 // stay, both without a value: that the pod is a static one, and that it has an emptyDir.

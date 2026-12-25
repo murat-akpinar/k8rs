@@ -1761,20 +1761,22 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Settled (user, 2026-12-25): another node counts when it is Ready and not cordoned. While there is none, the pods that nothing blocks are `◷ waits`, also on a `×` node, and CAN MOVE is 0. Uses: `drain_nodes`, `drain_rows`, `NodeDrain` (`src/drain.rs`).
   - Acceptance: unit tests: the only node, a second usable node, a second one that is cordoned, one that is not Ready, a node with nothing to move, a blocked node; `docs/screens.md` updated; `tui-snapshot` at 120×36 and 80×24
 
-- [ ] Capacity
+- [x] Capacity
   - Uses: the pods and nodes from the Phase 2 stores (or from `fetch_report_data`, per the cadence decision); the Analysis tab
   - From the Drain safety box: this is the second report, so it adds the choice of the report: `←` `→`, their key-line hint and help line, the second name in the row of reports (`draw_analysis`, `src/ui/analysis.rs`), and a test that leaving the tab goes back to the first one.
   - Produces:
     - `cpu_millis(q: &Quantity) -> Option<u64>` and `bytes(q: &Quantity) -> Option<u64>`, both shared helpers
     - `Requests { cpu_millis: u64, memory_bytes: u64 }`
     - `pod_requests(spec: &PodSpec) -> Requests`, charged like the scheduler: `max(max over the init prefix, sum(regular) + sum(restartable init))`
-    - `pod_limits(spec: &PodSpec) -> Option<Requests>`: `None` when any container has no limit
+    - `pod_limits(spec: &PodSpec) -> Limits`, `Limits { cpu_millis: Option<u64>, memory_bytes: Option<u64> }`: each `None` when a container has no such limit
     - `CapacityRow { node, cpu_requested, cpu_allocatable, memory_requested, memory_allocatable, pods_used, pods_allocatable, cpu_limits: Option<u64>, memory_limits: Option<u64> }`
     - `capacity_report(nodes: &[Node], pods: &[Pod]) -> Vec<CapacityRow>`
   - The mark: `◷` from `CAPACITY_WARN` (= 90%) of CPU, memory or pods requested, else `✓` (`docs/screens.md`, Analysis; by recommendation, approved by the user 2026-12-25).
   - An incomplete limits sum prints `n/a`, never a ratio. Usage figures (metrics-server) are out of scope.
   - Acceptance: requests, limits and percentages match "Allocated resources" in `kubectl --context kind-k8rs describe node k8rs-control-plane`
   - Acceptance: unit tests: a quantity table (invalid → `None`), the sidecar formula, the `n/a` case
+  - Checked on `kind-k8rs` at 120×36 and 80×24: 950m CPU (7%), 322Mi of memory (1%) and 28 pods, as `kubectl describe node` prints. The limits differ on purpose: kubectl adds up the ones that are set (0 CPU, 372Mi), k8rs says `n/a`. Not seen live, only in unit tests: sidecars, pod-level resources, overhead, complete limits, a full node, several nodes, a failing watch.
+  - Decided (user, 2026-12-25): CPU and memory limits are `n/a` on their own, not together; the new texts (`Full:`, `pod slots are taken`, the loading lines, the limits line) are in `docs/screens.md`.
   - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
 
 - [ ] Waste

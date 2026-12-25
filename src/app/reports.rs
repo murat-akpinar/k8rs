@@ -1,6 +1,7 @@
 use ratatui::crossterm::event::KeyCode;
 
-use super::{App, Tab, keeping_selection, table_key};
+use super::{App, Tab, keeping_selection, moved, table_key};
+use crate::capacity::capacity_report;
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{ApiFailure, Failure, KindLoaded, PDBS, ReportUpdate};
 
@@ -9,17 +10,26 @@ pub struct ReportRequest {
     pub namespace: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Report {
+    #[default]
+    Drain,
+    Capacity,
+}
+
+pub const REPORTS: [Report; 2] = [Report::Drain, Report::Capacity];
+
 #[derive(Default)]
 pub struct Drain {
-    // Empty unless `drain_state` is `Ready`, so no key lands on a table that is not drawn.
+    // Empty unless its `report_state` is `Ready`, so no key lands on a table that is not drawn.
     pub nodes: Vec<NodeDrain>,
     // The node whose pods are shown, by its raw name.
     pub open: Option<String>,
-    // A store the report reads has changed since `nodes` was worked out.
+    // A store a report reads has changed since `nodes` and `App.capacity` were worked out.
     pub stale: bool,
 }
 
-pub enum DrainState<'a> {
+pub enum ReportState<'a> {
     Loading,
     // A node cannot be judged by a part of its pods, so there is no table.
     Denied {
@@ -33,7 +43,7 @@ pub enum DrainState<'a> {
     Ready,
 }
 
-pub fn drain_state(app: &App) -> DrainState<'_> {
+pub fn report_state(app: &App, report: Report) -> ReportState<'_> {
     let reads = [
         ("nodes", app.nodes_listed, &app.nodes_error),
         ("pods", app.pods_listed, &app.pods_error),
@@ -42,11 +52,11 @@ pub fn drain_state(app: &App) -> DrainState<'_> {
     for (resource, _, error) in reads {
         if let Some(f) = error.as_ref().filter(denied) {
             let reason = &f.text;
-            return DrainState::Denied { resource, reason };
+            return ReportState::Denied { resource, reason };
         }
     }
     if let Some(f) = &app.fallback {
-        return DrainState::Denied {
+        return ReportState::Denied {
             resource: "pods",
             reason: &f.reason,
         };
@@ -54,29 +64,34 @@ pub fn drain_state(app: &App) -> DrainState<'_> {
     for (resource, listed, error) in reads {
         if let Some(f) = error.as_ref().filter(|_| !listed) {
             let reason = &f.text;
-            return DrainState::Unread { resource, reason };
+            return ReportState::Unread { resource, reason };
         }
     }
-    if app.nodes_listed && app.pods_listed && app.reports.pdbs.state(PDBS).is_some() {
-        DrainState::Ready
+    let budgets = report != Report::Drain || app.reports.pdbs.state(PDBS).is_some();
+    if app.nodes_listed && app.pods_listed && budgets {
+        ReportState::Ready
     } else {
-        DrainState::Loading
+        ReportState::Loading
     }
+}
+
+// The pods or nodes stopped updating.
+pub fn out_of_date(app: &App) -> bool {
+    app.nodes_error.is_some() || app.pods_error.is_some()
 }
 
 pub fn unchecked(app: &App) -> Unchecked {
     match app.reports.pdbs.state(PDBS) {
         Some(KindLoaded::Denied { .. }) => Unchecked::BudgetsDenied,
-        Some(KindLoaded::Ready(_)) if app.nodes_error.is_some() || app.pods_error.is_some() => {
-            Unchecked::OutOfDate
-        }
+        Some(KindLoaded::Ready(_)) if out_of_date(app) => Unchecked::OutOfDate,
         Some(KindLoaded::Ready(_)) => Unchecked::Nothing,
         _ => Unchecked::BudgetsUnread,
     }
 }
 
-// Once per batch of updates, not per draw: a big cluster has tens of thousands of pods.
-pub fn refresh_drain(app: &mut App) {
+// Once per batch of updates, not per draw: a big cluster has tens of thousands of pods. Every
+// report, not only the open one, so a key that comes right after `←` `→` finds its rows.
+pub fn refresh_reports(app: &mut App) {
     if !std::mem::take(&mut app.drain.stale) || app.tab != Tab::Analysis {
         return;
     }
@@ -85,8 +100,12 @@ pub fn refresh_drain(app: &mut App) {
             Some(KindLoaded::Ready(pdbs)) => pdbs,
             _ => &[],
         };
-        app.drain.nodes = match drain_state(app) {
-            DrainState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs, unchecked(app)),
+        app.drain.nodes = match report_state(app, Report::Drain) {
+            ReportState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs, unchecked(app)),
+            _ => Vec::new(),
+        };
+        app.capacity = match report_state(app, Report::Capacity) {
+            ReportState::Ready => capacity_report(&app.node_objs, &app.pod_objs),
             _ => Vec::new(),
         };
         if app.drain.open.is_some() && open_node(app).is_none() {
@@ -106,11 +125,21 @@ pub fn open_rows(app: &App) -> Option<(&NodeDrain, Vec<DrainRow>)> {
     Some((node, drain_rows(node, unchecked(app))))
 }
 
-pub fn drain_len(app: &App) -> usize {
-    open_node(app).map_or(app.drain.nodes.len(), NodeDrain::pods)
+pub fn report_len(app: &App) -> usize {
+    match app.report {
+        Report::Drain => open_node(app).map_or(app.drain.nodes.len(), NodeDrain::pods),
+        Report::Capacity => app.capacity.len(),
+    }
 }
 
-pub fn drain_keys(app: &App) -> Vec<String> {
+pub fn report_keys(app: &App) -> Vec<String> {
+    match app.report {
+        Report::Drain => drain_keys(app),
+        Report::Capacity => app.capacity.iter().map(|n| n.node.clone()).collect(),
+    }
+}
+
+fn drain_keys(app: &App) -> Vec<String> {
     match open_rows(app) {
         Some((_, pods)) => {
             let key = |p: &DrainRow| format!("{}/{}", p.namespace, p.name);
@@ -137,15 +166,27 @@ pub fn request_reports(app: &mut App) {
     });
 }
 
+// Stops at the first and the last report; each has rows of its own, so it starts at the top.
+fn step_report(app: &mut App, by: isize) {
+    let at = REPORTS.iter().position(|&r| r == app.report).unwrap_or(0);
+    let to = REPORTS[moved(at, REPORTS.len(), by)];
+    if to != app.report {
+        (app.report, app.selected) = (to, 0);
+    }
+}
+
 // A denied list has no watch left to recover on its own, so `r` starts all of them again, but
 // not while one could not read an object: that would lose its rows (decision 013).
 pub fn analysis_key(app: &mut App, code: KeyCode) {
-    use KeyCode::{Char, Down, Enter, Up};
-    let len = drain_len(app);
+    use KeyCode::{Char, Down, Enter, Left, Right, Up};
+    let len = report_len(app);
     match code {
         Char('j' | 'k' | 'g' | 'G') | Down | Up => table_key(app, code, len),
         // The pods of a node are a view: nothing else works until it is closed.
         _ if app.drain.open.is_some() => {}
+        Left => step_report(app, -1),
+        Right => step_report(app, 1),
+        Enter if app.report == Report::Capacity => {}
         Enter => {
             if let Some(node) = app.drain.nodes.get(app.selected) {
                 (app.drain.open, app.selected) = (Some(node.name.clone()), 0);
@@ -161,7 +202,7 @@ pub fn analysis_key(app: &mut App, code: KeyCode) {
 pub fn close_reports(app: &mut App) {
     app.reports = app.reports.restarted();
     app.report_request = None;
-    app.drain = Drain::default();
+    (app.report, app.drain, app.capacity) = Default::default();
 }
 
 pub fn apply_reports(app: &mut App, id: u64, update: ReportUpdate) {

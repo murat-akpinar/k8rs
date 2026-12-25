@@ -4,7 +4,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{WIDE, height, title, titled_block};
-use crate::app::{App, LogView, Tab, end_reason, entry, table_len};
+use crate::app::{App, LogView, Report, Tab, end_reason, entry, table_len};
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
 
@@ -101,8 +101,13 @@ fn tab_keys(app: &App) -> Keys {
     match app.tab {
         Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
         Tab::Problems if rows => vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML],
-        Tab::Analysis if rows => vec![("Enter", "open the pods of the node")],
-        Tab::Overview | Tab::Nodes | Tab::Problems | Tab::Analysis => vec![],
+        Tab::Analysis => {
+            let mut keys = vec![("← →", "previous / next report")];
+            let pods = rows && app.report == Report::Drain;
+            keys.extend(pods.then_some(("Enter", "open the pods of the node")));
+            keys
+        }
+        Tab::Overview | Tab::Nodes | Tab::Problems => vec![],
         Tab::Pods => {
             let mut keys = vec![
                 DETAIL,

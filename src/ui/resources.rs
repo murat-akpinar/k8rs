@@ -548,7 +548,7 @@ fn fit_columns(heads: &[&str], natural: &[usize], avail: usize) -> (Vec<usize>, 
     (shown, widths)
 }
 
-fn hidden_note_for(heads: &[&str], shown: &[usize], natural: &[usize]) -> String {
+pub(super) fn hidden_note_for(heads: &[&str], shown: &[usize], natural: &[usize]) -> String {
     let hidden: Vec<&str> = (0..heads.len())
         .filter(|i| !shown.contains(i))
         .map(|i| heads[i])
@@ -560,7 +560,13 @@ fn hidden_note_for(heads: &[&str], shown: &[usize], natural: &[usize]) -> String
     hidden_note(&hidden, full)
 }
 
-fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, app: &App) {
+pub(super) fn draw_note_row(
+    frame: &mut Frame,
+    inner: Rect,
+    below_rows: u16,
+    note: &str,
+    app: &App,
+) {
     let y = below_rows.min(inner.bottom().saturating_sub(1));
     if y < inner.bottom() {
         let line = Line::styled(fit_text(note, usize::from(inner.width)), app.theme.muted);

@@ -88,6 +88,14 @@ fn gauge(label: &'static str, part: i32, whole: i32) -> Fact {
     }
 }
 
+// A bar that is `percent` full; the value says the rest.
+pub(crate) fn gauge_fact(label: &'static str, percent: u64, value: &str) -> Fact {
+    Fact {
+        gauge: Some((i32::try_from(percent).unwrap_or(i32::MAX), 100)),
+        ..fact(label, value)
+    }
+}
+
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }

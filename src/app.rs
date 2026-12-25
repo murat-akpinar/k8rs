@@ -6,6 +6,7 @@ use k8s_openapi::api::core::v1::{Event, Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::capacity::CapacityRow;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
     apply_update, apply_watched, by_key, trim_events,
@@ -32,10 +33,10 @@ pub use logs::{
 };
 use logs::{close_log, log_key, open_log};
 pub use reports::{
-    Drain, DrainState, ReportRequest, apply_reports, drain_state, open_rows, refresh_drain,
-    unchecked,
+    Drain, REPORTS, Report, ReportRequest, ReportState, apply_reports, open_rows, out_of_date,
+    refresh_reports, report_state, unchecked,
 };
-use reports::{analysis_key, close_node, close_reports, drain_keys, drain_len, request_reports};
+use reports::{analysis_key, close_node, close_reports, report_keys, report_len, request_reports};
 pub use resources::{
     KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
     pods_known, retry_kind, visible_rows,
@@ -141,8 +142,10 @@ pub struct App {
     pub kind_request: Option<KindRequest>,
     // Loading except while the Analysis tab is open.
     pub reports: ReportData,
-    // What Drain safety shows, worked out from the stores by `refresh_drain`.
+    pub report: Report,
+    // What Drain safety and Capacity show, worked out from the stores by `refresh_reports`.
     pub drain: Drain,
+    pub capacity: Vec<CapacityRow>,
     // Set by a key; the event loop starts the lists' watches and clears it.
     pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
@@ -386,7 +389,7 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
                 ))
             })
             .collect(),
-        Tab::Analysis => drain_keys(app).into_iter().map(plain).collect(),
+        Tab::Analysis => report_keys(app).into_iter().map(plain).collect(),
         Tab::Overview => vec![],
     }
 }
@@ -413,7 +416,7 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
 pub fn table_len(app: &App) -> usize {
     match app.tab {
         Tab::Overview => 0,
-        Tab::Analysis => drain_len(app),
+        Tab::Analysis => report_len(app),
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
@@ -877,6 +880,7 @@ mod tests {
         assert!(a.resources.last_kinds.is_empty());
         assert!(a.kind_request.is_none());
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
+        assert!(a.report == Report::Drain && a.capacity.is_empty());
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -995,7 +999,7 @@ mod tests {
             id,
             ReportUpdate::Pdbs(Box::new(KindUpdate::Listed(vec![]))),
         );
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         a
     }
 
@@ -1074,11 +1078,11 @@ mod tests {
         press(&mut a, KeyCode::Enter);
         press(&mut a, KeyCode::Char('j'));
         apply_pods(&mut a, KindUpdate::Applied(on_n1("a")));
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         assert_eq!((table_len(&a), a.selected), (3, 2));
         let n1 = a.node_objs[1].clone();
         apply_nodes(&mut a, KindUpdate::Deleted(n1));
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         assert_eq!((a.drain.open.as_deref(), a.selected), (None, 0));
         assert_eq!(table_len(&a), 1);
     }
@@ -1095,7 +1099,7 @@ mod tests {
         };
         let pods = vec![owned("a", "DaemonSet"), owned("z", "ReplicaSet")];
         apply_pods(&mut a, KindUpdate::Listed(pods));
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         press(&mut a, KeyCode::Char('G'));
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.drain.open.as_deref(), Some("n1"));
@@ -1108,7 +1112,7 @@ mod tests {
         for update in [failed, KindUpdate::Listed(vec![])] {
             let id = a.reports.id;
             apply_reports(&mut a, id, ReportUpdate::Pdbs(Box::new(update)));
-            refresh_drain(&mut a);
+            refresh_reports(&mut a);
             assert_eq!(selected(&a), "z");
         }
     }
@@ -1119,18 +1123,70 @@ mod tests {
         press(&mut a, KeyCode::Char('3'));
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none());
         apply_pods(&mut a, KindUpdate::Applied(on_n1("a")));
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         assert!(a.drain.nodes.is_empty(), "worked out only on its tab");
         let mut a = on_drain();
         press(&mut a, KeyCode::Enter);
         resume_view(&mut a);
-        refresh_drain(&mut a);
+        refresh_reports(&mut a);
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none());
         press(&mut a, KeyCode::Enter);
         assert!(
             a.drain.open.is_none() && !a.detail,
             "no row to open while loading"
         );
+    }
+
+    #[test]
+    fn left_and_right_change_the_report_and_stop_at_the_ends() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Left);
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!((a.report, a.selected), (Report::Drain, 1));
+        press(&mut a, KeyCode::Right);
+        assert_eq!(
+            (a.report, a.selected, table_len(&a)),
+            (Report::Capacity, 0, 2)
+        );
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!((a.report, a.selected), (Report::Capacity, 1));
+        assert!(a.drain.open.is_none() && !a.detail);
+        press(&mut a, KeyCode::Left);
+        assert_eq!((a.report, a.selected), (Report::Drain, 0));
+    }
+
+    #[test]
+    fn the_report_outlives_r_but_not_the_tab() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Right);
+        let id = a.reports.id;
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        let update = ReportUpdate::Csrs(Box::new(KindUpdate::Failed(denied)));
+        apply_reports(&mut a, id, update);
+        press(&mut a, KeyCode::Char('r'));
+        refresh_reports(&mut a);
+        assert!(a.reports.id > id);
+        assert_eq!((a.report, a.capacity.len()), (Report::Capacity, 2));
+        press(&mut a, KeyCode::Char('1'));
+        assert_eq!((a.report, a.capacity.len()), (Report::Drain, 0));
+        press(&mut a, KeyCode::Char('5'));
+        assert_eq!(a.report, Report::Drain);
+    }
+
+    #[test]
+    fn the_capacity_selection_follows_its_node() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Char('G'));
+        let n0 = a.node_objs[0].clone();
+        apply_nodes(&mut a, KindUpdate::Deleted(n0));
+        refresh_reports(&mut a);
+        assert_eq!((a.selected, a.capacity[0].node.as_str()), (0, "n1"));
     }
 
     fn every_store_filled() -> App {
@@ -1144,6 +1200,8 @@ mod tests {
             crate::drain::Unchecked::Nothing,
         );
         a.drain.open = Some("n1".into());
+        a.report = Report::Capacity;
+        a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,
