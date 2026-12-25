@@ -32,7 +32,7 @@ use kube::Api;
 use kube::core::{DynamicObject, NamespaceResourceScope};
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc as async_mpsc;
+use tokio::sync::{mpsc as async_mpsc, watch};
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
@@ -57,7 +57,7 @@ use crate::k8s::{
     Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api, connect, gateway_api,
     gateway_row, list_contexts, load, row_of, scoped_api, slim, slim_certificate, slim_csr,
     slim_event, slim_hpa, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service,
-    stream_logs, watch_kind,
+    stream_logs, watch_kind, watch_with_relist,
 };
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
@@ -156,6 +156,8 @@ struct Session {
     connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
     watch_tasks: RefCell<Vec<JoinHandle<()>>>,
+    // Asks the store watches for a new LIST; each ignores it unless it could not read an object.
+    relist: watch::Sender<()>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
@@ -724,7 +726,7 @@ where
     forward(&session.runtime, rx, session.tx.clone(), move |u| {
         msg(epoch, Box::new(u))
     });
-    watch_kind(api, config, to_row, tx)
+    watch_with_relist(api, config, to_row, tx, session.relist.subscribe())
 }
 
 fn stop_watchers(session: &Session) {
@@ -912,6 +914,7 @@ fn start(options: Options) -> Result<(), String> {
         connected: Cell::new(true),
         tx,
         watch_tasks: RefCell::new(Vec::new()),
+        relist: watch::channel(()).0,
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
@@ -1135,6 +1138,9 @@ fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) {
 
 fn start_requests(app: &mut App, session: &Session) {
     drop_requests_until_connected(app, session);
+    if std::mem::take(&mut app.relist) {
+        session.relist.send_replace(());
+    }
     if let Some(request) = app.log_request.take() {
         begin_log(session, request);
     }
@@ -1197,6 +1203,7 @@ mod tests {
             connected: Cell::new(true),
             tx: mpsc::channel().0,
             watch_tasks: RefCell::new(Vec::new()),
+            relist: watch::channel(()).0,
             log_task: RefCell::new(None),
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),

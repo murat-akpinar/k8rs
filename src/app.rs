@@ -7,8 +7,8 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::k8s::{
-    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, apply_watched, by_key, trim_events,
+    ApiFailure, Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow,
+    ReportData, TableRow, apply_update, apply_watched, by_key, trim_events,
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
@@ -122,6 +122,8 @@ pub struct App {
     pub events_error: Option<Failure>,
     pub jobs_error: Option<Failure>,
     pub hpas_error: Option<Failure>,
+    // Set by `r`; the event loop asks the stores with an unreadable object for a new LIST and clears it.
+    pub relist: bool,
     pub scope: Option<String>,
     pub filter: String,
     pub typing: bool,
@@ -279,6 +281,19 @@ pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
 
 pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
     apply_watched(&mut app.job_objs, &mut app.jobs_error, update, by_key);
+}
+
+// A store whose watch goes on although it could not read an object; only a new LIST clears it.
+pub fn has_unreadable(app: &App) -> bool {
+    let stores = [
+        &app.nodes_error,
+        &app.pods_error,
+        &app.events_error,
+        &app.jobs_error,
+        &app.hpas_error,
+    ];
+    let unreadable = |f: &Failure| f.kind == ApiFailure::Unreadable;
+    stores.into_iter().flatten().any(unreadable)
 }
 
 // Once per batch of updates, and again when `next_wake` passes.
@@ -455,14 +470,21 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.log.is_some() => log_key(app, code),
         code if app.contexts.is_some() => contexts_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
-        code => match app.tab {
-            Tab::Nodes => node_key(app, code),
-            Tab::Pods => pod_key(app, code),
-            Tab::Problems => problem_key(app, code),
-            Tab::Resources => resources_key(app, key),
-            Tab::Analysis => analysis_key(app, code),
-            Tab::Overview => tab_key(app, code),
-        },
+        _ => tab_own_key(app, key),
+    }
+}
+
+// Nothing is open over the tab. It sees `r` too: Analysis and Resources retry their own lists.
+fn tab_own_key(app: &mut App, key: KeyEvent) {
+    let code = key.code;
+    app.relist |= code == KeyCode::Char('r') && app.drain.open.is_none() && has_unreadable(app);
+    match app.tab {
+        Tab::Nodes => node_key(app, code),
+        Tab::Pods => pod_key(app, code),
+        Tab::Problems => problem_key(app, code),
+        Tab::Resources => resources_key(app, key),
+        Tab::Analysis => analysis_key(app, code),
+        Tab::Overview => tab_key(app, code),
     }
 }
 
@@ -1722,6 +1744,42 @@ mod tests {
         check(HorizontalPodAutoscaler::default, apply_hpas, |a| {
             &a.hpas_error
         });
+    }
+
+    #[test]
+    fn r_asks_for_a_new_list_only_while_an_object_is_unreadable_and_no_view_is_open() {
+        let unreadable = || Failure {
+            kind: ApiFailure::Unreadable,
+            text: "x".into(),
+        };
+        let press_r = |a: &mut App| {
+            press(a, KeyCode::Char('r'));
+            std::mem::take(&mut a.relist)
+        };
+        for tab in TABS {
+            let mut a = connected(app());
+            a.tab = tab;
+            assert!(!press_r(&mut a), "{tab:?}: nothing is wrong");
+            apply_pods(&mut a, KindUpdate::Failed(refused()));
+            assert!(!press_r(&mut a), "{tab:?}: a dropped watch lists by itself");
+            apply_pods(&mut a, KindUpdate::Failed(denied()));
+            assert!(!press_r(&mut a), "{tab:?}: denied");
+            apply_pods(&mut a, KindUpdate::Failed(unreadable()));
+            assert!(press_r(&mut a), "{tab:?}");
+            assert!(!a.retry_now, "{tab:?}");
+            a.help = true;
+            assert!(!press_r(&mut a), "{tab:?}: help");
+            a.help = false;
+            apply_pods(&mut a, KindUpdate::Listed(vec![]));
+            assert!(!press_r(&mut a), "{tab:?}: cleared by the list");
+        }
+        let mut a = connected(app());
+        apply_jobs(&mut a, KindUpdate::Failed(unreadable()));
+        a.drain.open = Some("n1".into());
+        a.tab = Tab::Analysis;
+        assert!(!press_r(&mut a), "the pods of a node");
+        a.drain.open = None;
+        assert!(press_r(&mut a), "any store");
     }
 
     #[test]

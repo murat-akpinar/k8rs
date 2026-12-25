@@ -73,7 +73,7 @@ pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub(crate) use summary::plain;
 pub use summary::{Fact, Summary, pods_mark, with_pods};
-pub use watch::{KindUpdate, apply_update, apply_watched, by_key, watch_kind};
+pub use watch::{KindUpdate, apply_update, apply_watched, by_key, watch_kind, watch_with_relist};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 
 const API_TIMEOUT: Duration = Duration::from_secs(10);
@@ -228,6 +228,9 @@ fn is_auth(err: &anyhow::Error) -> bool {
     err.chain().any(|e| e.is::<kube::client::AuthError>())
 }
 
+// The parser's own text can quote a value of the object, for example an env value.
+const NOT_UNDERSTOOD: &str = "the answer was not understood";
+
 // --- START FEATURE: safe-error-text ---
 // kube errors can carry an exec plugin's whole stdout (tokens) or a raw proxy/HTML body;
 // auth failures get a fixed sentence, everything else is stripped and bounded.
@@ -238,7 +241,19 @@ pub fn error_text(err: &anyhow::Error) -> String {
     if is_kubeconfig_parse(err) {
         return "the kubeconfig is not valid YAML; check it with `kubectl config view`".into();
     }
+    if is_answer_parse(err) {
+        return NOT_UNDERSTOOD.into();
+    }
     bounded(&format!("{err:#}"))
+}
+
+fn is_answer_parse(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        matches!(
+            e.downcast_ref::<kube::Error>(),
+            Some(kube::Error::SerdeError(_))
+        )
+    })
 }
 
 // The parser's message quotes the source lines around the error, which can hold a token.

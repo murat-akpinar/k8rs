@@ -1731,10 +1731,27 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per form, hidden and revealed; a list of names written with spaces stays visible
   - security-reviewer (credentials on screen)
 
-- [ ] After an unreadable object: a true header, and a way to a new full list
+- [x] After an unreadable object: a true header, and a way to a new full list
   - From the box above: after one unreadable node or pod the watch goes on, but the header says `◌ reconnecting` (`state`, `src/ui/failure.rs`) until the next full list, and no key asks for one. This holds even when that object is fixed or deleted later.
   - Ask first: the label, and whether `r` starts the watch of such a store again. The code review proposed an automatic new LIST after every unreadable object; decision 011 says the open stream goes on, so that needs a new decision (by reading, not tried: while the object stays unreadable, the LIST may fail as a whole and the rows would stop updating).
   - Acceptance: a unit test per case: an unreadable object, a dropped watch, a denied one; `docs/screens.md` updated
+  - Decided (user, 2026-12-25): the header says `◌ data incomplete`; `r` asks for a new LIST beside the running watch, which goes on when that LIST fails (decision 012). No automatic LIST. The header covers Warning events, Jobs and HPAs too, and the two fixed texts (`one object was not understood`, `the answer was not understood`) are approved.
+  - Tried first against a stub server: a LIST with one unreadable object fails as a whole, 6 of 6 times in 6 seconds.
+  - Checked on `kind-k8rs` through a local proxy that adds an unreadable pod to the watch, at 120×36 and 80×24: the header and the hint on five tabs; with the pod in the LIST too, `r` leaves the rows and the header; without it the header goes back to `● connected`.
+  - From the code review: the open tab's own loading and error states come before `◌ data incomplete`; the new LIST is given up after 60 s; a LIST or a read that cannot be parsed says `the answer was not understood`, because the parser's text can quote a value of the object (older than this box). Accepted: a change delivered during the new LIST can be undone on screen for a moment (decision 012).
+  - Also changed: the note's reason is the fixed text `one object was not understood`. It was a debug dump (`watch stream failed: ApiError: : (Status { st…`), and a parse error can quote a value of the object.
+
+- [ ] Fix: a proxy address with a password can be shown in an error
+  - From the security review of the box above, checked in the source of kube-client 5.3.0 (`src/error.rs`), not run: `ProxyProtocolDisabled` and `ProxyProtocolUnsupported` print the whole proxy URL, `user:password@` included. k8rs builds kube without `http-proxy` and `socks5`, so a `proxy-url` in the kubeconfig or an `HTTPS_PROXY` variable reaches it. It shows on stderr at startup and on the failure screen after a context switch (`error_text`, `src/k8s.rs`; `classify`, `src/k8s/failure.rs`).
+  - Ask first: the text. Proposed: `k8rs does not support the configured proxy <address>`, with the address through `display_server`, which drops the user and password.
+  - Acceptance: a unit test per variant with `http://u:s3cret@proxy:1`, through `error_text` and `classify` (`ProxyProtocolUnsupported` needs a scheme other than http, https, socks5 or socks5h)
+  - security-reviewer (credentials on screen)
+
+- [ ] `r` on the Analysis lists and the Resources table after an unreadable object
+  - From the box above, by reading only: their `r` starts the watch over (`request_reports`, `retry_kind` / `request_kind`), so while the object stays unreadable the LIST fails and the rows that were there are gone. `watch_with_relist` (`src/k8s/watch.rs`) already does it without losing them.
+  - The Resources table also starts over by itself 30 s after such a failure (`apply_kind`, `retry_pending`).
+  - Also: the header of Resources says `× error` for it, not `◌ data incomplete`.
+  - Acceptance: a unit test per place: after an unreadable object `r` keeps the rows; `docs/screens.md` updated
 
 - [ ] Drain safety: say when no other node can take the pods
   - From the design review (user, 2026-12-25): a node that nothing blocks is `✓ Safe to drain` even when it is the only node, and `can move` promises a new pod that has nowhere to run (`src/drain.rs`).

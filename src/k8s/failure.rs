@@ -3,7 +3,7 @@ use std::iter::successors;
 
 use kube::client::AuthError;
 
-use super::{bounded, error_text};
+use super::{NOT_UNDERSTOOD, bounded, error_text};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
@@ -11,6 +11,8 @@ pub enum ApiFailure {
     Denied,
     NotFound,
     Unreachable,
+    // One object the open watch could not read; the watch itself goes on.
+    Unreadable,
     Other(String),
 }
 
@@ -31,7 +33,7 @@ pub struct Failure {
 // Every error screen and the watcher's stop-on-403 go through here. Auth errors can carry an
 // exec plugin's output (tokens), so they never reach `Other`; the text is already stripped.
 pub fn classify(err: &kube::Error) -> ApiFailure {
-    use kube::Error::{Api, Auth, HyperError, ReadEvents, Service};
+    use kube::Error::{Api, Auth, HyperError, ReadEvents, SerdeError, Service};
     let has_auth = successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
         .any(|e| e.is::<AuthError>());
     match err {
@@ -44,6 +46,7 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
         },
         Auth(_) => ApiFailure::LoginExpired,
         HyperError(_) | Service(_) | ReadEvents(_) => ApiFailure::Unreachable,
+        SerdeError(_) => ApiFailure::Other(NOT_UNDERSTOOD.into()),
         other => ApiFailure::Other(bounded(&other.to_string())),
     }
 }
@@ -69,7 +72,9 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
         },
         ApiFailure::NotFound => Loaded::NotInstalled,
         ApiFailure::LoginExpired => Loaded::LoginExpired,
-        ApiFailure::Unreachable | ApiFailure::Other(_) => Loaded::Failed(failure.text.clone()),
+        ApiFailure::Unreachable | ApiFailure::Unreadable | ApiFailure::Other(_) => {
+            Loaded::Failed(failure.text.clone())
+        }
     }
 }
 
@@ -204,6 +209,22 @@ mod tests {
             assert_eq!(classify(&err), ApiFailure::LoginExpired);
             let failure = Failure::from_error(&anyhow::Error::new(err).context("get /version"));
             assert!(!failure.text.contains("secret"), "{}", failure.text);
+        }
+    }
+
+    #[test]
+    fn a_parse_error_never_shows_a_value_of_the_object() {
+        let parse = || {
+            let quoted = "invalid type: string \"s3cret\", expected i32";
+            kube::Error::SerdeError(k8s_openapi::serde::de::Error::custom(quoted))
+        };
+        let failure = Failure::from_error(&anyhow::Error::new(parse()).context("list pods"));
+        for text in [
+            format!("{:?}", classify(&parse())),
+            format!("{failure:?}"),
+            error_text(&anyhow::Error::new(parse()).context("list namespaces")),
+        ] {
+            assert!(!text.contains("s3cret"), "{text}");
         }
     }
 

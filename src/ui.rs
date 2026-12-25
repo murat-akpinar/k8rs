@@ -22,7 +22,7 @@ use ratatui::widgets::{
     ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab, entry, number};
+use crate::app::{App, TABS, Tab, entry, has_unreadable, number};
 use crate::k8s::{Overview, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
@@ -422,11 +422,26 @@ fn hints(app: &App) -> Vec<&'static str> {
     let own = app.tab == Tab::Resources
         && app.overview.is_some()
         && !(app.help || app.typing || app.picker.is_some() || app.contexts.is_some());
-    if own {
+    let mut hints = if own {
         resources::hints(app)
     } else {
         tab_hints(app).to_vec()
+    };
+    // First, so a narrow line does not drop it.
+    if has_unreadable(app) && on_table(app) && !hints.contains(&RETRY_HINT) {
+        hints.insert(0, RETRY_HINT);
     }
+    hints
+}
+
+// No popup, view, picker or prompt is open, so the keys are the tab's own.
+fn on_table(app: &App) -> bool {
+    !(app.help
+        || app.detail
+        || app.typing
+        || app.picker.is_some()
+        || app.contexts.is_some()
+        || app.drain.open.is_some())
 }
 
 fn tab_hints(app: &App) -> &'static [&'static str] {
@@ -477,6 +492,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
     }
 }
 
+const RETRY_HINT: &str = "r try again";
 const KEY_LINE_TAIL: [&str; 3] = ["? help", "? close help", "q quit"];
 
 // A line that is too wide gives up the group hint first (docs/screens.md), then hints from the right.
@@ -939,6 +955,52 @@ mod tests {
             text: "nodes is forbidden".into(),
         });
         assert!(screen(80, 24, &live)[0].ends_with("× access denied "));
+    }
+
+    #[test]
+    fn an_unreadable_object_makes_the_data_incomplete_and_offers_r() {
+        let failure = |kind| {
+            let text = "x".into();
+            Some(Failure { kind, text })
+        };
+        let mut live = connected();
+        live.resources.listed = true;
+        for tab in crate::app::TABS {
+            live.tab = tab;
+            live.nodes_error = None;
+            live.pods_error = failure(ApiFailure::Unreachable);
+            assert!(!screen(120, 36, &live)[35].contains("r try again"));
+            live.pods_error = failure(ApiFailure::Unreadable);
+            let rows = screen(120, 36, &live);
+            assert!(rows[0].trim_end().ends_with("◌ data incomplete"), "{tab:?}");
+            assert_eq!(rows[35].matches("r try again").count(), 1, "{tab:?}");
+            let narrow = screen(80, 24, &live);
+            assert!(narrow[23].contains("r try again"), "{tab:?}");
+            live.nodes_error = failure(ApiFailure::Unreachable);
+            assert!(screen(120, 36, &live)[0].contains("◌ reconnecting"));
+            live.nodes_error = failure(ApiFailure::Denied);
+            assert!(screen(120, 36, &live)[0].contains("× access denied"));
+        }
+        live.nodes_error = None;
+        live.help = true;
+        assert!(!screen(120, 36, &live)[35].contains("r try again"));
+    }
+
+    #[test]
+    fn the_open_tabs_own_state_comes_before_data_incomplete() {
+        let failure = |kind| {
+            let text = "x".into();
+            Some(Failure { kind, text })
+        };
+        let mut live = connected();
+        live.jobs_error = failure(ApiFailure::Unreadable);
+        live.tab = Tab::Resources;
+        assert!(screen(80, 24, &live)[0].contains("◌ loading"));
+        live.resources.error = failure(ApiFailure::LoginExpired);
+        assert!(screen(80, 24, &live)[0].contains("× login expired"));
+        live.resources.error = None;
+        live.resources.listed = true;
+        assert!(screen(80, 24, &live)[0].contains("◌ data incomplete"));
     }
 
     #[test]

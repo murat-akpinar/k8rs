@@ -5,7 +5,9 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
-use crate::app::{App, DrainState, RETRY_SECONDS, Tab, drain_state, kind_state, stale_failure};
+use crate::app::{
+    App, DrainState, RETRY_SECONDS, Tab, drain_state, has_unreadable, kind_state, stale_failure,
+};
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
 use crate::theme::Theme;
 
@@ -29,7 +31,8 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
     {
         return ("× access denied", t.error);
     }
-    if watchers.iter().any(|f| f.is_some()) {
+    let dropped = |f: &Failure| f.kind != ApiFailure::Unreadable;
+    if watchers.iter().any(|f| f.as_ref().is_some_and(dropped)) {
         return ("◌ reconnecting", t.warn);
     }
     if let Some(label) = resources_state(app, t).filter(|_| app.tab == Tab::Resources) {
@@ -37,6 +40,9 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
     }
     if app.tab == Tab::Analysis && matches!(drain_state(app), DrainState::Loading) {
         return ("◌ loading", t.muted);
+    }
+    if has_unreadable(app) {
+        return ("◌ data incomplete", t.warn);
     }
     ("● connected", t.ok)
 }
@@ -118,7 +124,9 @@ fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
                 "Check it yourself:  kubectl cluster-info".into(),
             ],
         ),
-        ApiFailure::Other(_) => ("Something went wrong talking to the cluster", vec![text]),
+        ApiFailure::Unreadable | ApiFailure::Other(_) => {
+            ("Something went wrong talking to the cluster", vec![text])
+        }
     }
 }
 

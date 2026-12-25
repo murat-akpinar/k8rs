@@ -65,7 +65,8 @@ A tab's number never changes. The final bar has six tabs:
 | `● connected` (ok) | the last API call or watch event succeeded |
 | `○ not connected yet` (muted) | before the first connection attempt; only the App shell, before Phase 2 connects |
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
-| `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown. Also shown when one node or pod could not be read, until the next full list |
+| `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown |
+| `◌ data incomplete` (warn) | the watches go on, but one object (a node, pod, Warning event, Job or HPA) could not be read, so it may be missing or out of date; `r` asks for a new full list, and only a full list ends this state. A denied or dropped node or pod watch is shown first, and so are the open tab's own loading and error states |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
 | `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
@@ -136,7 +137,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
-| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed |
+| `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line |
 | `?` | help popup, `?` again closes it | everywhere |
 | `q` | quit | everywhere; inside the filter prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |

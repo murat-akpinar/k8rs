@@ -3,19 +3,26 @@ use std::fmt::Debug;
 use std::pin::pin;
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
+use futures::future::{Fuse, FusedFuture};
+use futures::stream::BoxStream;
+use futures::{FutureExt, StreamExt};
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::runtime::WatchStreamExt;
 use kube::runtime::watcher::{self, DefaultBackoff, Event};
 use kube::{Api, Resource};
 use tokio::sync::mpsc::Sender;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::Failure;
+use super::{ApiFailure, Failure};
 
 const GONE: u16 = 410;
 // Longer than the first waits before a reconnect, shorter than any sane idle limit of a proxy.
 const QUICK_BREAK: Duration = Duration::from_secs(10);
+// Until it ends, another `r` does nothing.
+const RELIST_TIMEOUT: Duration = Duration::from_secs(60);
+// kube's own text is a debug dump, and a parse error can quote a value of the object.
+const UNREADABLE_TEXT: &str = "one object was not understood";
 
 // Converted rows (or slimmed objects): a LIST is converted object by object so the whole
 // cluster is never held at once in its full form. `Failed` carries only the sanitised `Failure`, never the error itself.
@@ -50,13 +57,29 @@ pub fn watch_kind<K, R: Send + 'static>(
 where
     K: Resource + Clone + DeserializeOwned + Debug + Send + 'static,
 {
+    watch_with_relist(api, config, to_row, tx, watch::channel(()).1)
+}
+
+// `again` asks for a new LIST; it is ignored unless an object could not be read since the last one.
+pub fn watch_with_relist<K, R: Send + 'static>(
+    api: Api<K>,
+    config: watcher::Config,
+    to_row: impl Fn(&K) -> R + Send + Sync + 'static,
+    tx: Sender<KindUpdate<R>>,
+    mut again: watch::Receiver<()>,
+) -> JoinHandle<()>
+where
+    K: Resource + Clone + DeserializeOwned + Debug + Send + 'static,
+{
     tokio::spawn(async move {
         // Outlives each watcher: a new one starts its own backoff from zero.
         let mut restarts = DefaultBackoff::default();
         let mut broke = None;
-        while watch_once(api.clone(), config.clone(), &to_row, &tx, &mut broke).await
-            == After::Restart
-        {
+        let open = || {
+            let events = watcher::watcher(api.clone(), config.clone());
+            events.default_backoff().boxed()
+        };
+        while watch_once(&open, &to_row, &tx, &mut broke, &mut again).await == After::Restart {
             let Some(wait) = restarts.next() else { return };
             tokio::time::sleep(wait).await;
         }
@@ -71,19 +94,40 @@ enum After {
     Stop,
 }
 
-async fn watch_once<K, R>(
-    api: Api<K>,
-    config: watcher::Config,
+type Events<K> = BoxStream<'static, Result<Event<K>, watcher::Error>>;
+
+async fn watch_once<K: Resource, R>(
+    open: impl Fn() -> Events<K>,
     to_row: impl Fn(&K) -> R,
     tx: &Sender<KindUpdate<R>>,
     broke: &mut Option<Instant>,
-) -> After
-where
-    K: Resource + Clone + DeserializeOwned + Debug + Send + 'static,
-{
-    let mut events = pin!(watcher::watcher(api, config).default_backoff());
+    again: &mut watch::Receiver<()>,
+) -> After {
+    let mut events = open();
     let mut listing = Vec::new();
-    while let Some(event) = events.next().await {
+    let mut unread = false;
+    let mut fresh = pin!(Fuse::terminated());
+    loop {
+        let next = tokio::select! {
+            event = events.next() => event,
+            listed = &mut fresh => {
+                let Some((stream, rows)) = listed else { continue };
+                (events, listing, unread) = (stream, Vec::new(), false);
+                if tx.send(KindUpdate::Listed(rows)).await.is_err() {
+                    return After::Stop;
+                }
+                continue;
+            }
+            Ok(()) = again.changed() => {
+                if unread && fresh.is_terminated() {
+                    fresh.set(relist(open(), &to_row, RELIST_TIMEOUT).fuse());
+                }
+                continue;
+            }
+        };
+        let Some(event) = next else {
+            return After::Stop;
+        };
         // The watcher reconnects where it was, so one break alone is not worth a word.
         if is_break(&event) && !breaks_again(broke, Instant::now()) {
             continue;
@@ -91,14 +135,44 @@ where
         let Some((update, after)) = step(event, &mut listing, &to_row) else {
             continue;
         };
-        if tx.send(update).await.is_err() {
-            return After::Stop;
+        unread = unread_after(unread, &update);
+        if !unread {
+            fresh.set(Fuse::terminated());
         }
-        if after != After::Continue {
-            return after;
+        match tx.send(update).await {
+            Ok(()) if after == After::Continue => {}
+            Ok(()) => return after,
+            Err(_) => return After::Stop,
         }
     }
-    After::Stop
+}
+
+// True from an object that could not be read until the next whole list.
+fn unread_after<R>(unread: bool, update: &KindUpdate<R>) -> bool {
+    match update {
+        KindUpdate::Listed(_) => false,
+        KindUpdate::Failed(f) => unread || f.kind == ApiFailure::Unreadable,
+        KindUpdate::Applied(_) | KindUpdate::Deleted(_) => unread,
+    }
+}
+
+// Runs beside the old watch and replaces it only once the whole list is here: one object that
+// cannot be read fails every LIST, and the old watch still delivers the changes of the others.
+async fn relist<K: Resource, R>(
+    mut events: Events<K>,
+    to_row: impl Fn(&K) -> R,
+    limit: Duration,
+) -> Option<(Events<K>, Vec<R>)> {
+    let mut listing = Vec::new();
+    let end = tokio::time::Instant::now() + limit;
+    while let Ok(Some(event)) = tokio::time::timeout_at(end, events.next()).await {
+        match step(event, &mut listing, &to_row) {
+            None => {}
+            Some((KindUpdate::Listed(rows), _)) => return Some((events, rows)),
+            Some(_) => return None,
+        }
+    }
+    None
 }
 
 fn is_break<K>(event: &Result<Event<K>, watcher::Error>) -> bool {
@@ -122,7 +196,14 @@ fn step<K: Resource, R>(
         Ok(event) => event.modify(|obj| obj.meta_mut().managed_fields = None),
         Err(err) => {
             let goes_on = goes_on_after(&err);
-            let failure = Failure::from_error(&err.into());
+            let in_stream = goes_on && matches!(err, watcher::Error::WatchFailed(_));
+            let mut failure = Failure::from_error(&err.into());
+            if in_stream && matches!(failure.kind, ApiFailure::Other(_)) {
+                failure = Failure {
+                    kind: ApiFailure::Unreadable,
+                    text: UNREADABLE_TEXT.into(),
+                };
+            }
             let after = match failure.kind.retries_on_its_own() {
                 false => After::Stop,
                 true if goes_on => After::Continue,
@@ -314,6 +395,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_object_gets_a_fixed_text_but_a_refusal_in_the_stream_keeps_its_own() {
+        let failed = |err| match step::<Pod, _>(Err(err), &mut Vec::new(), name_and_stripped) {
+            Some((KindUpdate::Failed(f), after)) => (f.kind, f.text, after),
+            _ => panic!("an error is a failure"),
+        };
+        let status = |code| Box::new(kube::core::Status::failure("s3cret", "x").with_code(code));
+        let in_stream = |err| failed(watcher::Error::WatchFailed(err));
+        let parse = k8s_openapi::serde::de::Error::custom("s3cret");
+        let expected = (
+            ApiFailure::Unreadable,
+            UNREADABLE_TEXT.to_owned(),
+            After::Continue,
+        );
+        assert_eq!(in_stream(kube::Error::SerdeError(parse)), expected);
+        assert_eq!(in_stream(kube::Error::Api(status(0))), expected);
+        let denied = in_stream(kube::Error::Api(status(403)));
+        assert_eq!((denied.0, denied.2), (ApiFailure::Denied, After::Stop));
+        let list = failed(watcher::Error::InitialListFailed(kube::Error::Api(status(
+            500,
+        ))));
+        assert_eq!(list.0, ApiFailure::Other("s3cret".into()));
+    }
+
+    #[test]
     fn map_converts_every_row_and_keeps_a_failure() {
         let upper = |s: &String| s.to_uppercase();
         let mut rows = Vec::new();
@@ -357,7 +462,14 @@ mod tests {
         Refuse,
         Busy,
         Unreadable,
+        // The same, and one more change three seconds later.
+        UnreadableThenLate,
     }
+
+    const LATE: &str = concat!(
+        r#"{"type":"ADDED","object":{"metadata":{"name":"c","resourceVersion":"3"}}}"#,
+        "\n"
+    );
 
     // A pod no typed client can read, then a good one on the same stream.
     const UNREADABLE: &str = concat!(
@@ -380,8 +492,15 @@ mod tests {
         );
     }
 
+    const BAD_LIST: &str = r#"{"apiVersion":"v1","kind":"PodList","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"a","resourceVersion":"1"}},{"metadata":{"name":5}}]}"#;
+
     // `script` gives the answer to the nth watch request; `None` holds it open and silent.
-    fn serve(listener: &TcpListener, script: impl Fn(usize) -> Option<Watch>, seen: &AtomicUsize) {
+    fn serve(
+        listener: &TcpListener,
+        script: impl Fn(usize) -> Option<Watch>,
+        list: impl Fn(usize) -> &'static str,
+        seen: &AtomicUsize,
+    ) {
         let (mut held, mut watches) = (Vec::new(), 0);
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
@@ -391,8 +510,8 @@ mod tests {
                 .take_while(|l| !l.is_empty())
                 .collect();
             if !head.first().is_some_and(|l| l.contains("watch=true")) {
-                seen.fetch_add(1, SeqCst);
-                answer_json(&mut stream, 200, LIST);
+                let nth = seen.fetch_add(1, SeqCst);
+                answer_json(&mut stream, 200, list(nth));
                 continue;
             }
             let reply = script(watches);
@@ -411,6 +530,14 @@ mod tests {
                     let _ = write!(stream, "{:x}\r\n{UNREADABLE}\r\n", UNREADABLE.len());
                     held.push(stream);
                 }
+                Some(Watch::UnreadableThenLate) => {
+                    let _ = write!(stream, "{:x}\r\n{UNREADABLE}\r\n", UNREADABLE.len());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_secs(3));
+                        let _ = write!(stream, "{:x}\r\n{LATE}\r\n", LATE.len());
+                        std::thread::sleep(Duration::from_secs(30));
+                    });
+                }
                 Some(_) => drop(write!(stream, "not a chunk\r\n")),
                 None => held.push(stream),
             }
@@ -422,24 +549,42 @@ mod tests {
         script: impl Fn(usize) -> Option<Watch> + Send + 'static,
         secs: u64,
     ) -> (Vec<&'static str>, usize) {
+        watch_lists(script, |_| LIST, &[], secs)
+    }
+
+    // The same, with the answer to the nth LIST and the seconds after which `r` is pressed.
+    fn watch_lists(
+        script: impl Fn(usize) -> Option<Watch> + Send + 'static,
+        list: impl Fn(usize) -> &'static str + Send + 'static,
+        presses: &[u64],
+        secs: u64,
+    ) -> (Vec<&'static str>, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let lists = Arc::new(AtomicUsize::new(0));
         let seen = lists.clone();
-        std::thread::spawn(move || serve(&listener, script, &seen));
+        std::thread::spawn(move || serve(&listener, script, list, &seen));
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let updates = runtime.block_on(async {
             let config = watch_config(&Config::new(url.parse().unwrap()));
             let client = Client::try_from(config).unwrap();
             let (tx, mut rx) = tokio::sync::mpsc::channel(100);
             let api = Api::<Pod>::all(client);
-            let task = watch_kind(api, watcher::Config::default(), name_and_stripped, tx);
-            tokio::time::sleep(Duration::from_secs(secs)).await;
+            let (again, asked) = watch::channel(());
+            let config = watcher::Config::default();
+            let task = watch_with_relist(api, config, name_and_stripped, tx, asked);
+            let start = tokio::time::Instant::now();
+            for &at in presses {
+                tokio::time::sleep_until(start + Duration::from_secs(at)).await;
+                again.send_replace(());
+            }
+            tokio::time::sleep_until(start + Duration::from_secs(secs)).await;
             task.abort();
             let mut updates = Vec::new();
             while let Ok(update) = rx.try_recv() {
                 updates.push(match update {
                     KindUpdate::Listed(_) => "listed",
+                    KindUpdate::Failed(f) if f.kind == ApiFailure::Unreadable => "unreadable",
                     KindUpdate::Failed(_) => "failed",
                     _ => "changed",
                 });
@@ -489,7 +634,43 @@ mod tests {
     #[test]
     fn an_unreadable_object_is_reported_and_the_open_stream_goes_on() {
         let (updates, lists) = watch_stub(|n| (n == 0).then_some(Watch::Unreadable), 4);
-        assert_eq!((updates, lists), (vec!["listed", "failed", "changed"], 1));
+        assert_eq!(
+            (updates, lists),
+            (vec!["listed", "unreadable", "changed"], 1)
+        );
+    }
+
+    #[test]
+    fn a_new_list_replaces_the_watch_that_could_not_read_an_object() {
+        let script = |n| (n == 0).then_some(Watch::Unreadable);
+        let (updates, lists) = watch_lists(script, |_| LIST, &[2, 3], 4);
+        let expected = vec!["listed", "unreadable", "changed", "listed"];
+        assert_eq!((updates, lists), (expected, 2), "the second press is late");
+    }
+
+    #[test]
+    fn a_new_list_that_fails_is_dropped_and_the_old_watch_goes_on() {
+        let script = |n| (n == 0).then_some(Watch::UnreadableThenLate);
+        let list = |n| if n == 0 { LIST } else { BAD_LIST };
+        let (updates, lists) = watch_lists(script, list, &[1], 5);
+        let expected = vec!["listed", "unreadable", "changed", "changed"];
+        assert_eq!((updates, lists), (expected, 2));
+    }
+
+    #[test]
+    fn a_new_list_that_never_answers_is_given_up_and_r_works_again() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listed = runtime.block_on(async {
+            let silent = futures::stream::pending::<Result<Event<Pod>, _>>().boxed();
+            relist(silent, name_and_stripped, Duration::from_millis(50)).await
+        });
+        assert!(listed.is_none());
+    }
+
+    #[test]
+    fn a_healthy_watch_ignores_the_wish_for_a_new_list() {
+        let (updates, lists) = watch_lists(|_| None, |_| LIST, &[1], 2);
+        assert_eq!((updates, lists), (vec!["listed"], 1));
     }
 
     #[test]
