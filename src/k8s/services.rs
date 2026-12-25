@@ -154,26 +154,40 @@ impl KindRow for ServiceRow {
 // How many pods a Service's selector matches and how many of them are ready, as its endpoints
 // count them: a finished pod is not one, and a pod being deleted is not ready.
 // `pods` is the pod store, sorted by namespace.
-pub fn service_pods(selector: &PodSelector, namespace: &str, pods: &[Pod]) -> ServicePods {
+fn pods_of<'a>(
+    selector: &'a PodSelector,
+    namespace: &str,
+    pods: &'a [Pod],
+) -> impl Iterator<Item = &'a Pod> {
     let of = |p: &Pod| {
         let own = p.metadata.namespace.as_deref();
         own.unwrap_or_default().cmp(namespace)
     };
     let from = pods.partition_point(|p| of(p).is_lt());
     let to = pods.partition_point(|p| of(p).is_le());
-    let behind = pods[from..to].iter().filter(|p| {
+    pods[from..to].iter().filter(|p| {
         let labels = p.metadata.labels.as_ref();
         let phase = p.status.as_ref().and_then(|s| s.phase.as_deref());
         let mut wanted = selector.labels.iter();
         !matches!(phase, Some("Succeeded" | "Failed"))
             && wanted.all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v))
-    });
+    })
+}
+
+// A Service that no selector gives pods to (none, too big, an ExternalName) is not one of these.
+pub fn matches_no_pod(service: &Service, pods: &[Pod]) -> bool {
+    let namespace = service.metadata.namespace.as_deref().unwrap_or_default();
+    let selector = service.spec.as_ref().and_then(pod_selector);
+    selector.is_some_and(|s| pods_of(&s, namespace, pods).next().is_none())
+}
+
+pub fn service_pods(selector: &PodSelector, namespace: &str, pods: &[Pod]) -> ServicePods {
     let none = ServicePods {
         matching: 0,
         ready: 0,
         unready_too: selector.unready_too,
     };
-    behind.fold(none, |sum, p| {
+    pods_of(selector, namespace, pods).fold(none, |sum, p| {
         let conditions = p.status.as_ref().and_then(|s| s.conditions.as_deref());
         let up = p.metadata.deletion_timestamp.is_none()
             && condition_true(conditions.unwrap_or_default(), "Ready");

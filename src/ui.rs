@@ -1736,6 +1736,210 @@ mod tests {
         both_show(&app, &texts);
     }
 
+    fn waste_lists(app: &mut App, services: ReportUpdate, claims: ReportUpdate) {
+        let id = app.reports.id;
+        crate::app::apply_reports(app, id, services);
+        crate::app::apply_reports(app, id, claims);
+        refresh_reports(app);
+    }
+
+    fn services(update: KindUpdate<k8s_openapi::api::core::v1::Service>) -> ReportUpdate {
+        ReportUpdate::Services(Box::new(update))
+    }
+
+    fn claims(phases: &[(&str, &str)]) -> ReportUpdate {
+        let claim = |(name, phase): &(&str, &str)| {
+            from_value(json!({"metadata": {"name": name, "namespace": "lab"},
+                "status": {"phase": phase}}))
+            .unwrap()
+        };
+        let listed = phases.iter().map(claim).collect();
+        ReportUpdate::Pvcs(Box::new(KindUpdate::Listed(listed)))
+    }
+
+    // `lab/web` has a pod and `lab/orphan` none; the nodes are never read.
+    fn on_waste(phases: &[(&str, &str)], names: &[&str]) -> App {
+        let mut app = connected();
+        press(&mut app, '5');
+        right(&mut app);
+        right(&mut app);
+        let pods = vec![drain_pod("web", "web", "n1", "ReplicaSet")];
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
+        let service = |name: &&str| {
+            from_value(json!({"metadata": {"name": name, "namespace": "lab"},
+                "spec": {"selector": {"app": name}}}))
+            .unwrap()
+        };
+        let listed = KindUpdate::Listed(names.iter().map(service).collect());
+        waste_lists(&mut app, services(listed), claims(phases));
+        app
+    }
+
+    #[test]
+    fn waste_has_a_row_per_object_with_its_command_and_what_to_do() {
+        let phases = [("data", "Bound"), ("unbound", "Pending")];
+        let mut app = on_waste(&phases, &["orphan", "web"]);
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(rows[3].starts_with("  Drain safety   Capacity  ‹Waste› "));
+            assert!(rows[4].starts_with("╭─ Waste · all namespaces · 2 ─"));
+            assert!(rows[5].starts_with("│   KIND    NAMESPACE NAME    WHY "));
+            assert!(rows[6].starts_with("│▶× Service lab       orphan  no pod matches it, so"));
+            assert!(rows[7].starts_with("│ ◷ PVC     lab       unbound no disk yet (Pending) "));
+        }
+        both_show(
+            &app,
+            &[
+                "─ Service · lab/orphan ─",
+                "× No pod matches it, so traffic sent to it goes nowhere.",
+                "$ kubectl describe service orphan -n lab ",
+                "←/→ report",
+            ],
+        );
+        let advice = "What to do  Correct its selector, or remove the Service";
+        let wide = screen(120, 36, &app).join("\n");
+        assert!(wide.contains(advice), "{wide}");
+        press(&mut app, 'j');
+        both_show(
+            &app,
+            &[
+                "◷ No disk yet (Pending).",
+                "$ kubectl describe pvc unbound -n lab ",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_long_name_in_waste_leaves_room_for_the_reason() {
+        let long = "x".repeat(200);
+        let app = on_waste(&[(&long, "Pending")], &[]);
+        both_show(&app, &["… no disk yet (Pending)"]);
+    }
+
+    #[test]
+    fn waste_says_what_it_reads_and_when_nothing_is_wasted() {
+        let mut app = connected();
+        press(&mut app, '5');
+        right(&mut app);
+        right(&mut app);
+        let loading = [
+            "─ Waste ─",
+            "Reading services, claims and pods…",
+            "Nothing is called wasted until this finishes",
+            "◌ loading",
+            "$ kubectl get services,pvc,pods -A",
+        ];
+        both_show(&app, &loading);
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(vec![]));
+        refresh_reports(&mut app);
+        both_show(&app, &loading);
+        let empty = on_waste(&[("data", "Bound")], &["web"]);
+        let texts = [
+            "─ Waste · all namespaces · 0 ─",
+            "✓ Nothing looks wasted",
+            "1 Service and 1 claim checked.",
+            "1-6 tabs",
+        ];
+        both_show(&empty, &texts);
+    }
+
+    #[test]
+    fn waste_without_a_list_says_so_and_never_that_nothing_is_wasted() {
+        let denied = || KindUpdate::Failed(broken(ApiFailure::Denied, "x"));
+        let mut app = on_waste(&[("a", "Pending")], &["orphan"]);
+        waste_lists(&mut app, services(denied()), claims(&[("a", "Pending")]));
+        let note = "Note  Services are denied (403: list + watch), so they are not checked.";
+        both_show(&app, &[note, "│▶◷ PVC", "r try again"]);
+        waste_lists(&mut app, services(denied()), claims(&[]));
+        both_show(
+            &app,
+            &[
+                "Nothing found in what could be checked.",
+                "0 claims checked.",
+            ],
+        );
+        let failed = KindUpdate::Failed(broken(ApiFailure::Unreachable, "refused"));
+        waste_lists(
+            &mut app,
+            services(denied()),
+            ReportUpdate::Pvcs(Box::new(failed)),
+        );
+        let note = "Note  Claims could not be read (refused), so they are not checked.";
+        both_show(
+            &app,
+            &[note, "Only evicted pods were looked for.", "r try again"],
+        );
+        let mut app = on_waste(&[], &[]);
+        app.pods_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(
+            &app,
+            &[
+                "Note  Pods could not be read",
+                "Nothing found in what could be checked.",
+            ],
+        );
+        assert!(!screen(120, 36, &app).join("\n").contains("Nodes could"));
+    }
+
+    #[test]
+    fn waste_does_not_judge_a_service_by_pods_that_are_out_of_date() {
+        let mut app = on_waste(&[], &["orphan"]);
+        let failed = broken(ApiFailure::Unreachable, "refused");
+        crate::app::apply_pods(&mut app, KindUpdate::Failed(failed));
+        refresh_reports(&mut app);
+        both_show(
+            &app,
+            &[
+                "Note  Pods could not be read (refused), so this may be out",
+                "│▶· Service lab       orphan no pod matched it when the pods were last read",
+                "· No pod matched it when the pods were last read.",
+            ],
+        );
+        assert!(
+            !screen(120, 36, &app)
+                .join("\n")
+                .contains("remove the Service")
+        );
+        let pods = vec![drain_pod("web", "web", "n1", "ReplicaSet")];
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
+        refresh_reports(&mut app);
+        both_show(&app, &["│▶× Service lab       orphan no pod matches it"]);
+    }
+
+    #[test]
+    fn waste_works_in_the_one_namespace_k8rs_may_read() {
+        let mut app = on_waste(&[], &["orphan"]);
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: "denied".into(),
+        });
+        app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        both_show(&app, &["─ Waste · namespace lab · 1 ─", "│▶× Service"]);
+        waste_lists(&mut app, services(KindUpdate::Listed(vec![])), claims(&[]));
+        both_show(&app, &["$ kubectl get services,pvc,pods -n lab"]);
+        app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));
+        app.drain.stale = true;
+        refresh_reports(&mut app);
+        both_show(
+            &app,
+            &[
+                "─ You may not list pods in namespace lab ─",
+                "A Service is judged by the pods behind it",
+                "$ kubectl auth can-i list pods -n lab",
+            ],
+        );
+    }
+
+    #[test]
+    fn help_over_waste_names_only_the_report_keys() {
+        let mut app = on_waste(&[], &["orphan"]);
+        let keys = ("On Analysis".into(), vec!["← →".into()]);
+        assert_eq!(help_group(&mut app), keys);
+    }
+
     #[test]
     fn help_over_capacity_names_only_the_report_keys() {
         let mut app = on_capacity();

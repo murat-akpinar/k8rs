@@ -1779,7 +1779,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided (user, 2026-12-25): CPU and memory limits are `n/a` on their own, not together; the new texts (`Full:`, `pod slots are taken`, the loading lines, the limits line) are in `docs/screens.md`.
   - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
 
-- [ ] Waste
+- [x] Waste
   - Uses: `labels_match`, `ReportData`; the Analysis tab
   - Produces:
     - `WasteRow { kind: WasteKind, namespace: String, name: String, why: String, command: String }`, with `WasteKind { OrphanService, UnboundPvc, EvictedPile }`
@@ -1793,9 +1793,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: against kind with `seed` + `seed-extra`, the report lists `lab/orphan` and `lab/unbound` and nothing else. Cross-check: `kubectl --context kind-k8rs get endpoints orphan -n lab` shows `<none>`, and `get pvc -n lab` shows `Pending`.
   - Acceptance: unit tests for each row kind, and a healthy input → empty
   - Acceptance: the report is added to the Analysis report list and shown there → `tui-snapshot` at 120×36 and 80×24
+  - Checked on `kind-k8rs` at 120×36 and 80×24: `lab/orphan` and `lab/unbound`, nothing else; `get endpoints orphan` prints `<none>`, `get pvc` prints `Pending`. Five pods patched to Evicted and a `Lost` claim were seen in a temporary namespace, and both denied lists with `limited-kubeconfig`. Only in unit tests: the fallback to one namespace, a failing watch.
+  - Services are matched with the pod count rule of Resources (`matches_no_pod`), not `labels_match`: finished pods do not count, so both tabs agree. `pod_findings` is untouched.
+  - Decided (user, 2026-12-25): a `Lost` claim is `×`, as in Resources; while the pods are out of date a Service without a pod is `·`; a Services or claims list that fails takes its rows away; the new texts are in `docs/screens.md`.
 
 - [ ] Waste: Ingress backends that lead nowhere
-  - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`; the orphan-Service check in `waste_report` (if it is inline, this box extracts `orphan_service(svc: &Service, pods: &[Pod]) -> bool`)
+  - Uses: `waste_report`, `WasteRow`, `WasteKind`; `ReportData`; `Loaded`; the orphan-Service check `matches_no_pod` (`src/k8s/services.rs`)
+  - From the Waste box: put the Ingresses into its loading, empty and Services-Note texts and its `$` line, and delete the sentence in `docs/screens.md` (Waste) that says they are left out.
   - Produces:
     - `WasteKind` gains `DeadIngressBackend`
     - `ReportData` gains `ingresses: ReportList<Ingress>`: its own typed list, loaded by the same cadence as the other report lists

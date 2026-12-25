@@ -65,10 +65,10 @@ pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, cordoned, list_nodes, slim_node};
 pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
 pub use reports::{
-    PDBS, ReportData, ReportList, ReportUpdate, certificate_api, slim_certificate, slim_csr,
-    slim_pdb, slim_pvc, slim_service,
+    PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES, certificate_api, slim_certificate,
+    slim_csr, slim_pdb, slim_pvc, slim_service,
 };
-pub use services::{ServicePods, ServiceRow, external_ip_text, service_pods};
+pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
@@ -155,7 +155,7 @@ where
     }
 }
 
-fn pod_scope(namespace: Option<&str>) -> String {
+pub fn pod_scope(namespace: Option<&str>) -> String {
     namespace.map_or_else(|| "all namespaces".into(), |ns| format!("namespace {ns}"))
 }
 

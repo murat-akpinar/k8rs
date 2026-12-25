@@ -7,6 +7,7 @@ mod k8s;
 mod rules;
 mod theme;
 mod ui;
+mod waste;
 mod yaml;
 
 use std::cell::{Cell, RefCell};

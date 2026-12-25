@@ -105,6 +105,7 @@
 - Say when data is incomplete and let r ask for a new full list
 - Say when no other node can take the pods of a drain
 - Show what the pods of each node request against its capacity
+- List Services without pods, unbound claims and piles of evicted pods
 
 ### Fixes
 

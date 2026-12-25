@@ -21,7 +21,8 @@ use super::watch::by_key;
 use super::{Failure, KindUpdate, apply_watched, bounded, loaded_failure};
 
 pub const PDBS: &str = "poddisruptionbudgets";
-const PVCS: &str = "persistentvolumeclaims";
+pub const SERVICES: &str = "services";
+pub const PVCS: &str = "persistentvolumeclaims";
 const CSRS: &str = "certificatesigningrequests";
 const CERTIFICATES: &str = "certificates";
 
@@ -119,7 +120,7 @@ impl ReportData {
     pub fn counts(&self) -> [(&'static str, Option<Loaded<usize>>); 5] {
         [
             ("PodDisruptionBudgets", count(&self.pdbs, PDBS)),
-            ("Services", count(&self.services, "services")),
+            ("Services", count(&self.services, SERVICES)),
             ("PersistentVolumeClaims", count(&self.pvcs, PVCS)),
             ("CertificateSigningRequests", count(&self.csrs, CSRS)),
             (

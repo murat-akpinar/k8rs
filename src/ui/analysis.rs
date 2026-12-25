@@ -15,10 +15,12 @@ use super::{
 };
 use crate::app::{
     App, REPORTS, Report, ReportState, open_rows, out_of_date, report_state, unchecked,
+    waste_unread,
 };
 use crate::capacity::CapacityRow;
 use crate::drain::{DrainRow, NAMES_SHOWN, NodeDrain, Unchecked};
-use crate::k8s::{Failure, KindLoaded, Mark, PDBS, TableRow, bounded};
+use crate::k8s::{Failure, KindLoaded, Mark, PDBS, PVCS, SERVICES, TableRow, bounded, pod_scope};
+use crate::waste::WasteRow;
 
 const DRAIN: &str = "Drain safety";
 const NODE_HEADS: [&str; 6] = ["NODE", "PODS", "BLOCKED", "CAN MOVE", "FINISHED", "STAY"];
@@ -37,6 +39,7 @@ const CAPACITY_KEPT: usize = 6;
 const NODE_MIN: usize = 12;
 const REQUESTED: &str = "   Requested is what pods reserve, not what they use.";
 const POD_HEADS: [&str; 4] = ["NAMESPACE", "NAME", "DRAIN", "WHY"];
+const WASTE_HEADS: [&str; 4] = ["KIND", "NAMESPACE", "NAME", "WHY"];
 const NAMESPACE_MAX: usize = 24;
 // A long pod name gives way until WHY has this much.
 const WHY_MIN: usize = 22;
@@ -46,14 +49,26 @@ fn name(report: Report) -> &'static str {
     match report {
         Report::Drain => DRAIN,
         Report::Capacity => "Capacity",
+        Report::Waste => "Waste",
     }
 }
 
-fn can_i(resource: &str) -> String {
-    let scope = if resource == "pods" {
-        " --all-namespaces"
-    } else {
-        ""
+// The namespace a report is limited to: only Waste can judge a part of the cluster.
+fn limit(app: &App) -> Option<String> {
+    let fallback = app.fallback.as_ref();
+    let fallback = fallback.filter(|_| app.report == Report::Waste);
+    fallback.map(|f| bounded(&f.namespace))
+}
+
+fn scope_flag(app: &App) -> String {
+    limit(app).map_or_else(|| "-A".into(), |ns| format!("-n {ns}"))
+}
+
+fn can_i(app: &App, resource: &str) -> String {
+    let scope = match limit(app) {
+        Some(ns) => format!(" -n {ns}"),
+        None if resource == "pods" => " --all-namespaces".into(),
+        None => String::new(),
     };
     format!("kubectl auth can-i list {resource}{scope}")
 }
@@ -68,13 +83,20 @@ fn pod_command(row: &DrainRow) -> String {
 
 pub(super) fn command(app: &App) -> String {
     if let ReportState::Denied { resource, .. } = report_state(app, app.report) {
-        return can_i(resource);
+        return can_i(app, resource);
     }
     if app.report == Report::Capacity {
         let node = app.capacity.get(app.selected);
         return node.map_or_else(
             || "kubectl get nodes,pods -A".into(),
             |n| format!("kubectl describe node {}", bounded(&n.node)),
+        );
+    }
+    if app.report == Report::Waste {
+        let row = app.waste.get(app.selected);
+        return row.map_or_else(
+            || format!("kubectl get services,pvc,pods {}", scope_flag(app)),
+            |r| r.command.clone(),
         );
     }
     let pod = open_rows(app).and_then(|(_, rows)| rows.get(app.selected).map(pod_command));
@@ -96,16 +118,19 @@ pub(super) fn hints(app: &App) -> &'static [&'static str] {
             "q quit",
         ];
     }
-    if app.report == Report::Capacity {
-        return if app.capacity.is_empty() {
-            &["←/→ report", "1-6 tabs", "? help", "q quit"]
-        } else {
-            &["←/→ report", "j/k move", "? help", "q quit"]
-        };
-    }
     let ready = matches!(report_state(app, app.report), ReportState::Ready);
-    let failed = ready && unchecked(app).budgets();
-    match (app.drain.nodes.is_empty(), failed) {
+    let (empty, failed) = match app.report {
+        Report::Drain => (app.drain.nodes.is_empty(), unchecked(app).budgets()),
+        Report::Capacity => (app.capacity.is_empty(), false),
+        Report::Waste => (app.waste.is_empty(), waste_unread(app)),
+    };
+    match (empty, ready && failed) {
+        (false, false) if app.report != Report::Drain => {
+            &["←/→ report", "j/k move", "? help", "q quit"]
+        }
+        (false, true) if app.report != Report::Drain => {
+            &["←/→ report", "j/k move", "r try again", "? help", "q quit"]
+        }
         (false, false) => &["←/→ report", "j/k move", "⏎ pods", "? help", "q quit"],
         (false, true) => &[
             "←/→ report",
@@ -120,29 +145,50 @@ pub(super) fn hints(app: &App) -> &'static [&'static str] {
     }
 }
 
-fn notes(app: &App) -> Vec<String> {
-    let unread = |reason: &str| format!("could not be read ({reason})");
-    let budgets = match app.reports.pdbs.state(PDBS) {
-        None | Some(KindLoaded::Ready(_)) => None,
-        Some(KindLoaded::Denied { verb, .. }) => Some(format!("are denied (403: {verb} + watch)")),
-        Some(KindLoaded::NotInstalled) => Some(unread("404 Not Found")),
-        Some(KindLoaded::LoginExpired) => Some(unread("login expired")),
-        Some(KindLoaded::Failed(reason)) => Some(unread(&reason)),
+fn unread(reason: &str) -> String {
+    format!("could not be read ({reason})")
+}
+
+// Why a list has no rows; `None` when it has them or is still awaited.
+fn trouble<T>(state: Option<KindLoaded<&[T]>>) -> Option<String> {
+    match state? {
+        KindLoaded::Ready(_) => None,
+        KindLoaded::Denied { verb, .. } => Some(format!("are denied (403: {verb} + watch)")),
+        KindLoaded::NotInstalled => Some(unread("404 Not Found")),
+        KindLoaded::LoginExpired => Some(unread("login expired")),
+        KindLoaded::Failed(reason) => Some(unread(&reason)),
+    }
+}
+
+fn list_notes(app: &App) -> Vec<String> {
+    let r = &app.reports;
+    let notes = match app.report {
+        Report::Drain => vec![
+            trouble(r.pdbs.state(PDBS))
+                .map(|what| format!("PDBs {what}, so budgets are not checked.")),
+        ],
+        Report::Capacity => vec![],
+        Report::Waste => vec![
+            trouble(r.services.state(SERVICES))
+                .map(|what| format!("Services {what}, so they are not checked.")),
+            trouble(r.pvcs.state(PVCS))
+                .map(|what| format!("Claims {what}, so they are not checked.")),
+        ],
     };
-    let budgets = budgets.map(|what| format!("PDBs {what}, so budgets are not checked."));
+    notes.into_iter().flatten().collect()
+}
+
+fn notes(app: &App) -> Vec<String> {
     let stale = |what: &str, error: &Option<Failure>| {
         let why = unread(&error.as_ref()?.text);
         Some(format!("{what} {why}, so this may be out of date."))
     };
     let stale = [
-        stale("Nodes", &app.nodes_error),
+        stale("Nodes", &app.nodes_error).filter(|_| app.report != Report::Waste),
         stale("Pods", &app.pods_error),
     ];
-    budgets
-        .filter(|_| app.report == Report::Drain)
-        .into_iter()
-        .chain(stale.into_iter().flatten())
-        .collect()
+    let lists = list_notes(app).into_iter();
+    lists.chain(stale.into_iter().flatten()).collect()
 }
 
 struct Grid<'a> {
@@ -220,6 +266,19 @@ fn pod_grid(pods: Vec<DrainRow>, room: usize) -> Grid<'static> {
     }
 }
 
+fn waste_grid(rows: &[WasteRow], room: usize) -> Grid<'static> {
+    let rows: Vec<_> = rows.iter().map(|r| (r.kind.mark(), r.cells())).collect();
+    let natural = natural_widths(&WASTE_HEADS, rows.iter().map(|(_, cells)| cells));
+    let (kind, namespace) = (natural[0], natural[1].min(NAMESPACE_MAX));
+    let name = natural[2].min(left_of(room, &[kind, namespace, WHY_MIN]));
+    let why = left_of(room, &[kind, namespace, name]);
+    Grid {
+        heads: &WASTE_HEADS,
+        widths: vec![kind, namespace, name, why],
+        rows,
+    }
+}
+
 fn table_room(inner: Rect) -> usize {
     usize::from(inner.width).saturating_sub(MARKER_WIDTH + MARK_WIDTH)
 }
@@ -263,33 +322,50 @@ struct Panes {
     summary: Rect,
 }
 
-// The frame of a table of nodes with its notes; without a node it says so and there is no table.
-fn draw_frame(frame: &mut Frame, area: Rect, title: &str, len: usize, app: &App) -> Option<Panes> {
+// The frame of a report's table with its notes; without a row there is no summary box.
+fn draw_frame(frame: &mut Frame, area: Rect, title: String, len: usize, app: &App) -> Panes {
     let t = &app.theme;
     let [table, summary] = match len {
         0 => [area, Rect::default()],
         _ => summary_split(area),
     };
-    let noun = if len == 1 { "node" } else { "nodes" };
-    let block = titled_block(format!("{title} · {len} {noun}"), t);
+    let block = titled_block(title, t);
     let inner = block.inner(table);
     frame.render_widget(block, table);
     let inner = draw_notes(frame, inner, &notes(app), 0, t);
-    if len == 0 {
-        let text = "This cluster has no nodes.".into();
-        draw_message(frame, inner, &[(text, true)], t);
-        return None;
-    }
-    Some(Panes {
+    Panes {
         table,
         inner,
         summary,
-    })
+    }
+}
+
+fn counted(count: usize, one: &str) -> String {
+    let end = if count == 1 { "" } else { "s" };
+    format!("{count} {one}{end}")
+}
+
+// As `draw_frame`; without a node it says so and there is no table.
+fn draw_node_frame(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    len: usize,
+    app: &App,
+) -> Option<Panes> {
+    let title = format!("{title} · {}", counted(len, "node"));
+    let panes = draw_frame(frame, area, title, len, app);
+    if len == 0 {
+        let text = "This cluster has no nodes.".into();
+        draw_message(frame, panes.inner, &[(text, true)], &app.theme);
+        return None;
+    }
+    Some(panes)
 }
 
 fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
     let (nodes, unchecked) = (&app.drain.nodes, unchecked(app));
-    let panes = draw_frame(frame, area, DRAIN, nodes.len(), app);
+    let panes = draw_node_frame(frame, area, DRAIN, nodes.len(), app);
     let (Some(node), Some(panes)) = (nodes.get(app.selected), panes) else {
         return;
     };
@@ -307,7 +383,7 @@ fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_capacity(frame: &mut Frame, area: Rect, app: &App) {
     let (nodes, stale) = (&app.capacity, out_of_date(app));
     let title = format!("{} · requested / allocatable", name(Report::Capacity));
-    let panes = draw_frame(frame, area, &title, nodes.len(), app);
+    let panes = draw_node_frame(frame, area, &title, nodes.len(), app);
     let (Some(node), Some(panes)) = (nodes.get(app.selected), panes) else {
         return;
     };
@@ -332,6 +408,54 @@ fn draw_capacity(frame: &mut Frame, area: Rect, app: &App) {
         name: bounded(&node.node),
         mark: node.mark(stale),
         summary: node.summary(stale),
+        ..TableRow::default()
+    };
+    draw_summary(frame, panes.summary, &row, app);
+}
+
+// Nothing is called fine while a list is missing or out of date.
+fn nothing_wasted(app: &App) -> [(String, bool); 3] {
+    let count = |n: Option<usize>, one| n.map(|n| counted(n, one));
+    let services = rows_in(app.reports.services.state(SERVICES));
+    let claims = rows_in(app.reports.pvcs.state(PVCS));
+    let checked: Vec<String> = [count(services, "Service"), count(claims, "claim")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let main = if waste_unread(app) || app.pods_error.is_some() {
+        "Nothing found in what could be checked."
+    } else {
+        "✓ Nothing looks wasted"
+    };
+    let more = if checked.is_empty() {
+        "Only evicted pods were looked for.".into()
+    } else {
+        format!("{} checked.", checked.join(" and "))
+    };
+    [(main.into(), true), (String::new(), false), (more, false)]
+}
+
+fn rows_in<T>(state: Option<KindLoaded<&[T]>>) -> Option<usize> {
+    match state {
+        Some(KindLoaded::Ready(rows)) => Some(rows.len()),
+        _ => None,
+    }
+}
+
+fn draw_waste(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = &app.waste;
+    let scope = pod_scope(limit(app).as_deref());
+    let title = format!("{} · {scope} · {}", name(Report::Waste), rows.len());
+    let panes = draw_frame(frame, area, title, rows.len(), app);
+    let Some(row) = rows.get(app.selected) else {
+        return draw_message(frame, panes.inner, &nothing_wasted(app), &app.theme);
+    };
+    let grid = waste_grid(rows, table_room(panes.inner));
+    draw_grid(frame, panes.table, panes.inner, &grid, app);
+    let row = TableRow {
+        name: row.title(),
+        mark: row.kind.mark(),
+        summary: row.summary(),
         ..TableRow::default()
     };
     draw_summary(frame, panes.summary, &row, app);
@@ -379,9 +503,14 @@ fn draw_pods(frame: &mut Frame, area: Rect, app: &App, node: &NodeDrain, pods: V
 
 fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason: &str) {
     let scope = if resource == "pods" {
-        "all namespaces"
+        pod_scope(limit(app).as_deref())
     } else {
-        "the whole cluster"
+        "the whole cluster".into()
+    };
+    let why = if app.report == Report::Waste {
+        "A Service is judged by the pods behind it, so this report needs the pods."
+    } else {
+        "A node is judged by all of its pods, so this report needs all nodes and pods."
     };
     let block = titled_block(
         format!("You may not list {resource} in {scope}"),
@@ -395,10 +524,10 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason:
         fit_text(reason, room),
         String::new(),
         format!("Missing permission: list + watch on {resource} (core), {scope}."),
-        "A node is judged by all of its pods, so this report needs all nodes and pods.".into(),
+        why.into(),
         String::new(),
         "Check it yourself:".into(),
-        format!("  {}", can_i(resource)),
+        format!("  {}", can_i(app, resource)),
     ];
     draw_state_block(frame, inner, &lines, app);
 }
@@ -432,6 +561,10 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
                     "Reading nodes and pods…",
                     "Nothing is added up until this finishes.",
                 ),
+                Report::Waste => (
+                    "Reading services, claims and pods…",
+                    "Nothing is called wasted until this finishes; the list is not empty yet.",
+                ),
             };
             draw_note(frame, area, what.into(), more.into(), app);
         }
@@ -442,10 +575,11 @@ pub(super) fn draw_analysis(frame: &mut Frame, body: Rect, app: &App) {
         ReportState::Denied { resource, reason } => {
             draw_denied(frame, area, app, resource, reason);
         }
-        ReportState::Ready if app.report == Report::Capacity => draw_capacity(frame, area, app),
-        ReportState::Ready => match open_rows(app) {
-            Some((node, pods)) => draw_pods(frame, area, app, node, pods),
-            None => draw_nodes(frame, area, app),
+        ReportState::Ready => match (app.report, open_rows(app)) {
+            (Report::Capacity, _) => draw_capacity(frame, area, app),
+            (Report::Waste, _) => draw_waste(frame, area, app),
+            (Report::Drain, Some((node, pods))) => draw_pods(frame, area, app, node, pods),
+            (Report::Drain, None) => draw_nodes(frame, area, app),
         },
     }
 }

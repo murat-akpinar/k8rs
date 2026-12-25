@@ -13,6 +13,7 @@ use crate::k8s::{
 };
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
+use crate::waste::WasteRow;
 
 mod contexts;
 mod describe;
@@ -34,7 +35,7 @@ pub use logs::{
 use logs::{close_log, log_key, open_log};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, apply_reports, open_rows, out_of_date,
-    refresh_reports, report_state, unchecked,
+    refresh_reports, report_state, unchecked, waste_unread,
 };
 use reports::{analysis_key, close_node, close_reports, report_keys, report_len, request_reports};
 pub use resources::{
@@ -143,9 +144,10 @@ pub struct App {
     // Loading except while the Analysis tab is open.
     pub reports: ReportData,
     pub report: Report,
-    // What Drain safety and Capacity show, worked out from the stores by `refresh_reports`.
+    // What Drain safety, Capacity and Waste show, worked out from the stores by `refresh_reports`.
     pub drain: Drain,
     pub capacity: Vec<CapacityRow>,
+    pub waste: Vec<WasteRow>,
     // Set by a key; the event loop starts the lists' watches and clears it.
     pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
@@ -880,7 +882,7 @@ mod tests {
         assert!(a.resources.last_kinds.is_empty());
         assert!(a.kind_request.is_none());
         assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
-        assert!(a.report == Report::Drain && a.capacity.is_empty());
+        assert!(a.report == Report::Drain && a.capacity.is_empty() && a.waste.is_empty());
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -1149,12 +1151,48 @@ mod tests {
             (Report::Capacity, 0, 2)
         );
         press(&mut a, KeyCode::Down);
-        press(&mut a, KeyCode::Right);
         press(&mut a, KeyCode::Enter);
         assert_eq!((a.report, a.selected), (Report::Capacity, 1));
         assert!(a.drain.open.is_none() && !a.detail);
+        for _ in 0..2 {
+            press(&mut a, KeyCode::Right);
+            assert_eq!((a.report, a.selected), (Report::Waste, 0));
+        }
+        press(&mut a, KeyCode::Left);
         press(&mut a, KeyCode::Left);
         assert_eq!((a.report, a.selected), (Report::Drain, 0));
+    }
+
+    fn claims(a: &mut App, names: &[&str]) {
+        let claim = |name: &&str| {
+            let value = serde_json::json!({"metadata": {"name": name, "namespace": "lab"},
+                "status": {"phase": "Pending"}});
+            serde_json::from_value(value).unwrap()
+        };
+        let update = KindUpdate::Listed(names.iter().map(claim).collect());
+        let id = a.reports.id;
+        apply_reports(a, id, ReportUpdate::Pvcs(Box::new(update)));
+        refresh_reports(a);
+    }
+
+    #[test]
+    fn waste_waits_for_its_lists_moves_follows_its_row_and_goes_with_the_tab() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Right);
+        press(&mut a, KeyCode::Right);
+        claims(&mut a, &["b", "c"]);
+        assert_eq!(table_len(&a), 0, "the Services are not read yet");
+        let id = a.reports.id;
+        apply_reports(&mut a, id, listed_services());
+        refresh_reports(&mut a);
+        assert_eq!(table_len(&a), 2);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.selected == 1 && !a.detail && a.drain.open.is_none());
+        claims(&mut a, &["a", "b", "c"]);
+        assert_eq!((a.selected, a.waste[2].name.as_str()), (2, "c"));
+        press(&mut a, KeyCode::Char('1'));
+        assert!(a.waste.is_empty() && a.report == Report::Drain);
     }
 
     #[test]
@@ -1202,6 +1240,7 @@ mod tests {
         a.drain.open = Some("n1".into());
         a.report = Report::Capacity;
         a.capacity = crate::capacity::capacity_report(&[Node::default()], &[]);
+        a.waste = crate::waste::waste_report(&[], &[], &[Default::default()], false);
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,
