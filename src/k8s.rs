@@ -352,6 +352,20 @@ pub(crate) fn named_command<S: AsRef<str>>(base: &str, names: &[S], flags: &str)
         format!("{base} {words}{flags}")
     }
 }
+
+// `base` through grep for the `/` filter, which is plain text: `-F` when grep would read a pattern.
+pub(crate) fn filtered_command(base: String, filter: &str) -> String {
+    if filter.is_empty() {
+        return base;
+    }
+    let fixed = if filter.contains(['.', '*', '[', ']', '^', '$', '\\']) {
+        "F"
+    } else {
+        ""
+    };
+    let end = if filter.starts_with('-') { " --" } else { "" };
+    format!("{base} | grep -i{fixed}{end} {}", shell_word(filter))
+}
 // --- END FEATURE: safe-error-text ---
 
 // --- START FEATURE: hide-in-message ---

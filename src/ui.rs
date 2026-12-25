@@ -2658,6 +2658,21 @@ mod tests {
     }
 
     #[test]
+    fn the_dollar_line_greps_for_the_filter_as_typed() {
+        for (filter, grep) in [
+            ("web", "grep -i web"),
+            ("a b", "grep -i 'a b'"),
+            ("-v", "grep -i -- -v"),
+            ("a.b", "grep -iF a.b"),
+            ("a; b", "grep -i 'a; b'"),
+        ] {
+            let mut app = on_pods();
+            app.filter = filter.into();
+            assert_eq!(command(&app), format!("kubectl get pods -A | {grep}"));
+        }
+    }
+
+    #[test]
     fn filter_prompt_counts_matches_and_greps_in_the_command() {
         let mut app = on_pods();
         app.typing = true;

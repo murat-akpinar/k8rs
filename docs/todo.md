@@ -1863,7 +1863,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Drain safety put PodDisruptionBudget names unquoted into `kubectl describe pdb`; the API server accepts one named `a; echo b` or `--server=x` (`--dry-run=server`).
     - The quotes of the CSR command did not hold in fish, which reads `\'` inside single quotes as an escape: the name `a\'; b #` ran a second command there (reproduced in fish).
 
-- [ ] Fix: a `/` filter with a space or a shell character gives a wrong `$` line
+- [x] Fix: a `/` filter with a space or a shell character gives a wrong `$` line
   - Read in the source, not run: `src/ui/pods.rs` and `src/ui/resources.rs` print `| grep -i {filter}` with the typed text as it is. `a b` makes grep search a file called `b`, `-v` is read as an option, and `.` matches any character while the filter looks for a dot.
   - Uses: `shell_word` (`src/k8s.rs`)
   - Acceptance: unit tests on both tabs for `a b`, `-v`, `a.b` and `a; b`; `web` still gives `| grep -i web`

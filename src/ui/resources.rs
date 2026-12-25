@@ -17,8 +17,8 @@ use crate::app::{
     App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
 };
 use crate::k8s::{
-    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, has_describe, has_yaml,
-    pods_mark, with_pods,
+    Fact, KindEntry, KindId, KindLoaded, Mark, TableRow, columns, filtered_command, has_describe,
+    has_yaml, pods_mark, with_pods,
 };
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -217,10 +217,7 @@ pub(super) fn command(app: &App) -> String {
                 kind.kubectl,
                 scope_args(kind, scope)
             );
-            match r.row_filter.as_str() {
-                "" => base,
-                filter => format!("{base} | grep -i {filter}"),
-            }
+            filtered_command(base, &r.row_filter)
         }
     }
 }
@@ -1473,6 +1470,21 @@ mod tests {
         assert_eq!(command(&a), "kubectl get deployments -A | grep -i web");
         a.picker = Some(crate::app::Picker { at: 0, name: None });
         assert_eq!(command(&a), "kubectl get namespaces");
+    }
+
+    #[test]
+    fn the_dollar_line_greps_for_the_filter_as_typed() {
+        for (filter, grep) in [
+            ("web", "grep -i web"),
+            ("a b", "grep -i 'a b'"),
+            ("-v", "grep -i -- -v"),
+            ("a.b", "grep -iF a.b"),
+            ("a; b", "grep -i 'a; b'"),
+        ] {
+            let mut a = loaded(vec![]);
+            a.resources.row_filter = filter.into();
+            assert_eq!(command(&a), format!("kubectl get deployments -A | {grep}"));
+        }
     }
 
     #[test]

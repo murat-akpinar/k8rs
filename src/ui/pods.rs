@@ -13,7 +13,7 @@ use super::{
 use crate::app::{
     App, Picker, findings_of, in_scope, namespaces, picker_row, pod_object, visible_pods,
 };
-use crate::k8s::{Health, PodRow};
+use crate::k8s::{Health, PodRow, filtered_command};
 use crate::rules::{Finding, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -111,10 +111,7 @@ pub(super) fn command(app: &App) -> String {
                 Some(ns) => format!("kubectl get pods -n {ns}"),
                 None => "kubectl get pods -A".into(),
             };
-            match app.filter.as_str() {
-                "" => base,
-                filter => format!("{base} | grep -i {filter}"),
-            }
+            filtered_command(base, &app.filter)
         }
     }
 }
