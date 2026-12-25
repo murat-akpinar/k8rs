@@ -81,6 +81,7 @@ pub fn reset_for_context(app: &mut App, context: String) {
     let reports = app.reports.restarted();
     *app = App {
         tab: app.tab,
+        read_only: app.read_only,
         now: app.now,
         width: app.width,
         height: app.height,

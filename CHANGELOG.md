@@ -115,6 +115,7 @@
 - List signing requests and certificate expiry in Analysis
 - Show how full the cluster is on Overview, certificates as plain numbers
 - Read keys in the pod, problem and node popups
+- Add the audit log and --read-only
 
 ### Fixes
 

@@ -1,4 +1,7 @@
 mod app;
+// TODO: used by the box "Write gate" (docs/todo.md, Phase 6).
+#[allow(dead_code)]
+mod audit;
 mod capacity;
 mod cert_report;
 mod certs;
@@ -75,6 +78,7 @@ Usage: k8rs [OPTIONS]
 
 Options:
       --context <NAME>  kubeconfig context to use (default: current-context)
+      --read-only       never change the cluster, whatever is pressed
       --theme <NAME>    latte, frappe, macchiato or mocha; remembered for next time
                         (default: mocha)
   -h, --help            Print help
@@ -84,6 +88,7 @@ Options:
 struct Options {
     flavour: Option<Flavour>,
     context: Option<String>,
+    read_only: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -98,6 +103,7 @@ fn parse(args: &[String]) -> Command {
     let mut options = Options {
         flavour: None,
         context: None,
+        read_only: false,
     };
     let mut args = args.iter().map(String::as_str).peekable();
     while let Some(arg) = args.next() {
@@ -109,6 +115,10 @@ fn parse(args: &[String]) -> Command {
                 Err(()) => return Command::Invalid(format!("unknown theme '{name}'")),
             },
             ("--context", Some(name)) => options.context = Some(name.to_owned()),
+            ("--read-only", None) => options.read_only = true,
+            ("--read-only", Some(stray)) => {
+                return Command::Invalid(format!("unknown argument '{stray}'"));
+            }
             ("--theme" | "--context", None) => {
                 return Command::Invalid(format!("{arg} needs a name"));
             }
@@ -955,7 +965,10 @@ fn start(options: Options) -> Result<(), String> {
     );
     let flavour = choose_flavour(options.flavour, saved.as_deref());
     let theme = theme(flavour, truecolor(colorterm.as_deref()));
-    let app = App::new(theme, bounded(&cluster.context), cluster.server.clone());
+    let app = App {
+        read_only: options.read_only,
+        ..App::new(theme, bounded(&cluster.context), cluster.server.clone())
+    };
     let (tx, rx) = mpsc::channel();
     let session = Session {
         target: RefCell::new(cluster.context.clone()),
@@ -1236,6 +1249,7 @@ mod tests {
         Command::Run(Options {
             flavour,
             context: context.map(str::to_owned),
+            read_only: false,
         })
     }
 
@@ -1362,6 +1376,18 @@ mod tests {
         assert_eq!(
             parse(&args(&["--context", "kind-k8rs", "--theme", "frappe"])),
             run(Some(Flavour::Frappe), Some("kind-k8rs"))
+        );
+        assert_eq!(
+            parse(&args(&["--read-only", "--context", "kind-k8rs"])),
+            Command::Run(Options {
+                flavour: None,
+                context: Some("kind-k8rs".into()),
+                read_only: true,
+            })
+        );
+        assert_eq!(
+            parse(&args(&["--read-only", "no"])),
+            Command::Invalid("unknown argument 'no'".into())
         );
         assert_eq!(parse(&args(&["--help"])), Command::Help);
         assert_eq!(parse(&args(&["-V"])), Command::Version);

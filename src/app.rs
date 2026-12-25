@@ -104,6 +104,8 @@ pub struct App {
     pub help: bool,
     pub quit: bool,
     pub theme: Theme,
+    // `--read-only`: no write is offered or built, in any context.
+    pub read_only: bool,
     // Set by the event loop before every draw; AGE and certificate days count from it.
     pub now: Timestamp,
     // What the header names before the first load has answered.
@@ -917,7 +919,9 @@ mod tests {
     #[test]
     fn a_context_switch_clears_every_store_and_keeps_the_counters() {
         let mut a = every_store_filled();
+        a.read_only = true;
         reset_for_context(&mut a, "dead".into());
+        assert!(a.read_only);
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty());

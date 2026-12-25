@@ -33,21 +33,27 @@ impl std::str::FromStr for Flavour {
     }
 }
 
+const USER_DIR: &str = "k8rs";
+
+// k8rs's own directory under an XDG base directory, or under its default in the home directory.
+pub fn user_dir(xdg: Option<&str>, home: Option<&str>, default: &str) -> Option<PathBuf> {
+    let base = match (xdg.filter(|v| Path::new(v).is_absolute()), home) {
+        (Some(xdg), _) => PathBuf::from(xdg),
+        (None, Some(home)) if !home.is_empty() => Path::new(home).join(default),
+        _ => return None,
+    };
+    Some(base.join(USER_DIR))
+}
+
 // --- START FEATURE: saved-theme ---
-// The only file k8rs writes: one theme word under the user's config directory (decision 005).
+// One theme word under the user's config directory (decision 005).
 // A missing, unreadable or unknown file means "not saved", never an error.
-const SAVED_THEME_DIR: &str = "k8rs";
 const SAVED_THEME_FILE: &str = "theme";
 // The longest theme name is 9 bytes; anything past this is not our file.
 const SAVED_THEME_MAX_BYTES: u64 = 32;
 
 pub fn saved_theme_path(xdg: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = match (xdg.filter(|v| Path::new(v).is_absolute()), home) {
-        (Some(xdg), _) => PathBuf::from(xdg),
-        (None, Some(home)) if !home.is_empty() => Path::new(home).join(".config"),
-        _ => return None,
-    };
-    Some(base.join(SAVED_THEME_DIR).join(SAVED_THEME_FILE))
+    Some(user_dir(xdg, home, ".config")?.join(SAVED_THEME_FILE))
 }
 
 pub fn read_saved(path: &Path) -> Option<Flavour> {

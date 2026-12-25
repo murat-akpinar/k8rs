@@ -23,7 +23,7 @@ use ratatui::widgets::{
 };
 
 use crate::app::{App, Subject, TABS, Tab, entry, has_unreadable, number, selected_subject};
-use crate::k8s::{Overview, ShellCommand, named_command, strip_control};
+use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use contexts::draw_contexts;
@@ -42,6 +42,8 @@ use yaml::draw_yaml;
 const MIN_WIDTH: u16 = 80;
 const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 120;
+const HEADER_GAP: u16 = 2;
+const CONTEXT_MIN: usize = 12;
 const PARITY: &str = "kubectl parity";
 const MARKER: &str = "▶";
 const MARKER_WIDTH: usize = 1;
@@ -194,74 +196,97 @@ fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
     draw_pods(frame, table, app, now);
 }
 
-fn target_spans<'a>(app: &'a App, wide: bool, t: &Theme) -> Vec<Span<'a>> {
-    if wide {
-        vec![
-            Span::styled(" context ", t.muted),
-            Span::styled(app.context.as_str(), t.text),
-            Span::styled("  cluster ", t.muted),
-            Span::styled(app.server.as_str(), t.text),
-        ]
-    } else {
-        vec![
-            Span::styled(" ", t.text),
-            Span::styled(app.context.as_str(), t.text),
-        ]
-    }
-}
-
-fn cluster_spans<'a>(o: &'a Overview, wide: bool, t: &Theme) -> Vec<Span<'a>> {
-    if wide {
-        vec![
-            Span::styled(" context ", t.muted),
-            Span::styled(o.context.as_str(), t.text),
-            Span::styled("  cluster ", t.muted),
-            Span::styled(o.server.as_str(), t.text),
-            Span::styled("  kubernetes ", t.muted),
-            Span::styled(o.k8s_version.as_str(), t.text),
-        ]
-    } else {
-        vec![
-            Span::styled(" ", t.text),
-            Span::styled(o.context.as_str(), t.text),
-            Span::styled(" · ", t.muted),
-            Span::styled(o.k8s_version.as_str(), t.text),
-        ]
-    }
-}
-
-fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
-    let area = inset(area);
-    let mut name = vec![
-        Span::styled("⬢ k8rs", t.accent),
-        Span::styled(" │", t.border),
+fn target_spans<'a>(
+    app: &'a App,
+    context: String,
+    with_server: bool,
+    wide: bool,
+    t: &Theme,
+) -> Vec<Span<'a>> {
+    let (server, version) = match &app.overview {
+        Some(o) => (o.server.as_str(), Some(o.k8s_version.as_str())),
+        None => (app.server.as_str(), None),
+    };
+    let mut spans = vec![
+        Span::styled(if wide { " context " } else { " " }, t.muted),
+        Span::styled(context, t.text),
     ];
-    let wide = area.width + 2 >= WIDE;
-    name.extend(match &app.overview {
-        Some(o) => cluster_spans(o, wide, t),
-        None => target_spans(app, wide, t),
-    });
+    if wide && with_server {
+        spans.push(Span::styled("  cluster ", t.muted));
+        spans.push(Span::styled(server, t.text));
+    }
+    if let Some(version) = version {
+        let label = if wide { "  kubernetes " } else { " · " };
+        spans.push(Span::styled(label, t.muted));
+        spans.push(Span::styled(version, t.text));
+    }
+    spans
+}
+
+fn scope(app: &App) -> Option<&str> {
     let scoped = match app.tab {
         Tab::Resources => entry(app.resources.kind).namespaced,
         // The reports ignore the namespace picked on Pods.
         Tab::Analysis => app.fallback.is_some(),
         Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => true,
     };
-    if let Some(ns) = app.scope.as_ref().filter(|_| scoped) {
-        let label = if app.fallback.is_some() {
-            "  scope: ns "
-        } else {
-            "  ns "
-        };
-        name.extend([
-            Span::styled(label, t.muted),
-            Span::styled(ns.as_str(), t.text),
-        ]);
+    app.scope.as_deref().filter(|_| scoped)
+}
+
+fn scope_spans(app: &App, ns: String, t: &Theme) -> Vec<Span<'static>> {
+    let label = if app.fallback.is_some() {
+        "  scope: ns "
+    } else {
+        "  ns "
+    };
+    vec![Span::styled(label, t.muted), Span::styled(ns, t.text)]
+}
+
+// The cluster address goes first, then the context name is cut, then the namespace.
+fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
+    let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
+    let ns = scope(app);
+    let line = |context_width, ns_width, with_server| {
+        let context = fit_text(context, context_width);
+        let mut spans = vec![
+            Span::styled("⬢ k8rs", t.accent),
+            Span::styled(" │", t.border),
+        ];
+        spans.extend(target_spans(app, context, with_server, wide, t));
+        spans.extend(ns.map_or(vec![], |ns| scope_spans(app, fit_text(ns, ns_width), t)));
+        Line::from(spans)
+    };
+    let full = line(usize::MAX, usize::MAX, true);
+    if full.width() <= room {
+        return full;
     }
+    let over = line(usize::MAX, usize::MAX, false)
+        .width()
+        .saturating_sub(room);
+    let len = context.chars().count();
+    let kept = len.saturating_sub(over).max(len.min(CONTEXT_MIN));
+    let over = over.saturating_sub(len - kept);
+    let ns_len = ns.map_or(0, |ns| ns.chars().count());
+    line(kept, ns_len.saturating_sub(over), false)
+}
+
+fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
+    let area = inset(area);
     let (label, style) = state(app, t);
-    let state = Span::styled(label, style);
-    frame.render_widget(Line::from(state).right_aligned(), area);
-    frame.render_widget(Line::from(name), area);
+    let badge = if app.read_only { "read-only   " } else { "" };
+    let right = Line::from(vec![
+        Span::styled(badge, t.muted),
+        Span::styled(label, style),
+    ]);
+    let [left, side] = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(right.width() as u16),
+    ])
+    .spacing(HEADER_GAP)
+    .areas(area);
+    let wide = area.width + 2 >= WIDE;
+    frame.render_widget(header_name(app, wide, left.width.into(), t), left);
+    frame.render_widget(right, side);
 }
 
 fn draw_tabs(frame: &mut Frame, area: Rect, app: &App) {
@@ -628,6 +653,7 @@ mod tests {
     use super::*;
     use crate::app::refresh_reports;
     use crate::certs::{CertInfo, CertKind, KubeCert};
+    use crate::k8s::Overview;
     use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
     use crate::k8s::{KindUpdate, ReportUpdate};
     use crate::theme::{Flavour, theme};
@@ -739,6 +765,57 @@ mod tests {
         let narrow = screen(80, 24, &connected());
         assert!(narrow[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0 "));
         assert!(narrow[0].ends_with("● connected "));
+    }
+
+    #[test]
+    fn read_only_stands_left_of_the_state_at_both_widths() {
+        for (width, height) in [(120, 36), (80, 24)] {
+            let mut app = connected();
+            assert!(!screen(width, height, &app)[0].contains("read-only"));
+            app.read_only = true;
+            assert!(screen(width, height, &app)[0].ends_with("  read-only   ● connected "));
+        }
+        let mut app = blank();
+        app.read_only = true;
+        assert!(screen(80, 24, &app)[0].ends_with("  read-only   ◌ loading "));
+    }
+
+    #[test]
+    fn a_full_header_drops_the_address_then_cuts_the_context_and_keeps_the_right_side() {
+        let mut app = connected();
+        app.read_only = true;
+        let o = app.overview.as_mut().unwrap();
+        o.server = format!("https://{}.example.com:6443", "a".repeat(60));
+        let row = &screen(120, 36, &app)[0];
+        assert!(row.starts_with(" ⬢ k8rs │ context kind-k8rs  kubernetes v1.37.0  "));
+        assert!(row.ends_with("  read-only   ● connected "));
+
+        app.overview.as_mut().unwrap().context = format!("arn-{}", "b".repeat(200));
+        for (width, height) in [(120, 36), (80, 24)] {
+            let row = &screen(width, height, &app)[0];
+            assert!(
+                row.contains("bb…") && row.contains("v1.37.0  read-only   ● connected"),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_namespace_is_cut_before_the_context_disappears() {
+        let mut app = connected();
+        app.read_only = true;
+        app.scope = Some("n".repeat(40));
+        let o = app.overview.as_mut().unwrap();
+        o.context = "prod-eu".into();
+        o.k8s_version = "v1.30.4-eks-a737599".into();
+        let row = &screen(80, 24, &app)[0];
+        assert!(
+            row.contains("│ prod-eu · v1.30.4-eks-a737599  ns nn"),
+            "{row}"
+        );
+        assert!(row.contains("n…  read-only   ● connected "), "{row}");
+        app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
+        assert!(screen(80, 24, &app)[0].contains("│ prod-eu-wes… · v1.30.4"));
     }
 
     #[test]

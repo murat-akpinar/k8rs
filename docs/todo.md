@@ -1968,14 +1968,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test per key through `handle_key` with the popup open; `Esc` from the view comes back as the mockup says; keys the popup does not list still do nothing
   - Acceptance: tui-snapshot at 120×36 and 80×24
 
-- [ ] Audit log and `--read-only`
+- [x] Audit log and `--read-only`
   - Uses: the write decision
   - Produces in `src/audit.rs`:
     - `AuditEntry { at: Timestamp, context: String, namespace: Option<String>, kind: String, name: String, kubectl: String, outcome: String }`
     - a pure `audit_line(entry: &AuditEntry) -> String`
     - `AuditLog::open(path: &Path) -> Result<AuditLog>`: stdlib only, `O_APPEND`, file mode 0600, directory mode 0700
     - `AuditLog::append(&self, entry: &AuditEntry) -> Result<()>`
-    - `audit_path(env: impl Fn(&str) -> Option<String>) -> PathBuf`: `XDG_STATE_HOME`, then `HOME`
+    - `audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf>`: `XDG_STATE_HOME`, then `HOME`; `None` when neither is set
   - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge, with a parse test. Writes are on by default (decision 014), so no flag turns them on.
   - Acceptance: unit test: a newline or control character in any field of an `AuditEntry` cannot forge a second line
   - Acceptance: unit tests for `audit_line`, `audit_path`, and for `AuditLog` creating a 0600 file and appending (in `std::env::temp_dir()`, file removed by name)
@@ -2026,6 +2026,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Ops::new(client: Client, audit: AuditLog) -> Ops`
     - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
     - `App.ops: Option<Ops>`, which is `None` when `read_only`
+    - without an audit path, or when `AuditLog::open` fails, every write is refused with the path and the reason (`{err:#}` through `bounded`; `{err}` prints only the path); the `#[allow(dead_code)]` on `mod audit` (`src/main.rs`) goes away here
     - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster
   - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
   - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
