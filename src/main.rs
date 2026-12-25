@@ -1,6 +1,4 @@
 mod app;
-// TODO: used by the box "Write gate" (docs/todo.md, Phase 6).
-#[allow(dead_code)]
 mod audit;
 mod capacity;
 mod cert_report;
@@ -9,6 +7,9 @@ mod describe;
 mod drain;
 mod k8s;
 mod marks;
+// TODO: called by the box "Rollout restart from the UI" (docs/todo.md, Phase 6).
+#[allow(dead_code)]
+mod ops;
 mod rules;
 mod theme;
 mod ui;
@@ -54,9 +55,9 @@ use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
     apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change, apply_marks,
-    apply_nodes, apply_pods, apply_reports, apply_version, apply_yaml, handle_key, open_contexts,
-    refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind, retry_version,
-    wake_in, wants_retry, wants_version_retry,
+    apply_nodes, apply_pods, apply_reports, apply_version, apply_yaml, connect_ops, handle_key,
+    open_contexts, refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind,
+    retry_version, wake_in, wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -897,6 +898,7 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
             app.name_clash = cluster.name_clash;
             // The name may have been typed before the clash was known.
             app.writes_on &= !cluster.name_clash;
+            connect_ops(app, &cluster);
             *session.cluster.borrow_mut() = Arc::new(cluster);
             session.connected.set(true);
             begin_load(session);
@@ -981,12 +983,11 @@ fn start(options: Options) -> Result<(), String> {
     let marks = MarksFile::new(xdg.as_deref(), home.as_deref());
     let flavour = choose_flavour(options.flavour, saved.as_deref());
     let theme = theme(flavour, truecolor(colorterm.as_deref()));
-    let app = App {
-        read_only: options.read_only,
-        name_clash: cluster.name_clash,
-        marks: marks.read(),
-        ..App::new(theme, cluster.context.clone(), cluster.server.clone())
-    };
+    let mut app = App::new(theme, cluster.context.clone(), cluster.server.clone());
+    app.read_only = options.read_only;
+    app.name_clash = cluster.name_clash;
+    app.marks = marks.read();
+    connect_ops(&mut app, &cluster);
     let (tx, rx) = mpsc::channel();
     let marks_jobs = start_marks_worker(marks, tx.clone());
     let session = Session {
@@ -1320,6 +1321,7 @@ fn start_requests(app: &mut App, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{has_ops, write_ops};
     use crate::k8s::KindLoaded;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -1368,6 +1370,19 @@ mod tests {
             kind_task: RefCell::new(None),
             report_task: RefCell::new(None),
             version_task: RefCell::new(None),
+        }
+    }
+
+    fn cluster(session: &Session, name_clash: bool) -> Cluster {
+        let client = session.cluster().client.clone();
+        Cluster {
+            client: client.clone(),
+            watch_client: client,
+            context: String::new(),
+            server: String::new(),
+            namespace: String::new(),
+            certs: Vec::new(),
+            name_clash,
         }
     }
 
@@ -1426,16 +1441,7 @@ mod tests {
     fn a_name_clash_follows_the_connected_context_and_leaving_it_clears_it() {
         let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
         let session = session();
-        let cluster = |name_clash| Cluster {
-            client: session.cluster.borrow().client.clone(),
-            watch_client: session.cluster.borrow().client.clone(),
-            context: String::new(),
-            server: String::new(),
-            namespace: String::new(),
-            certs: Vec::new(),
-            name_clash,
-        };
-        let (clashing, plain) = (cluster(true), cluster(false));
+        let (clashing, plain) = (cluster(&session, true), cluster(&session, false));
         on_connected(&mut app, &session, Ok(clashing));
         assert!(app.name_clash);
         leave_context(&mut app, &session, "plain");
@@ -1552,21 +1558,56 @@ mod tests {
     #[test]
     fn a_name_clash_found_on_connecting_turns_writes_off() {
         let session = session();
-        let cluster = |name_clash| Cluster {
-            client: session.cluster.borrow().client.clone(),
-            watch_client: session.cluster.borrow().client.clone(),
-            context: String::new(),
-            server: String::new(),
-            namespace: String::new(),
-            certs: Vec::new(),
-            name_clash,
-        };
-        let (clashing, plain) = (cluster(true), cluster(false));
+        let (clashing, plain) = (cluster(&session, true), cluster(&session, false));
         let mut app = with_writes_on(Marks::of(&["prod"]));
         on_connected(&mut app, &session, Ok(plain));
         assert!(app.writes_on);
         on_connected(&mut app, &session, Ok(clashing));
         assert!(!app.writes_on);
+    }
+
+    #[test]
+    fn writes_exist_only_on_a_connected_context_without_a_clash_and_never_under_read_only() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "a".into(), String::new());
+        assert!(!has_ops(&app));
+        on_connected(&mut app, &session, Ok(cluster(&session, true)));
+        assert!(!has_ops(&app));
+        leave_context(&mut app, &session, "b");
+        on_connected(&mut app, &session, Ok(cluster(&session, false)));
+        assert!(has_ops(&app));
+        leave_context(&mut app, &session, "a");
+        assert!(!has_ops(&app));
+        let failed = SetupError::NoKubeconfig {
+            looked_in: String::new(),
+        };
+        on_connected(&mut app, &session, Err(failed));
+        assert!(!has_ops(&app));
+        app.read_only = true;
+        on_connected(&mut app, &session, Ok(cluster(&session, false)));
+        assert!(!has_ops(&app));
+    }
+
+    #[test]
+    fn a_protected_context_gives_no_writes_until_they_are_turned_on() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        app.marks = Marks::of(&["prod"]);
+        on_connected(&mut app, &session, Ok(cluster(&session, false)));
+        assert!(has_ops(&app) && write_ops(&app).is_none());
+        app.writes_on = true;
+        assert!(write_ops(&app).is_some());
+        for block in [(|a: &mut App| a.read_only = true) as fn(&mut App), |a| {
+            a.name_clash = true
+        }] {
+            block(&mut app);
+            assert!(write_ops(&app).is_none());
+            (app.read_only, app.name_clash) = (false, false);
+        }
+        apply_msg(&mut app, &session, Msg::Marks(Marks::of(&[])));
+        assert!(!app.writes_on && write_ops(&app).is_some());
+        apply_msg(&mut app, &session, Msg::Marks(Marks::of(&["prod"])));
+        assert!(write_ops(&app).is_none());
     }
 
     #[test]
@@ -1791,6 +1832,63 @@ mod tests {
                 other => panic!("{name}: {other:?}"),
             }
         }
+    }
+
+    // The restart annotation and the revision of `lab/web`.
+    async fn web_state(client: &kube::Client) -> (Option<String>, String, String) {
+        let api = Api::<Deployment>::namespaced(client.clone(), "lab");
+        let web = api.get("web").await.expect("run `cluster.sh seed-extra`");
+        let notes = web.metadata.annotations.unwrap_or_default();
+        let template = web.spec.template.metadata.unwrap_or_default();
+        let restarted = template.annotations.unwrap_or_default();
+        (
+            restarted.get("kubectl.kubernetes.io/restartedAt").cloned(),
+            notes["deployment.kubernetes.io/revision"].clone(),
+            web.metadata.uid.unwrap(),
+        )
+    }
+
+    // Run with `cargo test --locked -- --ignored ops_restart`. It restarts `lab/web`.
+    #[test]
+    #[ignore = "writes to kind-k8rs; needs seed-extra"]
+    fn ops_restart_adds_one_revision_and_only_when_applied() {
+        let (context, limited) = test_cluster_context();
+        assert!(!limited, "refused: only as kind-k8rs");
+        let runtime = Runtime::new().unwrap();
+        let real = runtime.block_on(connect(Some(&context)));
+        let cluster = real.unwrap_or_else(|e| panic!("{}", e.message()));
+        let dir = std::env::temp_dir().join(format!("k8rs-ops-live-{}", std::process::id()));
+        let path = dir.join("audit.log");
+        let audit = audit::AuditLog::new(Some(path.clone()));
+        let ops = ops::Ops::new(context, cluster.watch_client.clone(), audit);
+        let state = || runtime.block_on(web_state(&cluster.client));
+        let restart = |uid: &str| ops::Op::RolloutRestart {
+            kind: ops::Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: uid.into(),
+        };
+        let before = state();
+        let other = restart("00000000-0000-0000-0000-000000000000");
+        assert!(!runtime.block_on(ops.dry_run(&other)).unwrap().allowed);
+        assert!(!runtime.block_on(ops.apply(&other)).unwrap().ok);
+        let web = restart(&before.2);
+        let verdict = runtime.block_on(ops.dry_run(&web)).unwrap();
+        assert!(verdict.allowed, "{}", verdict.message);
+        assert_eq!(state(), before, "a dry-run changes nothing");
+        let outcome = runtime.block_on(ops.apply(&web)).unwrap();
+        assert!(outcome.ok, "{}", outcome.message);
+        let next = (before.1.parse::<u32>().unwrap() + 1).to_string();
+        let seen = (0..50).any(|_| {
+            thread::sleep(Duration::from_millis(200));
+            state().1 == next
+        });
+        assert!(seen && state().0 != before.0, "one more revision");
+        let lines = std::fs::read_to_string(&path).unwrap();
+        println!("{lines}");
+        assert_eq!(lines.lines().count(), 6);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::k8s::{
     apply_update, apply_watched, bounded, by_key, trim_events,
 };
 use crate::marks::Marks;
+use crate::ops::Ops;
 use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
 use crate::theme::Theme;
 use crate::versions::VersionRow;
@@ -34,7 +35,11 @@ pub use describe::{
 };
 use describe::{close_describe, describe_key, open_describe};
 use guard::prompt_key;
-pub use guard::{Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, is_protected};
+pub use guard::{
+    Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, connect_ops, is_protected,
+};
+#[cfg(test)]
+pub use guard::{has_ops, write_ops};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
@@ -118,6 +123,8 @@ pub struct App {
     pub mark_error: Option<String>,
     // The name was typed: writes are on although the context is protected, until it is left.
     pub writes_on: bool,
+    // Private: a write reaches it only through `write_ops`, which checks the guards.
+    ops: Option<Ops>,
     pub name_prompt: Option<NamePrompt>,
     // Set by a key; the event loop has the marks file written and clears it.
     pub mark_request: Option<MarkRequest>,

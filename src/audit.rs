@@ -55,28 +55,38 @@ pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(dir.join(AUDIT_FILE))
 }
 
+// Without a path every line, and with it every write, is refused.
 pub struct AuditLog {
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 impl AuditLog {
-    pub fn open(path: &Path) -> Result<Self> {
-        open_file(path)?;
-        Ok(Self {
-            path: path.to_owned(),
-        })
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self { path }
+    }
+
+    // Whether a line could be written now, before a call that writes its line afterwards.
+    pub fn check(&self) -> Result<()> {
+        open_file(self.path()?).map(drop)
+    }
+
+    fn path(&self) -> Result<&Path> {
+        self.path
+            .as_deref()
+            .context("neither XDG_STATE_HOME nor HOME names a directory for it")
     }
 
     // Opened for every line: a file that was rotated or deleted meanwhile would take the lines
     // of a handle kept open with it.
     pub fn append(&self, entry: &AuditEntry) -> Result<()> {
-        let mut file = open_file(&self.path)?;
+        let path = self.path()?;
+        let mut file = open_file(path)?;
         line_start(&file)
             .and_then(|start| {
                 file.write_all(format!("{start}{}\n", audit_line(entry)).as_bytes())?;
                 file.sync_data()
             })
-            .with_context(|| format!("could not write {}", self.path.display()))
+            .with_context(|| format!("could not write {}", path.display()))
     }
 }
 
@@ -206,6 +216,11 @@ mod tests {
         assert_eq!(path(None, None), None);
     }
 
+    fn open_log(path: &Path) -> Result<AuditLog> {
+        let log = AuditLog::new(Some(path.to_owned()));
+        log.check().map(|()| log)
+    }
+
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
@@ -221,11 +236,11 @@ mod tests {
     #[test]
     fn the_log_is_private_and_only_grows() {
         let (dir, path) = scratch("grow");
-        let log = AuditLog::open(&path).unwrap();
+        let log = open_log(&path).unwrap();
         assert_eq!((mode(&dir), mode(&path)), (0o700, 0o600));
         log.append(&entry()).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
-        let again = AuditLog::open(&path).unwrap();
+        let again = open_log(&path).unwrap();
         assert_eq!(mode(&path), 0o600, "an older file is made private too");
         again.append(&entry()).unwrap();
         let line = format!("{}\n", audit_line(&entry()));
@@ -245,7 +260,7 @@ mod tests {
         fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("/dev/null", &path).unwrap();
         let before = mode(Path::new("/dev/null"));
-        let err = AuditLog::open(&path).err().unwrap();
+        let err = open_log(&path).err().unwrap();
         assert!(format!("{err:#}").contains("not a regular file"), "{err:#}");
         assert_eq!(mode(Path::new("/dev/null")), before);
         assert_eq!(mode(&dir), 0o700);
@@ -256,7 +271,7 @@ mod tests {
     #[test]
     fn only_a_mode_open_to_others_is_changed() {
         let (dir, path) = scratch("strict");
-        AuditLog::open(&path).unwrap();
+        open_log(&path).unwrap();
         for (given, want) in [
             (0o600, 0o600),
             (0o700, 0o700),
@@ -264,7 +279,7 @@ mod tests {
             (0o604, 0o600),
         ] {
             fs::set_permissions(&path, Permissions::from_mode(given)).unwrap();
-            AuditLog::open(&path).unwrap();
+            open_log(&path).unwrap();
             assert_eq!(mode(&path), want, "{given:o}");
         }
         fs::remove_file(&path).unwrap();
@@ -274,7 +289,7 @@ mod tests {
     #[test]
     fn a_half_written_line_does_not_swallow_the_next_one() {
         let (dir, path) = scratch("half");
-        let log = AuditLog::open(&path).unwrap();
+        let log = open_log(&path).unwrap();
         fs::write(&path, "half a li").unwrap();
         log.append(&entry()).unwrap();
         log.append(&entry()).unwrap();
@@ -290,12 +305,12 @@ mod tests {
     #[test]
     fn a_log_that_cannot_be_written_is_an_error_with_its_path() {
         let (dir, path) = scratch("blocked");
-        let log = AuditLog::open(&path).unwrap();
+        let log = open_log(&path).unwrap();
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         let err = log.append(&entry()).unwrap_err();
         assert!(err.to_string().contains(path.to_str().unwrap()));
-        assert!(AuditLog::open(&path).is_err());
+        assert!(open_log(&path).is_err());
         fs::remove_dir(&path).unwrap();
         fs::remove_dir(&dir).unwrap();
     }

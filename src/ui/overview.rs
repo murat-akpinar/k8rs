@@ -689,11 +689,8 @@ mod tests {
 
     #[test]
     fn a_very_large_cluster_keeps_the_whole_amount_and_percentage() {
-        let mut app = App {
-            nodes_listed: true,
-            pods_listed: true,
-            ..App::default()
-        };
+        let mut app = App::new(Theme::default(), String::new(), String::new());
+        (app.nodes_listed, app.pods_listed) = (true, true);
         app.capacity = vec![crate::capacity::CapacityRow {
             node: "n1".into(),
             cpu_requested: 950,

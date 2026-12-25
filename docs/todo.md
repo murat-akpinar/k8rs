@@ -2002,7 +2002,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
   - **Answers (user, 2026-12-25):** the header says `PROTECTED · name clash`, with ` · read-only` after it under `--read-only`; the picker row has all three marks; the text of "Remove the protection" says what is true under a name clash and under `--read-only`.
 
-- [ ] Write gate: `src/ops.rs`, the clippy ban, rollout restart without UI
+- [x] Write gate: `src/ops.rs`, the clippy ban, rollout restart without UI
   - Uses: `AuditLog`, `AuditEntry`, `App.read_only`
   - Produces: `clippy.toml` with `disallowed-methods` covering every write path in kube 5.3.0 (all listed by `grep "pub async fn"` / `"pub fn"` in the 5.3.0 sources this session):
 
@@ -2014,12 +2014,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
       patch_ephemeral_containers, replace_ephemeral_containers, patch_resize,
       replace_resize, entry, evict, attach, exec, portforward, patch_approval,
       restart, cordon, uncordon, create_token_request}
-    # 13 raw request builders (kube-core src/request.rs, src/subresource.rs), so
+    # 16 raw request builders (kube-core src/request.rs, src/subresource.rs, src/util.rs), so
     # a write cannot bypass Api through Client::request
     kube_core::request::Request::{create, delete, delete_collection, patch,
       replace, create_subresource, patch_subresource, replace_subresource,
-      patch_metadata, evict, attach, exec, portforward}
+      patch_metadata, evict, attach, exec, portforward, restart, cordon, uncordon}
+    # 3 helpers of kube-runtime that write
+    kube_runtime::{events::Recorder::publish, finalizer::finalizer,
+      wait::delete::delete_and_finalize}
     ```
+
+    `attach`, `exec` and `portforward` exist only with kube's `ws` feature, which is off; clippy cannot resolve them, so they carry `allow-invalid = true`.
 
     `Api::entry` is banned because its `commit` creates or replaces. `Client::request` stays allowed (reads such as the server-side Table need it). The box confirms clippy resolves each path, including the re-export paths; the scratch-call acceptance below proves it.
   - Produces in `src/ops.rs`:
@@ -2027,20 +2032,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Op { RolloutRestart { kind: Workload, namespace: String, name: String, uid: String } }`, with `Workload { Deployment, StatefulSet, DaemonSet }`
     - `Verdict { allowed: bool, message: String }` and `Outcome { ok: bool, message: String }`
     - `Ops::new(client: Client, audit: AuditLog) -> Ops`
-    - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
+    - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, with the audit lines of decision 016; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
     - `App.ops: Option<Ops>`, which is `None` when `read_only` or `name_clash` (decision 015)
     - in a protected context (`is_protected`) no write is sent while `App.writes_on` is false; the check sits where the write starts, not only at the key: one predicate, `!read_only && !name_clash && (!is_protected || writes_on)`, never `writes_on` alone
     - without an audit path, or when `AuditLog::open` fails, every write is refused with the path and the reason (`{err:#}` through `bounded`; `{err}` prints only the path); the `#[allow(dead_code)]` on `mod audit` (`src/main.rs`) goes away here
     - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster. The new one is built only in `on_connected`: until then `name_clash` is false while `session.cluster` is still the old one
   - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
-  - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
+  - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 16 (one full path per entry)
   - Acceptance: a scratch `Api::patch` call and a scratch `Request::patch` builder call in another file each fail `cargo clippy --locked --all-targets -- -D warnings`. Try it, paste the output, revert it.
   - Acceptance: no raw write requests elsewhere → this prints nothing: `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"`
-  - Acceptance: `cargo test --locked -- --ignored ops_restart`. The test refuses to run unless the context is `kind-k8rs`. Dry-run leaves `kubectl --context kind-k8rs rollout history deploy/web -n lab` unchanged; apply adds one revision; the audit log gains two lines.
+  - Acceptance: `cargo test --locked -- --ignored ops_restart`. The test refuses to run unless the context is `kind-k8rs`. Dry-run leaves `kubectl --context kind-k8rs rollout history deploy/web -n lab` unchanged; apply adds one revision; the audit log gains one line for the dry-run and two for the apply.
   - Acceptance: unit test: an `App` built with `read_only` has `ops == None`; so has one on a context with a `name_clash`, and picking a context without one builds it
   - Acceptance: unit test: leaving a context clears `App.ops`
   - Acceptance: unit test: when the audit line cannot be written, no API call is made
   - security-reviewer
+  - **Answers (user, 2026-12-26):** a real write leaves a line before and after the call (decision 016); `ops.rs` keeps `#[allow(dead_code)]` until "Rollout restart from the UI".
 
 - [ ] The owner of a pod (user, 2026-12-25)
   - Uses: `controller` (`src/drain.rs`), moved to where both can use it
@@ -2061,11 +2067,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Rollout restart from the UI
   - Ask the user first: what a write key says on a context with a `name_clash`, and the closing lines of its Help popup (decision 015); `docs/screens.md` before the code.
   - Uses: `ask_for_writes` (`src/app/guard.rs`): in a protected context `t` opens the name prompt; its `#[allow(dead_code)]` goes away here. The prompt can be opened over an open popup. The Help popup gets the "protected, writes off" closing lines.
+  - Ask the user first: the reason shown when the object was made anew under the same name since the dialog opened. The server only says `metadata.uid: Invalid value: …: field is immutable`.
+  - Ask the user first: whether the reason (the line `Outcome` has after the sentence) is drawn under `No answer. It may have been done…`; `docs/screens.md` shows none. It names, for example, a webhook that failed.
+  - The `#[allow(dead_code)]` on `mod ops` (`src/main.rs`) and on `write_ops` (`src/app/guard.rs`) goes away here. Every write starts at `write_ops`.
   - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
   - Produces: the status line in the rule above the `$` line, with its `✓` texts, which goes away with the next key press; every later operation uses it.
   - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. In write mode the help line "k8rs only reads…" is replaced as the mockup says. A context switch drops the open `Confirm`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
   - Acceptance, with writes enabled (the default or its flag, per the decision):
-    - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains a line
+    - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains the lines of decision 016
     - Esc makes no call and writes a "cancelled" line
   - Acceptance: unit test: a watch event while the dialog is open does not change its target
   - Acceptance: unit tests: `can_confirm()` is false when the dry-run was rejected; leaving the context drops the dialog
@@ -2080,7 +2089,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - a number input limited to `0..=SCALE_MAX` (= 100) that opens with the current number, not 1 (https://github.com/derailed/k9s/issues/288); anything else is refused, not filtered to its digits (https://github.com/derailed/k9s/issues/4292). A current number above `SCALE_MAX` is shown, but only a value in the range can be sent
     - the warning when an HPA (the store Problems reads) also sets the number
     - `scale_consequence(name: &str, from: i32, to: i32) -> String`, for example "2 → 0: every web pod stops"
-  - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with one audit line per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
+  - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with the audit lines of decision 016 per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
   - Acceptance: unit tests for the input parsing, a current number above `SCALE_MAX`, a paste into the input (as decided in the paste box), and `scale_consequence`
   - security-reviewer
 
@@ -2125,7 +2134,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `evicted` leaves out finished pods, which `kubectl drain` evicts too. This drain evicts them as well: the approved Drain safety screen already says "the drain removes 3 finished pods" (`docs/screens.md`).
   - Produces: `Op::Drain { node: String, uid: String }`. The dialog shows `drain_report`.
     - It is refused while there are `NoController` or `EmptyDir` blockers, because k8rs offers neither `--force` nor emptyDir deletion.
-    - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each. One pod at a time: the next eviction waits until the last pod is gone.
+    - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with the audit lines of decision 016 for each. One pod at a time: the next eviction waits until the last pod is gone.
     - While it runs the dialog keeps the screen: `Esc` stops before the next pod, `q`, `x`, `?` and the tab keys do nothing, Ctrl+C quits at once (user, 2026-12-25). Unit tests press each through `handle_key`.
     - A node that is already cordoned is drained too; the cordon step is skipped (https://github.com/derailed/k9s/issues/2273).
     - Evictions send no grace period of their own (`EvictParams.delete_options` stays `None`), so each pod keeps its own and its preStop hook runs. k9s sent 0 and killed pods at once (https://github.com/derailed/k9s/issues/2129).
@@ -2134,7 +2143,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A refused eviction (429) is never sent again. The drain stops, names the PDB, and says the node stays cordoned.
     - Waiting for an evicted pod to go away is a read with a timeout (`EVICT_WAIT`, = 120 s).
   - Acceptance, with writes enabled: with `seed` + `seed-extra`, the drain is refused, naming the pods without a controller and the `lab/web` PDB
-  - Acceptance: on a fresh cluster (`scripts/cluster.sh down && scripts/cluster.sh up`, no seeds), the drain cordons the node and evicts the movable pods, with one audit line per eviction. Uncordon afterwards.
+  - Acceptance: on a fresh cluster (`scripts/cluster.sh down && scripts/cluster.sh up`, no seeds), the drain cordons the node and evicts the movable pods, with the audit lines of decision 016 per eviction. Uncordon afterwards.
   - Acceptance: unit test: the eviction params carry no grace period; a cordoned node gives a drain without a cordon step; finished pods are evicted
   - Acceptance: unit tests: after a 429 no further eviction is sent, and the message names the PDB and says the node stays cordoned; the done, stopped and timed-out texts name the pods that are left
   - security-reviewer
@@ -2168,6 +2177,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved; then `cargo build --locked` and `cargo deny check` pass with the features on
 
 - [ ] Exec
+  - If this turns on kube's `ws` feature: drop `allow-invalid = true` from the `attach`, `exec` and `portforward` entries of `clippy.toml`, and try that the ban holds.
   - Uses: the ws decision; `suspend_terminal` and `resume_terminal`; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
   - Exec asks for no permission beyond `pods/exec` and the pod itself: k9s began to read the node first, and users without node access lost the key (https://github.com/derailed/k9s/issues/3583).
@@ -2178,6 +2188,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
 
 - [ ] Port-forward
+  - If this turns on kube's `ws` feature: drop `allow-invalid = true` from the `attach`, `exec` and `portforward` entries of `clippy.toml`, and try that the ban holds.
   - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
     - the header lists active forwards
@@ -2216,7 +2227,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: `Op::Replace { kind: ApiResource, namespace: Option<String>, name: String, uid: String, resource_version: String, object: serde_json::Value }` (`kube::core::ApiResource`, `k8s_openapi::serde_json`)
     1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
     2. show the diff between the dry-run result and the current object
-    3. confirm, then replace, then write the audit line
+    3. confirm, then replace, with the audit lines of decision 016
   - After a rejected dry-run `m` opens the same text again, so the temp directory lives until that dialog closes; after a conflict it is not offered. Acceptance: a test or a run with the scratch `EDITOR` shows the text is kept, and that the directory is gone after `Esc`.
   - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.
   - security-reviewer
@@ -2246,7 +2257,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - with writes enabled, paste a `tui-snapshot` against kind of every dialog (confirm, typed name, rejected dry-run) and of the port-forward header
     - in a `--read-only` run, no write key hint is shown
     - `grep -rln "disallowed_methods" src` prints only `src/ops.rs`
-    - `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
+    - `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 16 (one full path per entry)
     - `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
     - the audit log has a line for every operation run in this phase
     - `security-reviewer` covers the whole phase, with `src/ops.rs` and `src/audit.rs` named explicitly

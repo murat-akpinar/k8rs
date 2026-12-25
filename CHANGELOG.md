@@ -118,6 +118,7 @@
 - Add the audit log and --read-only
 - Warn when two kubeconfig files use the same name
 - Protect contexts so they start with writes off
+- Add the write gate and a rollout restart behind it
 
 ### Fixes
 

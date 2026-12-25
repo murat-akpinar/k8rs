@@ -2,8 +2,10 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::App;
 use super::contexts::shown_name;
-use crate::k8s::MAX_ERROR_CHARS;
+use crate::audit::{AuditLog, audit_path};
+use crate::k8s::{Cluster, MAX_ERROR_CHARS};
 use crate::marks::Marks;
+use crate::ops::Ops;
 
 // --- START FEATURE: production-guard ---
 // A marked context starts with writes off, and only typing its name turns them on, until it is left
@@ -56,6 +58,31 @@ pub fn ask_for_writes(app: &mut App) {
 
 fn can_turn_on(app: &App) -> bool {
     !app.read_only && !app.name_clash
+}
+
+// Called with every new connection, after `name_clash` is set. Leaving the context drops it.
+pub fn connect_ops(app: &mut App, cluster: &Cluster) {
+    app.ops = can_turn_on(app).then(|| {
+        let path = audit_path(|name| std::env::var(name).ok());
+        Ops::new(
+            cluster.context.clone(),
+            cluster.watch_client.clone(),
+            AuditLog::new(path),
+        )
+    });
+}
+
+// Every write starts here: a protected context gives nothing until its name was typed.
+// TODO: called by the first write key, box "Rollout restart from the UI" (docs/todo.md, Phase 6).
+#[allow(dead_code)]
+pub fn write_ops(app: &App) -> Option<&Ops> {
+    let open = can_turn_on(app) && (!is_protected(app) || app.writes_on);
+    app.ops.as_ref().filter(|_| open)
+}
+
+#[cfg(test)]
+pub fn has_ops(app: &App) -> bool {
+    app.ops.is_some()
 }
 
 pub fn prompt_key(app: &mut App, code: KeyCode) {

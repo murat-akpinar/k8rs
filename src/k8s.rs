@@ -534,10 +534,11 @@ fn read_config() -> Result<ReadConfig, SetupError> {
 
 // --- START FEATURE: kube-connect ---
 // Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
-fn watch_config(config: &Config) -> Config {
+pub(crate) fn watch_config(config: &Config) -> Config {
     let mut config = config.clone();
     config.read_timeout = Some(WATCH_READ_TIMEOUT);
-    // The watcher has its own backoff; this one would hide a 429, 503 or 504 for minutes.
+    // The watcher has its own backoff; this one would hide a 429, 503 or 504 for minutes. Writes
+    // use this client too (`Ops`), and a write is never sent twice.
     config.default_retry = false;
     config
 }

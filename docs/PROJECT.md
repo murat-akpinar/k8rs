@@ -78,6 +78,7 @@ Kept under `docs/decisions/`. Current list:
 - 013-relist-on-every-list.md — the same for the Resources table and the Analysis lists (accepted 2026-12-25)
 - 014-write-operations.md — which writes, their guards, on by default with `--read-only`, marked contexts, audit log, keys (accepted 2026-12-25)
 - 015-name-clashes.md — writes are off in a context that two kubeconfig files define differently (accepted 2026-12-25)
+- 016-audit-before-and-after.md — a write leaves an audit line before and after the call (accepted 2026-12-26)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from
