@@ -1741,7 +1741,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - From the code review: the open tab's own loading and error states come before `◌ data incomplete`; the new LIST is given up after 60 s; a LIST or a read that cannot be parsed says `the answer was not understood`, because the parser's text can quote a value of the object (older than this box). Accepted: a change delivered during the new LIST can be undone on screen for a moment (decision 012).
   - Also changed: the note's reason is the fixed text `one object was not understood`. It was a debug dump (`watch stream failed: ApiError: : (Status { st…`), and a parse error can quote a value of the object.
 
-- [ ] Fix: a proxy address with a password can be shown in an error
+- [x] Fix: a proxy address with a password can be shown in an error
   - From the security review of the box above, checked in the source of kube-client 5.3.0 (`src/error.rs`), not run: `ProxyProtocolDisabled` and `ProxyProtocolUnsupported` print the whole proxy URL, `user:password@` included. k8rs builds kube without `http-proxy` and `socks5`, so a `proxy-url` in the kubeconfig or an `HTTPS_PROXY` variable reaches it. It shows on stderr at startup and on the failure screen after a context switch (`error_text`, `src/k8s.rs`; `classify`, `src/k8s/failure.rs`).
   - Ask first: the text. Proposed: `k8rs does not support the configured proxy <address>`, with the address through `display_server`, which drops the user and password.
   - Acceptance: a unit test per variant with `http://u:s3cret@proxy:1`, through `error_text` and `classify` (`ProxyProtocolUnsupported` needs a scheme other than http, https, socks5 or socks5h)
@@ -1829,6 +1829,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: with `limited-kubeconfig`, the CSR section shows the 403 note naming `list certificatesigningrequests`. Then `rm` the kubeconfig.
   - Acceptance: no Secret access → this prints nothing: `grep -rnE "Api<Secret>|Api::<Secret>|v1::Secret\b" src`
   - Acceptance: unit tests: CSR states; cert-manager expiry with a fixed `now`; `loaded_failure` with a 403 on certificates
+
+- [ ] Fix: a cluster address with a badly written password can be shown in the header
+  - From the security review of the proxy box, read in the source, not run: `display_server` (`src/k8s.rs`) splits at the first `/`, so a kubeconfig `server: https://u:s3/cret@host:6443` is drawn whole in the header and the Overview; a query (`https://host/?token=x`) is drawn too.
+  - Ask first: what to show for such an address, and whether the path stays (a test keeps `https://host/a@b` on purpose)
+  - Acceptance: a unit test per address above; no part of the user, password or query on screen
+  - security-reviewer (credentials on screen)
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of each of the five reports (Waste with the `lab/dead-end` rows) and of a `lab/web-*` pod describe with its Network policies section, at 120×36 and 80×24, and re-run the Secret grep.

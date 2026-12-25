@@ -155,6 +155,7 @@
 - Keep the note about an unreadable object until the next full list
 - Show a finished DaemonSet pod as removed by a drain
 - Hide commands and env values that some annotations and messages still showed
+- Hide the user and password of a proxy address in errors
 
 ### Maintenance
 

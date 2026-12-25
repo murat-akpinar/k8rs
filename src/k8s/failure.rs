@@ -3,7 +3,7 @@ use std::iter::successors;
 
 use kube::client::AuthError;
 
-use super::{NOT_UNDERSTOOD, bounded, error_text};
+use super::{NOT_UNDERSTOOD, bounded, error_text, unsupported_proxy};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
@@ -47,7 +47,9 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
         Auth(_) => ApiFailure::LoginExpired,
         HyperError(_) | Service(_) | ReadEvents(_) => ApiFailure::Unreachable,
         SerdeError(_) => ApiFailure::Other(NOT_UNDERSTOOD.into()),
-        other => ApiFailure::Other(bounded(&other.to_string())),
+        other => ApiFailure::Other(
+            unsupported_proxy(other).unwrap_or_else(|| bounded(&other.to_string())),
+        ),
     }
 }
 // --- END FEATURE: classify-failure ---

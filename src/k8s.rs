@@ -244,7 +244,58 @@ pub fn error_text(err: &anyhow::Error) -> String {
     if is_answer_parse(err) {
         return NOT_UNDERSTOOD.into();
     }
+    let mut causes = err.chain().filter_map(|e| e.downcast_ref());
+    if let Some(text) = causes.find_map(unsupported_proxy) {
+        return text;
+    }
     bounded(&format!("{err:#}"))
+}
+
+const UNSUPPORTED_PROXY: &str = "k8rs does not support the configured proxy";
+const PROXY_SCHEMES: [&str; 4] = ["http", "https", "socks5", "socks5h"];
+
+// kube's own text prints the whole proxy address, password included. An unescaped `/` or `?` in
+// the password ends the address early; what is left of it is then not shown at all. The parser
+// drops what follows a `#`, so `connect` looks for that one in the text itself (`has_fragment`).
+fn unsupported_proxy(err: &kube::Error) -> Option<String> {
+    use kube::Error::{ProxyProtocolDisabled, ProxyProtocolUnsupported};
+    let (ProxyProtocolDisabled { proxy_url, .. } | ProxyProtocolUnsupported { proxy_url }) = err
+    else {
+        return None;
+    };
+    let host = proxy_url.host().unwrap_or_default();
+    let port = proxy_url.port_u16().map(|p| format!(":{p}"));
+    let host_port = format!("{host}{}", port.unwrap_or_default());
+    let authority = proxy_url.authority().map_or("", |a| a.as_str());
+    let rest = proxy_url.path_and_query().map_or("", |p| p.as_str());
+    let cut_early = rest.contains('@') || rest.contains("%40") || !authority.ends_with(&host_port);
+    // Any other scheme may be the user name of an address written without one.
+    let scheme = proxy_url.scheme_str().filter(|s| PROXY_SCHEMES.contains(s));
+    let address = match scheme {
+        _ if cut_early => String::new(),
+        Some(scheme) => format!(" {scheme}://{host_port}"),
+        None => format!(" {host_port}"),
+    };
+    Some(bounded(&format!(
+        "{UNSUPPORTED_PROXY}{}",
+        display_server(&address)
+    )))
+}
+
+// Every place kube may take the proxy address from.
+fn proxy_addresses(kubeconfig: &Kubeconfig) -> impl Iterator<Item = String> {
+    let clusters = kubeconfig.clusters.iter();
+    clusters
+        .filter_map(|c| c.cluster.as_ref()?.proxy_url.clone())
+        .chain(
+            ["HTTPS_PROXY", "https_proxy"]
+                .iter()
+                .filter_map(|v| std::env::var(v).ok()),
+        )
+}
+
+fn has_fragment(mut addresses: impl Iterator<Item = String>) -> bool {
+    addresses.any(|a| a.contains('#'))
 }
 
 fn is_answer_parse(err: &anyhow::Error) -> bool {
@@ -493,9 +544,13 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
         context: Some(context.clone()),
         ..KubeConfigOptions::default()
     };
+    let proxy_has_fragment = has_fragment(proxy_addresses(&kubeconfig));
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .with_context(|| format!("could not load context '{}'", bounded(&context)))?;
+    if config.proxy_url.is_some() && proxy_has_fragment {
+        return Err(anyhow!(UNSUPPORTED_PROXY).into());
+    }
     // A watch idles longer than API_TIMEOUT, so it gets its own read timeout.
     config.connect_timeout = Some(API_TIMEOUT);
     config.read_timeout = Some(API_TIMEOUT);
@@ -869,6 +924,59 @@ mod tests {
         ] {
             let text = error_text(&anyhow::Error::new(err).context("get /version"));
             assert!(!text.contains("secret"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unsupported_proxy_is_named_without_its_user_and_password() {
+        let build = |proxy: &str| {
+            let mut config = Config::new("https://127.0.0.1:1".parse().unwrap());
+            config.proxy_url = Some(proxy.parse().unwrap());
+            Client::try_from(config).err().expect("no proxy support")
+        };
+        let sentence = "k8rs does not support the configured proxy";
+        for (proxy, shown) in [
+            ("http://u:s3cret@proxy:1", " http://proxy:1"),
+            ("https://u:s3cret@proxy:1/x", " https://proxy:1"),
+            ("socks5://u:s3cret@proxy:1", " socks5://proxy:1"),
+            ("ftp://u:s3cret@proxy:1", " proxy:1"),
+            ("ftp://u:s3cret@[::1]:1", " [::1]:1"),
+            ("u:s3cret@proxy:1", " proxy:1"),
+            ("http://proxy?t=s3cret", " http://proxy"),
+            ("u://s3cret@proxy:1", " proxy:1"),
+            // An unescaped `/` or `?` in the password ends the address early.
+            ("http://u:s3cret/x@proxy:1", ""),
+            ("ftp://u:12?s3cret@proxy:1", ""),
+            ("http://u:12/x%40proxy:1", ""),
+        ] {
+            let expected = format!("{sentence}{shown}");
+            let kind = failure::classify(&build(proxy));
+            assert_eq!(kind, ApiFailure::Other(expected.clone()), "{proxy}");
+            let err = anyhow::Error::new(build(proxy)).context("could not build the API client");
+            assert_eq!(error_text(&err), expected, "{proxy}");
+            assert_eq!(Failure::from_error(&err).text, expected, "{proxy}");
+        }
+    }
+
+    #[test]
+    fn a_fragment_in_any_proxy_address_is_found() {
+        let of = |proxy: &str| {
+            let yaml = format!(
+                "clusters:\n- name: a\n  cluster: {{server: 'https://a'}}\n\
+                 - name: b\n  cluster: {{server: 'https://b', proxy-url: '{proxy}'}}\n"
+            );
+            let kubeconfig = Kubeconfig::from_yaml(&yaml).unwrap();
+            let addresses: Vec<_> = proxy_addresses(&kubeconfig).collect();
+            assert_eq!(addresses[0], proxy);
+            has_fragment([addresses[0].clone()].into_iter())
+        };
+        assert!(!of("http://u:12@proxy:1"));
+        for cut in [
+            "http://u:12#cret@proxy:1",
+            "http://u:p@ss#word@proxy:1",
+            "http://tok#en@p:1",
+        ] {
+            assert!(of(cut), "{cut}");
         }
     }
 
