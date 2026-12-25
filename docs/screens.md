@@ -1554,7 +1554,7 @@ Loading, 80×24:
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get services,pvc,ingress,pods -A                      kubectl parity
-  ←/→ report  ? help  q quit
+  ←/→ report  1-6 tabs  ? help  q quit
 ```
 
 Empty, 80×24. Only Waste can be empty in a healthy cluster. While Services, claims, Ingresses or pods could not be read it says `Nothing found in what could be checked.` instead, without a `✓`, and under it only the lists that were read (`1 claim checked.`), or `Only evicted pods were looked for.`:
@@ -1583,7 +1583,7 @@ Empty, 80×24. Only Waste can be empty in a healthy cluster. While Services, cla
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get services,pvc,ingress,pods -A                      kubectl parity
-  ←/→ report  ? help  q quit
+  ←/→ report  1-6 tabs  ? help  q quit
 ```
 
 ## Resources (tab 6)
@@ -2601,7 +2601,7 @@ Context picker (`x`) over Resources, 80×24:
 
 **Approved 2026-12-17 by the user**, as drawn.
 
-The pod log, describe and YAML views, and describe and YAML for nodes. They use the frame of the Resources detail views (section "Detail views"): the view replaces the body under the tab bar, and the tab bar, the `$` line and the key line stay. `Esc` closes the view and returns to the table of the tab it was opened from (Pods, Problems or Nodes) with the same row selected; an active filter stays. Sample data is from `kind-k8rs` on 2026-12-16 at 22:08 (events and ages as read then); the `chatty` log lines and the `lab/` pods come from `seed-extra`.
+The pod log, describe and YAML views, and describe and YAML for nodes. They use the frame of the Resources detail views (section "Detail views"): the view replaces the body under the tab bar, and the tab bar, the `$` line and the key line stay. `Esc` closes the view and returns to the table of the tab it was opened from (Pods, Problems or Nodes) with the same row selected; an active filter stays. Sample data is from `kind-k8rs` on 2026-12-16 at 22:08 (events and ages as read then); the `chatty` log lines and the `lab/` pods come from `seed-extra`. The describe mockups were captured again on 2026-12-25; `y` does nothing in a describe view, so their key line does not name it (user, 2026-12-25).
 
 - **Where the keys work.** On a table row, not inside a popup (while a popup is open only its own keys work, see Keys). `l` needs a pod row (Pods, Problems rows that have a pod); `d` and `y` need a pod row or a node row. `Enter` still opens the popup.
 - **Key lines of the tabs that open these views** (the earlier Pods, Nodes and Problems mockups show the lines of their own phase; the box that adds the keys redraws them):
@@ -3004,7 +3004,7 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
 - **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
 - **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`, and what follows the `?` of an address in it, or a command it repeats, is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
 - **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list + watch events in demo)` (user, 2026-12-25) when denied. The rest of the view stays.
-- **Network policies** (drafted 2026-12-25 in an unattended run; the user has not reviewed it yet). The policies of the pod's namespace whose selector matches its labels, one row each: the name and the directions the policy limits. They are watched only while the view is open. The rest of the view never waits for them. The `$` line stays `kubectl describe pod`, although kubectl prints no policies there; `kubectl get networkpolicy -n <namespace>` lists them all.
+- **Network policies** (drafted 2026-12-25 in an unattended run, approved by the user the same day). The policies of the pod's namespace whose selector matches its labels, one row each: the name and the directions the policy limits. They are watched only while the view is open. The rest of the view never waits for them. The `$` line stays `kubectl describe pod`, although kubectl prints no policies there; `kubectl get networkpolicy -n <namespace>` lists them all.
 
   | State | Row |
   |---|---|
@@ -3016,124 +3016,124 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
   | 404 | `× cannot be read: this cluster has no networkpolicies` |
   | anything else | `× cannot be read: <reason>` |
 
-- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe is three lines longer than 120×36 and scrolls further at 80×24.
+- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
 
 Pod describe (`d` on `demo/api`), 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
-  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  Name          api                                                                                                   ▲
-│  Namespace     demo                                                                                                  █
-│  Node          k8rs-control-plane   pod IP 10.244.0.5                                                                █
-│  Created       2026-12-16 21:50 UTC (18m ago)                                                                        █
-│  Status        CrashLoopBackOff   QoS BestEffort                                                                     █
-│  What it means                                                                                                       █
-│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             █
-│                                                                                                                      █
-│  Containers                                                                                                          █
-│    api   busybox:1.36.1   requests none   limits none                                                                █
-│      state     × waiting · CrashLoopBackOff                                                                          █
-│      last run  Terminated · Error · exit code 1 · ran 2s                                                             █
-│      restarts  8   ready no                                                                                          █
-│                                                                                                                      █
-│  Conditions                                                                                                          █
-│    ✓ PodScheduled     ✓ Initialized                                                                                  █
-│    × ContainersReady  containers with unready status: [api]                                                          █
-│    × Ready            containers with unready status: [api]                                                          █
-│                                                                                                                      █
-│  Network policies                                                                                                    █
-│    none                                                                                                              █
-│                                                                                                                      █
-│  Events (7)                                                                                                          █
-│  TYPE    REASON     AGE        FROM              MESSAGE                                                             █
-│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/api to k8rs-control-plane                ║
-│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36.1"                                      ║
-│  Normal  Pulled     18m        kubelet           Successfully pulled image "busybox:1.36.1" in 6.81s (6.81s includin…║
-│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.36.1" already present on machine and can…▼
+│  Name          api                                                                                                   │
+│  Namespace     demo                                                                                                  │
+│  Node          k8rs-control-plane   pod IP 10.244.0.4                                                                │
+│  Created       2026-12-16 21:50 UTC (8d ago)                                                                         │
+│  Status        CrashLoopBackOff   QoS BestEffort                                                                     │
+│                                                                                                                      │
+│  What it means                                                                                                       │
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             │
+│                                                                                                                      │
+│  Containers                                                                                                          │
+│    api   busybox:1.36.1   requests none   limits none                                                                │
+│      state     × waiting · CrashLoopBackOff                                                                          │
+│      last run  Terminated · Error · exit code 1 · ran 2s                                                             │
+│      restarts  1012   ready no                                                                                       │
+│                                                                                                                      │
+│  Conditions                                                                                                          │
+│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled                                                      │
+│    × Ready  containers with unready status: [api]                                                                    │
+│    × ContainersReady  containers with unready status: [api]                                                          │
+│                                                                                                                      │
+│  Network policies                                                                                                    │
+│    none                                                                                                              │
+│                                                                                                                      │
+│  Events (3)                                                                                                          │
+│  TYPE    REASON   AGE           FROM    MESSAGE                                                                      │
+│  Normal  Created  40m (x176)    kubelet Container created                                                            │
+│  Warning BackOff  5m7s (x795)   kubelet Back-off restarting failed container api in pod api_demo(55356fc3-9b8c-415a… │
+│  Normal  Pulled   3m51s (x183)  kubelet Container image "busybox:1.36.1" already present on machine and can be acce… │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- $ kubectl describe pod api -n demo                                                                       kubectl parity
-  j/k scroll   g/G top / bottom   y YAML   esc close   ? help   q quit
+ $ kubectl describe pod api -n demo                                                                      kubectl parity
+  j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24, at the top:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
-  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
 │  Name          api                                                           ▲
 │  Namespace     demo                                                          █
-│  Node          k8rs-control-plane   pod IP 10.244.0.5                        █
-│  Created       2026-12-16 21:50 UTC (18m ago)                                    █
+│  Node          k8rs-control-plane   pod IP 10.244.0.4                        █
+│  Created       2026-12-16 21:50 UTC (8d ago)                                 █
 │  Status        CrashLoopBackOff   QoS BestEffort                             █
+│                                                                              █
 │  What it means                                                               █
 │    It crashed (exit code 1); Kubernetes waits longer before each restart     █
 │                                                                              █
-│  Containers                                                                  █
+│  Containers                                                                  ║
 │    api   busybox:1.36.1   requests none   limits none                        ║
 │      state     × waiting · CrashLoopBackOff                                  ║
 │      last run  Terminated · Error · exit code 1 · ran 2s                     ║
-│      restarts  8   ready no                                                  ║
+│      restarts  1012   ready no                                               ║
 │                                                                              ║
-│  Conditions                                                                  ║
-│    ✓ PodScheduled     ✓ Initialized                                          ▼
+│  Conditions                                                                  ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl describe pod api -n demo                               kubectl parity
-  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+ $ kubectl describe pod api -n demo                              kubectl parity
+  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 
 At 80×24 after `G`: the Events table with MESSAGE cut:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
-  1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
-│    ✓ PodScheduled     ✓ Initialized                                          ▲
+│      last run  Terminated · Error · exit code 1 · ran 2s                     ▲
+│      restarts  1012   ready no                                               ║
+│                                                                              ║
+│  Conditions                                                                  ║
+│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled              ║
+│    × Ready  containers with unready status: [api]                            ║
 │    × ContainersReady  containers with unready status: [api]                  ║
-│    × Ready            containers with unready status: [api]                  ║
-│                                                                              ║
-│  Network policies                                                            ║
-│    none                                                                      ║
-│                                                                              ║
-│  Events (7)                                                                  ║
-│  TYPE    REASON     AGE        FROM              MESSAGE                     █
-│  Normal  Scheduled  18m        default-scheduler Successfully assigned demo/…█
-│  Normal  Pulling    18m        kubelet           Pulling image "busybox:1.36…█
-│  Normal  Pulled     18m        kubelet           Successfully pulled image "…█
-│  Normal  Pulled     99s (x8)   kubelet           Container image "busybox:1.…█
-│  Normal  Created    99s (x9)   kubelet           Container created           █
-│  Normal  Started    99s (x9)   kubelet           Container started           █
-│  Warning BackOff    20s (x19)  kubelet           Back-off restarting failed …▼
+│                                                                              █
+│  Network policies                                                            █
+│    none                                                                      █
+│                                                                              █
+│  Events (3)                                                                  █
+│  TYPE    REASON   AGE           FROM    MESSAGE                              █
+│  Normal  Created  40m (x176)    kubelet Container created                    █
+│  Warning BackOff  5m8s (x795)   kubelet Back-off restarting failed containe… █
+│  Normal  Pulled   3m52s (x183)  kubelet Container image "busybox:1.36.1" al… ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl describe pod api -n demo                               kubectl parity
-  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+ $ kubectl describe pod api -n demo                              kubectl parity
+  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 
 Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is no scrollbar:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
-  1 Overview  [2 Nodes]  3 Pods   4 Problems   6 Resources
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview  [2 Nodes]  3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────────────────────────────────────────────╮
 │  Name          k8rs-control-plane                                                                                    │
 │  Roles         control-plane                                                                                         │
-│  Created       2026-12-16 21:49 UTC (18m ago)                                                                            │
+│  Created       2026-12-16 21:49 UTC (8d ago)                                                                         │
 │  Status        Ready   kubelet v1.37.0                                                                               │
-│  Addresses     InternalIP 172.18.0.3                                                   │
-│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · containerd://2.3.4                            │
+│  Addresses     InternalIP 172.18.0.2                                                                                 │
+│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.9-1-cachyos (amd64) · containerd://2.3.4                    │
 │  Taints        none                                                                                                  │
 │                                                                                                                      │
 │  Capacity      12 CPU · 23.2 GiB memory · 110 pods   (allocatable is the same)                                       │
-│  Pods          29 on this node                                                                                       │
+│  Pods          31 on this node                                                                                       │
 │                                                                                                                      │
 │  Conditions                                                                                                          │
 │    ✓ Ready           KubeletReady                                                                                    │
@@ -3141,12 +3141,12 @@ Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is
 │    ✓ DiskPressure    no · KubeletHasNoDiskPressure                                                                   │
 │    ✓ PIDPressure     no · KubeletHasSufficientPID                                                                    │
 │                                                                                                                      │
-│  Events (4)                                                                                                          │
-│  TYPE    REASON                   AGE   FROM     MESSAGE                                                             │
-│  Normal  NodeHasSufficientMemory  18m   kubelet  Node k8rs-control-plane status is now: NodeHasSufficientMemory      │
-│  Normal  NodeHasNoDiskPressure    18m   kubelet  Node k8rs-control-plane status is now: NodeHasNoDiskPressure        │
-│  Normal  NodeHasSufficientPID     18m   kubelet  Node k8rs-control-plane status is now: NodeHasSufficientPID         │
-│  Normal  NodeAllocatableEnforced  18m   kubelet  Updated Node Allocatable limit across pods                          │
+│  Events  none                                                                                                        │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -3154,37 +3154,37 @@ Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is
 │                                                                                                                      │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- $ kubectl describe node k8rs-control-plane                                                               kubectl parity
-  j/k scroll   g/G top / bottom   y YAML   esc close   ? help   q quit
+ $ kubectl describe node k8rs-control-plane                                                              kubectl parity
+  j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
-  1 Overview  [2 Nodes]  3 Pods   4 Problems   6 Resources
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview  [2 Nodes]  3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────╮
 │  Name          k8rs-control-plane                                            ▲
 │  Roles         control-plane                                                 █
-│  Created       2026-12-16 21:49 UTC (18m ago)                                    █
+│  Created       2026-12-16 21:49 UTC (8d ago)                                 █
 │  Status        Ready   kubelet v1.37.0                                       █
-│  Addresses     InternalIP 172.18.0.3           █
-│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.8-1-cachyos · conta…█
+│  Addresses     InternalIP 172.18.0.2                                         █
+│  System        Debian GNU/Linux 13 (trixie) · kernel 7.3.9-1-cachyos (amd64… █
 │  Taints        none                                                          █
 │                                                                              █
-│  Capacity      12 CPU · 23.2 GiB memory · 110 pods   (allocatable is the sam…█
-│  Pods          29 on this node                                               █
+│  Capacity      12 CPU · 23.2 GiB memory · 110 pods   (allocatable is the sa… █
+│  Pods          31 on this node                                               █
 │                                                                              █
-│  Conditions                                                                  ║
-│    ✓ Ready           KubeletReady                                            ║
-│    ✓ MemoryPressure  no · KubeletHasSufficientMemory                         ║
+│  Conditions                                                                  █
+│    ✓ Ready           KubeletReady                                            █
+│    ✓ MemoryPressure  no · KubeletHasSufficientMemory                         █
 │    ✓ DiskPressure    no · KubeletHasNoDiskPressure                           ║
 │    ✓ PIDPressure     no · KubeletHasSufficientPID                            ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl describe node k8rs-control-plane                       kubectl parity
-  j/k scroll  g/G top / bottom  y YAML  esc close  ? help  q quit
+ $ kubectl describe node k8rs-control-plane                      kubectl parity
+  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 
 ### YAML (`y`)

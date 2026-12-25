@@ -1874,9 +1874,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per address above; no part of the user, password or query on screen
   - security-reviewer (credentials on screen)
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus: against kind with `seed` + `seed-extra`, paste a `tui-snapshot` of each of the five reports (Waste with the `lab/dead-end` rows) and of a `lab/web-*` pod describe with its Network policies section, at 120×36 and 80×24, and re-run the Secret grep.
   - Found in the NetworkPolicies box: the pod and node describe mockups in `docs/screens.md` have `y YAML` in the key line; the running app shows no such key there (`hints`, `src/ui/describe.rs`). Decide which of the two is right.
+    - Decided (user, 2026-12-25): the app is right. The five mockups were captured again without `y YAML`.
+  - Found while comparing the screens: when events are denied, the describe view printed the API's own sentence, cut at the border, instead of the missing permission. Its unit test had been given the wanted text as input. Fixed; it now reads `list + watch events in <ns>`, because a role can lack only `watch` (user, 2026-12-25).
+  - Coverage: `cargo llvm-cov` needs `LLVM_COV` and `LLVM_PROFDATA` set to the system's `llvm-cov` and `llvm-profdata` when rustup's `llvm-tools-preview` is missing.
+  - `code-review` reported that a DaemonSet pod of another API group makes `kubectl drain` fail. Refuted in kubectl v0.37.0: `isControllerRefDaemonSet` (`pkg/drain/filters.go:173`) compares the API version too, as `skip_reason` does.
 
 ## Phase 6: Write operations
 
@@ -1892,6 +1896,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Left out on purpose: bulk delete and namespace delete.
   - Produces: each idea taken is written into the box it belongs to (write decision, screen design, restart, scale, delete, undo, edit) or becomes a box of its own; each idea dropped is noted here with the reason.
   - Acceptance (manual): the user answered every idea, and this box records each answer
+
+- [ ] A type for the command on the `$` line (user, 2026-12-25)
+  - Why: shell quoting was fixed twice in Phase 5 (object names, then the `/` filter), because the `$` line takes any text. The write commands of this phase would add more places to forget it.
+  - Uses: `named_command`, `filtered_command`, `draw_command` (`src/k8s.rs`, `src/ui.rs`)
+  - Produces: a type for a `$` command that only the quoting functions and fixed texts can build; `draw_command` takes nothing else. No text on screen changes for names that need no quotes.
+  - Acceptance: a command built with `format!` from an object name does not compile as a `$` line; the existing `$` line tests pass unchanged
 
 - [ ] Decision: write operations
   - Ask the user, then write `docs/decisions/NNN-write-operations.md` (next free number) and add it to the PROJECT.md Decisions list. It covers:
@@ -2125,3 +2135,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
     - the audit log has a line for every operation run in this phase
     - `security-reviewer` covers the whole phase, with `src/ops.rs` and `src/audit.rs` named explicitly
+
+## Look at last (user, 2026-12-25)
+
+Short notes, looked at after every phase above is closed.
+
+- [ ] What does k9s have that k8rs does not?
+  - Produces: a short list of the missing features; the user picks which become boxes.
+
+- [ ] Does k8rs explain a volume that does not attach or mount after a restart?
+  - Cases: the pod restarts and comes up on another node; its node is restarted. For example `FailedAttachVolume` (Multi-Attach), `FailedMount`, a pod stuck in `ContainerCreating`.
+  - Check: Problems and the pod describe say which volume, which node and why, in clear words. What is missing becomes a box.
