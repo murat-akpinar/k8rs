@@ -20,7 +20,7 @@ v1 is **read-only**: it shows the cluster and changes nothing.
   produces the same data.
 
 ## v2 read scope
-Still read-only. Writes stay out until the Phase 6 decision. Metrics stay out: Capacity uses requests only.
+These views only read; writes are under "v2 write scope". Metrics stay out: Capacity uses requests only.
 - Problems: works when the Problems tab lists every pod and node the rules flag, each with a
   plain-language reason and the kubectl command to look closer, and lists nothing healthy.
 - Read depth: works when logs (follow, previous, container), describe with events, and YAML open
@@ -37,8 +37,18 @@ Still read-only. Writes stay out until the Phase 6 decision. Metrics stay out: C
 - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table
   that matches the kubectl command on the `$` line.
 
+## v2 write scope
+Decision 014. Every write asks first and is recorded in the audit log.
+- Workloads: works when restart, scale, rollout undo and edit change the selected workload, and
+  the change shows in kubectl.
+- Pods: works when delete, exec and port-forward act on the selected pod.
+- Nodes: works when cordon, uncordon and drain act on the selected node, and a drain that
+  cannot finish says why.
+- Certificates: works when a pending CSR can be approved from the Certificates report.
+- Safety: works when `--read-only` leaves no way to write, and a marked context starts with
+  writes off.
+
 ## Out of v1 (deliberately not done)
-- Any write (delete, scale, edit, exec): read-only first; writes come after the show views are solid.
 - Secret view, a generic CRD browser, ResourceQuota/LimitRange, webhooks, ReplicaSets, control-plane
   health, and permission checks (SelfSubjectAccessReview and SelfSubjectRulesReview are create
   calls): not planned.
@@ -66,6 +76,7 @@ Kept under `docs/decisions/`. Current list:
 - 011-watch-restart.md — a watch starts over with a LIST only when its reconnect fails; tokio `time` feature, no new package (accepted 2026-12-24)
 - 012-relist-on-request.md — `r` asks for a new LIST beside the running watch after an unreadable object (accepted 2026-12-25)
 - 013-relist-on-every-list.md — the same for the Resources table and the Analysis lists (accepted 2026-12-25)
+- 014-write-operations.md — which writes, their guards, on by default with `--read-only`, marked contexts, audit log, keys (accepted 2026-12-25)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

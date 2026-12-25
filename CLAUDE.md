@@ -46,7 +46,7 @@ A file or module is created only when the project needs it, not up front.
   // --- END FEATURE: delete-pod ---
   ```
 - `// TODO: <note>` is allowed where something must be revisited. The phase closure lists them with grep; each is either done or turned into a box.
-- Detailed rules: `.claude/rules/security.md` (credentials, writes, untrusted input), `.claude/rules/reliability.md` (timeouts, watch, terminal), `.claude/rules/tui.md` (ratatui screens, theme, keys), `.claude/rules/kubernetes.md` (read-only access, watch, kubectl parity), `.claude/rules/state.md` (flags that are set must be unset, key dispatch, API text).
+- Detailed rules: `.claude/rules/security.md` (credentials, writes, untrusted input), `.claude/rules/reliability.md` (timeouts, watch, terminal), `.claude/rules/tui.md` (ratatui screens, theme, keys), `.claude/rules/kubernetes.md` (read-only views, writes only in `src/ops.rs`, watch, kubectl parity), `.claude/rules/state.md` (flags that are set must be unset, key dispatch, API text).
 - `.rs` files are formatted automatically after every edit (`.claude/hooks/format-rust.sh`).
 
 ## Skills

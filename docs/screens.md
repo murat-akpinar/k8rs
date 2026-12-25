@@ -147,9 +147,9 @@ One table for every read key. A key listed under a state works only there, and a
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
-### Write keys (provisional)
+### Write keys
 
-For Phase 6, drawn only in write mode, and **provisional until the Phase 6 write decision confirms or changes them**. Each takes a letter outside the read list, so none shares a letter with a read key, and none has a read meaning in any state.
+For Phase 6, drawn only in write mode, and final since decision 014 (user, 2026-12-25). Each takes a letter outside the read list, so none shares a letter with a read key, and none has a read meaning in any state.
 
 | Key | Operation |
 |---|---|

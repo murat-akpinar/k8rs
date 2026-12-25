@@ -39,6 +39,7 @@
 - Record the approved Analysis design and add a drain safety box
 - Record the answers on the management ideas
 - Add the k9s lessons and reorder the open boxes
+- Decide the write operations
 
 ### Features
 

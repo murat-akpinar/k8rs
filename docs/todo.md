@@ -6,7 +6,7 @@ Rules:
 - A box that builds on or is used by other boxes says so: `Uses:` names and signatures it relies on, `Produces:` the ones it creates. Each box starts in a fresh session, so this is how it learns its neighbours' names.
 - **The last box of every phase is the security and test closure.** It cannot be skipped; the next phase doesn't start until it passes.
 - Acceptance commands are bash; run them with the Bash tool.
-- v1 is read-only: no box here calls a create/patch/delete API.
+- Phases 1 to 5 are read-only. From Phase 6 on, only the writes of decision 014 are allowed, and only in `src/ops.rs`.
 - Decision files take the next free number in the order they are written (user, 2026-12-13); `NNN` in a box means that number.
 
 ## Phase 1: Foundation and screen design
@@ -1920,7 +1920,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: a type for a `$` command that only the quoting functions and fixed texts can build; `draw_command` takes nothing else. No text on screen changes for names that need no quotes.
   - Acceptance: a command built with `format!` from an object name does not compile as a `$` line; the existing `$` line tests pass unchanged
 
-- [ ] Decision: write operations
+- [x] Decision: write operations
   - Ask the user, then write `docs/decisions/NNN-write-operations.md` (next free number) and add it to the PROJECT.md Decisions list. It covers:
     - **The operations, in this order:** rollout restart, scale, delete pod, cordon/uncordon, drain, rollout undo, exec, port-forward, edit, approve CSR.
     - **The guard on each operation:**
@@ -1954,7 +1954,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the three extra delete warnings
     - the follow-up status line: progress, stuck with its reason, done
     - `u` in Problems, and the confirmation that names the image it goes back to
-    - the production guard: the red header (with a word, so colour is not the only signal), the mark in the context picker and its key, and turning writes on
+    - the production guard: the red header (with a word, so colour is not the only signal), the mark in the context picker and its key, and turning writes on by typing the context's name (decision 014); ask what removing a mark asks for, since it also turns writes on
     - the scale number input, with a refused value
     - the drain dialog, its progress and its end message (done, stopped, timed out), and what `Esc`, `q` and `x` do while a drain runs
     - the local port input of a port-forward, with a port already in use
@@ -1975,7 +1975,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `AuditLog::open(path: &Path) -> Result<AuditLog>`: stdlib only, `O_APPEND`, file mode 0600, directory mode 0700
     - `AuditLog::append(&self, entry: &AuditEntry) -> Result<()>`
     - `audit_path(env: impl Fn(&str) -> Option<String>) -> PathBuf`: `XDG_STATE_HOME`, then `HOME`
-  - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge; plus the flag that turns writes on, if the decision says they are off by default, with a parse test for both
+  - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge, with a parse test. Writes are on by default (decision 014), so no flag turns them on.
   - Acceptance: unit test: a newline or control character in any field of an `AuditEntry` cannot forge a second line
   - Acceptance: unit tests for `audit_line`, `audit_path`, and for `AuditLog` creating a 0600 file and appending (in `std::env::temp_dir()`, file removed by name)
   - Acceptance: `cargo run --locked -- --read-only` shows the badge (tui-snapshot)
