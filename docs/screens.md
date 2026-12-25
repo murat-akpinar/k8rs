@@ -135,8 +135,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `/` | filter by name; in Resources, by object name | Pods, Resources (Nodes later, when clusters have many) |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
-| `l` | logs of the selected pod | Pods, Problems (on a row that has a pod); never in Resources |
-| `d` | describe | Pods, Nodes, Problems (pod and node rows), and the Resources kinds that have it (per-kind table of the Resources screen design) |
+| `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
+| `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
 | `y` | YAML | same places as `d`, and the Resources kinds that have it |
 | `v` | reveal hidden values (env values, commands and arguments, HTTP header values, HTTP path queries, address queries and commands in status messages, ConfigMap values, volume settings) | YAML views |
 | `f` | follow on / off | log view |
@@ -938,7 +938,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
-| `In a popup` | `Esc` close popup |
+| `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
 | `In a picker` | `Enter` pick the highlighted name · `Esc` close popup |
 
 Shown over Pods, which has the most keys of the screens that exist today:
@@ -2649,7 +2649,7 @@ Context picker (`x`) over Resources, 80×24:
 
 The pod log, describe and YAML views, and describe and YAML for nodes. They use the frame of the Resources detail views (section "Detail views"): the view replaces the body under the tab bar, and the tab bar, the `$` line and the key line stay. `Esc` closes the view and returns to the table of the tab it was opened from (Pods, Problems or Nodes) with the same row selected; an active filter stays. Sample data is from `kind-k8rs` on 2026-12-16 at 22:08 (events and ages as read then); the `chatty` log lines and the `lab/` pods come from `seed-extra`. The describe mockups were captured again on 2026-12-25; `y` does nothing in a describe view, so their key line does not name it (user, 2026-12-25).
 
-- **Where the keys work.** On a table row, not inside a popup (while a popup is open only its own keys work, see Keys). `l` needs a pod row (Pods, Problems rows that have a pod); `d` and `y` need a pod row or a node row. `Enter` still opens the popup.
+- **Where the keys work.** On a table row, and in the popup of that row, which lists them under a rule (see "Keys on a pod: the popup"); from there `Esc` comes back to the popup. `l` needs a pod row (Pods, Problems rows that have a pod); `d` and `y` need a pod row or a node row. `Enter` still opens the popup.
 - **Key lines of the tabs that open these views** (the earlier Pods, Nodes and Problems mockups show the lines of their own phase; the box that adds the keys redraws them):
 
 | Tab | 120 columns | 80 columns |
@@ -4071,7 +4071,7 @@ The pod popup gets the owner and, under a rule, the keys that work on this pod. 
 
 - `t`, `s` and `m` act on the owner. They are left out when there is none, or when it is not a Deployment, StatefulSet or DaemonSet; a DaemonSet has no `s`.
 - Under `--read-only` only `l`, `d` and `y` are listed.
-- At 80×24 the blank lines go. When it is still too high, the container rows are cut first; the keys always stay.
+- At 80×24 the blank lines go. When it is still too high, the container rows are cut first, then the end of "What it means", each with a `…` row in its place; the next step and the keys always stay.
 
 A pod with an owner, 120×36:
 

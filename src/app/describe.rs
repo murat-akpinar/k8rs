@@ -302,11 +302,16 @@ fn kind_subject(app: &App) -> Option<Subject> {
     })
 }
 
+// What `d` and `y` open: the object of the selected row, which is also the one a popup shows.
+pub fn selected_subject(app: &App) -> Option<Subject> {
+    match selected_pod(app) {
+        Some((namespace, name)) => Some(Subject::Pod { namespace, name }),
+        None => node_subject(app).or_else(|| kind_subject(app)),
+    }
+}
+
 pub(super) fn subject_and_uid(app: &App) -> Option<(Subject, String)> {
-    let subject = match selected_pod(app) {
-        Some((namespace, name)) => Subject::Pod { namespace, name },
-        None => node_subject(app).or_else(|| kind_subject(app))?,
-    };
+    let subject = selected_subject(app)?;
     let uid = match &subject {
         Subject::Pod { namespace, name } => pod_object(app, namespace, name)?.metadata.uid.clone(),
         Subject::Node { name } => {

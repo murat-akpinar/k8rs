@@ -2,11 +2,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState};
+use ratatui::widgets::{Cell, Paragraph, Row, TableState};
 
 use super::{
-    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, height, popup_block,
-    selectable_table, titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_scrollbar, fit_popup, fit_text,
+    height, popup_chrome, selectable_table, titled_block,
 };
 use crate::app::{App, running_pods};
 use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow, ShellCommand};
@@ -335,13 +335,13 @@ fn container_lines(pod: &PodRow, f: &Finding, width: usize, t: &Theme) -> Vec<Li
     ]
 }
 
-fn detail_lines(
+fn detail_text(
     f: &Finding,
     pod: Option<&PodRow>,
     wide: bool,
     width: usize,
     t: &Theme,
-) -> Vec<Line<'static>> {
+) -> PopupText {
     let room = width.saturating_sub(INDENT.len() + LABEL);
     let status = format!(
         "{} {}{SEPARATOR}{}",
@@ -349,49 +349,44 @@ fn detail_lines(
         word(f.severity),
         f.status
     );
-    let mut lines = vec![
-        labelled(
-            "Status",
-            Span::styled(fit_text(&status, room), style(f.severity, t)),
-            t,
-        ),
+    let status = Span::styled(fit_text(&status, room), style(f.severity, t));
+    let mut top = vec![
+        labelled("Status", status, t),
         Line::default(),
         Line::styled(format!("{INDENT}What it means"), t.muted),
     ];
     let text_room = width.saturating_sub(DEEP.len());
     for l in wrap(&sentence(&f.why), text_room) {
-        lines.push(plain(format!("{DEEP}{l}"), t.text, width));
+        top.push(plain(format!("{DEEP}{l}"), t.text, width));
     }
-    lines.push(Line::default());
+    top.push(Line::default());
+    let (mut cut, mut end) = (Vec::new(), Vec::new());
     if let Some(pod) = pod {
-        lines.extend(container_lines(pod, f, width, t));
+        cut = container_lines(pod, f, width, t);
         if wide {
             let place = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
             let value = Span::styled(fit_text(&place, room), t.text);
-            lines.extend([labelled("Where", value, t), Line::default()]);
+            end.extend([labelled("Where", value, t), Line::default()]);
         }
     }
-    lines.push(Line::styled(format!("{INDENT}Next step to learn"), t.muted));
+    end.push(Line::styled(format!("{INDENT}Next step to learn"), t.muted));
     for command in &f.commands {
-        lines.push(plain(format!("{DEEP}$ {command}"), t.accent, width));
-        lines.push(plain(
-            format!("{DEEP}{}", purpose(command.as_ref())),
-            t.muted,
-            width,
-        ));
+        end.push(plain(format!("{DEEP}$ {command}"), t.accent, width));
+        let purpose = purpose(command.as_ref());
+        end.push(plain(format!("{DEEP}{purpose}"), t.muted, width));
     }
     if wide {
-        lines.insert(0, Line::default());
-        lines.push(Line::default());
+        top.insert(0, Line::default());
+        end.push(Line::default());
     }
-    lines
+    PopupText { top, cut, end }
 }
 
 fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
     let t = &app.theme;
     let wide = inner.width + BORDERS >= WIDE;
     let width = usize::from(inner.width.saturating_sub(BORDERS));
-    let lines = detail_lines(
+    let text = detail_text(
         f,
         pod_of(app, f),
         wide,
@@ -399,17 +394,17 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
         t,
     );
     // The first row stays visible above the popup, as in docs/screens.md.
-    let room = inner.height.saturating_sub(1);
-    let rows = height(&lines).saturating_add(BORDERS).min(room);
+    let chrome = popup_chrome(app);
+    let room = usize::from(inner.height.saturating_sub(1 + chrome));
+    let lines = fit_popup(text, true, room);
+    let rows = height(&lines) + chrome;
     let area = Rect {
         y: inner.y + 1,
         height: rows,
         ..inner
     };
     let area = area.centered_horizontally(Constraint::Length(inner.width));
-    frame.render_widget(Clear, area);
-    let block = popup_block(format!("Problem · {}", target(f)), " esc close ", t);
-    frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
+    draw_popup(frame, area, format!("Problem · {}", target(f)), lines, app);
 }
 
 #[cfg(test)]

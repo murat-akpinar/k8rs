@@ -3,12 +3,12 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::TableState;
-use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Paragraph, Row};
+use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Row};
 
 use super::problems::{sentence, wrap};
 use super::{
-    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, height, popup_block,
-    selectable_table, titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_scrollbar, fit_popup, fit_text,
+    format_age, height, popup_block, popup_chrome, selectable_table, titled_block,
 };
 use crate::app::{
     App, Picker, findings_of, in_scope, namespaces, picker_row, pod_object, visible_pods,
@@ -329,45 +329,32 @@ fn container_lines(pod: &PodRow, width: usize, t: &Theme) -> Vec<Line<'static>> 
     lines
 }
 
-fn detail_lines(
-    pod: &PodRow,
-    why: &[String],
-    wide: bool,
-    width: usize,
-    t: &Theme,
-) -> Vec<Line<'static>> {
+fn detail_text(pod: &PodRow, why: &[String], width: usize, t: &Theme) -> PopupText {
     let room = width.saturating_sub(INDENT.len() + LABEL);
     let status = Span::styled(fit_text(&pod.status, room), health_style(pod.health, t));
-    let mut lines = vec![labelled("Status", status, t)];
+    let mut top = vec![Line::default(), labelled("Status", status, t)];
     if !why.is_empty() {
-        lines.push(Line::styled(format!("{INDENT}What it means"), t.muted));
-        lines.extend(
+        top.push(Line::styled(format!("{INDENT}What it means"), t.muted));
+        top.extend(
             why.iter()
                 .map(|l| plain(format!("{DEEP}{l}"), t.text, width)),
         );
     }
-    lines.push(Line::default());
-    lines.extend(container_lines(pod, width, t));
-    lines.push(Line::default());
+    top.push(Line::default());
     let place = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
-    let room = width.saturating_sub(INDENT.len() + LABEL);
-    lines.push(labelled(
-        "Where",
-        Span::styled(fit_text(&place, room), t.text),
-        t,
-    ));
-    lines.push(Line::default());
+    let place = Span::styled(fit_text(&place, room), t.text);
     let (cmd, why) = next_step(pod);
-    lines.extend([
+    let end = vec![
+        Line::default(),
+        labelled("Where", place, t),
+        Line::default(),
         Line::styled(format!("{INDENT}Next step to learn"), t.muted),
         plain(format!("{DEEP}$ {cmd}"), t.accent, width),
         plain(format!("{DEEP}{why}"), t.muted, width),
-    ]);
-    if wide {
-        lines.insert(0, Line::default());
-        lines.push(Line::default());
-    }
-    lines
+        Line::default(),
+    ];
+    let cut = container_lines(pod, width, t);
+    PopupText { top, cut, end }
 }
 
 fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
@@ -377,13 +364,13 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
     let width = POPUP_WIDTH.min(inner.width.saturating_sub(2 * POPUP_MARGIN));
     let room = usize::from(width.saturating_sub(2));
     let why = why_lines(app, pod, room.saturating_sub(DEEP.len()));
-    let lines = detail_lines(pod, &why, wide, room, t);
-    let height = height(&lines).saturating_add(2).min(inner.height);
+    let chrome = popup_chrome(app);
+    let rows_room = usize::from(inner.height.saturating_sub(chrome));
+    let lines = fit_popup(detail_text(pod, &why, room, t), wide, rows_room);
+    let height = height(&lines) + chrome;
     let area = inner.centered(Constraint::Length(width), Constraint::Length(height));
-    frame.render_widget(Clear, area);
     let title = format!("Pod · {}/{}", pod.namespace, pod.name);
-    let block = popup_block(title, " esc close ", t);
-    frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
+    draw_popup(frame, area, title, lines, app);
 }
 
 pub(super) fn draw_picker(frame: &mut Frame, inner: Rect, app: &App, p: &Picker) {

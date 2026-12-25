@@ -114,6 +114,7 @@
 - Compare each node's kubelet version with the API server
 - List signing requests and certificate expiry in Analysis
 - Show how full the cluster is on Overview, certificates as plain numbers
+- Read keys in the pod, problem and node popups
 
 ### Fixes
 

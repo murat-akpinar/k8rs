@@ -4,7 +4,9 @@ use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::{WIDE, height, title, titled_block};
-use crate::app::{App, LogView, Report, Tab, end_reason, entry, table_len};
+use crate::app::{
+    App, LogView, Report, Subject, Tab, end_reason, entry, selected_subject, table_len,
+};
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
 
@@ -50,9 +52,7 @@ fn over(everywhere: Keys, title: &str, own: Keys) -> Help {
 
 // The keys of what is open under the popup, in the order `handle_key` gives them out.
 fn help(app: &App) -> Help {
-    if app.detail {
-        over(vec![HELP], "In a popup", vec![CLOSE_POPUP])
-    } else if app.describe.is_some() {
+    if app.describe.is_some() {
         over(vec![SCROLL, HELP], "In a describe view", vec![CLOSE_VIEW])
     } else if let Some(view) = &app.yaml {
         let hidden = view.doc.as_ref().is_some_and(|d| d.hidden);
@@ -66,6 +66,8 @@ fn help(app: &App) -> Help {
         over(vec![MOVE, HELP], "In a node's pods", own)
     } else if app.log.is_some() || app.contexts.is_some() || app.picker.is_some() {
         over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
+    } else if app.detail {
+        over(vec![HELP], "In a popup", popup_keys(app))
     } else {
         let title = format!("On {}", title(app.tab));
         let own = match app.overview {
@@ -75,6 +77,14 @@ fn help(app: &App) -> Help {
         let mut everywhere = vec![TABS, MOVE, CONTEXT, RETRY, HELP];
         everywhere.retain(|k| *k != MOVE || has_rows(app));
         over(everywhere, &title, own)
+    }
+}
+
+fn popup_keys(app: &App) -> Keys {
+    match selected_subject(app) {
+        Some(Subject::Pod { .. }) => vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML],
+        Some(Subject::Node { .. }) => vec![CLOSE_POPUP, DESCRIBE_YAML],
+        Some(Subject::Kind { .. }) | None => vec![CLOSE_POPUP],
     }
 }
 

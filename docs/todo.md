@@ -1962,7 +1962,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
   - **Answers (user, 2026-12-25):** approved as drawn (`docs/screens.md`, "Write dialogs"). The Problems and Nodes popups take their keys too; removing a protection asks for the context's name; a running drain keeps the screen, `Esc` stops it, `q` and `x` do nothing.
 
-- [ ] Pod popup: the read keys (user, 2026-12-25)
+- [x] Pod popup: the read keys (user, 2026-12-25)
   - Uses: the popup mockup; `open_log`, `open_describe`, `open_yaml`; the `app.detail` arm of `handle_key` (`src/app.rs`), which swallows every key today
   - Produces: `l`, `d` and `y` work while the pod popup is open and act on the pod it shows; the popup lists them. The Problems popup takes them too (a finding without a pod keeps the keys its row has), and the Node popup takes `d` and `y`. `Esc` from the view comes back to the popup. The write keys join the row in their own boxes.
   - Acceptance: a test per key through `handle_key` with the popup open; `Esc` from the view comes back as the mockup says; keys the popup does not list still do nothing

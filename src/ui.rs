@@ -18,11 +18,11 @@ use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, HighlightSpacing, Paragraph, Row, Scrollbar, ScrollbarOrientation,
-    ScrollbarState, Table, Tabs, Wrap,
+    Block, BorderType, Borders, Clear, HighlightSpacing, Paragraph, Row, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Table, Tabs, Wrap,
 };
 
-use crate::app::{App, TABS, Tab, entry, has_unreadable, number};
+use crate::app::{App, Subject, TABS, Tab, entry, has_unreadable, number, selected_subject};
 use crate::k8s::{Overview, ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
@@ -354,6 +354,69 @@ fn view_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> Bl
 
 fn popup_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> Block<'a> {
     view_block(name, keys, t).style(t.popup)
+}
+
+// A detail popup's text; `cut` are the rows it gives up first when it is too high.
+struct PopupText {
+    top: Vec<Line<'static>>,
+    cut: Vec<Line<'static>>,
+    end: Vec<Line<'static>>,
+}
+
+const POPUP_BORDERS: u16 = 2;
+// The rule and the keys under it.
+const POPUP_KEY_ROWS: u16 = 2;
+
+// The keys that work on what the popup shows (`detail_key`), with its two columns of indent.
+fn popup_keys(app: &App) -> Option<&'static str> {
+    match selected_subject(app)? {
+        Subject::Pod { .. } => Some("  l logs     d describe   y YAML"),
+        Subject::Node { .. } => Some("  d describe   y YAML"),
+        Subject::Kind { .. } => None,
+    }
+}
+
+fn popup_chrome(app: &App) -> u16 {
+    POPUP_BORDERS + popup_keys(app).map_or(0, |_| POPUP_KEY_ROWS)
+}
+
+// The text in `room` rows: blank lines go first (always when not `roomy`), then `cut`, then the
+// last rows of `top`; a `…` row says where. `end` stays.
+fn fit_popup(text: PopupText, roomy: bool, room: usize) -> Vec<Line<'static>> {
+    let mut parts = [text.top, text.cut, text.end];
+    let total = |parts: &[Vec<Line>; 3]| parts.iter().map(Vec::len).sum::<usize>();
+    if !roomy || total(&parts) > room {
+        parts
+            .iter_mut()
+            .for_each(|p| p.retain(|line| line.width() > 0));
+    }
+    for i in [1, 0] {
+        let over = total(&parts).saturating_sub(room);
+        let part = &mut parts[i];
+        if over > 0 && !part.is_empty() {
+            part.truncate(part.len().saturating_sub(over + 1));
+            part.push(Line::raw("    …"));
+        }
+    }
+    parts.into_iter().flatten().take(room).collect()
+}
+
+fn draw_popup(frame: &mut Frame, area: Rect, title: String, lines: Vec<Line<'static>>, app: &App) {
+    let t = &app.theme;
+    frame.render_widget(Clear, area);
+    let block = popup_block(title, " esc close ", t);
+    frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
+    let Some(keys) = popup_keys(app) else {
+        return;
+    };
+    let row = |from_bottom: u16| Rect {
+        y: area.bottom().saturating_sub(from_bottom),
+        height: 1,
+        ..area
+    };
+    let rule = "─".repeat(usize::from(area.width.saturating_sub(POPUP_BORDERS)));
+    frame.render_widget(Line::styled(format!("├{rule}┤"), t.border), row(3));
+    frame.render_widget(Line::styled(keys, t.text), inset(row(2)));
 }
 
 fn selectable_table<'a>(
@@ -1230,6 +1293,18 @@ mod tests {
             let h = usize::from(h);
             assert!(rows[h - 2].starts_with(" $ kubectl describe node k8rs-control-plane"));
             assert!(rows[h - 1].starts_with("  esc close"));
+        }
+    }
+
+    #[test]
+    fn the_node_popup_leaves_the_row_of_the_first_node_visible() {
+        let mut app = on_nodes(vec![kind_node("k8rs-control-plane")]);
+        app.detail = true;
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &app);
+            let all = rows.join("\n");
+            assert!(rows[5].starts_with("│▶k8rs-control-plane Ready"), "{all}");
+            assert!(all.contains("Kernel      7.3.8-1"), "{all}");
         }
     }
 
@@ -2548,7 +2623,10 @@ mod tests {
         app.detail = true;
         assert_eq!(
             help_group(&mut app),
-            ("In a popup".into(), vec!["Esc".into()])
+            (
+                "In a popup".into(),
+                vec!["Esc".into(), "l".into(), "d · y".into()]
+            )
         );
         app.detail = false;
         press(&mut app, 'n');
@@ -2737,6 +2815,77 @@ mod tests {
             assert!(rows[h - 2].starts_with(" $ kubectl describe pod api -n demo"));
             assert!(rows[h - 1].starts_with("  esc close"));
         }
+    }
+
+    #[test]
+    fn a_popup_lists_the_keys_of_its_object_under_a_rule() {
+        let mut node = on_nodes(vec![kind_node("n1")]);
+        let mut pod = on_pods();
+        let mut problem = on_problems();
+        let mut job = on_problems();
+        job.problems.findings[0].kind = crate::rules::Kind::Job;
+        for app in [&mut node, &mut pod, &mut problem, &mut job] {
+            app.detail = true;
+        }
+        for (app, keys) in [
+            (&node, Some("│  d describe   y YAML  ")),
+            (&pod, Some("│  l logs     d describe   y YAML  ")),
+            (&problem, Some("│  l logs     d describe   y YAML  ")),
+            (&job, None),
+        ] {
+            for (w, h) in [(120, 36), (80, 24), (120, 24)] {
+                let rows = screen(w, h, app);
+                let end = rows.iter().position(|r| r.contains(" esc close ─╯"));
+                let end = end.unwrap();
+                match keys {
+                    Some(keys) => {
+                        assert!(rows[end - 1].contains(keys), "{}", rows.join("\n"));
+                        assert!(rows[end - 2].contains("├──"), "{}", rows.join("\n"));
+                        assert!(rows[end - 2].contains("──┤"));
+                    }
+                    None => assert!(!rows.join("\n").contains('├')),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_popup_that_is_too_high_gives_up_container_rows_and_keeps_its_keys() {
+        let mut app = on_pods();
+        app.detail = true;
+        app.pods[0].containers = (0..9)
+            .map(|i| crate::k8s::ContainerRow {
+                name: format!("c{i}"),
+                ..Default::default()
+            })
+            .collect();
+        let all = screen(80, 24, &app).join("\n");
+        for kept in ["Status", "c0", "    …", "Where", "Next step", "l logs"] {
+            assert!(all.contains(kept), "{kept}: {all}");
+        }
+        assert!(!all.contains("c8"), "{all}");
+        app.pods[0].containers.truncate(1);
+        assert!(!screen(80, 24, &app).join("\n").contains("    …"));
+    }
+
+    #[test]
+    fn a_popup_text_that_is_too_long_is_cut_with_a_mark_and_keeps_its_end() {
+        let part = |name: &str, n: usize| -> Vec<Line<'static>> {
+            (0..n).map(|i| Line::raw(format!("{name}{i}"))).collect()
+        };
+        let fit = |top, cut, room| -> Vec<String> {
+            let text = PopupText {
+                top: part("t", top),
+                cut: part("c", cut),
+                end: part("e", 2),
+            };
+            let lines = fit_popup(text, true, room);
+            lines.iter().map(|l| l.to_string().trim().into()).collect()
+        };
+        assert_eq!(fit(2, 2, 6), ["t0", "t1", "c0", "c1", "e0", "e1"]);
+        assert_eq!(fit(2, 3, 6), ["t0", "t1", "c0", "…", "e0", "e1"]);
+        assert_eq!(fit(5, 3, 6), ["t0", "t1", "…", "…", "e0", "e1"]);
+        assert_eq!(fit(5, 0, 5), ["t0", "t1", "…", "e0", "e1"]);
     }
 
     #[test]

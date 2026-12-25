@@ -2,11 +2,11 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Clear, Paragraph, Row, TableState};
+use ratatui::widgets::{Cell, Paragraph, Row, TableState};
 
 use super::{
-    MARKER_WIDTH, WIDE, draw_scrollbar, fit_text, format_age, popup_block, selectable_table,
-    titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_popup, draw_scrollbar, fit_popup, fit_text, format_age,
+    popup_chrome, selectable_table, titled_block,
 };
 use crate::app::App;
 use crate::k8s::NodeRow;
@@ -140,7 +140,7 @@ pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App, now: Timestam
         );
     }
     if let Some(node) = app.detail.then(|| app.nodes.get(app.selected)).flatten() {
-        draw_detail(frame, inner, below + hint_rows, node, &app.theme);
+        draw_detail(frame, inner, below + hint_rows, node, app);
     }
 }
 
@@ -235,13 +235,24 @@ fn detail_lines(node: &NodeRow, wide: bool, width: usize, t: &Theme) -> Vec<Line
     lines
 }
 
+// The header and the first node, which the popup leaves visible.
+const TABLE_TOP: usize = 2;
+
 // Placed under the table so the selected row stays visible, moved up when it would not fit.
-fn draw_detail(frame: &mut Frame, inner: Rect, below: u16, node: &NodeRow, t: &Theme) {
+fn draw_detail(frame: &mut Frame, inner: Rect, below: u16, node: &NodeRow, app: &App) {
     // The body's borders take two columns.
     let wide = inner.width + 2 >= WIDE;
     let width = POPUP_WIDTH.min(inner.width.saturating_sub(2 * POPUP_MARGIN));
-    let lines = detail_lines(node, wide, usize::from(width.saturating_sub(2)), t);
-    let height = super::height(&lines).saturating_add(2).min(inner.height);
+    let text = PopupText {
+        top: detail_lines(node, wide, usize::from(width.saturating_sub(2)), &app.theme),
+        cut: Vec::new(),
+        end: Vec::new(),
+    };
+    let chrome = popup_chrome(app);
+    let room = usize::from(inner.height.saturating_sub(chrome));
+    let roomy = text.top.len() + TABLE_TOP <= room;
+    let lines = fit_popup(text, roomy, room);
+    let height = super::height(&lines) + chrome;
     let top = (below + u16::from(wide)).min(inner.bottom().saturating_sub(height));
     let area = Rect {
         x: inner.x + inner.width.saturating_sub(width) / 2,
@@ -249,9 +260,7 @@ fn draw_detail(frame: &mut Frame, inner: Rect, below: u16, node: &NodeRow, t: &T
         width,
         height,
     };
-    frame.render_widget(Clear, area);
-    let block = popup_block(format!("Node · {}", node.name), " esc close ", t);
-    frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
+    draw_popup(frame, area, format!("Node · {}", node.name), lines, app);
 }
 
 #[cfg(test)]

@@ -28,7 +28,7 @@ use contexts::contexts_key;
 pub use contexts::{ContextPicker, open_contexts, reset_for_context, resume_view};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
-    describe_of, line_count,
+    describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
 pub use logs::{
@@ -145,6 +145,8 @@ pub struct App {
     pub switch_request: Option<String>,
     pub selected: usize,
     pub detail: bool,
+    // The row (and its popup) an open view came from, while its list does not have it.
+    pub lost_row: Option<((String, String), bool)>,
     pub resources: Resources,
     // Set by a key; the event loop starts the kind's watch and clears it.
     pub kind_request: Option<KindRequest>,
@@ -414,10 +416,19 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
     }
 }
 
+fn view_open(app: &App) -> bool {
+    app.log.is_some() || app.describe.is_some() || app.yaml.is_some()
+}
+
 fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
-    let before = row_keys(app).into_iter().nth(app.selected);
+    let detail = app.detail;
+    let selected = |app: &App| row_keys(app).into_iter().nth(app.selected);
+    let before = app
+        .lost_row
+        .take()
+        .or_else(|| selected(app).map(|key| (key, detail)));
     change(app);
-    if let Some(key) = before {
+    if let Some((key, detail)) = before {
         let keys = row_keys(app);
         let same = |(id, status): &(String, String)| *id == key.0 && *status == key.1;
         match keys
@@ -425,8 +436,11 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
             .position(same)
             .or_else(|| keys.iter().position(|(id, _)| *id == key.0))
         {
-            Some(at) => app.selected = at,
-            None => app.detail = false,
+            Some(at) => (app.selected, app.detail) = (at, detail),
+            None => {
+                app.detail = false;
+                app.lost_row = view_open(app).then_some((key, detail));
+            }
         }
     }
     clamp_selection(app);
@@ -489,12 +503,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.contexts_request = true;
             app.contexts_loading = true;
         }
-        _ if app.help || app.detail => {}
+        _ if app.help => {}
         code if app.describe.is_some() => describe_key(app, code),
         code if app.yaml.is_some() => yaml_key(app, code),
         code if app.log.is_some() => log_key(app, code),
         code if app.contexts.is_some() => contexts_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
+        code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
 }
@@ -516,20 +531,25 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
 fn close(app: &mut App) {
     if app.contexts_loading {
         app.contexts_loading = false;
-    } else if app.yaml.is_some() && !app.help {
+    } else if app.help {
+        app.help = false;
+    } else if app.yaml.is_some() {
         close_yaml(app);
-    } else if app.describe.is_some() && !app.help {
+    } else if app.describe.is_some() {
         close_describe(app);
-    } else if app.log.is_some() && !app.help {
+    } else if app.log.is_some() {
         close_log(app);
-    } else if app.drain.open.is_some() && !app.help {
+    } else if app.drain.open.is_some() {
         close_node(app);
-    } else if app.help || app.detail || app.picker.is_some() || app.contexts.is_some() {
-        (app.help, app.detail, app.picker, app.contexts) = (false, false, None, None);
+    } else if app.detail || app.picker.is_some() || app.contexts.is_some() {
+        (app.detail, app.picker, app.contexts) = (false, None, None);
     } else if app.tab == Tab::Pods
         || (app.tab == Tab::Resources && !app.resources.row_filter.is_empty())
     {
         set_filter(app, String::clear);
+    }
+    if !view_open(app) {
+        app.lost_row = None;
     }
 }
 
@@ -643,6 +663,17 @@ fn pod_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('n') => open_picker(app),
         code => table_key(app, code, visible_pods(app).len()),
+    }
+}
+
+// The popup shows the selected row, so its keys are the row's; `detail` stays set and `Esc` from
+// the view comes back to it.
+fn detail_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Char('l') => open_log(app),
+        KeyCode::Char('d') => open_describe(app),
+        KeyCode::Char('y') => open_yaml(app),
+        _ => {}
     }
 }
 
@@ -1643,6 +1674,155 @@ mod tests {
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Enter);
         assert!(!a.detail);
+    }
+
+    fn with_popup(tab: Tab, kind: crate::rules::Kind) -> App {
+        let mut a = connected(app());
+        apply_pods(
+            &mut a,
+            KindUpdate::Listed(vec![pod_json("a", None), pod_json("b", None)]),
+        );
+        let node = serde_json::json!({"metadata": {"name": "b", "uid": "uid-n"}});
+        apply_nodes(
+            &mut a,
+            KindUpdate::Listed(vec![serde_json::from_value(node).unwrap()]),
+        );
+        let namespace = (kind != crate::rules::Kind::Node).then(|| "lab".to_owned());
+        a.problems.findings = vec![crate::rules::Finding {
+            kind,
+            namespace,
+            ..finding("b")
+        }];
+        a.tab = tab;
+        a.selected = usize::from(tab == Tab::Pods);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.detail);
+        a
+    }
+
+    fn opened(a: &App) -> Option<String> {
+        let log = a
+            .log
+            .as_ref()
+            .map(|v| format!("log {}/{}", v.namespace, v.pod));
+        let describe = a.describe.as_ref();
+        let yaml = a.yaml.as_ref();
+        log.or(describe.map(|v| format!("describe {}", v.subject.title())))
+            .or(yaml.map(|v| format!("yaml {}", v.subject.title())))
+    }
+
+    #[test]
+    fn the_read_keys_work_in_a_popup_and_esc_comes_back_to_it() {
+        use crate::rules::Kind;
+        let (pod, node) = ("Pod · lab/b", "Node · b");
+        for (tab, kind, title) in [
+            (Tab::Pods, Kind::Pod, pod),
+            (Tab::Problems, Kind::Pod, pod),
+            (Tab::Problems, Kind::Node, node),
+            (Tab::Nodes, Kind::Node, node),
+        ] {
+            let log = (title == pod).then(|| "log lab/b".to_owned());
+            for (key, want) in [
+                ('l', log),
+                ('d', Some(format!("describe {title}"))),
+                ('y', Some(format!("yaml {title}"))),
+            ] {
+                let mut a = with_popup(tab, kind);
+                let at = a.selected;
+                press(&mut a, KeyCode::Char(key));
+                assert_eq!(opened(&a), want, "{tab:?} {key}");
+                if want.is_none() {
+                    continue;
+                }
+                press(&mut a, KeyCode::Char('j'));
+                press(&mut a, KeyCode::Char('?'));
+                press(&mut a, KeyCode::Esc);
+                assert_eq!(opened(&a), want, "Esc closes the help first");
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((opened(&a), a.detail, a.selected), (None, true, at));
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((a.detail, a.selected), (false, at));
+            }
+        }
+    }
+
+    #[test]
+    fn keys_a_popup_does_not_list_do_nothing() {
+        use crate::rules::Kind;
+        let others = "rx/njkgGfpcv1e".chars().map(KeyCode::Char);
+        let others = others.chain([KeyCode::Enter, KeyCode::Tab, KeyCode::Down, KeyCode::Delete]);
+        let jobs = ['l', 'd', 'y'].map(|c| (Tab::Problems, Kind::Job, KeyCode::Char(c)));
+        for (tab, kind, key) in others
+            .flat_map(|key| {
+                [
+                    (Tab::Pods, Kind::Pod, key),
+                    (Tab::Problems, Kind::Pod, key),
+                    (Tab::Nodes, Kind::Node, key),
+                ]
+            })
+            .chain(jobs)
+        {
+            let mut a = with_popup(tab, kind);
+            let before = (a.tab, a.selected);
+            press(&mut a, key);
+            assert_eq!((a.tab, a.selected), before, "{key:?}");
+            assert!(a.detail && opened(&a).is_none(), "{tab:?} {key:?}");
+            assert!(!a.typing && !a.contexts_loading && !a.relist && a.picker.is_none());
+        }
+    }
+
+    #[test]
+    fn a_pod_deleted_under_its_view_leaves_no_popup_of_another_pod() {
+        let mut a = with_popup(Tab::Pods, crate::rules::Kind::Pod);
+        press(&mut a, KeyCode::Char('d'));
+        apply_pods(&mut a, KindUpdate::Deleted(pod_json("b", None)));
+        assert_eq!(opened(&a).as_deref(), Some("describe Pod · lab/b"));
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.detail && opened(&a).is_none());
+    }
+
+    fn set_findings(a: &mut App, names: &[&str]) {
+        keeping_selection(a, |a| {
+            a.problems.findings = names.iter().map(|n| finding(n)).collect();
+        });
+    }
+
+    #[test]
+    fn a_finding_that_leaves_and_returns_under_a_view_gets_its_popup_back() {
+        for key in ['l', 'd', 'y'] {
+            let mut a = with_popup(Tab::Problems, crate::rules::Kind::Pod);
+            set_findings(&mut a, &["a", "b", "c"]);
+            assert_eq!((a.selected, a.detail), (1, true));
+            press(&mut a, KeyCode::Char(key));
+            set_findings(&mut a, &["a", "c"]);
+            set_findings(&mut a, &["c"]);
+            set_findings(&mut a, &["a", "b", "c"]);
+            press(&mut a, KeyCode::Esc);
+            assert_eq!((a.selected, a.detail), (1, true), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_finding_that_returns_after_the_view_closed_opens_nothing() {
+        let mut a = with_popup(Tab::Problems, crate::rules::Kind::Pod);
+        press(&mut a, KeyCode::Char('d'));
+        set_findings(&mut a, &["a"]);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.selected, a.detail), (0, false));
+        press(&mut a, KeyCode::Char('d'));
+        set_findings(&mut a, &["a", "b"]);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.selected, a.detail), (0, false));
+    }
+
+    #[test]
+    fn esc_closes_the_help_over_a_popup_first() {
+        let mut a = with_popup(Tab::Pods, crate::rules::Kind::Pod);
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Char('d'));
+        assert!(opened(&a).is_none());
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.help && a.detail);
     }
 
     #[test]
