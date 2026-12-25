@@ -1932,7 +1932,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - **`--read-only`:** writes are unreachable at the type level. Whether writes are on or off by default is the user's call, and it is recorded here.
     - **Where writes live:** only in `src/ops.rs`. A `clippy.toml` `disallowed-methods` ban covers everything else.
     - **Keys:** confirm or change the provisional write keys in the `docs/screens.md` key table (Phase 4), and mark them final. Already chosen (user, 2026-12-25): `e m t s Delete` on a pod, in the list and in the popup, and `u` in Problems and Deployments.
-    - **Production guard:** contexts the user marks start with writes off (see its box). The record says where the marks are stored and how writes are turned on for a marked context.
+    - **Production guard:** contexts the user marks start with writes off (see its box). The record says where the marks are stored and how writes are turned on for a marked context. `--read-only` always wins over that.
   - In the same box, with the user's approval, reword:
     - PROJECT.md: the write line leaves "Out of v1", and "works when" lines for writes are added
     - `.claude/rules/kubernetes.md:8`
@@ -1955,6 +1955,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the follow-up status line: progress, stuck with its reason, done
     - `u` in Problems, and the confirmation that names the image it goes back to
     - the production guard: the red header (with a word, so colour is not the only signal), the mark in the context picker and its key, and turning writes on
+    - the scale number input, with a refused value
+    - the drain dialog, its progress and its end message (done, stopped, timed out), and what `Esc`, `q` and `x` do while a drain runs
+    - the local port input of a port-forward, with a port already in use
     - one key per operation, as made final in the write decision (provisional in the Phase 4 key table)
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24
 
@@ -1972,15 +1975,25 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `AuditLog::open(path: &Path) -> Result<AuditLog>`: stdlib only, `O_APPEND`, file mode 0600, directory mode 0700
     - `AuditLog::append(&self, entry: &AuditEntry) -> Result<()>`
     - `audit_path(env: impl Fn(&str) -> Option<String>) -> PathBuf`: `XDG_STATE_HOME`, then `HOME`
-  - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge
+  - Produces: the `--read-only` flag, `App.read_only: bool`, and the header badge; plus the flag that turns writes on, if the decision says they are off by default, with a parse test for both
+  - Acceptance: unit test: a newline or control character in any field of an `AuditEntry` cannot forge a second line
   - Acceptance: unit tests for `audit_line`, `audit_path`, and for `AuditLog` creating a 0600 file and appending (in `std::env::temp_dir()`, file removed by name)
   - Acceptance: `cargo run --locked -- --read-only` shows the badge (tui-snapshot)
   - security-reviewer
 
+- [ ] Two kubeconfig files that use the same name (user, 2026-12-25)
+  - Why: with `$KUBECONFIG=a:b` the first file wins for every cluster, user and context name, and the second entry is dropped without a word (`read_kubeconfig`, `src/k8s/setup.rs`; `Kubeconfig::merge`, kube-client 5.3.0). When both files call their cluster `kubernetes`, a context of the second file connects to the first file's cluster. kubectl merges the same way, but with writes it means changing the wrong cluster. Comes before "Production guard", which marks contexts by name.
+  - Ask the user first: the text of the warning, where it shows, and whether writes are off in an affected context. `docs/screens.md` is changed before the code.
+  - Uses: `read_kubeconfig`, `kubeconfig_paths`, `tilde` (`src/k8s/setup.rs`); the context picker
+  - Produces: a pure function that finds the names defined with different content in more than one file, and the contexts they affect; the warning names the entry and the files, never a credential or any other content. The merge itself stays like kubectl's.
+  - Acceptance: unit tests: the same cluster, user and context name with different content; the same name with the same content (no warning); no shared name; one file; the warning of a user entry holds no token
+  - Acceptance: tui-snapshot with two throwaway kubeconfig files that share a cluster name
+  - security-reviewer
+
 - [ ] Production guard (user, 2026-12-25)
   - Uses: the write decision; the context picker; `App.read_only`; the saved-theme file code (decision 005)
-  - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks".
-  - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off
+  - Produces: the user marks a context in the picker; the marks are kept under `~/.config/k8rs/`. A marked context gets the red header and starts with writes off. An unreadable marks file is reported and counts as "writes off", never as "no marks". The action the decision names turns writes on for the current context only; under `--read-only` it does nothing.
+  - Acceptance: unit tests: a mark survives a restart; switching from a marked to an unmarked context and back sets and unsets the guard; a broken file turns writes off; the action turns writes on, a context switch undoes it, and under `--read-only` it changes nothing
   - Acceptance: tui-snapshot of the header and the picker
   - security-reviewer
 
@@ -2009,14 +2022,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Op { RolloutRestart { kind: Workload, namespace: String, name: String, uid: String } }`, with `Workload { Deployment, StatefulSet, DaemonSet }`
     - `Verdict { allowed: bool, message: String }` and `Outcome { ok: bool, message: String }`
     - `Ops::new(client: Client, audit: AuditLog) -> Ops`
-    - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry
+    - `Ops::dry_run(&self, op: &Op) -> Result<Verdict>` and `Ops::apply(&self, op: &Op) -> Result<Outcome>`, each writing one audit entry; `Ops::cancel(&self, op: &Op) -> Result<()>`, which only writes the "cancelled" entry
     - `App.ops: Option<Ops>`, which is `None` when `read_only`
+    - `Ops` holds the client of one cluster, so `switch_context` / `leave_context` (`src/main.rs`) drop it and build a new one for the new context; a write can never reach the old cluster
   - Restart patches `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` with `PatchParams` so it can dry-run. kube's `Api::restart` takes no params and cannot dry-run.
   - Acceptance: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -c "kube_client::api::Api::" clippy.toml` prints 28 and `grep -c "kube_core::request::Request::" clippy.toml` prints 13 (one full path per entry)
   - Acceptance: a scratch `Api::patch` call and a scratch `Request::patch` builder call in another file each fail `cargo clippy --locked --all-targets -- -D warnings`. Try it, paste the output, revert it.
   - Acceptance: no raw write requests elsewhere → this prints nothing: `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"`
   - Acceptance: `cargo test --locked -- --ignored ops_restart`. The test refuses to run unless the context is `kind-k8rs`. Dry-run leaves `kubectl --context kind-k8rs rollout history deploy/web -n lab` unchanged; apply adds one revision; the audit log gains two lines.
   - Acceptance: unit test: an `App` built with `read_only` has `ops == None`
+  - Acceptance: unit test: leaving a context clears `App.ops`
+  - Acceptance: unit test: when the audit line cannot be written, no API call is made
   - security-reviewer
 
 - [ ] The owner of a pod (user, 2026-12-25)
@@ -2027,25 +2043,45 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot of the popup of a `lab/web-*` pod and of `lab/crash`
   - security-reviewer
 
+- [ ] Pasted text never presses a key (from the k9s comparison, 2026-12-25)
+  - Why: k8rs does not turn on bracketed paste, so a paste arrives as single key presses (`spawn_terminal_reader` and the `Event::Key` arm, `src/main.rs`). Harmless while k8rs only reads; with write keys a paste can open a dialog and answer it. In k9s a paste scaled a Deployment to 1,000 (https://github.com/derailed/k9s/issues/4292, open). Comes before the first write key.
+  - Ask the user first: does a paste go into the typed-name prompt and the number input, or are those typed by hand? The answer goes into `docs/screens.md`; Scale and Delete pod, which add those inputs, follow it. Into the `/` filter it goes as text, up to `MAX_FILTER`.
+  - Uses: `EnableBracketedPaste` / `DisableBracketedPaste` and `Event::Paste` (crossterm 0.29, feature `bracketed-paste`, on by default); the `terminal-lifecycle` feature
+  - Produces: a paste goes to an open text input, through `strip_control` and as one line, or nowhere. Leaving the terminal, by quit or by panic, turns it off again; ratatui's panic hook does not do that (`ratatui-0.30.2/src/init.rs`), so k8rs adds its own step.
+  - Acceptance: unit tests: a paste holding `s`, digits and newlines changes nothing on every tab; in the filter it is text and does not press `Enter`
+  - Acceptance: in tmux, `tmux paste-buffer -p` on Pods does nothing, and into `/` filters; after quitting, and after a panic (`K8RS_TEST_PANIC`), a paste into the shell shows no `200~`
+
 - [ ] Rollout restart from the UI
   - Uses: `Op::RolloutRestart`, `Ops`, `Verdict`; the dialog mockups; the workload views from Phase 4; the owner of a pod (`t` on a pod restarts its owner, and the dialog names it)
-  - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
+  - Produces: `Confirm { op: Op, verdict: Verdict, needs_name: bool, typed: String }` in `App`, and `Confirm::can_confirm(&self) -> bool`. In write mode the help line "k8rs only reads…" is replaced as the mockup says. A context switch drops the open `Confirm`. The dialog stores its target uid and never derives it from the current selection; otherwise a watch event could change the target while the dialog is open (see `tmp/reference/PRIOR-ART.md`, "Destructive actions").
   - Acceptance, with writes enabled (the default or its flag, per the decision):
     - restarting `lab/web` replaces its pods, `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision, and the audit log gains a line
     - Esc makes no call and writes a "cancelled" line
   - Acceptance: unit test: a watch event while the dialog is open does not change its target
+  - Acceptance: unit tests: `can_confirm()` is false when the dry-run was rejected; leaving the context drops the dialog
+  - Acceptance: tui-snapshot of the help in write mode and under `--read-only`
   - Acceptance: under `--read-only` the key does nothing and its hint is absent (tui-snapshot)
   - security-reviewer
 
 - [ ] Scale
   - Uses: `Ops`, `Confirm`, the workload views; the owner of a pod (`s` on a pod scales its owner)
   - Produces:
-    - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`
-    - a number input limited to `0..=SCALE_MAX` (= 100)
+    - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`: one patch, no read or update of the scale subresource, so a role that may `kubectl scale` may do it here (https://github.com/derailed/k9s/issues/4341)
+    - a number input limited to `0..=SCALE_MAX` (= 100) that opens with the current number, not 1 (https://github.com/derailed/k9s/issues/288); anything else is refused, not filtered to its digits (https://github.com/derailed/k9s/issues/4292). A current number above `SCALE_MAX` is shown, but only a value in the range can be sent
     - `scale_consequence(name: &str, from: i32, to: i32) -> String`, for example "2 → 0: every web pod stops"
   - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with one audit line per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
-  - Acceptance: unit tests for the input parsing and `scale_consequence`
+  - Acceptance: unit tests for the input parsing, a current number above `SCALE_MAX`, a paste into the input (as decided in the paste box), and `scale_consequence`
   - security-reviewer
+
+- [ ] Problems: a volume that does not attach or mount (user, 2026-12-25)
+  - Why: Problems shows nothing for it. `waiting_diagnosis` (`src/rules.rs`) skips `ContainerCreating` with no time limit, and the event watch asks for `reason=Unhealthy` only (`PROBE_EVENTS`). A restart, delete or drain can cause it, and "Follow-up after a restart or a scale" shows the reason Problems gives.
+  - Cases: the pod comes up on another node while the old one still holds the volume (`FailedAttachVolume`, Multi-Attach); `FailedMount`; the node was restarted.
+  - Ask the user first: the sentences, and how long a pod may be in `ContainerCreating` without such an event before it is a finding. `docs/screens.md` is changed before the code.
+  - Uses: `PROBE_EVENTS`, `is_probe_event`, `events_of_listed_pods`, `event_findings`, `next_wake` (`src/rules.rs`); the event watch (`src/main.rs`); `bounded`
+  - Produces: a finding that says which volume, which node and why. It goes away when the pod starts. The "events denied" note no longer speaks of probe failures only.
+  - Check: the pod describe shows the same events (not tried yet).
+  - Acceptance: unit tests for each case, for a pod that started since the event, for a pod that is gone, and for the time limit
+  - Acceptance: against kind, a pod whose volume cannot be mounted (for example a Secret that does not exist): tui-snapshot of Problems and of describe. Multi-Attach needs a second node and an attachable disk, so it is covered by unit tests only.
 
 - [ ] Follow-up after a restart or a scale (user, 2026-12-25)
   - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules
@@ -2054,14 +2090,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance, with writes enabled: tui-snapshot of a restart of `lab/web`, and of a rollout stuck on an image that does not exist. Re-run `scripts/cluster.sh seed-extra` afterwards.
 
 - [ ] Delete pod (type the name)
-  - Uses: `Ops`, `Confirm` (with `needs_name: true`); the Pods and Problems views
+  - Uses: `Ops`, `Confirm` (with `needs_name: true`); the owner of a pod; the Pods and Problems views and the pod popup
   - Produces:
     - the typed-name prompt UI; `Confirm::can_confirm` is true only on an exact match
     - `Op::DeletePod { namespace: String, name: String, uid: String }` with `preconditions.uid`, so a pod re-created under the same name is not deleted
     - the consequence: "a new one replaces it" when the pod has a controller, "it is gone for good" when it does not
     - three more warnings (user, 2026-12-25): the last running copy of its owner ("the service stops until the new one is ready"), CrashLoopBackOff ("deleting will probably not fix it, read the logs first"), a pod of a Job ("a new one is not certain", in place of "a new one replaces it")
   - Acceptance, with writes enabled: deleting `lab/crash` removes it, and deleting a `lab/web-*` pod gets it replaced (`kubectl --context kind-k8rs get pods -n lab`); audit lines written. Re-run `scripts/cluster.sh seed-extra` afterwards.
-  - Acceptance: unit test: a mismatched or partial name never unlocks confirm
+  - Acceptance: unit test: a mismatched or partial name never unlocks confirm; a paste into the prompt does what the paste box decided
   - Acceptance: unit tests for each warning, and for a pod that gets two of them
   - security-reviewer
 
@@ -2075,14 +2111,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Drain
   - Uses: `drain_report` (Phase 5); `Op::Cordon`; `Ops`; `Confirm` with `needs_name: true`
   - `drain_report` takes the budgets sorted by namespace, as their store keeps them.
-  - `evicted` leaves out finished pods, which `kubectl drain` evicts too: decide whether this drain does.
+  - `evicted` leaves out finished pods, which `kubectl drain` evicts too. This drain evicts them as well: the approved Drain safety screen already says "the drain removes 3 finished pods" (`docs/screens.md`).
   - Produces: `Op::Drain { node: String, uid: String }`. The dialog shows `drain_report`.
     - It is refused while there are `NoController` or `EmptyDir` blockers, because k8rs offers neither `--force` nor emptyDir deletion.
     - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each.
+    - A node that is already cordoned is drained too; the cordon step is skipped (https://github.com/derailed/k9s/issues/2273).
+    - Evictions send no grace period of their own (`EvictParams.delete_options` stays `None`), so each pod keeps its own and its preStop hook runs. k9s sent 0 and killed pods at once (https://github.com/derailed/k9s/issues/2129).
+    - Each eviction is dry-run first through `EvictParams.post_options` (`kube-core-5.3.0/src/subresource.rs`); a rejected dry-run, a 429 too, stops the drain like a refused eviction. Not verified: that the API server honours it on evictions. Try it on kind first; if it does not, ask the user.
+    - The end is said in words, like kubectl's `node/x drained`: done, stopped or timed out, with the pods that are left (https://github.com/derailed/k9s/issues/3912).
     - A refused eviction (429) is never sent again. The drain stops, names the PDB, and says the node stays cordoned.
     - Waiting for an evicted pod to go away is a read with a timeout (`EVICT_WAIT`, = 120 s).
   - Acceptance, with writes enabled: with `seed` + `seed-extra`, the drain is refused, naming the pods without a controller and the `lab/web` PDB
   - Acceptance: on a fresh cluster (`scripts/cluster.sh down && scripts/cluster.sh up`, no seeds), the drain cordons the node and evicts the movable pods, with one audit line per eviction. Uncordon afterwards.
+  - Acceptance: unit test: the eviction params carry no grace period; a cordoned node gives a drain without a cordon step; finished pods are evicted
+  - Acceptance: unit tests: after a 429 no further eviction is sent, and the message names the PDB and says the node stays cordoned; the done, stopped and timed-out texts name the pods that are left
   - security-reviewer
 
 - [ ] Rollout undo (Deployments)
@@ -2090,17 +2132,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces:
     - a pure `previous_template(deploy: &Deployment, rss: &[ReplicaSet]) -> Option<PodTemplateSpec>`: the owned ReplicaSet with the highest `deployment.kubernetes.io/revision` below the current one, with the `pod-template-hash` label removed, as kubectl does
     - `Op::RolloutUndo { namespace, name, uid, to_revision: i64 }`
-    - `u` in Problems (user, 2026-12-25), offered only when the failing pod belongs to the newest revision and an older one exists; the confirmation names the image it goes back to
+    - `u` in the Deployments view, and in Problems (user, 2026-12-25), where it is offered only when the failing pod belongs to the newest revision and an older one exists; the confirmation names the image it goes back to
   - Acceptance, with writes enabled: after `kubectl --context kind-k8rs set image deploy/web -n lab web=busybox:1.37.0`, undo brings `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{..image}'` back to `busybox:1.36.1`, and `kubectl --context kind-k8rs rollout history deploy/web -n lab` gains one revision
   - Acceptance: unit tests on hand-built ReplicaSet lists; with no previous revision, the undo is refused with a sentence
-  - Acceptance: unit test: a failing pod of an old revision, or of a StatefulSet or DaemonSet, offers no `u`
+  - Acceptance: unit test: a failing pod of an old revision, or of a StatefulSet or DaemonSet, offers no `u`; `u` pressed through `handle_key` in both views
   - security-reviewer
 
 - [ ] Terminal hand-over: one way to leave and re-enter the TUI
   - Uses: the `terminal-lifecycle` feature in `src/main.rs`
   - Produces: `suspend_terminal()` and `resume_terminal()`, used by the panic and quit paths now and by exec and edit later. One copy only, because a separate copy per path is how k9s got a different terminal bug for each (see `tmp/reference/PRIOR-ART.md`, "The terminal after a subprocess").
+  - The input thread (`spawn_terminal_reader`, `src/main.rs`) sits in `event::read()`. It has to stop reading before the terminal is handed over, or it takes the first keys typed in the shell or the editor (https://github.com/derailed/k9s/issues/177).
+  - Coming back clears the screen and reads the terminal size again.: k9s hangs when the width changed while the editor was open (https://github.com/derailed/k9s/issues/4425, open).
+  - Bracketed paste goes off in `suspend_terminal` and on again in `resume_terminal`.
+  - Acceptance: in tmux, with a scratch command that reads one line: every character typed arrives; after resizing the pane meanwhile, k8rs draws at the new size and takes keys; a paste into the scratch command shows no `200~`, and back in k8rs a paste still presses no key
   - Acceptance: a forced panic (the Phase 1 test trigger) still leaves a usable shell
-  - Acceptance: `grep -rn "disable_raw_mode" src` shows one call site
+  - Acceptance: `grep -rnE "try_restore|disable_raw_mode|LeaveAlternateScreen" src` shows calls only in `suspend_terminal` and in the error path of `try_init`
 
 - [ ] Decision: kube `ws` and tokio features
   - Ask the user, then write `docs/decisions/NNN-kube-ws.md` and add it to the PROJECT.md Decisions list. It covers:
@@ -2112,6 +2158,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Exec
   - Uses: the ws decision; `suspend_terminal` and `resume_terminal`; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
+  - Exec asks for no permission beyond `pods/exec` and the pod itself: k9s began to read the node first, and users without node access lost the key (https://github.com/derailed/k9s/issues/3583).
   - Acceptance, with writes enabled: tui-snapshot in tmux:
     - exec into a `lab/web-*` pod, run `echo ok`, then `exit`
     - back in k8rs, `j`, `k` and the arrow keys work
@@ -2122,11 +2169,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
     - the header lists active forwards
-    - a key stops one
-    - quitting closes all
+    - a key stops one, also for a pod with a single container (https://github.com/derailed/k9s/issues/1420)
+    - a local port that is already in use is said before anything opens
+    - quitting closes all, and so does a context switch
     - a pod that goes away closes its forward with a message
   - Acceptance, with writes enabled:
-    - `curl -s localhost:<local>/` answers from `lab/http` while forwarded, and fails after stop
+    - `curl -s localhost:<local>/` answers from `lab/http` while forwarded, and fails after stop, and after a context switch
     - `ss -ltn` shows only a `127.0.0.1` listener
   - security-reviewer
 
@@ -2137,7 +2185,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - **Temp directory:** std has no mkdtemp. The proposal is `std::fs::DirBuilder` with mode 0700 under `$XDG_RUNTIME_DIR` (falling back to `std::env::temp_dir()`), a pid-plus-time name, and `create_dir` failing if the directory already exists. That avoids `tempfile`, which is not in the normal dependency tree.
     - **Env values in the editor file:** a masked file cannot be written back. Either opening the editor counts as the explicit reveal, or k8rs writes placeholders and restores them on read-back when they are unchanged.
   - YAML parsing is already decided in the Phase 4 dependency decision.
-  - Acceptance (manual): the user approved → `grep -n "edit" docs/PROJECT.md` shows the entry
+  - Acceptance (manual): the user approved → `grep -n -e "-edit.md" docs/PROJECT.md` shows the entry
 
 - [ ] Edit: open in `$EDITOR` and read back
   - Uses: the edit decision; the YAML choice; `suspend_terminal` and `resume_terminal`; `shown`; the owner of a pod (`m` on a pod edits its owner)
@@ -2192,14 +2240,47 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 ## Look at last (user, 2026-12-25)
 
-Short notes, looked at after every phase above is closed.
+Short notes, looked at after every phase above is closed. They are not ready to build: `architect` first splits the ones the user keeps into boxes with acceptance criteria and a phase closure.
 
-- [ ] What does k9s have that k8rs does not?
-  - Produces: a short list of the missing features; the user picks which become boxes.
+- [x] What does k9s have that k8rs does not? (compared 2026-12-25)
+  - Read: the README of k9s v0.60.0, the key bindings in its view sources, and its issues about write operations. `tmp/reference/PRIOR-ART.md` holds the earlier reading of its issues (2026-08-14).
+  - What k9s got wrong in write operations is in the Phase 6 boxes, each with its issue.
+  - Worth having → the boxes below, most useful first; proposed by Claude, the user may drop any.
+  - Already in Phase 6: exec, port-forward, edit, scale, restart, undo, cordon, drain, delete.
+  - Left out, already in PROJECT.md: Secret view, CRD browser, ReplicaSets view, permission views, CPU and memory usage.
+  - Left out, proposed: delete without a confirmation, marking many rows, a shell on a node (starts a privileged pod), attach, set image (edit does it), saving logs or YAML to a file, plugins, aliases and own key bindings, Helm, benchmarks, image scan, XRay, Pulses and Popeye (Problems and Analysis do that job).
 
-- [ ] Does k8rs explain a volume that does not attach or mount after a restart?
-  - Cases: the pod restarts and comes up on another node; its node is restarted. For example `FailedAttachVolume` (Multi-Attach), `FailedMount`, a pod stuck in `ContainerCreating`.
-  - Check: Problems and the pod describe say which volume, which node and why, in clear words. What is missing becomes a box.
+- [ ] Search in the log, describe and YAML views
+  - `/` in an open view: matches marked, next and previous. Hidden values are never matched, or the search would give them away.
 
-- [ ] CronJob actions: run now, suspend and resume (user, 2026-12-25)
-  - Left out of Phase 6, which already has ten operations. Needs two keys; "run now" creates a Job.
+- [ ] Log view: time stamps, a time window, all containers of a pod
+  - Today: the last lines of one container (`LOG_TAIL`, `stream_logs`). Look at `timestamps` and `since_seconds` of `LogParams`.
+
+- [ ] From an object to its pods
+  - Pods of the selected Deployment, StatefulSet, DaemonSet, Job, Service or node, as a filtered Pods tab; `Esc` goes back. From a pod to its owner is in Phase 6.
+
+- [ ] Filter by label, and a filter on Nodes
+  - `/` matches names only (`name_matches`). `docs/screens.md` already says "Nodes later".
+
+- [ ] Sort the Pods table by restarts or age
+  - Sorts the value, never the text on screen: sorting text is behind most sorting bugs of k9s (PRIOR-ART F1).
+
+- [ ] Who uses this ConfigMap, claim or ServiceAccount?
+  - Pods that name it, as a section of describe. From the pod store, no new read.
+
+- [ ] Copy the name or the `$` command
+  - Fits the teaching goal. Look at OSC 52, which also works over ssh; crossterm's `osc52` feature adds `base64`, so ask first. Revealed values are never copied.
+
+- [ ] Go to a kind by typing its name
+  - For example `:pvc`, by the short names the Resources tab shows, instead of walking the sub-tabs.
+
+- [ ] CronJob: suspend and resume (user, 2026-12-25)
+  - Left out of Phase 6, which already has ten operations. A patch of `spec.suspend`; needs a key. The dialog says which of the two it does (https://github.com/derailed/k9s/issues/1467).
+
+- [ ] CronJob: run now (user, 2026-12-25)
+  - Left out of Phase 6 too. Creates a Job, so it is a different kind of write from the patch above; needs a key. The Job's `ownerReferences` entry has `controller: true`, or the CronJob never cleans it up (https://github.com/derailed/k9s/issues/2767).
+
+- [ ] Several kubeconfigs at once, as in Lens: manage remote clusters from your own PC (user, 2026-12-25)
+  - Today: `x` switches between the contexts k8rs read from the kubeconfig, and `$KUBECONFIG` may list several files (`a:b`). A remote cluster already works when its API server is reachable from this PC.
+  - Look at: adding a kubeconfig file from inside k8rs and remembering it (its path only, never its content). Two files that use the same name have their own box in Phase 6.
+  - Credential handling: needs a decision first.
