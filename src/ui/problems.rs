@@ -8,7 +8,7 @@ use super::{
     MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_scrollbar, fit_popup, fit_text,
     height, popup_chrome, selectable_table, titled_block,
 };
-use crate::app::{App, running_pods};
+use crate::app::{App, owner_text, running_pods};
 use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow, ShellCommand};
 use crate::rules::{Finding, Kind, Severity};
 use crate::theme::Theme;
@@ -337,7 +337,7 @@ fn container_lines(pod: &PodRow, f: &Finding, width: usize, t: &Theme) -> Vec<Li
 
 fn detail_text(
     f: &Finding,
-    pod: Option<&PodRow>,
+    pod: Option<(&PodRow, String)>,
     wide: bool,
     width: usize,
     t: &Theme,
@@ -361,13 +361,15 @@ fn detail_text(
     }
     top.push(Line::default());
     let (mut cut, mut end) = (Vec::new(), Vec::new());
-    if let Some(pod) = pod {
+    if let Some((pod, owner)) = pod {
         cut = container_lines(pod, f, width, t);
         if wide {
             let place = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
             let value = Span::styled(fit_text(&place, room), t.text);
-            end.extend([labelled("Where", value, t), Line::default()]);
+            end.push(labelled("Where", value, t));
         }
+        let owner = Span::styled(fit_text(&owner, room), t.text);
+        end.extend([labelled("Owner", owner, t), Line::default()]);
     }
     end.push(Line::styled(format!("{INDENT}Next step to learn"), t.muted));
     for command in &f.commands {
@@ -386,9 +388,10 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
     let t = &app.theme;
     let wide = inner.width + BORDERS >= WIDE;
     let width = usize::from(inner.width.saturating_sub(BORDERS));
+    let pod = pod_of(app, f).map(|p| (p, owner_text(app, &p.namespace, &p.name)));
     let text = detail_text(
         f,
-        pod_of(app, f),
+        pod,
         wide,
         width.saturating_sub(usize::from(SIDE_PADDING)),
         t,

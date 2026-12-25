@@ -678,6 +678,17 @@ async fn git_version(client: &Client) -> Result<String> {
     Ok(bounded(&version.git_version))
 }
 
+// Ends a call that has no answer after `limit`, whatever the client's own limits are.
+pub async fn within<T>(
+    limit: Duration,
+    call: impl Future<Output = kube::Result<T>>,
+) -> kube::Result<T> {
+    tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
+        let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        Err(kube::Error::Service(Box::new(late)))
+    })
+}
+
 // `None` keeps the last known version: a failing API server already shows on the watches.
 // The limit covers the whole read; the client's own timeouts bound only its steps.
 pub async fn read_version_again(client: &Client, limit: Duration) -> Option<String> {

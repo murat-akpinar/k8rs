@@ -1,7 +1,5 @@
 #![allow(clippy::disallowed_methods)]
 
-use std::time::Duration;
-
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::jiff::Timestamp;
@@ -10,7 +8,7 @@ use kube::api::{ApiResource, DynamicObject, Patch, PatchParams};
 use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
-use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command};
+use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
 
 // --- START FEATURE: write-gate ---
 // The only file that may change the cluster (decision 014; clippy.toml bans the calls elsewhere).
@@ -22,7 +20,25 @@ pub enum Workload {
     DaemonSet,
 }
 
+// The object a write changes, by the uid it had when it was chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub kind: Workload,
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+}
+
 impl Workload {
+    // A DaemonSet runs one pod per node, so it has no number to set.
+    pub fn can_scale(self) -> bool {
+        self != Self::DaemonSet
+    }
+
+    pub fn kind(self) -> String {
+        self.resource().kind
+    }
+
     fn resource(self) -> ApiResource {
         match self {
             Self::Deployment => ApiResource::erase::<Deployment>(&()),
@@ -137,6 +153,7 @@ impl Ops {
             ..PatchParams::default()
         };
         let patch = Patch::Strategic(restart_patch(uid, Timestamp::now()));
+        // The client is the one of the watches, whose own limit is minutes long.
         within(API_TIMEOUT, api.patch(name, &params, &patch)).await
     }
 
@@ -159,17 +176,6 @@ impl Ops {
         // The disk may be slow; the other tasks of this thread go on meanwhile.
         tokio::task::block_in_place(|| self.audit.append(&entry))
     }
-}
-
-// The client is the one of the watches, whose own limit is minutes long.
-async fn within<T>(
-    limit: Duration,
-    call: impl Future<Output = kube::Result<T>>,
-) -> kube::Result<T> {
-    tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
-        let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
-        Err(kube::Error::Service(Box::new(late)))
-    })
 }
 
 // The server refuses to change a uid, so an object made anew under the same name is left alone.
@@ -259,6 +265,7 @@ mod tests {
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
     use tokio::runtime::Runtime;
 
     fn op() -> Op {
@@ -473,6 +480,12 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn a_daemonset_cannot_be_scaled() {
+        assert!(Workload::Deployment.can_scale() && Workload::StatefulSet.can_scale());
+        assert!(!Workload::DaemonSet.can_scale());
     }
 
     #[test]

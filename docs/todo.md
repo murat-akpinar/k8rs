@@ -2048,7 +2048,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
   - **Answers (user, 2026-12-26):** a real write leaves a line before and after the call (decision 016); `ops.rs` keeps `#[allow(dead_code)]` until "Rollout restart from the UI".
 
-- [ ] The owner of a pod (user, 2026-12-25)
+- [x] The owner of a pod (user, 2026-12-25)
   - Uses: `controller` (`src/drain.rs`), moved to where both can use it
   - Produces: the Deployment, StatefulSet or DaemonSet behind a pod, with its uid. A Deployment is found through the pod's ReplicaSet, which is one more read. The popup names the owner. A pod without a controller, or with another kind of owner (a Job, a custom resource), offers no edit, restart or scale; a DaemonSet offers no scale.
   - A 403 on ReplicaSets takes away these keys only and names the missing permission.
@@ -2065,6 +2065,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: in tmux, `tmux paste-buffer -p` on Pods does nothing, and into `/` filters; after quitting, and after a panic (`K8RS_TEST_PANIC`), a paste into the shell shows no `200~`
 
 - [ ] Rollout restart from the UI
+  - Uses: `Owner::Workload(Target)` (`src/owner.rs`) for `t` on a pod; any other `Owner` offers no key. `refresh_owner` (`src/app/owner.rs`) reads the ReplicaSet only while the popup is open, so `t` on a row of the list has to ask for it too. `Op::RolloutRestart` can hold the `Target` in place of its four fields.
   - Ask the user first: what a write key says on a context with a `name_clash`, and the closing lines of its Help popup (decision 015); `docs/screens.md` before the code.
   - Uses: `ask_for_writes` (`src/app/guard.rs`): in a protected context `t` opens the name prompt; its `#[allow(dead_code)]` goes away here. The prompt can be opened over an open popup. The Help popup gets the "protected, writes off" closing lines.
   - Ask the user first: the reason shown when the object was made anew under the same name since the dialog opened. The server only says `metadata.uid: Invalid value: …: field is immutable`.

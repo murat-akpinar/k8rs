@@ -3100,6 +3100,38 @@ mod tests {
     }
 
     #[test]
+    fn the_popups_of_a_pod_name_its_owner_after_where_it_runs() {
+        let pod = k8s_openapi::serde_json::json!({"metadata": {"name": "api", "namespace": "demo",
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "api",
+                "uid": "u", "controller": true}]}});
+        let objs = vec![k8s_openapi::serde_json::from_value(pod).unwrap()];
+        for (mut app, label) in [
+            (on_pods(), "  Owner      "),
+            (on_problems(), "  Owner       "),
+        ] {
+            app.pod_objs = objs.clone();
+            app.detail = true;
+            for (w, h) in [(120, 36), (80, 24)] {
+                let rows = screen(w, h, &app);
+                let all = rows.join("\n");
+                let at = rows.iter().position(|r| r.contains("Owner"));
+                let at = at.unwrap_or_else(|| panic!("no Owner row: {all}"));
+                assert!(
+                    rows[at].contains(&format!("{label}StatefulSet demo/api  ")),
+                    "{all}"
+                );
+                if let Some(place) = rows.iter().position(|r| r.contains("  Where ")) {
+                    assert_eq!(at, place + 1, "{all}");
+                }
+            }
+        }
+        let mut job = on_problems();
+        job.problems.findings[0].kind = crate::rules::Kind::Job;
+        job.detail = true;
+        assert!(!screen(120, 36, &job).join("\n").contains("Owner"));
+    }
+
+    #[test]
     fn a_popup_that_is_too_high_gives_up_container_rows_and_keeps_its_keys() {
         let mut app = on_pods();
         app.detail = true;

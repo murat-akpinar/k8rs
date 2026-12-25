@@ -4109,6 +4109,18 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 The pod popup gets the owner and, under a rule, the keys that work on this pod. The same keys work on the row in the list, with the same meaning. A view or dialog opened from the popup comes back to the popup on `Esc`.
 
 - `t`, `s` and `m` act on the owner. They are left out when there is none, or when it is not a Deployment, StatefulSet or DaemonSet; a DaemonSet has no `s`.
+- The Owner line, in the pod popup and in the Problems popup of a finding that has a pod (user, 2026-12-26):
+
+  | The pod | Text |
+  |---|---|
+  | has a Deployment, StatefulSet or DaemonSet | `Deployment lab/web` |
+  | has another owner: a Job, a custom resource, a Node, a ReplicaSet without a Deployment | `Job broken-job`, without a namespace: the pod does not say whether that kind has one |
+  | has no owner | `none · nothing starts it again` |
+  | its ReplicaSet is being read | `◌ reading…` |
+  | 403 | `not known: you may not get replicasets (403)`; everything else in the popup stays |
+  | its ReplicaSet is gone | `not known: its ReplicaSet was deleted` |
+  | any other failure | `not known: <reason>`; opening the popup again asks again |
+
 - Under `--read-only` only `l`, `d` and `y` are listed.
 - At 80×24 the blank lines go. When it is still too high, the container rows are cut first, then the end of "What it means", each with a `…` row in its place; the next step and the keys always stay.
 

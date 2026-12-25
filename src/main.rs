@@ -10,6 +10,7 @@ mod marks;
 // TODO: called by the box "Rollout restart from the UI" (docs/todo.md, Phase 6).
 #[allow(dead_code)]
 mod ops;
+mod owner;
 mod rules;
 mod theme;
 mod ui;
@@ -52,12 +53,13 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::MarkRequest;
 use crate::app::{
-    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
-    ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
-    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change, apply_marks,
-    apply_nodes, apply_pods, apply_reports, apply_version, apply_yaml, connect_ops, handle_key,
-    open_contexts, refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind,
-    retry_version, wake_in, wants_retry, wants_version_retry,
+    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, OwnerRequest,
+    RETRY_SECONDS, ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas,
+    apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
+    apply_marks, apply_nodes, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
+    connect_ops, handle_key, open_contexts, refresh_owner, refresh_problems, refresh_reports,
+    reset_for_context, resume_view, retry_kind, retry_version, wake_in, wants_retry,
+    wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -72,6 +74,7 @@ use crate::k8s::{
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::marks::{Marks, MarksFile};
+use crate::owner::{Owner, read_owner};
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
@@ -158,6 +161,7 @@ enum Msg {
     LogEnd(u64, Box<Result<(), Failure>>),
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
+    Owner(u64, Result<Owner, String>),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
     Report(u64, ReportUpdate),
@@ -544,6 +548,16 @@ fn watch_kind_yaml(
     }
 }
 
+// One read with a short limit, so nothing stops it: an answer for a popup that was left is dropped.
+fn begin_owner(session: &Session, request: OwnerRequest) {
+    let (cluster, tx) = (session.cluster(), session.tx.clone());
+    session.runtime.spawn(async move {
+        let owner = read_owner(&cluster.client, &request.replica_set).await;
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::Owner(request.id, owner));
+    });
+}
+
 fn stop_yaml(session: &Session) {
     if let Some((_, handle)) = session.yaml_task.borrow_mut().take() {
         handle.abort();
@@ -876,6 +890,7 @@ fn drop_requests_until_connected(app: &mut App, session: &Session) {
         app.log_request = None;
         app.describe_request = None;
         app.yaml_request = None;
+        app.owner_request = None;
     }
 }
 
@@ -1214,6 +1229,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::LogSignal(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
         Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
+        Msg::Owner(id, owner) => apply_owner(app, id, owner),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Report(id, update) => apply_reports(app, id, update),
@@ -1289,6 +1305,7 @@ fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) {
 }
 
 fn start_requests(app: &mut App, session: &Session) {
+    refresh_owner(app);
     drop_requests_until_connected(app, session);
     if std::mem::take(&mut app.relist) {
         session.relist.send_replace(());
@@ -1305,6 +1322,9 @@ fn start_requests(app: &mut App, session: &Session) {
         begin_yaml(session, request);
     }
     sync_yaml(app, session);
+    if let Some(request) = app.owner_request.take() {
+        begin_owner(session, request);
+    }
     if let Some(request) = app.kind_request.take() {
         begin_kind(session, request);
     }

@@ -8,6 +8,7 @@ use crate::k8s::{
     MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
     plain,
 };
+use crate::owner::controller;
 
 pub const NAMES_SHOWN: usize = 4;
 
@@ -71,11 +72,6 @@ pub fn phase(pod: &Pod) -> &str {
     status.and_then(|s| s.phase.as_deref()).unwrap_or_default()
 }
 
-fn controller(pod: &Pod) -> Option<&OwnerReference> {
-    let mut owners = pod.metadata.owner_references.iter().flatten();
-    owners.find(|o| o.controller == Some(true))
-}
-
 fn skip_reason(pod: &Pod) -> Option<SkipReason> {
     let annotations = pod.metadata.annotations.as_ref();
     // OpenKruise has a DaemonSet of its own, which kubectl does not leave alone.
@@ -84,7 +80,7 @@ fn skip_reason(pod: &Pod) -> Option<SkipReason> {
         Some(SkipReason::Static)
     } else if matches!(phase(pod), "Succeeded" | "Failed") {
         Some(SkipReason::Finished)
-    } else if controller(pod).is_some_and(of_daemonset) {
+    } else if controller(&pod.metadata).is_some_and(of_daemonset) {
         Some(SkipReason::DaemonSet)
     } else {
         None
@@ -171,7 +167,7 @@ pub fn drain_report<'a>(
         name: pdbs[i].metadata.name.clone().unwrap_or_default(),
         pods,
     });
-    let alone = leaving.iter().filter(|p| controller(p).is_none());
+    let alone = leaving.iter().filter(|p| controller(&p.metadata).is_none());
     let local = leaving.iter().filter(|p| has_empty_dir(p));
     let blockers = budgets
         .chain(alone.map(|p| Blocker::NoController(pod_ref(p))))

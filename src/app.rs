@@ -24,6 +24,7 @@ mod contexts;
 mod describe;
 mod guard;
 mod logs;
+mod owner;
 mod reports;
 mod resources;
 mod yaml;
@@ -45,6 +46,7 @@ pub use logs::{
     stale_failure,
 };
 use logs::{close_log, log_key, open_log};
+pub use owner::{OwnerRead, OwnerRequest, apply_owner, owner_text, refresh_owner};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
     certificates_unread, judged_ingresses, no_cert_manager, open_rows, out_of_date,
@@ -206,6 +208,11 @@ pub struct App {
     // Set by a key; the event loop starts the object watch and clears it.
     pub yaml_request: Option<YamlRequest>,
     pub yaml_ids: u64,
+    // Follows the open popup: `refresh_owner` sets and drops it.
+    pub owner: Option<OwnerRead>,
+    // Set by `refresh_owner`; the event loop starts the read and clears it.
+    pub owner_request: Option<OwnerRequest>,
+    pub owner_ids: u64,
     // Set by the event loop before every draw; the size of a view's window comes from them.
     pub width: u16,
     pub height: u16,
@@ -1150,6 +1157,7 @@ mod tests {
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
+        assert!(a.owner_ids == 7 && a.owner.is_none());
         assert_eq!((a.tab, a.width, a.height), (Tab::Resources, 90, 30));
         assert!(!a.timer_pending && !a.contexts_loading);
         assert!(a.quit);
@@ -1742,6 +1750,8 @@ mod tests {
         a.resources.id = 7;
         a.resources.last_kinds = vec![KindId::Service];
         (a.log_ids, a.describe_ids, a.yaml_ids) = (4, 5, 6);
+        a.owner_ids = 7;
+        a.owner = Some(owner_read(7));
         a.timer_pending = true;
         a.kind_request = Some(KindRequest {
             id: 7,
@@ -1956,6 +1966,114 @@ mod tests {
                 assert_eq!((a.detail, a.selected), (false, at));
             }
         }
+    }
+
+    fn owner_read(id: u64) -> OwnerRead {
+        OwnerRead {
+            id,
+            replica_set: crate::owner::ReplicaSetRef {
+                namespace: "lab".into(),
+                name: "web-1".into(),
+                uid: "u-rs".into(),
+            },
+            owner: None,
+        }
+    }
+
+    fn owned_pod(name: &str, api: &str, kind: &str, owner: &str) -> Pod {
+        let mut pod = pod_json(name, None);
+        let refs = serde_json::json!([{"apiVersion": api, "kind": kind, "name": owner,
+            "uid": format!("uid-{owner}"), "controller": true}]);
+        pod.metadata.owner_references = serde_json::from_value(refs).unwrap();
+        pod
+    }
+
+    fn asked(a: &mut App) -> Option<(u64, String)> {
+        refresh_owner(a);
+        let request = a.owner_request.take()?;
+        Some((request.id, request.replica_set.name))
+    }
+
+    fn deployment(name: &str) -> crate::owner::Owner {
+        crate::owner::Owner::Workload(crate::ops::Target {
+            kind: crate::ops::Workload::Deployment,
+            namespace: "lab".into(),
+            name: name.into(),
+            uid: "u-d".into(),
+        })
+    }
+
+    #[test]
+    fn an_open_popup_asks_once_for_the_owner_behind_its_replicaset() {
+        for tab in [Tab::Pods, Tab::Problems] {
+            let mut a = with_popup(tab, crate::rules::Kind::Pod);
+            let of = |rs: &str| KindUpdate::Applied(owned_pod("b", "apps/v1", "ReplicaSet", rs));
+            assert_eq!(asked(&mut a), None, "a pod without an owner");
+            assert_eq!(owner_text(&a, "lab", "b"), "none · nothing starts it again");
+            apply_pods(&mut a, of("web-1"));
+            assert_eq!(asked(&mut a), Some((1, "web-1".into())));
+            assert_eq!(asked(&mut a), None, "one read for one ReplicaSet");
+            assert_eq!(owner_text(&a, "lab", "b"), "◌ reading…");
+            apply_owner(&mut a, 1, Ok(deployment("web")));
+            assert_eq!(owner_text(&a, "lab", "b"), "Deployment lab/web");
+            press(&mut a, KeyCode::Char('d'));
+            assert_eq!(asked(&mut a), None, "a view over the popup keeps it");
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(owner_text(&a, "lab", "b"), "Deployment lab/web");
+
+            apply_pods(&mut a, of("web-2"));
+            assert_eq!(asked(&mut a), Some((2, "web-2".into())), "another owner");
+            apply_owner(&mut a, 1, Ok(deployment("old")));
+            assert_eq!(owner_text(&a, "lab", "b"), "◌ reading…", "a late answer");
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(asked(&mut a), None);
+            assert!(!a.detail && a.owner.is_none());
+            apply_owner(&mut a, 2, Ok(deployment("old")));
+            assert!(a.owner.is_none());
+        }
+    }
+
+    #[test]
+    fn a_failed_owner_read_is_tried_again_only_when_the_popup_is_opened_again() {
+        let mut a = with_popup(Tab::Pods, crate::rules::Kind::Pod);
+        let pod = owned_pod("b", "apps/v1", "ReplicaSet", "web-1");
+        apply_pods(&mut a, KindUpdate::Applied(pod));
+        assert_eq!(asked(&mut a), Some((1, "web-1".into())));
+        apply_owner(&mut a, 1, Err("you may not get replicasets (403)".into()));
+        assert_eq!(asked(&mut a), None);
+        assert_eq!(
+            owner_text(&a, "lab", "b"),
+            "not known: you may not get replicasets (403)"
+        );
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(asked(&mut a), None);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(asked(&mut a), Some((2, "web-1".into())));
+    }
+
+    #[test]
+    fn an_owner_that_cannot_be_changed_is_named_without_a_namespace() {
+        let mut a = with_popup(Tab::Pods, crate::rules::Kind::Pod);
+        for (api, kind, name, text) in [
+            ("batch/v1", "Job", "nightly", "Job nightly"),
+            ("example.com/v1", "Fo\x1b[2Jo", "x\ny", "Fo[2Jo xy"),
+            ("apps/v1", "StatefulSet", "db", "StatefulSet lab/db"),
+            ("apps/v1", "DaemonSet", "agent", "DaemonSet lab/agent"),
+        ] {
+            apply_pods(&mut a, KindUpdate::Applied(owned_pod("b", api, kind, name)));
+            assert_eq!(asked(&mut a), None);
+            assert_eq!(owner_text(&a, "lab", "b"), text);
+        }
+    }
+
+    #[test]
+    fn the_owner_of_a_pod_the_watch_did_not_give_is_not_known() {
+        let mut a = with_popup(Tab::Pods, crate::rules::Kind::Pod);
+        a.pod_objs.clear();
+        assert_eq!(asked(&mut a), None);
+        assert_eq!(owner_text(&a, "lab", "b"), "◌ reading…");
+        a.pods_error = Some(Failure::from_error(&anyhow::anyhow!("refused")));
+        assert_eq!(owner_text(&a, "lab", "b"), "not known: refused");
     }
 
     #[test]

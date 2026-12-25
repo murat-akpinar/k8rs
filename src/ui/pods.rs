@@ -11,7 +11,8 @@ use super::{
     format_age, height, popup_block, popup_chrome, selectable_table, titled_block,
 };
 use crate::app::{
-    App, Picker, findings_of, in_scope, namespaces, picker_row, pod_object, visible_pods,
+    App, Picker, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
+    visible_pods,
 };
 use crate::k8s::{Health, PodRow, ShellCommand, filtered_command, named_command};
 use crate::rules::{Finding, pod_findings};
@@ -329,7 +330,7 @@ fn container_lines(pod: &PodRow, width: usize, t: &Theme) -> Vec<Line<'static>> 
     lines
 }
 
-fn detail_text(pod: &PodRow, why: &[String], width: usize, t: &Theme) -> PopupText {
+fn detail_text(pod: &PodRow, why: &[String], owner: &str, width: usize, t: &Theme) -> PopupText {
     let room = width.saturating_sub(INDENT.len() + LABEL);
     let status = Span::styled(fit_text(&pod.status, room), health_style(pod.health, t));
     let mut top = vec![Line::default(), labelled("Status", status, t)];
@@ -347,6 +348,7 @@ fn detail_text(pod: &PodRow, why: &[String], width: usize, t: &Theme) -> PopupTe
     let end = vec![
         Line::default(),
         labelled("Where", place, t),
+        labelled("Owner", Span::styled(fit_text(owner, room), t.text), t),
         Line::default(),
         Line::styled(format!("{INDENT}Next step to learn"), t.muted),
         plain(format!("{DEEP}$ {cmd}"), t.accent, width),
@@ -366,7 +368,9 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {
     let why = why_lines(app, pod, room.saturating_sub(DEEP.len()));
     let chrome = popup_chrome(app);
     let rows_room = usize::from(inner.height.saturating_sub(chrome));
-    let lines = fit_popup(detail_text(pod, &why, room, t), wide, rows_room);
+    let owner = owner_text(app, &pod.namespace, &pod.name);
+    let text = detail_text(pod, &why, &owner, room, t);
+    let lines = fit_popup(text, wide, rows_room);
     let height = height(&lines) + chrome;
     let area = inner.centered(Constraint::Length(width), Constraint::Length(height));
     let title = format!("Pod · {}/{}", pod.namespace, pod.name);

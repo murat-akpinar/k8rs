@@ -120,6 +120,7 @@
 - Warn when two kubeconfig files use the same name
 - Protect contexts so they start with writes off
 - Add the write gate and a rollout restart behind it
+- Name the owner behind a pod in its popup
 
 ### Fixes
 
