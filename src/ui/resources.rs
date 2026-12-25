@@ -27,9 +27,9 @@ pub(super) const GROUP_HINT: &str = "⇧←/→ group";
 // Every name of a tab row has a cell on both sides and one between it and the next.
 const TAB_SIDES: usize = 2;
 const TAB_GAP: usize = 1;
-const SPACING: usize = 1;
+pub(super) const SPACING: usize = 1;
 // The mark and the space after it.
-const MARK_WIDTH: usize = 2;
+pub(super) const MARK_WIDTH: usize = 2;
 const NAME_MIN: usize = 10;
 // The table and the summary share the body: with this many rows the summary has its facts.
 const SUMMARY_FROM: u16 = 24;
@@ -40,7 +40,7 @@ const FACT_GAP: usize = 2;
 const GAUGE_WIDTH: u16 = 24;
 const BORDERS: usize = 2;
 // Corners, the `─ ` before the title and the space after it.
-const TITLE_FRAME: usize = 5;
+pub(super) const TITLE_FRAME: usize = 5;
 const UNKNOWN: &str = "<unknown>";
 const TOP_GAP: u16 = 2;
 const SIDE_GAP: u16 = 2;
@@ -100,10 +100,14 @@ fn full_cells(columns: &[&str], row: &TableRow, now: Timestamp) -> Vec<String> {
         .collect()
 }
 
-fn natural_widths(columns: &[&str], rows: &[Vec<String>]) -> Vec<usize> {
+pub(super) fn natural_widths<'a>(
+    columns: &[&str],
+    rows: impl IntoIterator<Item = &'a Vec<String>, IntoIter: Clone>,
+) -> Vec<usize> {
+    let rows = rows.into_iter();
     (0..columns.len())
         .map(|i| {
-            let cells = rows.iter().map(|r| r[i].chars().count());
+            let cells = rows.clone().map(|r| r[i].chars().count());
             let head = columns[i].chars().count();
             if columns[i] == FLEX {
                 return head;
@@ -118,7 +122,7 @@ fn natural_widths(columns: &[&str], rows: &[Vec<String>]) -> Vec<usize> {
         .collect()
 }
 
-fn mark_symbol(mark: Mark) -> &'static str {
+pub(super) fn mark_symbol(mark: Mark) -> &'static str {
     match mark {
         Mark::Ok => "✓",
         Mark::Warn => "◷",
@@ -127,7 +131,7 @@ fn mark_symbol(mark: Mark) -> &'static str {
     }
 }
 
-fn mark_style(t: &Theme, mark: Mark) -> Style {
+pub(super) fn mark_style(t: &Theme, mark: Mark) -> Style {
     match mark {
         Mark::Ok => t.ok,
         Mark::Warn => t.warn,
@@ -350,7 +354,7 @@ fn state_block(app: &App, room: usize) -> Option<Block> {
     })
 }
 
-fn draw_state_block(frame: &mut Frame, inner: Rect, lines: &[String], app: &App) {
+pub(super) fn draw_state_block(frame: &mut Frame, inner: Rect, lines: &[String], app: &App) {
     let text: Vec<Line> = lines
         .iter()
         .map(|l| Line::styled(l.as_str(), app.theme.text))
@@ -570,7 +574,7 @@ fn draw_note_row(frame: &mut Frame, inner: Rect, below_rows: u16, note: &str, ap
 }
 
 // The box of the selected row: the mark and a sentence, then the facts when it is high enough.
-fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
+pub(super) fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
     let t = &app.theme;
     let title = match &row.namespace {
         Some(ns) => format!("{ns}/{}", row.name),
@@ -632,6 +636,16 @@ fn draw_fact(frame: &mut Frame, area: Rect, fact: &Fact, mark: Mark, app: &App) 
     frame.render_widget(Span::styled(text, t.text), value);
 }
 
+// The table's area and, under it, the box of its selected row.
+pub(super) fn summary_split(area: Rect) -> [Rect; 2] {
+    let height = if area.height >= SUMMARY_FROM {
+        SUMMARY_FULL
+    } else {
+        SUMMARY_SHORT
+    };
+    Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(area)
+}
+
 pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
     let [groups, kinds, table] = Layout::vertical([
         Constraint::Length(1),
@@ -647,13 +661,7 @@ pub(super) fn draw_resources(frame: &mut Frame, body: Rect, app: &App) {
         draw_table_pane(frame, table, app);
         return draw_namespace_picker(frame, table, app);
     };
-    let height = if table.height >= SUMMARY_FROM {
-        SUMMARY_FULL
-    } else {
-        SUMMARY_SHORT
-    };
-    let [table, summary] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(table);
+    let [table, summary] = summary_split(table);
     draw_table_pane(frame, table, app);
     draw_summary(frame, summary, row, app);
     if app.detail && r.kind == KindId::Event {

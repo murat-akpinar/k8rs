@@ -196,13 +196,17 @@ fn notes(app: &App) -> Vec<String> {
     events.into_iter().chain(jobs).chain(hpas).collect()
 }
 
-// One row per note and a blank one after them; the rest is the body.
-fn draw_notes(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
-    let notes = notes(app);
+// One row per note and `gap` blank ones after them; the rest is the body.
+pub(super) fn draw_notes(
+    frame: &mut Frame,
+    inner: Rect,
+    notes: &[String],
+    gap: usize,
+    t: &Theme,
+) -> Rect {
     if notes.is_empty() {
         return inner;
     }
-    let t = &app.theme;
     let room = usize::from(inner.width).saturating_sub(NOTE_LABEL_WIDTH);
     let lines: Vec<Line> = notes
         .iter()
@@ -216,7 +220,7 @@ fn draw_notes(frame: &mut Frame, inner: Rect, app: &App) -> Rect {
         .collect();
     let used = inner
         .height
-        .min(u16::try_from(lines.len() + 1).unwrap_or(u16::MAX));
+        .min(u16::try_from(lines.len() + gap).unwrap_or(u16::MAX));
     frame.render_widget(
         Paragraph::new(lines),
         Rect {
@@ -238,7 +242,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let block = titled_block(title(findings, area.width >= WIDE), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let inner = draw_notes(frame, inner, app);
+    let inner = draw_notes(frame, inner, &notes(app), 1, t);
     if !shown {
         return draw_message(frame, inner, &message(app), t);
     }

@@ -1,10 +1,12 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
-use crate::k8s::{MIRROR_ANNOTATION, condition_true, labels_match};
+use crate::k8s::{MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, labels_match, plain};
+
+pub const NAMES_SHOWN: usize = 4;
 
 // The texts are as the API sent them, because a later call needs the exact name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -100,8 +102,7 @@ fn asks_budget(pod: &Pod) -> bool {
 fn budget_covers(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
     let selector = pdb.spec.as_ref().and_then(|s| s.selector.as_ref());
     let labels = pod.metadata.labels.as_ref();
-    pdb.metadata.namespace == pod.metadata.namespace
-        && selector.is_some_and(|s| labels_match(s, labels.unwrap_or(&Default::default())))
+    selector.is_some_and(|s| labels_match(s, labels.unwrap_or(&Default::default())))
 }
 
 // The rules of the API server's eviction call: a pod that is not ready may leave when the policy
@@ -126,7 +127,8 @@ fn refuses(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
 
 // --- START FEATURE: drain-report ---
 // What `kubectl drain --ignore-daemonsets` would evict, leave or refuse, plus the budgets, which
-// its client dry run does not check. `disruptionsAllowed` is read, never recomputed. `evicted` is every pod that has to go, the blocked ones too.
+// its client dry run does not check. `disruptionsAllowed` is read, never recomputed. `evicted` is
+// every pod that has to go, the blocked ones too. `pdbs` are sorted by namespace, as their store is.
 pub fn drain_report<'a>(
     node: &Node,
     pods: impl IntoIterator<Item = &'a Pod>,
@@ -143,10 +145,16 @@ pub fn drain_report<'a>(
         }
     }
 
+    debug_assert!(pdbs.is_sorted_by_key(|b| &b.metadata.namespace));
     let mut held: BTreeMap<usize, Vec<PodRef>> = BTreeMap::new();
     for pod in leaving.iter().filter(|p| asks_budget(p)) {
-        let all = pdbs.iter().enumerate();
-        let over: Vec<_> = all.filter(|(_, b)| budget_covers(b, pod)).collect();
+        let namespace = &pod.metadata.namespace;
+        let first = pdbs.partition_point(|b| b.metadata.namespace < *namespace);
+        let same = |(_, b): &(usize, &PodDisruptionBudget)| b.metadata.namespace == *namespace;
+        let all = pdbs.iter().enumerate().skip(first).take_while(same);
+        // Two decide the answer; a namespace can hold thousands, so no more than are named are kept.
+        let over = all.filter(|(_, b)| budget_covers(b, pod));
+        let over: Vec<_> = over.take(NAMES_SHOWN + 1).collect();
         // The API server cannot evict a pod of two budgets, whatever they allow.
         for (i, _) in over
             .iter()
@@ -182,6 +190,294 @@ impl DrainReport {
     }
 }
 // --- END FEATURE: drain-report ---
+
+// --- START FEATURE: drain-rows ---
+// The report as the Analysis tab words it. Names come raw from the API and are cleaned here.
+pub struct NodeDrain {
+    // As the API sent it.
+    pub name: String,
+    pub blocked: usize,
+    pub report: DrainReport,
+}
+
+// What the report could not check; anything but `Nothing` keeps a node from being called safe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unchecked {
+    Nothing,
+    BudgetsDenied,
+    BudgetsUnread,
+    // Budgets are known, but the pods or nodes stopped updating.
+    OutOfDate,
+}
+
+impl Unchecked {
+    pub fn budgets(self) -> bool {
+        matches!(self, Self::BudgetsDenied | Self::BudgetsUnread)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DrainRow {
+    pub namespace: String,
+    pub name: String,
+    pub mark: Mark,
+    pub drain: &'static str,
+    pub why: String,
+    // The names of the budgets that hold the pod, all in its namespace; at most `NAMES_SHOWN` + 1.
+    pub budgets: Vec<String>,
+}
+
+// The nodes that something blocks come first; `nodes` are sorted by name.
+pub fn drain_nodes(nodes: &[Node], pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> Vec<NodeDrain> {
+    let mut on: HashMap<Option<&str>, Vec<&Pod>> = HashMap::new();
+    for pod in pods {
+        on.entry(node_name(pod)).or_default().push(pod);
+    }
+    let row = |node: &Node| {
+        let name = node.metadata.name.as_deref();
+        let here = on.get(&name).into_iter().flatten().copied();
+        let report = drain_report(node, here, pdbs);
+        NodeDrain {
+            name: name.unwrap_or_default().to_owned(),
+            blocked: report.blocked(),
+            report,
+        }
+    };
+    let mut rows: Vec<NodeDrain> = nodes.iter().map(row).collect();
+    rows.sort_by_key(|r| r.blocked == 0);
+    rows
+}
+
+fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Vec<String>> {
+    let mut held: HashMap<&PodRef, Vec<String>> = HashMap::new();
+    for blocker in &report.blockers {
+        for pod in blocker.pods() {
+            let budgets = held.entry(pod).or_default();
+            if let Blocker::Pdb { name, .. } = blocker {
+                budgets.push(bounded(name));
+            }
+        }
+    }
+    held
+}
+
+fn blocked_why(pod: &PodRef, budgets: &[String], alone: bool) -> String {
+    let named = |b: &String| format!("{}/{b}", bounded(&pod.namespace));
+    match budgets {
+        [one] => format!("budget {} allows no eviction right now", named(one)),
+        [] if alone => "no controller: nothing starts it again".into(),
+        [] => "its emptyDir data would be lost".into(),
+        many => {
+            let count = match many.len() {
+                n if n > NAMES_SHOWN => format!("more than {NAMES_SHOWN}"),
+                n => n.to_string(),
+            };
+            let names: Vec<String> = many.iter().take(NAMES_SHOWN).map(named).collect();
+            let names = names.join(", ");
+            format!("{count} budgets match it, so Kubernetes refuses to evict it: {names}")
+        }
+    }
+}
+
+fn skip_why(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::DaemonSet => "run by a DaemonSet: the drain leaves it",
+        SkipReason::Static => "static pod: the node itself runs it",
+        SkipReason::Finished => "finished: the drain deletes it and its logs",
+    }
+}
+
+// The pods of one node, sorted as docs/screens.md (Marks and order) says.
+pub fn drain_rows(report: &DrainReport, unchecked: Unchecked) -> Vec<DrainRow> {
+    let mut held = budgets_of(report);
+    let alone = |b: &Blocker| match b {
+        Blocker::NoController(pod) => Some(pod.clone()),
+        _ => None,
+    };
+    let alone: HashSet<PodRef> = report.blockers.iter().filter_map(alone).collect();
+    let row = |pod: &PodRef, mark, drain, why| DrainRow {
+        namespace: bounded(&pod.namespace),
+        name: bounded(&pod.name),
+        mark,
+        drain,
+        why,
+        budgets: Vec::new(),
+    };
+    let leaving = report.evicted.iter().map(|pod| match held.remove(pod) {
+        Some(budgets) => {
+            let why = blocked_why(pod, &budgets, alone.contains(pod));
+            DrainRow {
+                budgets,
+                ..row(pod, Mark::Error, "blocked", why)
+            }
+        }
+        None if unchecked.budgets() => {
+            let why = "budgets could not be checked".into();
+            row(pod, Mark::None, "not known", why)
+        }
+        None => {
+            let why = "its controller starts a new one".into();
+            row(pod, Mark::Ok, "can move", why)
+        }
+    });
+    let mut rows: Vec<DrainRow> = leaving.collect();
+    let staying = report.skipped.iter();
+    rows.extend(staying.map(|(pod, reason)| {
+        // Nothing holds a finished pod back, and `kubectl drain` evicts it like the others.
+        let drain = match reason {
+            SkipReason::Finished => "removed",
+            SkipReason::DaemonSet | SkipReason::Static => "stays",
+        };
+        row(pod, Mark::None, drain, skip_why(*reason).into())
+    }));
+    let rank = |mark| match mark {
+        Mark::Error => 0,
+        Mark::Warn => 1,
+        Mark::Ok => 2,
+        Mark::None => 3,
+    };
+    rows.sort_by(|a, b| {
+        (rank(a.mark), &a.namespace, &a.name).cmp(&(rank(b.mark), &b.namespace, &b.name))
+    });
+    rows
+}
+
+fn pods_text(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "pod" } else { "pods" })
+}
+
+fn name_list(pods: &[&PodRef]) -> String {
+    let names = pods.iter().take(NAMES_SHOWN);
+    let names: Vec<String> = names
+        .map(|p| format!("{}/{}", p.namespace, p.name))
+        .collect();
+    match pods.len().saturating_sub(NAMES_SHOWN) {
+        0 => names.join(", "),
+        more => format!("{} and {more} more", names.join(", ")),
+    }
+}
+
+fn budgets_fact(rows: &[DrainRow], unchecked: Unchecked) -> String {
+    match unchecked {
+        Unchecked::BudgetsDenied => {
+            return "not checked: you may not list poddisruptionbudgets".into();
+        }
+        Unchecked::BudgetsUnread => return "not checked: the list could not be read".into(),
+        Unchecked::Nothing | Unchecked::OutOfDate => {}
+    }
+    let mut full: BTreeMap<String, usize> = BTreeMap::new();
+    for row in rows {
+        if let [one] = row.budgets.as_slice() {
+            *full.entry(format!("{}/{one}", row.namespace)).or_default() += 1;
+        }
+    }
+    let full = full.iter();
+    let mut parts: Vec<String> = full
+        .map(|(name, n)| format!("{name} allows no eviction right now ({})", pods_text(*n)))
+        .collect();
+    let shared = rows.iter().filter(|r| r.budgets.len() > 1).count();
+    if shared > 0 {
+        let verb = if shared == 1 { "matches" } else { "match" };
+        parts.push(format!("{} {verb} more than one budget", pods_text(shared)));
+    }
+    if parts.is_empty() {
+        return "none holds a pod back".into();
+    }
+    parts.join(" · ")
+}
+
+fn stay_fact(node: &NodeDrain) -> String {
+    let parts = [
+        (node.skipped(SkipReason::DaemonSet), "from DaemonSets"),
+        (node.skipped(SkipReason::Static), "static"),
+    ];
+    let parts = parts.iter().filter(|(n, _)| *n > 0);
+    let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
+    let stay = if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(" · ")
+    };
+    match node.finished() {
+        0 => stay,
+        1 => format!("{stay}; the drain removes 1 finished pod"),
+        n => format!("{stay}; the drain removes {n} finished pods"),
+    }
+}
+
+impl NodeDrain {
+    pub fn pods(&self) -> usize {
+        self.report.evicted.len() + self.report.skipped.len()
+    }
+
+    fn skipped(&self, reason: SkipReason) -> usize {
+        let skipped = self.report.skipped.iter();
+        skipped.filter(|(_, r)| *r == reason).count()
+    }
+
+    pub fn finished(&self) -> usize {
+        self.skipped(SkipReason::Finished)
+    }
+
+    pub fn stay(&self) -> usize {
+        self.report.skipped.len() - self.finished()
+    }
+
+    pub fn mark(&self, unchecked: Unchecked) -> Mark {
+        match (self.blocked, unchecked) {
+            (1.., _) => Mark::Error,
+            (0, Unchecked::Nothing) => Mark::Ok,
+            (0, _) => Mark::None,
+        }
+    }
+
+    fn sentence(&self, unchecked: Unchecked) -> String {
+        match (self.blocked, unchecked) {
+            (n @ 1.., _) => format!(
+                "Not safe to drain now: {}{n} of its {} {} it.",
+                if unchecked.budgets() { "at least " } else { "" },
+                pods_text(self.pods()),
+                if n == 1 { "blocks" } else { "block" }
+            ),
+            (0, Unchecked::Nothing) => "Safe to drain: nothing on it blocks.".into(),
+            (0, Unchecked::OutOfDate) => "Cannot tell: the pods or nodes are out of date.".into(),
+            (0, _) => "Cannot tell: budgets could not be checked.".into(),
+        }
+    }
+
+    pub fn summary(&self, unchecked: Unchecked) -> Summary {
+        let rows = drain_rows(&self.report, unchecked);
+        let (mut alone, mut local) = (Vec::new(), Vec::new());
+        for blocker in &self.report.blockers {
+            match blocker {
+                Blocker::NoController(pod) => alone.push(pod),
+                Blocker::EmptyDir(pod) => local.push(pod),
+                Blocker::Pdb { .. } => {}
+            }
+        }
+        let list = |pods: &[&PodRef], one: &str, many: &str| match pods.len() {
+            0 => "none".to_owned(),
+            n => {
+                let what = if n == 1 { one } else { many };
+                format!("{} {what}: {}", pods_text(n), name_list(pods))
+            }
+        };
+        let facts = [
+            ("Budgets", budgets_fact(&rows, unchecked)),
+            (
+                "On their own",
+                list(&alone, "has no controller", "have no controller"),
+            ),
+            (
+                "Local data",
+                list(&local, "has emptyDir data", "have emptyDir data"),
+            ),
+            ("Stay", stay_fact(self)),
+        ];
+        plain(&self.sentence(unchecked), &facts)
+    }
+}
+// --- END FEATURE: drain-rows ---
 
 #[cfg(test)]
 mod tests {
@@ -423,5 +719,167 @@ mod tests {
         assert_eq!(with(1, 2, Value::Null), held(&["a", "ready"]));
         assert_eq!(with(0, 0, Value::Null), held(&["a", "ready"]));
         assert_eq!(with(1, 2, json!("AlwaysAllow")), held(&["ready"]));
+    }
+
+    fn in_namespace(mut b: PodDisruptionBudget, namespace: &str) -> PodDisruptionBudget {
+        b.metadata.namespace = Some(namespace.into());
+        b
+    }
+
+    #[test]
+    fn a_pod_is_held_only_by_the_budgets_of_its_own_namespace() {
+        let budgets = [
+            in_namespace(full_budget(), "a"),
+            full_budget(),
+            in_namespace(full_budget(), "z"),
+        ];
+        assert_eq!(report(&[pod("a")], &budgets).blockers, held(&["a"]));
+        let mut other = pod("b");
+        other.metadata.namespace = Some("m".into());
+        assert!(report(&[other], &budgets).blockers.is_empty());
+    }
+
+    fn whys(report: &DrainReport, unchecked: Unchecked) -> Vec<(String, &'static str, String)> {
+        let rows = drain_rows(report, unchecked).into_iter();
+        rows.map(|r| (r.name, r.drain, r.why)).collect()
+    }
+
+    #[test]
+    fn each_pod_says_why_and_the_budget_comes_first() {
+        let mut held_alone = alone("c");
+        held_alone.metadata.labels = Some([("app".into(), "web".into())].into());
+        let free = |mut p: Pod| {
+            p.metadata.labels = None;
+            p
+        };
+        let pods = [
+            free(pod("z")),
+            free(owned_by("ds", "apps/v1", "DaemonSet")),
+            free(with_empty_dir("b")),
+            held_alone,
+            free(alone("a")),
+            in_phase("done", "Succeeded"),
+        ];
+        let r = report(&pods, &[full_budget()]);
+        let want = [
+            ("a", "blocked", "no controller: nothing starts it again"),
+            ("b", "blocked", "its emptyDir data would be lost"),
+            (
+                "c",
+                "blocked",
+                "budget lab/web allows no eviction right now",
+            ),
+            ("z", "can move", "its controller starts a new one"),
+            (
+                "done",
+                "removed",
+                "finished: the drain deletes it and its logs",
+            ),
+            ("ds", "stays", "run by a DaemonSet: the drain leaves it"),
+        ];
+        let want = want.map(|(name, drain, why)| (name.to_owned(), drain, why.to_owned()));
+        assert_eq!(whys(&r, Unchecked::Nothing), want);
+        assert_eq!(whys(&r, Unchecked::OutOfDate), want);
+        let marks = drain_rows(&r, Unchecked::Nothing);
+        let marks: Vec<Mark> = marks.iter().map(|r| r.mark).collect();
+        let (x, none) = (Mark::Error, Mark::None);
+        assert_eq!(marks, [x, x, x, Mark::Ok, none, none]);
+    }
+
+    #[test]
+    fn a_pod_of_two_budgets_says_that_and_not_that_they_allow_nothing() {
+        let mut second = full_budget();
+        second.metadata.name = Some("all".into());
+        second.status.as_mut().unwrap().disruptions_allowed = Some(1);
+        let r = report(&[pod("a")], &[second, full_budget()]);
+        let rows = drain_rows(&r, Unchecked::Nothing);
+        assert_eq!(rows[0].budgets, ["all", "web"]);
+        assert_eq!(
+            rows[0].why,
+            "2 budgets match it, so Kubernetes refuses to evict it: lab/all, lab/web"
+        );
+        assert_eq!(
+            budgets_fact(&rows, Unchecked::Nothing),
+            "1 pod matches more than one budget"
+        );
+    }
+
+    #[test]
+    fn a_pod_of_very_many_budgets_keeps_only_as_many_as_it_names() {
+        let numbered = |i: usize| {
+            let mut b = full_budget();
+            b.metadata.name = Some(format!("b{i}"));
+            b
+        };
+        let budgets: Vec<PodDisruptionBudget> = (0..1000).map(numbered).collect();
+        let r = report(&[pod("a")], &budgets);
+        assert_eq!((r.blockers.len(), r.blocked()), (NAMES_SHOWN + 1, 1));
+        assert_eq!(
+            drain_rows(&r, Unchecked::Nothing)[0].why,
+            "more than 4 budgets match it, so Kubernetes refuses to evict it: \
+             lab/b0, lab/b1, lab/b2, lab/b3"
+        );
+    }
+
+    #[test]
+    fn names_from_the_api_are_cleaned_and_cut_in_every_text() {
+        let long = "x".repeat(1000);
+        let raw = format!("a\x1b[2J{long}");
+        let mut p = alone(&raw);
+        p.metadata.namespace = Some("lab".into());
+        let mut b = full_budget();
+        b.metadata.name = Some(raw);
+        let r = report(&[p], &[b]);
+        let row = &drain_rows(&r, Unchecked::Nothing)[0];
+        for text in [&row.name, &row.budgets[0]] {
+            assert_eq!(bounded(text), *text);
+        }
+        assert!(!row.why.contains('\x1b'));
+        let node = NodeDrain {
+            name: "n1".into(),
+            blocked: r.blocked(),
+            report: r,
+        };
+        let now = k8s_openapi::jiff::Timestamp::UNIX_EPOCH;
+        for fact in node.summary(Unchecked::Nothing).facts {
+            let text = fact.value.text(now);
+            assert_eq!(bounded(&text), text);
+        }
+    }
+
+    #[test]
+    fn finished_pods_are_removed_and_do_not_count_as_staying() {
+        let pods = [
+            in_phase("done", "Succeeded"),
+            in_phase("failed", "Failed"),
+            owned_by("ds", "apps/v1", "DaemonSet"),
+        ];
+        let node = |pods: &[Pod]| {
+            let report = report(pods, &[]);
+            NodeDrain {
+                name: "n1".into(),
+                blocked: report.blocked(),
+                report,
+            }
+        };
+        let all = node(&pods);
+        assert_eq!((all.pods(), all.finished(), all.stay()), (3, 2, 1));
+        assert_eq!(
+            stay_fact(&all),
+            "1 from DaemonSets; the drain removes 2 finished pods"
+        );
+        assert_eq!(
+            stay_fact(&node(&pods[..1])),
+            "none; the drain removes 1 finished pod"
+        );
+        assert_eq!(stay_fact(&node(&[])), "none");
+    }
+
+    #[test]
+    fn a_name_list_stops_at_four_and_counts_the_rest() {
+        let pods = refs(&["a", "b", "c", "d", "e", "f"]);
+        let pods: Vec<&PodRef> = pods.iter().collect();
+        assert_eq!(name_list(&pods[..4]), "lab/a, lab/b, lab/c, lab/d");
+        assert_eq!(name_list(&pods), "lab/a, lab/b, lab/c, lab/d and 2 more");
     }
 }

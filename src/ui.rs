@@ -334,16 +334,19 @@ fn titled_block<'a>(name: impl Into<Cow<'a, str>>, t: &Theme) -> Block<'a> {
         ]))
 }
 
+// A block that closes with a key, named in its bottom border.
+fn view_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> Block<'a> {
+    titled_block(name, t).title_bottom(
+        Line::from(vec![
+            Span::styled(keys, t.muted),
+            Span::styled("─", t.border),
+        ])
+        .right_aligned(),
+    )
+}
+
 fn popup_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> Block<'a> {
-    titled_block(name, t)
-        .title_bottom(
-            Line::from(vec![
-                Span::styled(keys, t.muted),
-                Span::styled("─", t.border),
-            ])
-            .right_aligned(),
-        )
-        .style(t.popup)
+    view_block(name, keys, t).style(t.popup)
 }
 
 fn selectable_table<'a>(
@@ -534,10 +537,15 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::refresh_drain;
     use crate::certs::{CertInfo, CertKind, KubeCert};
     use crate::k8s::{ApiFailure, Counts, Failure, Fallback, Health, NodeRow, PodGroups, PodRow};
+    use crate::k8s::{KindUpdate, ReportUpdate};
     use crate::theme::{Flavour, theme};
+    use k8s_openapi::api::core::v1::Pod;
+    use k8s_openapi::api::policy::v1::PodDisruptionBudget;
     use k8s_openapi::jiff::Timestamp;
+    use k8s_openapi::serde_json::{from_value, json};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
@@ -1144,117 +1152,311 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_analysis_tab_shows_the_state_of_each_list() {
-        use crate::k8s::{KindUpdate, ReportUpdate};
-        let mut app = connected();
-        app.tab = Tab::Analysis;
-        let failure = |kind, text: &str| Failure {
+    fn broken(kind: ApiFailure, text: &str) -> Failure {
+        Failure {
             kind,
             text: text.into(),
-        };
-        let denied = failure(ApiFailure::Denied, "forbidden");
-        app.reports
-            .apply(ReportUpdate::Pdbs(Box::new(KindUpdate::Failed(denied))));
-        app.reports
-            .apply(ReportUpdate::Services(Box::new(KindUpdate::Listed(vec![]))));
-        let broken = failure(ApiFailure::Unreachable, &"refused ".repeat(20));
-        app.reports
-            .apply(ReportUpdate::Pvcs(Box::new(KindUpdate::Failed(broken))));
-        let missing = failure(ApiFailure::NotFound, "404");
-        app.reports
-            .apply(ReportUpdate::Certificates(Box::new(KindUpdate::Failed(
-                missing,
-            ))));
+        }
+    }
+
+    fn budgets(app: &mut App, update: KindUpdate<PodDisruptionBudget>) {
+        let id = app.reports.id;
+        crate::app::apply_reports(app, id, ReportUpdate::Pdbs(Box::new(update)));
+        refresh_drain(app);
+    }
+
+    fn drain_pod(name: &str, app: &str, node: &str, owner: &str) -> Pod {
+        let owner = json!({"apiVersion": "apps/v1", "kind": owner, "name": "o", "uid": "o",
+            "controller": !owner.is_empty()});
+        from_value(
+            json!({"metadata": {"name": name, "namespace": "lab", "uid": name,
+            "labels": {"app": app}, "ownerReferences": [owner]},
+            "spec": {"nodeName": node, "containers": []}, "status": {"phase": "Running"}}),
+        )
+        .unwrap()
+    }
+
+    fn web_budget() -> PodDisruptionBudget {
+        from_value(json!({"metadata": {"name": "web", "namespace": "lab"},
+            "spec": {"selector": {"matchLabels": {"app": "web"}}},
+            "status": {"disruptionsAllowed": 0}}))
+        .unwrap()
+    }
+
+    // `n1` holds a pod of a full budget, one on its own, one that can move and a DaemonSet's.
+    fn on_drain() -> App {
+        let mut app = connected();
+        press(&mut app, '5');
+        let nodes = json!([{"metadata": {"name": "n0"}}, {"metadata": {"name": "n1"}}]);
+        crate::app::apply_nodes(&mut app, KindUpdate::Listed(from_value(nodes).unwrap()));
+        let pods = vec![
+            drain_pod("web", "web", "n1", "ReplicaSet"),
+            drain_pod("alone", "x", "n1", ""),
+            drain_pod("db", "x", "n1", "StatefulSet"),
+            drain_pod("agent", "x", "n1", "DaemonSet"),
+        ];
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
+        budgets(&mut app, KindUpdate::Listed(vec![web_budget()]));
+        app
+    }
+
+    fn enter(app: &mut App) {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        crate::app::handle_key(app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    }
+
+    // Both sizes; every row keeps its frame.
+    fn both_show(app: &App, texts: &[&str]) {
         for (width, height) in [(80, 24), (120, 36)] {
-            let rows = screen(width, height, &app);
-            assert!(rows[1].contains(" 5 Analysis "));
-            for (row, name, state) in [
-                (6, "PodDisruptionBudgets", "× denied (403: list + watch)"),
-                (7, "Services", "✓ 0 read"),
-                (8, "PersistentVolumeClaims", "× could not be read (refused"),
-                (9, "CertificateSigningRequests", "◌ loading"),
-                (10, "cert-manager Certificates", "· not installed"),
-            ] {
-                let want = format!("│ {name:<28}{state}");
-                assert!(rows[row].contains(&want), "{}", rows[row]);
-                assert!(rows[row].trim_end().ends_with('│'));
+            let rows = screen(width, height, app);
+            for text in texts {
+                assert!(rows.iter().any(|r| r.contains(text)), "{text}: {rows:#?}");
             }
         }
-        let command = "$ kubectl get pdb,services,pvc,csr -A";
-        assert!(screen(80, 24, &app)[23].contains("r try again"));
-        app.reports = app.reports.restarted();
-        let missing = failure(ApiFailure::NotFound, "404");
-        let missing = Box::new(KindUpdate::Failed(missing));
-        app.reports.apply(ReportUpdate::Certificates(missing));
-        assert!(!screen(80, 24, &app)[23].contains("r try again"));
-        assert!(screen(80, 24, &app)[22].contains(command));
     }
 
     #[test]
-    fn the_analysis_tab_says_whether_a_node_can_be_drained_only_when_it_knows() {
-        use crate::k8s::{KindUpdate, ReportUpdate};
-        use k8s_openapi::serde_json::{from_value, json};
-        let failed = |kind| Failure {
-            kind,
-            text: "x".into(),
-        };
-        let budgets = |app: &mut App, update| {
-            app.reports.apply(ReportUpdate::Pdbs(Box::new(update)));
-        };
-        let line = |app: &App, want: &str| {
-            for (width, height) in [(80, 24), (120, 36)] {
-                let rows = screen(width, height, app);
-                let want = format!("│ {:<28}{want} ", "Drain safety");
-                assert!(rows[12].contains(&want), "{}", rows[12]);
+    fn drain_safety_has_a_row_per_node_the_unsafe_ones_first() {
+        let app = on_drain();
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(rows[1].contains(" 5 Analysis "));
+            assert!(rows[3].starts_with(" ‹Drain safety›"));
+            assert!(rows[4].starts_with("╭─ Drain safety · 2 nodes ─"));
+            assert!(rows[5].starts_with("│   NODE PODS BLOCKED CAN MOVE FINISHED STAY "));
+            assert!(rows[6].starts_with("│▶× n1   4    2       1        0        1    "));
+            assert!(rows[7].starts_with("│ ✓ n0   0    0       0        0        0    "));
+        }
+        let command = "$ kubectl drain n1 --ignore-daemonsets --dry-run=client";
+        let sentence = "× Not safe to drain now: 2 of its 4 pods block it.";
+        both_show(&app, &[command, sentence, "j/k move"]);
+        let wide = screen(120, 36, &app).join("\n");
+        for fact in [
+            "Budgets       lab/web allows no eviction right now (1 pod)",
+            "On their own  1 pod has no controller: lab/alone",
+            "Local data    none",
+            "Stay          1 from DaemonSets",
+        ] {
+            assert!(wide.contains(fact), "{fact}");
+        }
+        assert!(!wide.contains("r try again"));
+    }
+
+    #[test]
+    fn enter_shows_why_each_pod_of_the_node_stays_or_goes() {
+        let mut app = on_drain();
+        enter(&mut app);
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            assert!(rows[4].starts_with("╭─ Drain safety · n1 · 2 blocked "));
+            for (row, text) in [
+                (
+                    6,
+                    "│▶× lab       alone blocked  no controller: nothing starts it again",
+                ),
+                (
+                    7,
+                    "│ × lab       web   blocked  budget lab/web allows no eviction right now",
+                ),
+                (
+                    8,
+                    "│ ✓ lab       db    can move its controller starts a new one",
+                ),
+                (
+                    9,
+                    "│ · lab       agent stays    run by a DaemonSet: the drain leaves it",
+                ),
+            ] {
+                assert!(rows[row].starts_with(text), "{}", rows[row]);
             }
-        };
+        }
+        both_show(
+            &app,
+            &[
+                " esc back ─╯",
+                "$ kubectl describe pod alone -n lab",
+                "g/G first",
+            ],
+        );
+        assert!(
+            screen(120, 36, &app)[4].contains("· 2 blocked · 1 can move · 0 finished · 1 stay ─")
+        );
+        press(&mut app, 'j');
+        both_show(&app, &["$ kubectl describe pdb web -n lab"]);
+    }
+
+    #[test]
+    fn a_node_without_pods_opens_with_a_word_and_not_an_empty_table() {
+        let mut app = on_drain();
+        press(&mut app, 'j');
+        enter(&mut app);
+        both_show(&app, &["No pod runs on this node.", "· n0 · 0 blocked"]);
+    }
+
+    #[test]
+    fn a_long_pod_name_leaves_room_for_the_reason() {
+        let mut app = on_drain();
+        let long = "x".repeat(200);
+        let pods = vec![drain_pod(&long, "web", "n1", "ReplicaSet")];
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
+        refresh_drain(&mut app);
+        enter(&mut app);
+        both_show(&app, &["… blocked budget lab/web allows"]);
+    }
+
+    #[test]
+    fn without_the_budgets_drain_safety_never_says_that_a_node_is_safe() {
+        for (kind, note) in [
+            (ApiFailure::Denied, "are denied (403: list + watch)"),
+            (ApiFailure::Unreachable, "could not be read (refused)"),
+            (ApiFailure::NotFound, "could not be read (404 Not Found)"),
+            (
+                ApiFailure::LoginExpired,
+                "could not be read (login expired)",
+            ),
+        ] {
+            let mut app = on_drain();
+            budgets(
+                &mut app,
+                KindUpdate::Failed(broken(kind.clone(), "refused")),
+            );
+            let note = format!("Note  PDBs {note}, so budgets");
+            both_show(
+                &app,
+                &[
+                    &note,
+                    "│▶× n1   4    1       –        0        1 ",
+                    "│ · n0   0    0       –        0        0 ",
+                    "× Not safe to drain now: at least 1 of its 4 pods blocks it.",
+                    "r try again",
+                ],
+            );
+            let fact = if kind == ApiFailure::Denied {
+                "Budgets       not checked: you may not list poddisruptionbudgets"
+            } else {
+                "Budgets       not checked: the list could not be read"
+            };
+            assert!(screen(120, 36, &app).join("\n").contains(fact));
+            press(&mut app, 'j');
+            both_show(&app, &["· Cannot tell: budgets could not be checked."]);
+            press(&mut app, 'k');
+            enter(&mut app);
+            both_show(&app, &["db    not known budgets could not be"]);
+            press(&mut app, 'r');
+            assert!(app.drain.open.is_some());
+            budgets(&mut app, KindUpdate::Listed(vec![web_budget()]));
+            both_show(&app, &["db    can move"]);
+        }
+    }
+
+    #[test]
+    fn drain_safety_with_stale_pods_or_nodes_says_so_and_calls_no_node_safe() {
+        for pods in [true, false] {
+            let mut app = on_drain();
+            let error = Some(broken(ApiFailure::Unreachable, "refused"));
+            let what = if pods {
+                app.pods_error = error;
+                "Pods"
+            } else {
+                app.nodes_error = error;
+                "Nodes"
+            };
+            press(&mut app, 'j');
+            let note = format!("Note  {what} could not be read (refused), so this may be out");
+            both_show(
+                &app,
+                &[
+                    &note,
+                    "│▶· n0 ",
+                    "· Cannot tell: the pods or nodes are out of date.",
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn drain_safety_waits_for_all_three_lists() {
         let mut app = connected();
-        app.tab = Tab::Analysis;
-        line(&app, "◌ loading");
-        app.pods_listed = true;
+        press(&mut app, '5');
+        let loading = ["Reading nodes, pods and budgets…", "◌ loading", "1-6 tabs"];
+        both_show(&app, &loading);
         budgets(&mut app, KindUpdate::Listed(vec![]));
-        line(&app, "◌ loading");
+        crate::app::apply_pods(&mut app, KindUpdate::Listed(vec![]));
+        refresh_drain(&mut app);
+        both_show(&app, &loading);
+        app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(&app, &["The nodes could not be read.", "refused"]);
         crate::app::apply_nodes(&mut app, KindUpdate::Listed(vec![]));
-        line(&app, "· the cluster has no nodes");
-        app.node_objs = from_value(json!([
-            {"metadata": {"name": "n1"}}, {"metadata": {"name": "n2"}}]))
-        .unwrap();
-        line(&app, "✓ nothing blocks a drain of any node");
-        let denied = || KindUpdate::Failed(failed(ApiFailure::Denied));
-        budgets(&mut app, denied());
-        line(&app, "· cannot tell: budgets not readable");
-        app.pod_objs = from_value(json!([{"metadata": {"name": "a", "namespace": "lab"},
-            "spec": {"nodeName": "n1", "containers": []}}]))
-        .unwrap();
-        line(&app, "× nodes not safe to drain now: at least 1 of 2");
-        budgets(&mut app, KindUpdate::Listed(vec![]));
-        line(&app, "× nodes not safe to drain now: 1 of 2");
-        app.nodes_error = Some(failed(ApiFailure::Unreachable));
-        line(&app, "· cannot tell: pods or nodes not readable");
+        refresh_drain(&mut app);
+        both_show(
+            &app,
+            &[
+                "This cluster has no nodes.",
+                "$ kubectl get nodes,pdb,pods -A",
+            ],
+        );
+    }
+
+    #[test]
+    fn denied_nodes_or_pods_replace_the_drain_table() {
+        let mut app = on_drain();
+        app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
+        app.drain.stale = true;
+        refresh_drain(&mut app);
+        both_show(
+            &app,
+            &[
+                "─ You may not list nodes in the whole cluster ─",
+                "nodes is forbidden",
+                "$ kubectl auth can-i list nodes ",
+                "1-6 tabs",
+            ],
+        );
         app.nodes_error = None;
-        app.pods_error = Some(failed(ApiFailure::Unreachable));
-        line(&app, "· cannot tell: pods or nodes not readable");
-        app.pods_error = None;
-        app.fallback = Some(crate::k8s::Fallback {
-            namespace: "shop".into(),
-            reason: "denied".into(),
-        });
-        line(&app, "· cannot tell: pods or nodes not readable");
+        app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));
+        both_show(
+            &app,
+            &[
+                "─ You may not list pods in all namespaces ─",
+                "pods is forbidden",
+            ],
+        );
     }
 
     #[test]
     fn the_analysis_header_names_a_namespace_only_when_the_lists_are_limited_to_it() {
-        let mut app = connected();
-        app.tab = Tab::Analysis;
+        let mut app = on_drain();
         app.scope = Some("shop".into());
         assert!(!screen(120, 36, &app)[0].contains("shop"));
         app.fallback = Some(crate::k8s::Fallback {
             namespace: "shop".into(),
             reason: "denied".into(),
         });
+        app.drain.stale = true;
+        refresh_drain(&mut app);
+        assert!(app.drain.nodes.is_empty());
+        both_show(&app, &["─ You may not list pods in all namespaces ─"]);
         assert!(screen(120, 36, &app)[0].contains("scope: ns shop"));
-        assert!(screen(120, 36, &app)[34].contains("pvc,csr -n shop"));
+        assert!(screen(120, 36, &app)[34].contains("can-i list pods --all-namespaces"));
+    }
+
+    #[test]
+    fn help_over_drain_safety_names_enter_and_over_a_nodes_pods_esc() {
+        let mut app = on_drain();
+        assert_eq!(
+            help_group(&mut app),
+            ("On Analysis".into(), vec!["Enter".into()])
+        );
+        enter(&mut app);
+        assert_eq!(
+            help_group(&mut app),
+            ("In a node's pods".into(), vec!["Esc".into()])
+        );
+        assert!(
+            !help_rows(&mut app, 80, 24)
+                .iter()
+                .any(|r| r.contains("1-6"))
+        );
     }
 
     #[test]

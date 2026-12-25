@@ -31,8 +31,11 @@ pub use logs::{
     stale_failure,
 };
 use logs::{close_log, log_key, open_log};
-pub use reports::{ReportRequest, apply_reports};
-use reports::{analysis_key, close_reports, request_reports};
+pub use reports::{
+    Drain, DrainState, ReportRequest, apply_reports, drain_state, open_rows, refresh_drain,
+    unchecked,
+};
+use reports::{analysis_key, close_node, close_reports, drain_keys, drain_len, request_reports};
 pub use resources::{
     KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
     pods_known, retry_kind, visible_rows,
@@ -136,6 +139,8 @@ pub struct App {
     pub kind_request: Option<KindRequest>,
     // Loading except while the Analysis tab is open.
     pub reports: ReportData,
+    // What Drain safety shows, worked out from the stores by `refresh_drain`.
+    pub drain: Drain,
     // Set by a key; the event loop starts the lists' watches and clears it.
     pub report_request: Option<ReportRequest>,
     pub log: Option<LogView>,
@@ -243,6 +248,7 @@ pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
         let rows = update.map(|n| NodeRow::from(n));
         app.nodes_listed |= matches!(update, KindUpdate::Listed(_));
         apply_update(&mut app.node_objs, update, by_key);
+        app.drain.stale = true;
         app.nodes_error = apply_update(&mut app.nodes, rows, |a, b| a.name.cmp(&b.name));
     });
 }
@@ -252,6 +258,7 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
         let rows = update.map(|p| PodRow::from(p));
         app.pods_listed |= matches!(update, KindUpdate::Listed(_));
         apply_update(&mut app.pod_objs, update, by_key);
+        app.drain.stale = true;
         let by_name =
             |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
         app.pods_error = apply_update(&mut app.pods, rows, by_name);
@@ -360,7 +367,8 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
                 ))
             })
             .collect(),
-        Tab::Overview | Tab::Analysis => vec![],
+        Tab::Analysis => drain_keys(app).into_iter().map(plain).collect(),
+        Tab::Overview => vec![],
     }
 }
 
@@ -385,7 +393,8 @@ fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
 // The rows of the open tab's table, after scope and filter.
 pub fn table_len(app: &App) -> usize {
     match app.tab {
-        Tab::Overview | Tab::Analysis => 0,
+        Tab::Overview => 0,
+        Tab::Analysis => drain_len(app),
         Tab::Nodes => app.nodes.len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
@@ -431,6 +440,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 && app.yaml.is_none()
                 && app.picker.is_none()
                 && app.contexts.is_none()
+                && app.drain.open.is_none()
                 && !app.help
                 && !app.detail =>
         {
@@ -463,6 +473,8 @@ fn close(app: &mut App) {
         close_describe(app);
     } else if app.log.is_some() && !app.help {
         close_log(app);
+    } else if app.drain.open.is_some() && !app.help {
+        close_node(app);
     } else if app.help || app.detail || app.picker.is_some() || app.contexts.is_some() {
         (app.help, app.detail, app.picker, app.contexts) = (false, false, None, None);
     } else if app.tab == Tab::Pods
@@ -838,6 +850,7 @@ mod tests {
         assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
         assert!(a.resources.last_kinds.is_empty());
         assert!(a.kind_request.is_none());
+        assert!(a.drain.nodes.is_empty() && a.drain.open.is_none() && !a.drain.stale);
         assert!(a.reports.id == 9 && reports_are_loading(&a) && a.report_request.is_none());
         assert!(a.loading && a.failure.is_none());
         assert_eq!((a.log_ids, a.describe_ids, a.yaml_ids), (4, 5, 6));
@@ -906,10 +919,166 @@ mod tests {
         assert_eq!(request.namespace.as_deref(), Some("shop"));
     }
 
+    // Two nodes, `n1` with two pods without a controller, on the Analysis tab.
+    fn on_drain() -> App {
+        let mut a = connected(app());
+        press(&mut a, KeyCode::Char('5'));
+        let nodes = serde_json::json!([{"metadata": {"name": "n0"}}, {"metadata": {"name": "n1"}}]);
+        apply_nodes(
+            &mut a,
+            KindUpdate::Listed(serde_json::from_value(nodes).unwrap()),
+        );
+        apply_pods(&mut a, KindUpdate::Listed(vec![on_n1("p1"), on_n1("p2")]));
+        let id = a.reports.id;
+        apply_reports(
+            &mut a,
+            id,
+            ReportUpdate::Pdbs(Box::new(KindUpdate::Listed(vec![]))),
+        );
+        refresh_drain(&mut a);
+        a
+    }
+
+    fn on_n1(name: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "namespace": "lab", "uid": name},
+            "spec": {"nodeName": "n1", "containers": []}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn enter_opens_the_pods_of_a_node_and_esc_goes_back_to_it() {
+        let mut a = on_drain();
+        assert_eq!(a.drain.nodes[0].name, "n1", "the blocked node is first");
+        press(&mut a, KeyCode::Char('G'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.drain.open.as_deref(), Some("n0"));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.drain.open.as_deref(), a.selected), (None, 1));
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Down);
+        assert_eq!((table_len(&a), a.selected), (2, 1));
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(a.selected, 0);
+    }
+
+    #[test]
+    fn in_the_pods_of_a_node_only_moving_help_esc_and_q_work() {
+        let mut a = on_drain();
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        let id = a.reports.id;
+        apply_reports(
+            &mut a,
+            id,
+            ReportUpdate::Csrs(Box::new(KindUpdate::Failed(denied))),
+        );
+        a.report_request = None;
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('j'));
+        for code in [
+            KeyCode::Char('1'),
+            KeyCode::Char('x'),
+            KeyCode::Char('r'),
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Enter,
+            KeyCode::Char('d'),
+            KeyCode::Char('/'),
+        ] {
+            press(&mut a, code);
+            let still = (a.tab, a.drain.open.as_deref(), a.selected, a.detail);
+            assert_eq!(still, (Tab::Analysis, Some("n1"), 1, false), "{code:?}");
+        }
+        assert!(!a.contexts_loading && a.report_request.is_none() && !a.typing);
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Esc);
+        assert!(
+            !a.help && a.drain.open.is_some(),
+            "Esc closes the help first"
+        );
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('1'));
+        assert_eq!(a.tab, Tab::Overview);
+    }
+
+    #[test]
+    fn the_drain_selection_follows_its_row_and_a_lost_node_closes_its_pods() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('j'));
+        apply_pods(&mut a, KindUpdate::Applied(on_n1("a")));
+        refresh_drain(&mut a);
+        assert_eq!((table_len(&a), a.selected), (3, 2));
+        let n1 = a.node_objs[1].clone();
+        apply_nodes(&mut a, KindUpdate::Deleted(n1));
+        refresh_drain(&mut a);
+        assert_eq!((a.drain.open.as_deref(), a.selected), (None, 0));
+        assert_eq!(table_len(&a), 1);
+    }
+
+    #[test]
+    fn the_same_pod_stays_selected_when_the_budgets_fail_and_recover() {
+        let mut a = on_drain();
+        let owned = |name: &str, kind: &str| {
+            let owner = serde_json::json!([{"apiVersion": "apps/v1", "kind": kind, "name": "o",
+                "uid": "o", "controller": true}]);
+            let mut pod = on_n1(name);
+            pod.metadata.owner_references = serde_json::from_value(owner).unwrap();
+            pod
+        };
+        let pods = vec![owned("a", "DaemonSet"), owned("z", "ReplicaSet")];
+        apply_pods(&mut a, KindUpdate::Listed(pods));
+        refresh_drain(&mut a);
+        press(&mut a, KeyCode::Char('G'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.drain.open.as_deref(), Some("n1"));
+        let selected = |a: &App| open_rows(a).unwrap().1[a.selected].name.clone();
+        assert_eq!(selected(&a), "z");
+        let failed = KindUpdate::Failed(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "refused".into(),
+        });
+        for update in [failed, KindUpdate::Listed(vec![])] {
+            let id = a.reports.id;
+            apply_reports(&mut a, id, ReportUpdate::Pdbs(Box::new(update)));
+            refresh_drain(&mut a);
+            assert_eq!(selected(&a), "z");
+        }
+    }
+
+    #[test]
+    fn leaving_the_tab_or_reloading_drops_the_drain_report() {
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Char('3'));
+        assert!(a.drain.nodes.is_empty() && a.drain.open.is_none());
+        apply_pods(&mut a, KindUpdate::Applied(on_n1("a")));
+        refresh_drain(&mut a);
+        assert!(a.drain.nodes.is_empty(), "worked out only on its tab");
+        let mut a = on_drain();
+        press(&mut a, KeyCode::Enter);
+        resume_view(&mut a);
+        refresh_drain(&mut a);
+        assert!(a.drain.nodes.is_empty() && a.drain.open.is_none());
+        press(&mut a, KeyCode::Enter);
+        assert!(
+            a.drain.open.is_none() && !a.detail,
+            "no row to open while loading"
+        );
+    }
+
     fn every_store_filled() -> App {
         let mut a = app();
         a.reports.id = 8;
         apply_reports(&mut a, 8, listed_services());
+        a.drain.nodes = crate::drain::drain_nodes(&[Node::default()], &[], &[]);
+        a.drain.open = Some("n1".into());
         a.report_request = Some(ReportRequest {
             id: 8,
             namespace: None,

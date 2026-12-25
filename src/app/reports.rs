@@ -1,16 +1,136 @@
 use ratatui::crossterm::event::KeyCode;
 
-use super::{App, tab_key};
-use crate::k8s::ReportUpdate;
+use super::{App, Tab, keeping_selection, table_key};
+use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
+use crate::k8s::{ApiFailure, Failure, KindLoaded, PDBS, ReportUpdate};
 
 pub struct ReportRequest {
     pub id: u64,
     pub namespace: Option<String>,
 }
 
+#[derive(Default)]
+pub struct Drain {
+    // Empty unless `drain_state` is `Ready`, so no key lands on a table that is not drawn.
+    pub nodes: Vec<NodeDrain>,
+    // The node whose pods are shown, by its raw name.
+    pub open: Option<String>,
+    // A store the report reads has changed since `nodes` was worked out.
+    pub stale: bool,
+}
+
+pub enum DrainState<'a> {
+    Loading,
+    // A node cannot be judged by a part of its pods, so there is no table.
+    Denied {
+        resource: &'static str,
+        reason: &'a str,
+    },
+    Unread {
+        resource: &'static str,
+        reason: &'a str,
+    },
+    Ready,
+}
+
+pub fn drain_state(app: &App) -> DrainState<'_> {
+    let reads = [
+        ("nodes", app.nodes_listed, &app.nodes_error),
+        ("pods", app.pods_listed, &app.pods_error),
+    ];
+    let denied = |f: &&Failure| f.kind == ApiFailure::Denied;
+    for (resource, _, error) in reads {
+        if let Some(f) = error.as_ref().filter(denied) {
+            let reason = &f.text;
+            return DrainState::Denied { resource, reason };
+        }
+    }
+    if let Some(f) = &app.fallback {
+        return DrainState::Denied {
+            resource: "pods",
+            reason: &f.reason,
+        };
+    }
+    for (resource, listed, error) in reads {
+        if let Some(f) = error.as_ref().filter(|_| !listed) {
+            let reason = &f.text;
+            return DrainState::Unread { resource, reason };
+        }
+    }
+    if app.nodes_listed && app.pods_listed && app.reports.pdbs.state(PDBS).is_some() {
+        DrainState::Ready
+    } else {
+        DrainState::Loading
+    }
+}
+
+pub fn unchecked(app: &App) -> Unchecked {
+    match app.reports.pdbs.state(PDBS) {
+        Some(KindLoaded::Denied { .. }) => Unchecked::BudgetsDenied,
+        Some(KindLoaded::Ready(_)) if app.nodes_error.is_some() || app.pods_error.is_some() => {
+            Unchecked::OutOfDate
+        }
+        Some(KindLoaded::Ready(_)) => Unchecked::Nothing,
+        _ => Unchecked::BudgetsUnread,
+    }
+}
+
+// Once per batch of updates, not per draw: a big cluster has tens of thousands of pods.
+pub fn refresh_drain(app: &mut App) {
+    if !std::mem::take(&mut app.drain.stale) || app.tab != Tab::Analysis {
+        return;
+    }
+    keeping_selection(app, |app| {
+        let pdbs = match app.reports.pdbs.state(PDBS) {
+            Some(KindLoaded::Ready(pdbs)) => pdbs,
+            _ => &[],
+        };
+        app.drain.nodes = match drain_state(app) {
+            DrainState::Ready => drain_nodes(&app.node_objs, &app.pod_objs, pdbs),
+            _ => Vec::new(),
+        };
+        if app.drain.open.is_some() && open_node(app).is_none() {
+            (app.drain.open, app.selected) = (None, 0);
+        }
+    });
+}
+
+fn open_node(app: &App) -> Option<&NodeDrain> {
+    let open = app.drain.open.as_ref()?;
+    app.drain.nodes.iter().find(|n| n.name == *open)
+}
+
+// The open node and its pods; `None` while the table of nodes is shown.
+pub fn open_rows(app: &App) -> Option<(&NodeDrain, Vec<DrainRow>)> {
+    let node = open_node(app)?;
+    Some((node, drain_rows(&node.report, unchecked(app))))
+}
+
+pub fn drain_len(app: &App) -> usize {
+    open_node(app).map_or(app.drain.nodes.len(), NodeDrain::pods)
+}
+
+pub fn drain_keys(app: &App) -> Vec<String> {
+    match open_rows(app) {
+        Some((_, pods)) => {
+            let key = |p: &DrainRow| format!("{}/{}", p.namespace, p.name);
+            pods.iter().map(key).collect()
+        }
+        None => app.drain.nodes.iter().map(|n| n.name.clone()).collect(),
+    }
+}
+
+pub fn close_node(app: &mut App) {
+    let open = app.drain.open.take();
+    let mut nodes = app.drain.nodes.iter();
+    let at = nodes.position(|n| Some(&n.name) == open.as_ref());
+    app.selected = at.unwrap_or(0);
+}
+
 // The lists have the scope of the pod store: the namespace k8rs fell back to, never the `n` pick.
 pub fn request_reports(app: &mut App) {
     app.reports = app.reports.restarted();
+    app.drain.stale = true;
     app.report_request = Some(ReportRequest {
         id: app.reports.id,
         namespace: app.fallback.as_ref().map(|f| f.namespace.clone()),
@@ -19,19 +139,32 @@ pub fn request_reports(app: &mut App) {
 
 // A denied list has no watch left to recover on its own, so `r` starts all of them again.
 pub fn analysis_key(app: &mut App, code: KeyCode) {
+    use KeyCode::{Char, Down, Enter, Up};
+    let len = drain_len(app);
     match code {
-        KeyCode::Char('r') if app.reports.any_failed() => request_reports(app),
-        code => tab_key(app, code),
+        Char('j' | 'k' | 'g' | 'G') | Down | Up => table_key(app, code, len),
+        // The pods of a node are a view: nothing else works until it is closed.
+        _ if app.drain.open.is_some() => {}
+        Enter => {
+            if let Some(node) = app.drain.nodes.get(app.selected) {
+                (app.drain.open, app.selected) = (Some(node.name.clone()), 0);
+            }
+        }
+        Char('r') if app.reports.any_failed() => request_reports(app),
+        _ => table_key(app, code, len),
     }
 }
 
 pub fn close_reports(app: &mut App) {
     app.reports = app.reports.restarted();
     app.report_request = None;
+    app.drain = Drain::default();
 }
 
 pub fn apply_reports(app: &mut App, id: u64, update: ReportUpdate) {
     if app.reports.id == id {
-        app.reports.apply(update);
+        // The pods of a node are sorted by what is known about the budgets.
+        keeping_selection(app, |app| app.reports.apply(update));
+        app.drain.stale = true;
     }
 }

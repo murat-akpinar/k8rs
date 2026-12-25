@@ -61,6 +61,9 @@ fn help(app: &App) -> Help {
         over(vec![SCROLL, HELP], "In a YAML view", own)
     } else if let Some(view) = app.log.as_ref().filter(|v| v.picker.is_none()) {
         over(vec![SCROLL, HELP], "In a log view", log_keys(app, view))
+    } else if app.drain.open.is_some() {
+        let own = vec![("Esc", "back to the nodes")];
+        over(vec![MOVE, HELP], "In a node's pods", own)
     } else if app.log.is_some() || app.contexts.is_some() || app.picker.is_some() {
         over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
     } else {
@@ -98,6 +101,7 @@ fn tab_keys(app: &App) -> Keys {
     match app.tab {
         Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
         Tab::Problems if rows => vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML],
+        Tab::Analysis if rows => vec![("Enter", "open the pods of the node")],
         Tab::Overview | Tab::Nodes | Tab::Problems | Tab::Analysis => vec![],
         Tab::Pods => {
             let mut keys = vec![

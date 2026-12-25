@@ -885,7 +885,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | Overview | no own group |
 | `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
 | `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them |
-| `On Analysis` | `← →` previous / next report · `Enter` open the pods of the node (Drain safety) |
+| `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view |
@@ -967,22 +967,6 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 Five reports about the whole cluster, one at a time, on a row of sub-tabs like the kinds of Resources: Drain safety, Capacity, Waste, Versions, Certificates. A report has its sub-tab only once its box has landed; the mockups show the final row.
 
-**Until the first report lands** (by recommendation, 2026-12-25; not reviewed by the user) the tab has one block that names each list and its state: `◌ loading`, `✓ 3 read`, `× denied (403: list + watch)`, `· not installed`, `× login expired` or `× could not be read (<reason>)`. Under them one line says whether the nodes can be drained: `◌ loading`, `✓ nothing blocks a drain of any node`, `× nodes not safe to drain now: 1 of 3` (`at least 1 of 3` when the budgets could not be read), `· cannot tell: budgets not readable`, `· cannot tell: pods or nodes not readable` or `· the cluster has no nodes`. The Analysis tab box replaces the block. `r` and the key line work as under Keys below.
-
-```text
-╭─ Analysis ───────────────────────────────────────────────────────────────────╮
-│ What the reports read. Their tables are not here yet.                        │
-│                                                                              │
-│ PodDisruptionBudgets        ✓ 1 read                                         │
-│ Services                    ✓ 3 read                                         │
-│ PersistentVolumeClaims      ✓ 2 read                                         │
-│ CertificateSigningRequests  ✓ 1 read                                         │
-│ cert-manager Certificates   · not installed                                  │
-│                                                                              │
-│ Drain safety                × nodes not safe to drain now: 1 of 1            │
-╰──────────────────────────────────────────────────────────────────────────────╯
-```
-
 ### Rules
 
 - **Watched, not fetched.** The reports read the pod and node stores that are always on, plus lists of their own: PodDisruptionBudgets, Services, PersistentVolumeClaims, Ingresses, CertificateSigningRequests and cert-manager Certificates. Those are watched while the Analysis tab is open and dropped when it is left or the context changes, so moving between reports is instant and a report never compares a fresh list with an old one. There is no "as of" time and no refresh key.
@@ -994,29 +978,29 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 
 | Report | Mark and sentence | `$` line |
 |---|---|---|
-| Drain safety, a node | `×` Not safe to drain now: 16 of its 31 pods block it. · `✓` Safe to drain: nothing on it blocks. · `·` Cannot tell: budgets could not be checked. (budgets not readable, and nothing else blocks) | `kubectl drain <node> --ignore-daemonsets --dry-run=client` |
-| Drain safety, a pod of the node | in WHY: `blocked` no controller: nothing starts it again · `blocked` budget lab/web allows no eviction right now · `blocked` its emptyDir data would be lost · `can move` its controller starts a new one · `not known` budgets could not be checked · `stays` run by a DaemonSet: the drain leaves it · `stays` static pod: the node itself runs it · `stays` finished: it runs nothing any more | `kubectl describe pdb <budget> -n <ns>` when a budget blocks, else `kubectl describe pod <pod> -n <ns>` |
+| Drain safety, a node | `×` Not safe to drain now: 16 of its 31 pods block it. · `✓` Safe to drain: nothing on it blocks. · `·` Cannot tell: budgets could not be checked. (budgets not readable, and nothing else blocks) · `·` Cannot tell: the pods or nodes are out of date. (their watch is failing, and nothing blocks) | `kubectl drain <node> --ignore-daemonsets --dry-run=client` |
+| Drain safety, a pod of the node | in WHY: `blocked` no controller: nothing starts it again · `blocked` budget lab/web allows no eviction right now · `blocked` its emptyDir data would be lost · `can move` its controller starts a new one · `not known` budgets could not be checked · `stays` run by a DaemonSet: the drain leaves it · `stays` static pod: the node itself runs it · `removed` finished: the drain deletes it and its logs · `blocked` 2 budgets match it, so Kubernetes refuses to evict it: lab/a, lab/b (from 5 on: `more than 4 budgets match it, …`, with the first 4 names) | `kubectl describe pdb <budget> -n <ns>` when a budget blocks (up to 4 are named when more than one matches), else `kubectl describe pod <pod> -n <ns>` |
 | Capacity | `✓` Room left: 11050m CPU, 22.8Gi of memory and 82 pods. · `◷` Almost full: 94% of its CPU is requested. (from 90% of CPU, memory or pods; the fullest one is named) · `·` Cannot tell: the node reports no capacity. | `kubectl describe node <node>` |
 | Waste | `×` a Service that matches no pod, an Ingress path to a Service that does not exist or matches no pod · `◷` a claim that is not bound, a namespace with 5 or more evicted pods (`7 evicted pods are still listed`) | `kubectl describe service/pvc/ingress <name> -n <ns>`; evicted pods: `kubectl get pods -n <ns> --field-selector=status.phase=Failed` |
 | Versions | `✓` Same version as the API server. · `✓` 1 minor version older than the API server, which is supported. · `×` 4 minor versions older than the API server, which is not supported. · `×` Newer than the API server, which is not supported. · `·` Cannot compare these versions. | `kubectl version && kubectl get nodes` |
 | Certificates | CSR: `◷` Waiting for approval: … · `◷` Approved, but no certificate was issued yet. · `✓` Approved, and the certificate was issued. · `×` Denied. · kubeconfig and cert-manager: `✓` `◷` `×` by the days left, with the limits of Overview; a cert-manager certificate that is not ready is `×` | `kubectl describe csr <name>` · `kubectl config view --minify` · `kubectl describe certificate <name> -n <ns>` |
 
-- **Drain safety.** The first table has one row per node. `Enter` opens the pods of that node, one row per pod; `Esc` goes back to the node. PODS is BLOCKED + CAN MOVE + STAY. A pod with more than one reason to block shows the budget first. `kubectl drain --dry-run=client` does not check budgets (tried on `kind-k8rs`: it "evicts" both `lab/web` pods, whose budget allows none), so this report can say `×` where that command passes.
+- **Drain safety.** The first table has one row per node. `Enter` opens the pods of that node, one row per pod; `Esc` goes back to the node. PODS is BLOCKED + CAN MOVE + FINISHED + STAY. A finished pod never blocks, but `kubectl drain` evicts it, and its logs go with it (tried on `kind-k8rs`). A pod with more than one reason to block shows the budget first. `kubectl drain --dry-run=client` does not check budgets (tried on `kind-k8rs`: it "evicts" both `lab/web` pods, whose budget allows none), so this report can say `×` where that command passes. Kubernetes never evicts a pod that two or more budgets match, whatever they allow; WHY says that instead of `allows no eviction right now`.
 - **Capacity** counts the pods and requests `kubectl describe node` counts, so finished pods are left out. Limits are `n/a` when a container on the node has none: kubectl adds up only the limits that are set, so its sum is lower than what the pods may use.
 - **Certificates.** STATE is kubectl's CONDITION for a CSR and the days left for a certificate. For a signer other than `kubernetes.io/kube-apiserver-client` the sentence reads `Waiting for approval: <requester> asks <signer> for a certificate.` The kubeconfig rows have no kubectl command that prints their dates; `kubectl config view --minify` shows which entries they come from, with the certificate data left out. `--raw` is never suggested, because it prints the private key. The two lines about kubeadm are fixed text; their final wording belongs to the Certificates box.
 
 ### Keys
 
-`←` `→` go to the previous / next report and stop at the first and last. `j` `k` `g` `G` move in the table. `Enter` opens the pods of a node, in Drain safety only; there `←` `→` and `1`–`6` do nothing, as in any view, and `Esc` goes back. `r` checks a denied, failed or not-installed list again, and is in the key line only while there is a denied or failed one.
+`←` `→` go to the previous / next report and stop at the first and last. `j` `k` `g` `G` move in the table. While there is only one report, `←` `→` do nothing and the key line leaves them out. `Enter` opens the pods of a node, in Drain safety only; there `←` `→`, `1`–`6`, `x` and `r` do nothing, as in any view, and `Esc` goes back to the node. `r` checks a denied, failed or not-installed list again, and is in the key line only while a list that the open report reads is denied or failed.
 
 ### States
 
-- **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Other reports that have their lists are shown.
+- **Loading.** Until every list a report needs has answered, its block says what is being read; it never says that nothing was found. Drain safety: `Reading nodes, pods and budgets…` and `No node is called safe until this finishes.`, with `kubectl get nodes,pdb,pods -A` on the `$` line. Other reports that have their lists are shown.
 - **Denied (403)** on one of the report lists: a `Note` line at the top of the reports that need it, and what depends on it is `–` or `·`, never `✓`. Nothing else changes and the header stays `● connected`. No retry on its own.
-- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away when the watch recovers.
+- **Failed** (any other error): the same `Note` line, `PDBs could not be read (<reason>), so budgets are not checked.` It goes away when the watch recovers. Pods or nodes that stop updating: `Pods could not be read (<reason>), so this may be out of date.` over the last known rows, and no node is `✓`. If they were never read, the block says `The pods could not be read.` and the reason.
 - **Notes**, one per list: `PDBs …, so budgets are not checked.` · `Services …, so Services and Ingresses are not checked.` · `Claims …, so they are not checked.` · `Ingresses …, so they are not checked.` · `CSRs …, so requests are not shown.` · `cert-manager Certificates …` (each `are denied (403: list + watch)` or `could not be read (<reason>)`). With Services unreadable, no Ingress path is called dead.
 - **cert-manager not installed** is the normal muted line `· cert-manager is not installed`, not a Note and not an error. A user who may not list its certificates gets a 403 whether it is installed or not (tried on `kind-k8rs`), so then the denied Note is shown instead.
-- **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. Versions needs only the nodes. Certificates needs neither.
+- **Nodes denied, or pods denied outside one namespace:** Drain safety and Capacity show the Permission denied block in place of the table, because a node cannot be judged by a part of its pods. The block names the missing permission, says why the report needs it, and gives `kubectl auth can-i list pods --all-namespaces` (or `list nodes`), which is the `$` line too. Versions needs only the nodes. Certificates needs neither.
 - **Unreachable and login expired** replace the body, as on every tab.
 
 ### Mockups
@@ -1029,8 +1013,8 @@ Drain safety, 120×36:
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────────────────────────────────────────────╮
-│   NODE               PODS BLOCKED CAN MOVE STAY                                                                      │
-│▶× k8rs-control-plane 31   16      6        9                                                                         │
+│   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                                                             │
+│▶× k8rs-control-plane 31   16      6        3        6                                                                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1052,10 +1036,10 @@ Drain safety, 120×36:
 ╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  × Not safe to drain now: 16 of its 31 pods block it.                                                                │
 │                                                                                                                      │
-│  Budgets      lab/web allows no eviction right now (2 pods)                                                          │
-│  On their own 14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more          │
-│  Local data   none                                                                                                   │
-│  Stay         2 from DaemonSets · 4 static · 3 finished                                                              │
+│  Budgets       lab/web allows no eviction right now (2 pods)                                                         │
+│  On their own  14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more         │
+│  Local data    none                                                                                                  │
+│  Stay          2 from DaemonSets · 4 static; the drain removes 3 finished pods                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client                                 kubectl parity
@@ -1070,8 +1054,8 @@ Drain safety, 80×24:
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────╮
-│   NODE               PODS BLOCKED CAN MOVE STAY                              │
-│▶× k8rs-control-plane 31   16      6        9                                 │
+│   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                     │
+│▶× k8rs-control-plane 31   16      6        3        6                        │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -1098,7 +1082,7 @@ The pods of a node (`Enter`), 120×36. The selected row is a pod that a budget h
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
-╭─ Drain safety · k8rs-control-plane · 16 blocked · 6 can move · 9 stay ───────────────────────────────────────────────╮
+╭─ Drain safety · k8rs-control-plane · 16 blocked · 6 can move · 3 finished · 6 stay ──────────────────────────────────╮
 │   NAMESPACE          NAME                                       DRAIN    WHY                                         ▲
 │ × demo               api                                        blocked  no controller: nothing starts it again      █
 │ × lab                bad-config                                 blocked  no controller: nothing starts it again      █
@@ -1449,9 +1433,9 @@ Denied (403) on one list, 120×36. The report keeps what it can still say, and t
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────────────────────────────────────────────╮
-│  Note  PDBs are denied (403: list + watch), so budgets are not checked.                                              │
-│   NODE               PODS BLOCKED CAN MOVE STAY                                                                      │
-│▶× k8rs-control-plane 31   14      –        9                                                                         │
+│ Note  PDBs are denied (403: list + watch), so budgets are not checked.                                               │
+│   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                                                             │
+│▶× k8rs-control-plane 31   14      –        3        6                                                                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1472,10 +1456,10 @@ Denied (403) on one list, 120×36. The report keeps what it can still say, and t
 ╭─ k8rs-control-plane ─────────────────────────────────────────────────────────────────────────────────────────────────╮
 │  × Not safe to drain now: at least 14 of its 31 pods block it.                                                       │
 │                                                                                                                      │
-│  Budgets      not checked: you may not list poddisruptionbudgets                                                     │
-│  On their own 14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more          │
-│  Local data   none                                                                                                   │
-│  Stay         2 from DaemonSets · 4 static · 3 finished                                                              │
+│  Budgets       not checked: you may not list poddisruptionbudgets                                                    │
+│  On their own  14 pods have no controller: demo/api, lab/bad-config, lab/bad-image, lab/bad-name and 10 more         │
+│  Local data    none                                                                                                  │
+│  Stay          2 from DaemonSets · 4 static; the drain removes 3 finished pods                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl drain k8rs-control-plane --ignore-daemonsets --dry-run=client                                 kubectl parity
@@ -1490,9 +1474,9 @@ Denied (403) on one list, 80×24. The report keeps what it can still say, and th
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
 ╭─ Drain safety · 1 node ──────────────────────────────────────────────────────╮
-│  Note  PDBs are denied (403: list + watch), so budgets are not checked.      │
-│   NODE               PODS BLOCKED CAN MOVE STAY                              │
-│▶× k8rs-control-plane 31   14      –        9                                 │
+│ Note  PDBs are denied (403: list + watch), so budgets are not checked.       │
+│   NODE               PODS BLOCKED CAN MOVE FINISHED STAY                     │
+│▶× k8rs-control-plane 31   14      –        3        6                        │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -1519,8 +1503,8 @@ Certificates with both lists denied, 80×24. k8rs does not say "not installed" h
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste   Versions  ‹Certificates›
 ╭─ Certificates · 2 ───────────────────────────────────────────────────────────╮
-│  Note  cert-manager Certificates are denied (403: list + watch).             │
-│  Note  CSRs are denied (403: list + watch), so requests are not shown.       │
+│ Note  cert-manager Certificates are denied (403: list + watch).              │
+│ Note  CSRs are denied (403: list + watch), so requests are not shown.        │
 │   SOURCE     NAME               STATE          EXPIRES    AGE                │
 │▶✓ kubeconfig client certificate 352 days left  2027-12-13 –                  │
 │ ✓ kubeconfig cluster CA         3638 days left 2036-12-11 –                  │

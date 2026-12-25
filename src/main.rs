@@ -44,8 +44,8 @@ use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, RETRY_SECONDS,
     ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas, apply_jobs,
     apply_kind, apply_load_failure, apply_loaded, apply_log, apply_nodes, apply_pods,
-    apply_reports, apply_yaml, handle_key, open_contexts, refresh_problems, reset_for_context,
-    resume_view, retry_kind, wake_in, wants_retry,
+    apply_reports, apply_yaml, handle_key, open_contexts, refresh_drain, refresh_problems,
+    reset_for_context, resume_view, retry_kind, wake_in, wants_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::bounded;
@@ -1111,6 +1111,7 @@ fn run(
         if problems_stale {
             refresh_problems(&mut app, Timestamp::now());
         }
+        refresh_drain(&mut app);
         if let Some(name) = app.switch_request.take() {
             switch_context(&mut app, session, name);
         }

@@ -71,7 +71,8 @@ pub use reports::{
 pub use services::{ServicePods, ServiceRow, external_ip_text, service_pods};
 pub use setup::SetupError;
 pub use storage::{PvRow, PvcRow, StorageClassRow};
-pub use summary::{Fact, pods_mark, with_pods};
+pub(crate) use summary::plain;
+pub use summary::{Fact, Summary, pods_mark, with_pods};
 pub use watch::{KindUpdate, apply_update, by_key, watch_kind};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 

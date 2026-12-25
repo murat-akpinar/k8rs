@@ -100,6 +100,7 @@
 - Watch the lists of the Analysis reports while the tab is open
 - Tell on the Analysis tab whether a node can be drained
 - List the NetworkPolicies that select a pod in its describe view
+- Show on the Analysis tab why a node cannot be drained
 
 ### Fixes
 

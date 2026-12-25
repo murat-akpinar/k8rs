@@ -1681,7 +1681,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The `$` line. Options: (a) stays `kubectl describe pod`; (b) a second command for the policies. Taken: (a), the line holds one command. The cost: kubectl's describe does not print the policies; screens.md says so.
     - The YAML view and the popup show no policies; only `d` does, as the box asks.
 
-- [ ] Analysis tab and the Drain safety report
+- [x] Analysis tab and the Drain safety report
   - Uses: `drain_report`, `ReportData`, the screens box (`docs/screens.md`, "Analysis (tab 5)"; ask the user to review it first if they have not)
   - From the pure part: it also replaces the `Drain safety` line (`drain_text`). It is computed on every draw: 0.3 s in a release build for 1,000 nodes, 30,000 pods and 500 budgets, so keep the result between draws or group the budgets by namespace. The texts of a `PodRef` and of a budget are raw: run them through `bounded` before drawing. A pod that two or more budgets match blocks under each of them, also when they allow an eviction; decide whether its WHY says so, because `allows no eviction right now` is not the reason.
   - One row per node; `Enter` opens the pods of that node, `Esc` goes back. The tab, its key `5`, `r` and the watches exist since the Report data box; this box replaces the plain list of states (`draw_analysis`, `src/ui/analysis.rs`, and its paragraph in `docs/screens.md`).
@@ -1691,9 +1691,31 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - lists the same pods without a controller that `kubectl --context kind-k8rs drain k8rs-control-plane --ignore-daemonsets --dry-run=client` refuses
     - skips kindnet, kube-proxy and the static pods
     - tui-snapshot at 120×36 and 80×24
+  - Not met yet: the user has not seen the screens.md design this box is built on. It was closed under the advance permission of an unattended run (2026-12-25).
+  - Checked on `kind-k8rs` at 120×36 and 80×24: `k8rs-control-plane` has 35 pods: 20 blocked, 6 can move, 3 finished, 6 stay. It names `lab/web` (2 pods; `kubectl get pdb -A` shows ALLOWED DISRUPTIONS 0) and the same 18 pods without a controller that `kubectl drain … --dry-run=client` refuses; kindnet, kube-proxy and the 4 static pods stay. With `--force`, `kubectl drain` also evicts the 3 finished pods. With `limited-kubeconfig` the budgets are denied: the Note shows and 18 pods still block. Not seen live, only in unit tests: denied nodes or pods, a failing watch, a pod of two budgets.
+  - Not measured: the 0.3 s of the pure part again. The report is now worked out once per batch of updates instead of per draw, and a pod is compared only with the budgets of its own namespace.
+  - Decided by recommendation (unattended run), user to review:
+    - Keeping the result. Options: (a) worked out once per batch of changes, only while the tab is open; (b) worked out on every draw with the budgets grouped by namespace. Taken: (a), and the budgets are looked up by namespace too: the selection needs the rows on every key press as well. The cost: a "has changed" flag in the state.
+    - A pod that two or more budgets match. Options: (a) its WHY says `2 budgets match it, so Kubernetes refuses to evict it: lab/a, lab/b`, and the `$` line names them too, at most 4 (`more than 4 budgets match it`: the security review found the list unbounded); (b) the text of a full budget. Taken: (a), (b) gives a wrong reason when they allow an eviction.
+    - Finished pods. The design had them as `stays`, but `kubectl drain` evicts them and their logs are lost (tried with a dry run). Options: (a) `removed`, with a FINISHED column of their own; (b) count them as CAN MOVE; (c) `stays`, as drawn. Taken: (a), (c) is wrong and with (b) nothing starts them again although it says `can move`.
+    - The report list with one report. Options: (a) only the `‹Drain safety›` name is drawn, `←` `→` do nothing and are not in the key line; (b) all five names now, four of them empty. Taken: (a), as `docs/screens.md` says. The keys come with the second report, Capacity.
+    - `r try again` in the key line. Options: (a) only when the budgets, which this report reads, are denied or failed; (b) when any report list is. Taken: (a), a user who may not list CSRs would see it on Drain safety with no error in sight. The key itself still works in both cases.
+    - Keys in the pods of a node. Options: (a) as in any view: only moving, `Esc`, `?` and `q`; (b) `x`, `r` and the tab numbers too. Taken: (a), as drawn. The cost: `r` needs `Esc` first.
+    - Pods or nodes whose watch fails for a while. Options: (a) the last known rows stay under a Note, and no node is `✓`; (b) the table goes away. Taken: (a), the other tabs keep their rows too. Its texts (`Pods could not be read (…), so this may be out of date.`, `Cannot tell: the pods or nodes are out of date.`) are new in `docs/screens.md`.
+    - Pods or nodes denied. Options: (a) a block of its own that says why a part of the pods is not enough; (b) the fallback notice of the Pods tab. Taken: (a), as `docs/screens.md` asks; its wording is new.
+    - The loading texts, `This cluster has no nodes.`, `No pod runs on this node.`, and `kubectl get nodes,pdb,pods -A` on the `$` line without a row: new, they follow the wording of the other tabs.
+    - The header reads `◌ loading` until the three lists have answered. Options: (a) that; (b) `● connected`. Taken: (a), as in Resources.
+    - WHY at 80 columns is cut and has no box. Options: (a) as drawn; (b) a summary box under the pods too. Taken: (a), (b) takes 3 of 14 rows. The cost: the whole reason needs a wider terminal.
+    - The two tests of the replaced list of states. Options: (a) replaced by tests of the new screen for the same cases (loading, denied, failed, not installed, login expired, no nodes, stale, fallback); (b) kept. Taken: (a), the screen they drew no longer exists.
+
+- [ ] Fix: a pod or node that could not be read is not forgotten at the next change
+  - Found by the security review of the box above, by reading only: `apply_pods` and `apply_nodes` (`src/app.rs`) clear `pods_error` and `nodes_error` on any later change to one object. When the watch reports one object it cannot parse and goes on, the next change hides the note although that object is still missing, and Drain safety could call its node safe. `ReportList::apply` (`src/k8s/reports.rs`) already keeps the failure until the next LIST.
+  - Ask first: do Jobs, HPAs and Events get the same rule? It keeps their notes longer, too.
+  - Acceptance: a unit test: a failure, then a change to another object, keeps the error; the next LIST clears it
 
 - [ ] Capacity
   - Uses: the pods and nodes from the Phase 2 stores (or from `fetch_report_data`, per the cadence decision); the Analysis tab
+  - From the Drain safety box: this is the second report, so it adds the choice of the report: `←` `→`, their key-line hint and help line, the second name in the row of reports (`draw_analysis`, `src/ui/analysis.rs`), and a test that leaving the tab goes back to the first one.
   - Produces:
     - `cpu_millis(q: &Quantity) -> Option<u64>` and `bytes(q: &Quantity) -> Option<u64>`, both shared helpers
     - `Requests { cpu_millis: u64, memory_bytes: u64 }`
@@ -1899,6 +1921,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Drain
   - Uses: `drain_report` (Phase 5); `Op::Cordon`; `Ops`; `Confirm` with `needs_name: true`
+  - `drain_report` takes the budgets sorted by namespace, as their store keeps them.
+  - `evicted` leaves out finished pods, which `kubectl drain` evicts too: decide whether this drain does.
   - Produces: `Op::Drain { node: String, uid: String }`. The dialog shows `drain_report`.
     - It is refused while there are `NoController` or `EmptyDir` blockers, because k8rs offers neither `--force` nor emptyDir deletion.
     - Otherwise k8rs cordons the node, then calls `evict` once per pod in `evicted`, with one audit line each.

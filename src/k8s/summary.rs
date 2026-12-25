@@ -92,7 +92,7 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-pub(super) fn plain(text: &str, facts: &[(&'static str, String)]) -> Summary {
+pub(crate) fn plain(text: &str, facts: &[(&'static str, String)]) -> Summary {
     Summary {
         sentence: sentence(text),
         facts: facts.iter().map(|(l, v)| fact(l, v)).collect(),
