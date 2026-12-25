@@ -1525,7 +1525,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Uses: `mask_env_with` (`src/describe.rs`) and `Shown::mask_values` (`src/yaml.rs`), which already blank env values and HTTP headers in a pod spec and in workload templates. Add the rule to `.claude/rules/security.md` and the text to `docs/screens.md`.
   - Acceptance: a unit test for a Pod, a Deployment and a CronJob, hidden and revealed; a tui-snapshot of a pod's YAML at 80×24, hidden and revealed
   - security-reviewer (credentials on screen)
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - What a hidden list shows. Options: (a) every entry reads `<hidden · v reveals>`; (b) the first entry (the program) stays visible; (c) one placeholder for the whole list. Taken: (a). With (b) a password in `command: ["prog --password=x"]` or in the first entry of `args` stays readable; (a) is how `mountOptions` is already drawn, and the number of entries stays visible. The cost: `sh -c` is hidden too. This replaces the sentence in `docs/screens.md` that showed commands as they are (user, 2026-12-24).
     - The test `v_is_not_offered_when_nothing_is_hidden` used the `web` pod, whose command is now hidden. Options: (a) take the command out of its pod; (b) use a node. Taken: (a), the assertions are unchanged.
     - Commands repeated in status messages. Options: (a) hide them in this box; (b) a box of their own. Taken: (b), the next box: it changes the text of Problems, Events and describe too, not only the YAML.
@@ -1538,7 +1538,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Ask first: is the program name in `exec: "…"` hidden whole, or only what follows its first space? The name is what explains the failure.
   - Acceptance: a unit test per message form, and one for a message with no command; live, both pods show no password in Problems, Events, describe and the hidden YAML
   - security-reviewer (credentials on screen)
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - The program name in `exec: "…"`. Options: (a) hidden whole; (b) only what follows its first space is hidden. Taken: (a). With `args` and no `command`, on an image without an entrypoint, the "program" is the first argument: `exec: "--password=…"` was seen on `kind-k8rs`, and (b) would show it. The cost: the name no longer explains the failure; the text after it (`executable file not found in $PATH`) stays, and `v` in the YAML view shows the name.
     - What is hidden of a hook's or a probe's command. Options: (a) all of it; (b) all but the first word. Taken: (a), as in the spec.
     - Forms not named above. Options: (a) hide them here; (b) a box of their own. Taken: (a), it is the same function: `exec: "/a b": stat /a b: …` and `command timed out: "…"` (both seen on `kind-k8rs`), `command "…" timed out` and crun's ``executable file `…` not found`` (from knowledge, not checked on a cluster).
@@ -1553,7 +1553,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per added key, hidden and revealed
   - security-reviewer (credentials on screen)
   - Checked: kubectl v1.37.4 writes its command line into `kubernetes.io/change-cause` with `--record` (deprecated, still there; a server-side dry run on `kind-k8rs`). `banzaicloud.com/last-applied` is `LastAppliedConfig` in `patch/annotation.go` of `banzaicloud/k8s-objectmatcher`, a base64 zip of the object; read in the source, no operator that uses it was run.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - `kubernetes.io/change-cause`. Options: (a) left out like the others, so describe never shows it and the YAML view shows it after `v`; (b) left out only when it starts with `kubectl `; (c) shown in describe, hidden in the YAML view. Taken: (a). `kubectl set env … PASSWORD=x --record` puts the value there; (b) misses a kubectl binary with another name (the text starts with the file's own name), and (c) shows the value without an explicit reveal. The cost: a harmless note is not in describe either.
     - `is_object_copy` and `OBJECT_COPIES` are now `is_hidden_annotation` and `HIDDEN_ANNOTATIONS`, because a recorded command is not a copy of the object.
 
@@ -1565,7 +1565,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test per form (zip under an unknown key, kopf, Gateway infrastructure), hidden and revealed, and one for a harmless value that stays
   - security-reviewer (credentials on screen)
   - Checked in the sources: `zipAndBase64EncodeAnnotation` (k8s-objectmatcher); kopf's `diffbase.py` and `conventions.py`; `pods.go` (CloudNativePG) and `webhook.go` (Istio). None of these tools was run. Live on `kind-k8rs`: a Gateway with hand-written zip and kopf annotations, on itself and in `spec.infrastructure`; the hidden YAML and describe show only the harmless ones, `v` shows all.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - A value that starts with `UEsDB`. Options: (a) left out under any key; (b) only when it unpacks to an object. Taken: (a). (b) needs a zip package and unpacks untrusted data; the cost of (a) is that a harmless zip needs `v` too, and is unreadable text anyway.
     - Base64 gzip (`H4sI`) under any key. Options: (a) the same rule here; (b) a box of its own. Taken: (a), it is one more constant; Rancher's copy has this form and was known only by its key.
     - How kopf is matched. Options: (a) the full default key; (b) keys that end in `/last-handled-configuration`; (c) keys that hold it, or end in kopf's hash of the name. Taken: (c). (a) misses another prefix; (b) misses a ReplicaSet's key (`…-ofDRS`) and the key that kopf writes beside the full one when the prefix is long (`…/last-handled-conf-a.A3qw`).
@@ -1580,7 +1580,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: the full test run passes 10 of 10 times beside clippy and a build, and the test fails when a quadratic step is put back
   - Cause: the three runs of the large size came one after another, so one busy moment slowed all three while the small size had been timed in a quiet one.
   - Measured beside a clean build and a clean clippy, old and new test binary in turns: the old one failed 2 of 10 full runs (this test's helper in the ingress and the role test), the new one passed 10 of 10. With a scan of the whole rest put back into the loop of `hide_in_message`, the test failed 3 of 3 times under the same load, and alone.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - How `assert_linear` measures. Options: (a) more runs per size, still one size after the other; (b) the two sizes in turns, always 10 rounds; (c) in turns, at least 3 rounds, and up to 10 while the limit is exceeded. Taken: (c). (a) keeps the cause; (b) takes the three tests from 5 to 17 seconds on a quiet machine, (c) leaves them at 5. The cost of (c): code just over the limit gets more chances to pass; a quadratic step stayed over it in all 10 rounds.
     - The limit (8 times) and the sizes. Options: (a) keep; (b) raise the limit. Taken: (a), (b) would weaken the test.
 
@@ -1588,7 +1588,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - From the TODO in `src/k8s/hpas.rs` (`metric_text`): these three print `<unknown type>`; kubectl prints their current and target values (`formatHPAMetrics` in `pkg/printers/internalversion/printers.go`).
   - Acceptance: a unit test per metric type with the text kubectl v1.37 prints for the same object; the TODO is gone
   - Checked on `kind-k8rs` (server v1.37.0, kubectl v1.37.4): `lab/web` got each metric type with and without a current value, the printed text is the tests' expected text, and its old metrics were put back. A `Resource` metric with an average target was checked for `<nil>` only.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - A status that has the metric but not the quantity the target asks for. Options: (a) `<nil>`, as kubectl prints it (`<nil>/2k`); (b) `<unknown>`, which reads better. Taken: (a), the acceptance and `kubernetes.md` ask for kubectl's text. The cost: a Go word on screen.
     - `Resource` and `ContainerResource` with an average target printed `<unknown>` in that case. Options: (a) correct them here too; (b) a box of its own. Taken: (a), it is the same helper and the same kubectl function.
     - The colour of `<nil>` in `TARGETS`. Options: (a) the warn colour, like `<unknown>`; (b) plain text. Taken: (a), both mean that the current value is missing.
@@ -1603,9 +1603,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - a 403 degrades only that report
     - "cert-manager is not installed" is a normal line, not an error
   - Acceptance (manual): the user approved the mockups at 120×36 and 80×24, and the cadence decision if one was written
-  - Not met yet: the user has not seen the mockups. They are drawn in `docs/screens.md`, "Analysis (tab 5)"; the box was closed under the advance permission of an unattended run (2026-12-25).
+  - Approved by the user on 2026-12-25, after the box was closed in an unattended run. Two changes came with it: the loading text of Waste, and the box "Drain safety: say when no other node can take the pods".
   - Found on `kind-k8rs`: `kubectl drain --dry-run=client` does not check budgets (with `--pod-selector app=web` it "evicts" both `lab/web` pods and exits 0, while the budget allows none). `lab/limited` gets a 403 for cert-manager Certificates although cert-manager is not installed, so "not installed" can be said only after a 404.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - How reports load. Options: (a) watched while the Analysis tab is open; (b) computed on open, with a refresh key and "as of HH:MM"; (c) watched from the start, like pods and nodes. Taken: (a). Pods and nodes are watched already, so with (b) a fresh pod list would be compared with an old Service list and Waste could name a Service that is fine. It follows `kubernetes.md`, so there is no decision file. The cost: six LISTs each time the tab is opened.
     - Which lists are watched. Options: (a) all six while the tab is open; (b) only those of the open report. Taken: (a), changing the report is instant and there is one place to start and stop. The cost: lists that the open report does not need.
     - The report list. Options: (a) a row of sub-tabs, `←` `→`; (b) a list on the left. Taken: (a), the user replaced such a list with sub-tabs in Resources on 2026-12-23.
@@ -1619,7 +1619,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - All sentences, column names and the `r` key on a denied list are as drawn in `docs/screens.md`.
 
 - [x] Report data: PDBs, Services, PVCs, CSRs, cert-manager Certificates
-  - Cadence (decided by recommendation 2026-12-25, user to review): watched while the Analysis tab is open. The "On open" variant below is not built. The watches stop, and `ReportData` goes back to loading, when the tab is left or the context changes (tests for both, `state.md`). They have the scope of the pod store, like Jobs and HPAs. Each store keeps only the fields a report reads; a CSR's `spec.request` is dropped.
+  - Cadence (decided by recommendation, approved by the user 2026-12-25): watched while the Analysis tab is open. The "On open" variant below is not built. The watches stop, and `ReportData` goes back to loading, when the tab is left or the context changes (tests for both, `state.md`). They have the scope of the pod store, like Jobs and HPAs. Each store keeps only the fields a report reads; a CSR's `spec.request` is dropped.
   - Uses: the cadence decision; `connect`; `watch_kind` (if watched); `Loaded<T>` and `loaded_from(result, verb, resource)` from Phase 4. Its Service and PVC lists are its own typed fetch, a second one next to the Resources views, which watch only the selected kind.
   - Produces:
     - `ReportData { pdbs: Loaded<Vec<PodDisruptionBudget>>, services: Loaded<Vec<Service>>, pvcs: Loaded<Vec<PersistentVolumeClaim>>, csrs: Loaded<Vec<CertificateSigningRequest>>, certificates: Loaded<Vec<DynamicObject>> }`
@@ -1629,7 +1629,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - cert-manager is listed through an `ApiResource` for `cert-manager.io/v1` `Certificate`, built by hand with no discovery call.
   - Acceptance: against kind with `seed` + `seed-extra`, all five load; `certificates` is `NotInstalled`. With `limited-kubeconfig` all five are `Denied` and nothing crashes (`certificates` too: the API server answers 403 before 404, tried 2026-12-25). Checked by `cargo test --locked -- --ignored report_data`, which refuses to run unless the context is `kind-k8rs` and asserts each `Loaded` variant (all `Ready` with the seeds, `certificates == NotInstalled`, all five `Denied` under `limited-kubeconfig`). Then `rm` the kubeconfig.
   - Checked on `kind-k8rs`: the ignored test passes with the admin context (four `Ready`, `certificates` `NotInstalled`) and with `limited-kubeconfig` (five `Denied`), and refuses a kubeconfig of another cluster. The same states show on the running tab.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - The Analysis tab. The watches run while it is open, so it has to exist now. Options: (a) add the tab in this box with a plain list of the five states; (b) leave the watches unused behind a lint suppression until the Drain safety box. Taken: (a), (b) needs the user's approval, and (a) can be tried live. The cost: until the first report lands, `5` opens a tab without a report.
     - The shape of `ReportData`. Options: (a) each list is a `ReportList<T>`, whose `state(resource)` gives `Option<Loaded<&[T]>>`; (b) `Loaded<Vec<T>>` as written above. Taken: (a): (b) has no loading state, and loses the rows when a watch fails once and goes on.
     - When a failure ends. Options: (a) only a new LIST ends it, as in Resources; (b) any later change does, as in the Jobs and HPA stores. Taken: (a), a change to one object does not say that the unread one is fine. The cost: after one object that could not be read, the note stays until the next LIST or `r`.
@@ -1647,7 +1647,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for every `labels_match` operator, and for `drain_report` on hand-built inputs (each skip reason and each blocker)
   - Found: the pod store (`slim`, `src/k8s/pods.rs`) dropped the annotations and volumes, so no static pod and no emptyDir could be seen. It now keeps those two facts and no value of them.
   - Checked against the Kubernetes v1.37.0 source (`kubectl/pkg/drain/filters.go`, `registry/core/pod/storage/eviction.go`).
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - Where the report is used. Nothing would call it until the "Analysis tab" box, and clippy refuses unused code. Options: (a) one `Drain safety` line on the block that Analysis shows for now; (b) a lint suppression with a TODO (decision 010); (c) wait and do both boxes at once. Taken: (a), (b) needs the user's approval and (c) is more than one box. The cost: a line and its texts that the next Analysis box replaces.
     - The texts of that line, and the intro `What the reports read. Their tables are not here yet.`: as in `docs/screens.md`. Any failed read of pods or nodes, also a passing one, says `cannot tell`, never `✓`.
     - What `evicted` holds. Options: (a) every pod that has to leave, the blocked ones too; (b) only those that nothing blocks. Taken: (a): the Phase 6 drain evicts "once per pod in `evicted`" and must reach the pods a budget holds, or it would leave them behind without a word. CAN MOVE on the screen is then `evicted` minus the blocked pods.
@@ -1672,7 +1672,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer (API text on screen)
   - Not met yet: the user has not seen the screens.md lines ("Describe (`d`)", Network policies). The box was closed under the advance permission of an unattended run (2026-12-25).
   - Checked on `kind-k8rs` at 120×36 and 80×24: a `lab/web-*` pod lists `lab/web-allow-all (Ingress)`, `lab/chatty` says `none`. With `limited-kubeconfig` the section says 403 and the rest of the view shows.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - Where the section goes. Options: (a) after Conditions, before Events; (b) near the top, under Status. Taken: (a), the pod's own state comes first. The cost: at 80×24 it needs scrolling, and `demo/api` no longer fits at 120×36.
     - No match. Options: (a) `none`; (b) a sentence such as "nothing limits its traffic". Taken: (a), a network plugin can have policy kinds of its own, so (b) could be wrong.
     - The 403 note. Options: (a) `× cannot be read: 403 Forbidden (list + watch networkpolicies in lab)`; (b) the server's own message, as under Events. Taken: (a), it fits one line at 80 columns and names both verbs the watch needs.
@@ -1691,10 +1691,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - lists the same pods without a controller that `kubectl --context kind-k8rs drain k8rs-control-plane --ignore-daemonsets --dry-run=client` refuses
     - skips kindnet, kube-proxy and the static pods
     - tui-snapshot at 120×36 and 80×24
-  - Not met yet: the user has not seen the screens.md design this box is built on. It was closed under the advance permission of an unattended run (2026-12-25).
+  - The user approved the screens.md design this box is built on after it was closed in an unattended run (2026-12-25).
   - Checked on `kind-k8rs` at 120×36 and 80×24: `k8rs-control-plane` has 35 pods: 20 blocked, 6 can move, 3 finished, 6 stay. It names `lab/web` (2 pods; `kubectl get pdb -A` shows ALLOWED DISRUPTIONS 0) and the same 18 pods without a controller that `kubectl drain … --dry-run=client` refuses; kindnet, kube-proxy and the 4 static pods stay. With `--force`, `kubectl drain` also evicts the 3 finished pods. With `limited-kubeconfig` the budgets are denied: the Note shows and 18 pods still block. Not seen live, only in unit tests: denied nodes or pods, a failing watch, a pod of two budgets.
   - Not measured: the 0.3 s of the pure part again. The report is now worked out once per batch of updates instead of per draw, and a pod is compared only with the budgets of its own namespace.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - Keeping the result. Options: (a) worked out once per batch of changes, only while the tab is open; (b) worked out on every draw with the budgets grouped by namespace. Taken: (a), and the budgets are looked up by namespace too: the selection needs the rows on every key press as well. The cost: a "has changed" flag in the state.
     - A pod that two or more budgets match. Options: (a) its WHY says `2 budgets match it, so Kubernetes refuses to evict it: lab/a, lab/b`, and the `$` line names them too, at most 4 (`more than 4 budgets match it`: the security review found the list unbounded); (b) the text of a full budget. Taken: (a), (b) gives a wrong reason when they allow an eviction.
     - Finished pods. The design had them as `stays`, but `kubectl drain` evicts them and their logs are lost (tried with a dry run). Options: (a) `removed`, with a FINISHED column of their own; (b) count them as CAN MOVE; (c) `stays`, as drawn. Taken: (a), (c) is wrong and with (b) nothing starts them again although it says `can move`.
@@ -1713,7 +1713,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Ask first: do Jobs, HPAs and Events get the same rule? It keeps their notes longer, too.
   - Acceptance: a unit test: a failure, then a change to another object, keeps the error; the next LIST clears it
   - The rule is one shared function, `apply_watched` (`src/k8s/watch.rs`), used by the five stores, the Analysis lists and the Resources table. Checked by unit tests only, not live: kind-k8rs was not made to send an object that cannot be parsed.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run), approved by the user 2026-12-25:
     - Jobs, HPAs and Events. Options: (a) the same rule as pods and nodes; (b) any later change still clears their notes. Taken: (a), the object that could not be read is still missing, so `may be missing` stays true, and one rule is easier to trust than two. The cost: the note stays until the next full list, and nothing asks for one while the watch goes on. Until then, for pods and nodes: no node is `✓` in Drain safety, and a Service without a matching pod says `Cannot tell which pods answer`.
     - The header while one node or pod cannot be read. Options: (a) it stays `◌ reconnecting`, now until the next full list, and `docs/screens.md` says so; (b) a label of its own. Taken: (a) for this fix, (b) is the box below.
   - Also fixed, found by the code review: on Problems a pod failure of another kind hid the notice that the nodes are denied (`stale_failure`, `src/app/logs.rs`), and with this fix it would have hidden it for longer.
@@ -1736,6 +1736,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Ask first: the label, and whether `r` starts the watch of such a store again. The code review proposed an automatic new LIST after every unreadable object; decision 011 says the open stream goes on, so that needs a new decision (by reading, not tried: while the object stays unreadable, the LIST may fail as a whole and the rows would stop updating).
   - Acceptance: a unit test per case: an unreadable object, a dropped watch, a denied one; `docs/screens.md` updated
 
+- [ ] Drain safety: say when no other node can take the pods
+  - From the design review (user, 2026-12-25): a node that nothing blocks is `✓ Safe to drain` even when it is the only node, and `can move` promises a new pod that has nowhere to run (`src/drain.rs`).
+  - Decided (user, 2026-12-25): the `✓` sentence becomes `Nothing blocks a drain.`; when pods have to move and no other node can take them, the node is `◷` and the sentence says `no other node can take its pods`. A `×` stays `×`.
+  - Out of scope: whether the pods fit on the other nodes (free CPU and memory, taints, affinity, node-bound volumes). `docs/screens.md` says so.
+  - Settle first: which nodes count as another node; the likely rule is Ready and not cordoned. Uses: `drain_nodes`, `drain_rows`, `NodeDrain` (`src/drain.rs`).
+  - Acceptance: unit tests: the only node, a second usable node, a second one that is cordoned, one that is not Ready, a node with nothing to move, a blocked node; `docs/screens.md` updated; `tui-snapshot` at 120×36 and 80×24
+
 - [ ] Capacity
   - Uses: the pods and nodes from the Phase 2 stores (or from `fetch_report_data`, per the cadence decision); the Analysis tab
   - From the Drain safety box: this is the second report, so it adds the choice of the report: `←` `→`, their key-line hint and help line, the second name in the row of reports (`draw_analysis`, `src/ui/analysis.rs`), and a test that leaving the tab goes back to the first one.
@@ -1746,7 +1753,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `pod_limits(spec: &PodSpec) -> Option<Requests>`: `None` when any container has no limit
     - `CapacityRow { node, cpu_requested, cpu_allocatable, memory_requested, memory_allocatable, pods_used, pods_allocatable, cpu_limits: Option<u64>, memory_limits: Option<u64> }`
     - `capacity_report(nodes: &[Node], pods: &[Pod]) -> Vec<CapacityRow>`
-  - The mark: `◷` from `CAPACITY_WARN` (= 90%) of CPU, memory or pods requested, else `✓` (`docs/screens.md`, Analysis; by recommendation, user to review).
+  - The mark: `◷` from `CAPACITY_WARN` (= 90%) of CPU, memory or pods requested, else `✓` (`docs/screens.md`, Analysis; by recommendation, approved by the user 2026-12-25).
   - An incomplete limits sum prints `n/a`, never a ratio. Usage figures (metrics-server) are out of scope.
   - Acceptance: requests, limits and percentages match "Allocated resources" in `kubectl --context kind-k8rs describe node k8rs-control-plane`
   - Acceptance: unit tests: a quantity table (invalid → `None`), the sidecar formula, the `n/a` case

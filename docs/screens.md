@@ -8,7 +8,7 @@
 
 **Logs, describe and YAML views (Phase 4) approved 2026-12-17 by the user**, as drawn (section "Logs, describe and YAML").
 
-**Analysis tab (Phase 5) drawn 2026-12-25 by recommendation; the user has not reviewed it yet** (section "Analysis (tab 5)").
+**Analysis tab (Phase 5) drawn and approved by the user 2026-12-25** (section "Analysis (tab 5)").
 
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
@@ -963,7 +963,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 
 ## Analysis (tab 5)
 
-**Drawn 2026-12-25 by recommendation, in an unattended run; the user has not reviewed it yet.** The choices behind it are listed under this box in `docs/todo.md`. Sample data is `kind-k8rs` with `seed` + `seed-extra` on 2026-12-25; certificate dates are examples, as on Overview.
+**Drawn 2026-12-25 in an unattended run, approved by the user the same day.** The choices behind it are listed under this box in `docs/todo.md`. Sample data is `kind-k8rs` with `seed` + `seed-extra` on 2026-12-25; certificate dates are examples, as on Overview.
 
 Five reports about the whole cluster, one at a time, on a row of sub-tabs like the kinds of Resources: Drain safety, Capacity, Waste, Versions, Certificates. A report has its sub-tab only once its box has landed; the mockups show the final row.
 
@@ -1539,7 +1539,7 @@ Loading, 80×24:
 │                                                                              │
 │                Reading services, claims, ingresses and pods…                 │
 │                                                                              │
-│      Nothing is wasted until this finishes; the list is not empty yet.       │
+│   Nothing is called wasted until this finishes; the list is not empty yet.   │
 │                                                                              │
 │                                                                              │
 │                                                                              │
