@@ -77,12 +77,12 @@ fn skip_reason(pod: &Pod) -> Option<SkipReason> {
     let annotations = pod.metadata.annotations.as_ref();
     // OpenKruise has a DaemonSet of its own, which kubectl does not leave alone.
     let of_daemonset = |o: &OwnerReference| o.kind == "DaemonSet" && o.api_version == "apps/v1";
-    if controller(pod).is_some_and(of_daemonset) {
-        Some(SkipReason::DaemonSet)
-    } else if annotations.is_some_and(|a| a.contains_key(MIRROR_ANNOTATION)) {
+    if annotations.is_some_and(|a| a.contains_key(MIRROR_ANNOTATION)) {
         Some(SkipReason::Static)
     } else if matches!(phase(pod), "Succeeded" | "Failed") {
         Some(SkipReason::Finished)
+    } else if controller(pod).is_some_and(of_daemonset) {
+        Some(SkipReason::DaemonSet)
     } else {
         None
     }
@@ -600,6 +600,18 @@ mod tests {
             names.into_iter().zip(reasons).collect::<Vec<_>>()
         );
         assert!(r.evicted.is_empty() && r.blockers.is_empty());
+    }
+
+    #[test]
+    fn a_finished_pod_of_a_daemonset_is_removed_as_kubectl_does_but_a_static_one_stays() {
+        let mut evicted = owned_by("ds", "apps/v1", "DaemonSet");
+        evicted.status = in_phase("ds", "Failed").status;
+        let mut mirror = in_phase("static", "Failed");
+        mirror.metadata.annotations = Some([(MIRROR_ANNOTATION.into(), "hash".into())].into());
+        let r = report(&[evicted, mirror], &[]);
+        let reasons = [SkipReason::Finished, SkipReason::Static];
+        let want = refs(&["ds", "static"]).into_iter().zip(reasons);
+        assert_eq!(r.skipped, want.collect::<Vec<_>>());
     }
 
     #[test]
