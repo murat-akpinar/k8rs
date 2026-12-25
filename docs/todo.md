@@ -1721,6 +1721,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [x] Fix: a finished pod of a DaemonSet is removed by a drain
   - Found by the review of the unattended run (user, 2026-12-25): `skip_reason` (`src/drain.rs`) asked for the DaemonSet first, so Drain safety said `stays` for a finished one. `daemonSetFilter` and `mirrorPodFilter` of kubectl v1.37.0 (`pkg/drain/filters.go`): finished pods go, static ones never do. Checked by a unit test only, not live.
 
+- [x] Fix: copies and messages that still showed a command or an env value
+  - Found by the same review: `COPY_MARKS` (`src/describe.rs`) holds `"containers":[{`, so an annotation with `"containers": [ {` was shown, env values included.
+  - Found by the security review of `a66ee7d` and `a687702`, which had no review after their last fixes; each was reproduced by a test:
+    - an annotation with one container or a bare list of them (`"env":[{`, `"command":[`, `"args":[`, `"httpHeaders":[{`) was shown
+    - gVisor's `error finding executable "…" in PATH` (`pkg/sentry/fsimpl/user/path.go`, read in the source, not run) showed the command
+    - a hook's query or command that holds `) for Container ` ended the hidden part too early; the end now includes the quote of the container's name
+  - Still missed: a hook's command that itself holds `]) for Container "` (or `\"`), a hook's path that holds `) for Container "` before its `?`, a hook's query that holds `) for Container \"`, and a copy that is a JSON string inside JSON (`env\":[{`; no tool known that writes one). gVisor's `in PATH […]` list stays visible.
+  - Acceptance: a unit test per form, hidden and revealed; a list of names written with spaces stays visible
+  - security-reviewer (credentials on screen)
+
 - [ ] After an unreadable object: a true header, and a way to a new full list
   - From the box above: after one unreadable node or pod the watch goes on, but the header says `◌ reconnecting` (`state`, `src/ui/failure.rs`) until the next full list, and no key asks for one. This holds even when that object is fixed or deleted later.
   - Ask first: the label, and whether `r` starts the watch of such a store again. The code review proposed an automatic new LIST after every unreadable object; decision 011 says the open stream goes on, so that needs a new decision (by reading, not tried: while the object stays unreadable, the LIST may fail as a whole and the rows would stop updating).

@@ -37,11 +37,16 @@ const KOPF_CUT_COPIES: [&str; 2] = ["-a.A3qw", "-Fut6wg"];
 const COMPRESSED: [&str; 2] = ["UEsDB", "H4sI"];
 // What gives a copy in JSON away. kopf's has no `apiVersion`; CloudNativePG and Istio repeat only
 // the containers, and a list of their names (`"containers":["a"]`) is harmless.
-const COPY_MARKS: [&str; 4] = [
+const COPY_MARKS: [&str; 8] = [
     "\"apiVersion\"",
     "\"spec\"",
     "\"containers\":[{",
     "\"initContainers\":[{",
+    // One container, or a list of them without a name for it.
+    "\"env\":[{",
+    "\"command\":[",
+    "\"args\":[",
+    "\"httpHeaders\":[{",
 ];
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
@@ -106,7 +111,13 @@ pub fn is_hidden_annotation(key: &str, value: &str) -> bool {
         || key.contains(KOPF_COPY)
         || KOPF_CUT_COPIES.iter().any(|end| key.ends_with(end))
         || COMPRESSED.iter().any(|start| value.starts_with(start))
-        || (value.starts_with(['{', '[']) && COPY_MARKS.iter().any(|mark| value.contains(mark)))
+        || (value.starts_with(['{', '[']) && holds_copy(value))
+}
+
+// Many JSON writers put spaces or line breaks between the tokens; the marks have none.
+fn holds_copy(json: &str) -> bool {
+    let json: String = json.split_ascii_whitespace().collect();
+    COPY_MARKS.iter().any(|mark| json.contains(mark))
 }
 
 // --- START FEATURE: describe-meta ---

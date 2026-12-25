@@ -426,6 +426,16 @@ fn the_containers_that_cloudnativepg_and_istio_repeat_are_hidden_until_revealed(
     check_annotation_hidden_until_revealed("cnpg.io/podSpec", &pod_spec);
     let overrides = format!("{{\"initContainers\":{list}}}");
     check_annotation_hidden_until_revealed("proxy.istio.io/overrides", &overrides);
+    let spaced = overrides.replace("\":[{", "\": [ {");
+    check_annotation_hidden_until_revealed("proxy.istio.io/overrides", &spaced);
+    for part in ["env\":[{\"value", "httpHeaders\":[{\"value"] {
+        let one = format!("{{\"container\":{{\"{part}\":\"{SECRET}\"}}]}}}}");
+        check_annotation_hidden_until_revealed("example.com/template", &one);
+    }
+    for part in ["command", "args"] {
+        let bare = format!("[{{\"name\":\"a\",\"{part}\":[\"x --token={SECRET}\"]}}]");
+        check_annotation_hidden_until_revealed("example.com/init", &bare);
+    }
 }
 
 #[test]
@@ -435,6 +445,7 @@ fn an_annotation_that_only_resembles_a_copy_stays() {
         "example.com/note": "the \"spec\" is in the wiki",
         "example.com/ports": "{\"http\":80}",
         "sidecar.istio.io/status": "{\"containers\":[\"istio-proxy\"]}",
+        "example.com/status": "{\"containers\": [\"istio-proxy\"]}",
         "last-handled": "monday"
     });
     let cm: ConfigMap = from_value(json!({"metadata": {"annotations": notes}})).unwrap();

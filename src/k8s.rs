@@ -277,16 +277,19 @@ const fn opening(start: &'static str, end: Option<&'static str>, is_command: boo
     }
 }
 
-const OPENINGS: [Opening; 9] = [
-    opening("HTTP lifecycle hook (", Some(") for Container "), false),
+const OPENINGS: [Opening; 10] = [
+    // The kubelet quotes the container's name, so the ends hold its first quote.
+    opening("HTTP lifecycle hook (", Some(") for Container \""), false),
     // A redirect address Go could not parse: written twice, both times without a scheme.
     opening("Location header ", None, false),
     opening("parse ", None, false),
-    opening("Exec lifecycle hook ([", Some("]) for Container "), true),
+    opening("Exec lifecycle hook ([", Some("]) for Container \""), true),
     opening("command '", Some("' exited with "), true),
     opening("command ", None, true),
     opening("command timed out: ", None, true),
     opening("exec: ", None, true),
+    // gVisor's text.
+    opening("error finding executable ", None, true),
     // crun's text; runc writes the one above.
     opening("executable file `", Some("` not found"), true),
 ];
@@ -347,12 +350,7 @@ fn next_span(text: &str) -> Option<(usize, usize, bool)> {
     let body = &text[start..];
     let is_command = mark.is_some_and(|m| m.is_command);
     let len = if let Some(end) = mark.and_then(|m| m.end) {
-        // A command is written unescaped and can hold the end itself: only the last one is sure.
-        if is_command {
-            body.rfind(end)
-        } else {
-            body.find(end)
-        }
+        span_end(body, end, is_command)
     } else if let Some(before) = text[..start].strip_suffix('"') {
         closing_quote(body, backslashes(before))
     } else {
@@ -360,6 +358,25 @@ fn next_span(text: &str) -> Option<(usize, usize, bool)> {
     };
     let end = start + len.unwrap_or(body.len());
     Some((start, end, is_command))
+}
+
+// The text is written unescaped and can hold `end` itself, so the last one counts. An address without
+// a query hides nothing and a command may follow it, so there the first one does. A message can be
+// quoted again as a whole: a `"` in `end` may have backslashes, as many every time.
+fn span_end(body: &str, end: &str, is_command: bool) -> Option<usize> {
+    let unquoted = end.trim_end_matches('"');
+    let mut ends = body.match_indices(unquoted).filter_map(|(i, _)| {
+        let after = &body[i + unquoted.len()..];
+        let depth = after.len() - after.trim_start_matches('\\').len();
+        let ends_here = unquoted == end || after[depth..].starts_with('"');
+        ends_here.then_some((i, depth))
+    });
+    let (first, depth) = ends.next()?;
+    if !is_command && query_start(&body[..first]).is_none() {
+        return Some(first);
+    }
+    let same = ends.filter(|(_, d)| unquoted == end || *d == depth);
+    Some(same.last().map_or(first, |(i, _)| i))
 }
 
 // How far into `text` the address or command starts; no mark is an address with a scheme.
@@ -998,6 +1015,7 @@ mod tests {
             (r#"Get "http://a/?t=S S"#, r#"Get "http://a/?…"#),
             (&hook.replace('…', "t=S)S"), hook),
             ("HTTP lifecycle hook (/x?t=S S", "HTTP lifecycle hook (/x?…"),
+            (&hook.replace('…', "t=a) for Container S"), hook),
             ("HTTPS://a/x?t=S failed", "HTTPS://a/x?… failed"),
             (
                 r#"Get "http://a/x%25z%3Ft=S": eof"#,
@@ -1077,8 +1095,44 @@ mod tests {
                 r#"m: "exec: \"a \\\"q\\\" S\\\\\": x; exec: \"b S\": y""#,
                 r#"m: "exec: \"…\": x; exec: \"…\": y""#,
             ),
+            (
+                r#"error finding executable "a S" in PATH [/bin]: no such file"#,
+                r#"error finding executable "…" in PATH [/bin]: no such file"#,
+            ),
             (r#"Command "a S" timed out"#, r#"Command "…" timed out"#),
             ("Exec lifecycle hook ([a S", "Exec lifecycle hook ([…"),
+            (
+                r#"HTTP lifecycle hook (/a) for Container "x", Exec lifecycle hook ([S]) for Container "y""#,
+                r#"HTTP lifecycle hook (/a) for Container "x", Exec lifecycle hook ([…]) for Container "y""#,
+            ),
+            (
+                r#"Exec lifecycle hook ([x ]) for Container S]) for Container "c" in Pod "p" failed - error: command 'x ]) for Container S' exited with 3: "#,
+                r#"Exec lifecycle hook ([…]) for Container "c" in Pod "p" failed - error: command '…' exited with 3: "#,
+            ),
+            (
+                r#"HTTP lifecycle hook (/x?t=a) for Container S) for Container "c" in Pod "p" failed - error: Get "http://1.2.3.4/x?t=a) for Container S": eof"#,
+                r#"HTTP lifecycle hook (/x?…) for Container "c" in Pod "p" failed - error: Get "http://1.2.3.4/x?…": eof"#,
+            ),
+            (
+                r#"HTTP lifecycle hook (/x?t=a) for Container "c" in Pod "p" failed - error: Get "http://a/l?u=x) for Container S": eof"#,
+                r#"HTTP lifecycle hook (/x?…) for Container "c" in Pod "p" failed - error: Get "http://a/l?…": eof"#,
+            ),
+            (
+                r#"HTTP lifecycle hook (/a) for Container b?t=S) for Container "c" in Pod "p""#,
+                r#"HTTP lifecycle hook (/a) for Container b?…) for Container "c" in Pod "p""#,
+            ),
+            (
+                r#"["a" with E: "HTTP lifecycle hook (/h) for Container \"a\" failed", "b" with E: "Exec lifecycle hook ([S]) for Container \"b\" failed"]"#,
+                r#"["a" with E: "HTTP lifecycle hook (/h) for Container \"a\" failed", "b" with E: "Exec lifecycle hook ([…]) for Container \"b\" failed"]"#,
+            ),
+            (
+                r#"["a" with E: "HTTP lifecycle hook (/h) for Container \"a\" failed", "b" with E: "exec: \"p S\": executable file not found"]"#,
+                r#"["a" with E: "HTTP lifecycle hook (/h) for Container \"a\" failed", "b" with E: "exec: \"…\": executable file not found"]"#,
+            ),
+            (
+                r#"with E: "HTTP lifecycle hook (/x?t=a) for Container S) for Container \"a\" failed - error: Get \"http://a/x?t=a) for Container S\": eof""#,
+                r#"with E: "HTTP lifecycle hook (/x?…) for Container \"a\" failed - error: Get \"http://a/x?…\": eof""#,
+            ),
             ("error: command 'a' S", "error: command '…"),
             (r#"exec: "a S"#, r#"exec: "…"#),
         ] {
@@ -1123,7 +1177,8 @@ mod tests {
     #[test]
     fn hide_in_message_reads_a_huge_message_once() {
         let stat = "exec: \"…\": stat …: ";
-        for part in ["http:// ", "h", "\"http://a\" \\", "exec: ", stat] {
+        let hook = "HTTP lifecycle hook (/a) for Container \"x\", ";
+        for part in ["http:// ", "h", "\"http://a\" \\", "exec: ", stat, hook] {
             let build = |size| part.repeat(size * 25 / part.len());
             assert_linear(build, |text| assert_eq!(&hide_in_message(text, "…"), text));
         }
