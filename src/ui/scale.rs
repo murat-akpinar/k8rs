@@ -2,12 +2,14 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use super::confirm::{draw_dialog, marked_text, pod_text, sentence};
+use super::confirm::{draw_dialog, marked_text, object_rows, pod_text, sentence};
 use super::guard::{CURSOR, LABEL};
 use crate::app::{App, ScaleInput, scale_warning};
 use crate::k8s::Mark;
 use crate::scale::SCALE_MAX;
 use crate::theme::Theme;
+
+const VERB: &str = "Scale";
 
 fn border_hints(input: &ScaleInput) -> Vec<&'static str> {
     if !input.is_readable() {
@@ -48,19 +50,22 @@ fn number(input: &ScaleInput, t: &Theme) -> Line<'static> {
     ])
 }
 
-fn lines(app: &App, input: &ScaleInput) -> Vec<Line<'static>> {
+fn lines(app: &App, input: &ScaleInput, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let mut question = format!("How many pods should {} have?", input.target.label());
     if let Some(Ok(now)) = input.now {
         question.push_str(&format!(" Now {now}."));
     }
-    let pod = pod_text(input.pod.as_deref(), &input.target);
+    let pod = pod_text(VERB, input.pod.as_deref(), &input.target);
     let told = pod.iter().chain([&question]);
     let mut lines = vec![Line::default()];
     lines.extend(told.flat_map(|text| sentence(text, t)));
     lines.push(Line::default());
-    if input.is_readable() {
-        lines.extend([number(input, t), Line::default()]);
+    let mut rows = object_rows(VERB, &input.target, object_most, t);
+    rows.extend(input.is_readable().then(|| number(input, t)));
+    if !rows.is_empty() {
+        lines.extend(rows);
+        lines.push(Line::default());
     }
     if let Some((mark, text)) = message(app, input) {
         lines.extend(marked_text(mark, &text, t));
@@ -71,8 +76,14 @@ fn lines(app: &App, input: &ScaleInput) -> Vec<Line<'static>> {
 
 pub fn draw_scale(frame: &mut Frame, body: Rect, app: &App, input: &ScaleInput) {
     let keys = border_hints(input);
-    let head = ("Scale", &input.target, keys.as_slice());
-    draw_dialog(frame, body, head, lines(app, input), &app.theme);
+    let head = (VERB, &input.target, keys.as_slice());
+    draw_dialog(
+        frame,
+        body,
+        head,
+        |most| lines(app, input, most),
+        &app.theme,
+    );
 }
 
 #[cfg(test)]
@@ -82,7 +93,9 @@ mod tests {
     };
     use crate::k8s::{KindId, KindUpdate, TableRow};
     use crate::ops::{Op, Target, Verdict, Workload};
+    use crate::scale::{disks_consequence, scale_consequence};
     use crate::theme::{Flavour, theme};
+    use crate::ui::confirm::tests::text_of;
     use k8s_openapi::serde_json::{from_value, json};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
@@ -395,6 +408,45 @@ mod tests {
             "esc back ─╯",
         ] {
             assert!(all.contains(part), "{part}: {all}");
+        }
+    }
+
+    #[test]
+    fn a_scale_and_its_number_show_a_name_whole_that_the_title_cuts() {
+        let ns = "n".repeat(63);
+        for end in ["a", "b"] {
+            let name = format!("{}{end}", "w".repeat(252));
+            let whole = format!("{ns}/{name}");
+
+            let mut a = asked("3");
+            let i = a.scale.as_mut().unwrap();
+            (i.target.namespace, i.target.name) = (ns.clone(), name.clone());
+            i.pod = Some("p".repeat(253));
+            a.hpas_error = Some(crate::k8s::Failure::from_error(&anyhow::anyhow!("x")));
+            let rows = screen(80, 24, &a);
+            let all = rows.join("\n");
+            assert_eq!(text_of("Object", &rows), whole, "{all}");
+            assert!(all.contains("Pods     3▏"), "{all}");
+            assert!(all.contains("change it back."), "{all}");
+
+            for (typed, to) in [("", 1), (&name[..252], 1), (&name[..252], 0)] {
+                let mut a = disks_dialog(typed);
+                a.raw_context = "c".repeat(253);
+                let c = a.confirm.as_mut().unwrap();
+                c.pod = Some("p".repeat(253));
+                if let Op::Scale { target, .. } = &mut c.op {
+                    (target.namespace, target.name) = (ns.clone(), name.clone());
+                }
+                if to == 0 {
+                    let text = scale_consequence(&name, 100, 0);
+                    c.consequence = Some(format!("{text} {}", disks_consequence(100, 0)));
+                }
+                let rows = screen(80, 24, &a);
+                let all = rows.join("\n");
+                assert_eq!(text_of("Object", &rows), whole, "{all}");
+                assert!(all.contains("with the data on them."), "{all}");
+                assert!(all.contains("Type the StatefulSet's name"), "{all}");
+            }
         }
     }
 

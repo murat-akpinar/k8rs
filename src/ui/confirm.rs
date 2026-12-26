@@ -23,6 +23,12 @@ const SENTENCE_ROOM: usize = TEXT_ROOM - 1;
 const REASON_ROWS: usize = 3;
 const CONTEXT_ROWS: usize = 2;
 const POD_NAME_MAX: usize = 60;
+// Leaves the pod's sentence two rows when the name stands whole under it.
+const OWNER_NAME_MAX: usize = 38;
+// The end of a name that `Object` shows whole.
+const TYPED_ROWS: usize = 2;
+// A namespace of 63 characters, the slash and a name of 253.
+const OBJECT_ROWS: usize = 6;
 // The two `─` before the status line's text, and the least that closes the rule after it.
 const RULE_START: u16 = 2;
 const RULE_ENDS: usize = 4;
@@ -110,23 +116,52 @@ pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<L
     rows.map(line).collect()
 }
 
-// A longer name keeps its end: that is where names of one provider differ.
-fn context_rows(name: &str) -> Vec<String> {
+// A name that needs more rows keeps its end: that is where long names differ.
+fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
     let room = TEXT_ROOM - LABEL - 1;
     let rows = hard_wrap(name, room, room);
-    let from = rows.len().saturating_sub(CONTEXT_ROWS);
+    let from = rows.len().saturating_sub(most);
     let mut kept: Vec<String> = rows[from..].iter().map(|row| (*row).to_owned()).collect();
     if from > 0 {
         kept[0].insert(0, '…');
     }
-    kept
+    let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+    labelled(label, &kept, t)
+}
+
+fn whole_name(target: &Target) -> String {
+    bounded(&format!("{}/{}", target.namespace, target.name))
+}
+
+fn title(verb: &str, target: &Target) -> String {
+    format!("{verb} · {} · {}", target.kind.kind(), whole_name(target))
+}
+
+fn title_cuts(verb: &str, target: &Target) -> bool {
+    title(verb, target).chars().count() > TEXT_ROOM
+}
+
+pub(super) fn object_rows(
+    verb: &str,
+    target: &Target,
+    most: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
+    if !title_cuts(verb, target) {
+        return Vec::new();
+    }
+    name_rows("Object", &whole_name(target), most, t)
 }
 
 // Whose pod it is, when the dialog was opened on one.
-pub(super) fn pod_text(pod: Option<&str>, target: &Target) -> Option<String> {
+pub(super) fn pod_text(verb: &str, pod: Option<&str>, target: &Target) -> Option<String> {
     let pod = fit_text(&bounded(pod?), POD_NAME_MAX);
     let kind = target.kind.kind();
-    Some(format!("{pod} belongs to the {kind} {}.", target.label()))
+    let mut owner = target.label();
+    if title_cuts(verb, target) {
+        owner = fit_text(&owner, OWNER_NAME_MAX);
+    }
+    Some(format!("{pod} belongs to the {kind} {owner}."))
 }
 
 pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
@@ -136,7 +171,7 @@ pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
 }
 
 fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
-    let mut rows = typed_name(&c.typed, t);
+    let mut rows = typed_name(&c.typed, TYPED_ROWS, t);
     if !c.name_matches() {
         let kind = c.op.target().kind.kind();
         let how = format!("Type the {kind}'s name to {} it.", c.op.verb());
@@ -145,18 +180,25 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
     rows
 }
 
-fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
+fn verb(c: &Confirm) -> &'static str {
+    match c.op {
+        Op::RolloutRestart(_) => "Restart",
+        Op::Scale { .. } => "Scale",
+    }
+}
+
+fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let pod = pod_text(c.pod.as_deref(), c.op.target());
+    let pod = pod_text(verb(c), c.pod.as_deref(), c.op.target());
     let mut lines = vec![Line::default()];
     let told = pod.iter().chain(&c.consequence);
     lines.extend(told.flat_map(|text| sentence(text, t)));
     if lines.len() > 1 {
         lines.push(Line::default());
     }
-    let context = context_rows(&shown_name(&app.raw_context));
-    let context: Vec<&str> = context.iter().map(String::as_str).collect();
-    lines.extend(labelled("Context", &context, t));
+    lines.extend(object_rows(verb(c), c.op.target(), object_most, t));
+    let context = shown_name(&app.raw_context);
+    lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
     lines.push(Line::default());
     lines.extend(answer(c, t));
     lines.push(Line::default());
@@ -169,37 +211,48 @@ fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
 
 pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
     let keys: Vec<&str> = border_hints(c).collect();
-    let verb = match c.op {
-        Op::RolloutRestart(_) => "Restart",
-        Op::Scale { .. } => "Scale",
-    };
     draw_dialog(
         frame,
         body,
-        (verb, c.op.target(), &keys),
-        lines(app, c),
+        (verb(c), c.op.target(), &keys),
+        |most| lines(app, c, most),
         &app.theme,
     );
 }
 
+// What does not fit gives up its empty rows first, then the start of the object's name.
+fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
+    let all = lines(usize::MAX);
+    if all.len() <= room {
+        return all;
+    }
+    let full = |most| {
+        let mut kept = lines(most);
+        kept.retain(|line| line.width() > 0);
+        kept
+    };
+    let most = (1..=OBJECT_ROWS)
+        .rev()
+        .find(|most| full(*most).len() <= room);
+    full(most.unwrap_or(1))
+}
+
+// `lines` builds the text with at most that many rows for the object's name.
 pub(super) fn draw_dialog(
     frame: &mut Frame,
     body: Rect,
     (verb, target, keys): (&str, &Target, &[&str]),
-    mut lines: Vec<Line>,
+    lines: impl Fn(usize) -> Vec<Line<'static>>,
     t: &Theme,
 ) {
-    let high = |lines: &[Line]| height(lines).saturating_add(BORDERS);
-    if high(&lines) > body.height {
-        lines.retain(|line| line.width() > 0);
-    }
-    let title = format!("{verb} · {} · {}", target.kind.kind(), target.label());
-    let title = fit_text(&title, TEXT_ROOM);
+    let lines = fit_lines(lines, usize::from(body.height.saturating_sub(BORDERS)));
+    let high = height(&lines).saturating_add(BORDERS);
+    let title = fit_text(&title(verb, target), TEXT_ROOM);
     let keys = match keys {
         [] => String::new(),
         keys => format!(" {} ", keys.join("   ")),
     };
-    let area = body.centered(Constraint::Length(WIDTH), Constraint::Length(high(&lines)));
+    let area = body.centered(Constraint::Length(WIDTH), Constraint::Length(high));
     frame.render_widget(Clear, area);
     let block = popup_block(title, &keys, t);
     let text = Paragraph::new(lines).style(t.popup).block(block);
@@ -225,7 +278,7 @@ pub fn draw_status(frame: &mut Frame, rule: Rect, status: &Status, t: &Theme) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::app::{Stage, Status, offers_restart};
     use crate::app::{Tab, give_ops, handle_key};
@@ -402,6 +455,114 @@ mod tests {
                 assert!(cut || name == a.raw_context, "{name}");
             }
         }
+    }
+
+    // The whole text of a labelled row, joined from the rows it goes on in.
+    pub(in crate::ui) fn text_of(label: &str, rows: &[String]) -> String {
+        let inner = |r: &String| r.chars().skip(5).take(70).collect::<String>();
+        let rows: Vec<String> = rows.iter().map(inner).collect();
+        let first = rows
+            .iter()
+            .position(|r| r.starts_with(&format!("  {label:<9}")));
+        let Some(first) = first else {
+            return String::new();
+        };
+        let next = rows[first + 1..]
+            .iter()
+            .take_while(|r| r.starts_with(&" ".repeat(11)) && !r.trim().is_empty());
+        std::iter::once(&rows[first])
+            .chain(next)
+            .map(|r| r[11..].trim())
+            .collect()
+    }
+
+    #[test]
+    fn a_restart_shows_a_name_whole_that_the_title_cuts() {
+        use k8s_openapi::serde_json::json;
+        let spec = |spec| json!({ "spec": spec });
+        for (kind, object) in [
+            (Workload::Deployment, spec(json!({"replicas": 20}))),
+            (
+                Workload::Deployment,
+                spec(json!({"replicas": 20, "strategy": {"type": "Recreate"}})),
+            ),
+            (Workload::StatefulSet, spec(json!({"replicas": 20}))),
+            (
+                Workload::StatefulSet,
+                spec(json!({"replicas": 20, "updateStrategy":
+                    {"type": "RollingUpdate", "rollingUpdate": {"partition": 5}}})),
+            ),
+            (Workload::DaemonSet, spec(json!({}))),
+        ] {
+            for end in ["a", "b"] {
+                let target = Target {
+                    kind,
+                    namespace: "n".repeat(63),
+                    name: format!("{}{end}", "w".repeat(252)),
+                    uid: "u".into(),
+                };
+                let mut a = dialog(answered(
+                    true,
+                    "Dry-run passed: Kubernetes would accept this.",
+                ));
+                a.raw_context = "c".repeat(253);
+                let c = a.confirm.as_mut().unwrap();
+                c.pod = Some("p".repeat(253));
+                c.consequence = Some(crate::restart::consequence(&target, &object).unwrap());
+                c.op = Op::RolloutRestart(target);
+                // Its notice takes the first row of the body.
+                a.tab = Tab::Pods;
+                a.pods_error = Some(crate::k8s::Failure {
+                    kind: crate::k8s::ApiFailure::Denied,
+                    text: "x".into(),
+                });
+                assert!(crate::app::stale_failure(&a).is_some());
+                let rows = screen(80, 24, &a);
+                let all = rows.join("\n");
+                let whole = format!("{}/{}{end}", "n".repeat(63), "w".repeat(252));
+                assert_eq!(text_of("Object", &rows), whole, "{all}");
+                assert!(all.contains("✓ Dry-run passed"), "{all}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_object_row_is_there_only_when_the_title_cuts_the_name() {
+        // "Restart · Deployment · lab/" is 27 of the title's 67 columns.
+        for (long, shown) in [(40, false), (41, true)] {
+            let mut a = dialog(Stage::Asking);
+            let name = "w".repeat(long);
+            let c = a.confirm.as_mut().unwrap();
+            let mut target = c.op.target().clone();
+            target.name = name.clone();
+            c.op = Op::RolloutRestart(target);
+            let rows = screen(80, 24, &a);
+            let expected = if shown {
+                format!("lab/{name}")
+            } else {
+                String::new()
+            };
+            assert_eq!(text_of("Object", &rows), expected, "{}", rows.join("\n"));
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_fills_the_window_keeps_the_end_of_the_name_and_the_last_reason() {
+        let reason = "exceeded quota ".repeat(40);
+        let message = format!("Not done.\n{reason}\nThe audit log has no line for this result: x");
+        let mut a = dialog(answered(false, &message));
+        a.raw_context = "c".repeat(253);
+        let c = a.confirm.as_mut().unwrap();
+        c.pod = Some("p".repeat(253));
+        let mut target = c.op.target().clone();
+        target.namespace = "n".repeat(63);
+        target.name = format!("{}end", "w".repeat(250));
+        c.op = Op::RolloutRestart(target);
+        let rows = screen(80, 24, &a);
+        let all = rows.join("\n");
+        let object = text_of("Object", &rows);
+        assert!(object.starts_with('…') && object.ends_with("wend"), "{all}");
+        assert!(all.contains("The audit log has no line"), "{all}");
     }
 
     #[test]

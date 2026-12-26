@@ -216,8 +216,7 @@ impl Ops {
             }),
             Op::Scale { from, to, .. } => match pods(&object.data) {
                 now if now == i64::from(*from) => {
-                    let name = fit_text(&bounded(&target.name), LABEL_MAX);
-                    let mut text = scale_consequence(&name, *from, *to);
+                    let mut text = scale_consequence(&bounded(&target.name), *from, *to);
                     let disks_go = deletes_disks(&object.data, *from, *to);
                     if disks_go {
                         text = format!("{text} {}", disks_consequence(*from, *to));

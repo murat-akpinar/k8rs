@@ -2170,11 +2170,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Decided by the user, 2026-12-26: the sentence of `docs/screens.md`, and the name has to be typed, only when the number goes down, the policy is `Delete` and the StatefulSet has claim templates.
   - Taken without asking: a policy that changed under the accepted dialog stops the scale, because the user was not told of the disks (`disks_go` in `Op::Scale`).
 
-- [ ] Fix: two long names can look the same in a write dialog
+- [x] Fix: two long names can look the same in a write dialog
   - The title and the sentences cut the end of a long name (`draw_dialog` in `src/ui/confirm.rs`, `bounded`), so two workloads that differ at the end cannot be told apart.
   - The dialog that asks for the name of a StatefulSet (`name_input`) must show it whole: today a long one cannot be read there, so it cannot be typed (found in the review of the disks box).
   - Ask the user first: how the whole name is shown (the context name wraps, `context_rows`).
   - Acceptance: a test with two names of 253 characters that differ in the last one, for the restart, the number input and the scale, at 80 columns; the screens differ
+  - Decided by the user, 2026-12-26: an `Object` row with the whole name, only when the title cuts it.
+  - Measured on kind (v1.37.0): a Deployment name of 238 characters is accepted, a StatefulSet name above 63 is refused.
 
 - [ ] Fix: a restart refused for a paused rollout is accepted when the pause comes later
   - `Ops::apply` (`src/ops.rs`) reads the object again before a scale only. A rollout paused under the open dialog gives "accepted" and no new pods.

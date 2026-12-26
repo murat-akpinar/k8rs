@@ -3510,6 +3510,25 @@ A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at
 - **`Esc` and `q` leave a `cancelled` line in the audit log** while the dry-run is asked or accepted. After a refusal or a failure there is nothing left to cancel: the border says `esc close`, and no line is written.
 - **Leaving k8rs** waits up to 2 s for an audit line, or for the answer of a write that is on its way, and says on the terminal how that write ended or that it is not known.
 - A long name is cut with `…` in the title and in the sentences; in the name prompt it goes on in the next row, because it has to be typed.
+- **A name the title cuts stands whole in an `Object` row** (approved by the user 2026-12-26), above `Context`, or above `Pods` while the number is asked. It goes on in the next rows; a name the title shows whole has no such row. A typed name then shows its last 2 rows. When a dialog is too high for the window, its empty rows go first; after a refusal with long reasons, where nothing can be confirmed any more, `Object` may keep only its end, after `…`. A full-height dialog also covers the notice of a refused watch.
+
+```text
+╭─ Restart · Deployment · lab/a-deployment-with-a-very-long-name-that… ╮
+│                                                                      │
+│  Kubernetes replaces the 2 pods of                                   │
+│  lab/a-deployment-with-a-very-long-name-that-goes-on-to-the-… with   │
+│  new ones, a few at a time. Nothing else about                       │
+│  lab/a-deployment-with-a-very-long-name-that-goes-on-to-the-…        │
+│  changes.                                                            │
+│                                                                      │
+│  Object   lab/a-deployment-with-a-very-long-name-that-goes-on-to-th  │
+│           e-next-row-prod                                            │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ restart   esc cancel ─╯
+```
 
 The verdict row:
 
@@ -3633,7 +3652,7 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, `OnDelete` strategy | Nothing restarts by itself: lab/db replaces a pod only after you delete it. The new pod then uses the new template. |
 | Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
 | Scale up / down | 2 → 3: one more pod is started. · 0 → 1: one pod is started. · 3 → 1: 2 pods are stopped. · 3 → 2: one pod is stopped. |
-| Scale to 0 | 2 → 0: every web pod stops. |
+| Scale to 0 | 2 → 0: every web pod stops. (a name above 28 characters is cut here) |
 | Scale down, a StatefulSet that deletes the disks (`whenScaled: Delete`) | 3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted too, with the data on them. · one pod: Its disks (PersistentVolumeClaims) are deleted too, with the data on them. (the name has to be typed) |
 | Scale, the disks would go only since the dialog was accepted | `×` Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again. (nothing is sent) |
 | Scale, the number changed since it was read | `×` lab/web has 4 pods set now, not 3. Close this and choose the number again. (checked before the dry-run and again before the write; refused either way) |

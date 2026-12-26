@@ -55,11 +55,11 @@ pub(super) fn labelled(label: &str, rows: &[&str], t: &Theme) -> Vec<Line<'stati
     rows.iter().enumerate().map(row).collect()
 }
 
-pub(super) fn typed_name(typed: &str, t: &Theme) -> Vec<Line<'static>> {
+pub(super) fn typed_name(typed: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
     let room = TEXT_ROOM - LABEL;
     let typed = format!("{typed}{CURSOR}");
     let rows = hard_wrap(&typed, room, room);
-    labelled("Name", &rows[rows.len().saturating_sub(TYPED_ROWS)..], t)
+    labelled("Name", &rows[rows.len().saturating_sub(most)..], t)
 }
 
 fn lines(app: &App, p: &NamePrompt) -> Vec<Line<'static>> {
@@ -73,7 +73,7 @@ fn lines(app: &App, p: &NamePrompt) -> Vec<Line<'static>> {
         .chain(text)
         .chain([Line::default()])
         .chain(labelled("Context", name, t))
-        .chain(typed_name(&p.typed, t))
+        .chain(typed_name(&p.typed, TYPED_ROWS, t))
         .chain([Line::default()])
         .collect()
 }

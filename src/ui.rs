@@ -143,15 +143,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(status) = &app.status {
         draw_status(frame, bottom_rule, status, t);
     }
+    let whole_body = body;
     let body = draw_stale_notice(frame, body, app);
     draw_view(frame, body, app);
     if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
     }
     if let Some(c) = &app.confirm {
-        draw_confirm(frame, body, app, c);
+        draw_confirm(frame, whole_body, app, c);
     } else if let Some(input) = &app.scale {
-        draw_scale(frame, body, app, input);
+        draw_scale(frame, whole_body, app, input);
     }
     if let Some(p) = &app.name_prompt {
         draw_name_prompt(frame, body, app, p);

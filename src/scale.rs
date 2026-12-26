@@ -2,9 +2,12 @@ use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::serde_json::Value;
 
 use crate::ops::{Target, object_label};
+use crate::ui::fit_text;
 
 pub const SCALE_MAX: i32 = 100;
 const MAX_DIGITS: usize = 3;
+// Keeps the sentence and the one about the disks at two rows of a dialog.
+const NAME_MAX: usize = 28;
 
 // --- START FEATURE: scale-text ---
 // The number of pods as it was typed, and what a scale will do, in words. A text that is not a
@@ -21,7 +24,7 @@ pub fn scale_consequence(name: &str, from: i32, to: i32) -> String {
         0 => "nothing changes".into(),
         1 => format!("one {more}pod is started"),
         started if started > 0 => format!("{started} {more}pods are started"),
-        _ if to == 0 => format!("every {name} pod stops"),
+        _ if to == 0 => format!("every {} pod stops", fit_text(name, NAME_MAX)),
         -1 => "one pod is stopped".into(),
         stopped => format!("{} pods are stopped", stopped.unsigned_abs()),
     };
