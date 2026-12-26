@@ -4,15 +4,22 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::jiff::Timestamp;
+use k8s_openapi::serde::de::DeserializeOwned;
 use k8s_openapi::serde_json::{Value, json};
-use kube::api::{ApiResource, DynamicObject, Patch, PatchParams};
+use kube::api::{
+    ApiResource, DeleteParams, DynamicObject, Patch, PatchParams, Preconditions, Resource,
+};
 use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
+use crate::delete;
 use crate::follow::rollout;
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
-use crate::owner::ReplicaSets;
+use crate::owner::{
+    Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, ReplicaSets, owner_of, read_owner,
+};
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
 use crate::ui::fit_text;
@@ -86,6 +93,13 @@ pub enum Op {
         // The user was told that disks are deleted, and typed the name.
         disks_go: bool,
     },
+    DeletePod {
+        namespace: String,
+        name: String,
+        uid: String,
+        // The user was told that nothing starts it again.
+        gone: bool,
+    },
 }
 
 // An object's name for a sentence on the screen, never for a call: it is cleaned and cut.
@@ -93,9 +107,36 @@ pub fn object_label(namespace: &str, name: &str) -> String {
     fit_text(&bounded(&format!("{namespace}/{name}")), LABEL_MAX)
 }
 
-impl Target {
+// What a write changes, whatever its kind.
+pub struct ObjectRef<'a> {
+    resource: ApiResource,
+    pub namespace: &'a str,
+    pub name: &'a str,
+    uid: &'a str,
+}
+
+impl ObjectRef<'_> {
+    pub fn kind(&self) -> &str {
+        &self.resource.kind
+    }
+
     pub fn label(&self) -> String {
-        object_label(&self.namespace, &self.name)
+        object_label(self.namespace, self.name)
+    }
+}
+
+impl Target {
+    pub fn object(&self) -> ObjectRef<'_> {
+        ObjectRef {
+            resource: self.kind.resource(),
+            namespace: &self.namespace,
+            name: &self.name,
+            uid: &self.uid,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        self.object().label()
     }
 }
 
@@ -106,9 +147,28 @@ impl Op {
         Self::RolloutRestart { target, told }
     }
 
-    pub fn target(&self) -> &Target {
+    // The workload whose pods it replaces or counts.
+    pub fn workload(&self) -> Option<&Target> {
         match self {
-            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => target,
+            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => Some(target),
+            Self::DeletePod { .. } => None,
+        }
+    }
+
+    pub fn object(&self) -> ObjectRef<'_> {
+        match self {
+            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => target.object(),
+            Self::DeletePod {
+                namespace,
+                name,
+                uid,
+                ..
+            } => ObjectRef {
+                resource: ApiResource::erase::<Pod>(&()),
+                namespace,
+                name,
+                uid,
+            },
         }
     }
 
@@ -117,6 +177,7 @@ impl Op {
         match self {
             Self::RolloutRestart { .. } => "restart",
             Self::Scale { .. } => "scale",
+            Self::DeletePod { .. } => "delete",
         }
     }
 
@@ -125,29 +186,49 @@ impl Op {
         match self {
             Self::RolloutRestart { .. } => "restart".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
+            Self::DeletePod { .. } => "deletion".into(),
         }
     }
 
-    // What a role has to name for the right to patch it.
-    fn resource(&self) -> String {
-        let resource = self.target().kind.resource().plural;
+    // For the status line, once the API server took it.
+    pub fn accepted(&self) -> String {
+        let name = self.object().label();
         match self {
-            Self::RolloutRestart { .. } => resource,
+            Self::DeletePod { .. } => format!("{name} was deleted"),
+            _ => format!("{name}: {} accepted", self.what()),
+        }
+    }
+
+    // What a role has to name for the right to it.
+    fn right(&self) -> &'static str {
+        match self {
+            Self::RolloutRestart { .. } | Self::Scale { .. } => "patch",
+            Self::DeletePod { .. } => "delete",
+        }
+    }
+
+    fn resource(&self) -> String {
+        let resource = self.object().resource.plural;
+        match self {
+            Self::RolloutRestart { .. } | Self::DeletePod { .. } => resource,
             Self::Scale { .. } => format!("{resource}/scale"),
         }
     }
 
     pub fn kubectl(&self) -> ShellCommand {
-        let target = self.target();
+        let object = self.object();
         let (command, flags) = match self {
-            Self::RolloutRestart { .. } => (target.kind.restart_command(), ShellCommand::default()),
-            Self::Scale { to, .. } => {
+            Self::RolloutRestart { target, .. } => {
+                (target.kind.restart_command(), ShellCommand::default())
+            }
+            Self::Scale { target, to, .. } => {
                 let number = ShellCommand::default().word(&format!("--replicas={to}"));
                 (target.kind.scale_command(), number)
             }
+            Self::DeletePod { .. } => ("kubectl delete pod", ShellCommand::default()),
         };
-        let flags = flags.namespace(Some(&target.namespace));
-        named_command(command, &[&target.name], flags)
+        let flags = flags.namespace(Some(object.namespace));
+        named_command(command, &[object.name], flags)
     }
 }
 
@@ -165,14 +246,17 @@ pub struct Verdict {
 pub struct Checked {
     pub replica_sets: ReplicaSets,
     pub consequence: Option<String>,
-    // Data goes with it, so `Enter` is not enough.
+    // What stands behind the pod that would be deleted.
+    pub owner: Option<Owner>,
+    // It cannot be undone, so `Enter` is not enough.
     pub needs_name: bool,
     pub verdict: Verdict,
 }
 
 struct Told {
     text: String,
-    disks_go: bool,
+    needs_name: bool,
+    owner: Option<Owner>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -218,36 +302,58 @@ impl Ops {
         };
         Ok(Checked {
             replica_sets: Ok(HashMap::new()),
-            needs_name: told.as_ref().is_some_and(|told| told.disks_go),
+            needs_name: told.as_ref().is_some_and(|told| told.needs_name),
+            owner: told.as_ref().and_then(|told| told.owner.clone()),
             consequence: told.map(|told| told.text),
             verdict,
         })
     }
 
     async fn consequence(&self, op: &Op) -> Result<Told, String> {
-        let target = op.target();
-        let object = read(&self.client, target).await?;
+        let chosen = op.object();
+        let data = async || {
+            let object: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+            Ok::<Value, String>(object.data)
+        };
         match op {
-            Op::RolloutRestart { .. } => consequence(target, &object.data).map(|text| Told {
-                text,
-                disks_go: false,
-            }),
-            Op::Scale { from, to, .. } => match pods(&object.data) {
-                now if now == i64::from(*from) => {
-                    let mut text = scale_consequence(&bounded(&target.name), *from, *to);
-                    let disks_go = deletes_disks(&object.data, *from, *to);
-                    if disks_go {
-                        text = format!("{text} {}", disks_consequence(*from, *to));
-                    }
-                    Ok(Told { text, disks_go })
-                }
-                now => Err(format!(
-                    "{} has {now} pods set now, not {from}. \
-                     Close this and choose the number again.",
-                    target.label()
-                )),
-            },
+            Op::DeletePod { .. } => self.deletion(&chosen).await,
+            Op::RolloutRestart { target, .. } => {
+                let text = consequence(target, &data().await?)?;
+                Ok(Told {
+                    text,
+                    needs_name: false,
+                    owner: None,
+                })
+            }
+            Op::Scale {
+                target, from, to, ..
+            } => scaling(target, (*from, *to), &data().await?),
         }
+    }
+
+    async fn deletion(&self, chosen: &ObjectRef<'_>) -> Result<Told, String> {
+        let pod: Pod = read(
+            Api::namespaced(self.client.clone(), chosen.namespace),
+            chosen,
+        )
+        .await?;
+        let owner = match owner_of(&pod) {
+            PodOwner::Known(owner) => owner,
+            PodOwner::Behind(rs) => match read_owner(&self.client, &rs).await {
+                Ok(owner) => owner,
+                Err(why) if why == REPLICA_SET_GONE => Owner::None,
+                // Without the right to read it, it is still what starts the new pod.
+                Err(_) => Owner::Other {
+                    kind: REPLICA_SET.into(),
+                    name: rs.name,
+                },
+            },
+        };
+        Ok(Told {
+            text: delete::consequence(&pod, &owner)?,
+            needs_name: true,
+            owner: Some(owner),
+        })
     }
 
     pub async fn dry_run(&self, op: &Op) -> Result<Verdict> {
@@ -300,43 +406,74 @@ impl Ops {
     }
 
     async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<Option<u64>> {
-        let target = op.target();
         let params = PatchParams {
             dry_run,
             field_manager: Some(FIELD_MANAGER.into()),
             ..PatchParams::default()
         };
+        let api = api(&self.client, &op.object());
         // The client is the one of the watches, whose own limit is minutes long.
-        let call = api(&self.client, target);
         match op {
-            Op::RolloutRestart { .. } => {
+            Op::RolloutRestart { target, .. } => {
                 let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
-                let call = call.patch(&target.name, &params, &patch);
+                let call = api.patch(&target.name, &params, &patch);
                 let made = within(API_TIMEOUT, call).await?;
                 Ok(Some(rollout(target.kind, &made).template))
             }
-            Op::Scale { to, .. } => {
+            Op::Scale { target, to, .. } => {
                 let patch = Patch::Merge(scale_patch(&target.uid, *to));
-                let call = call.patch_scale(&target.name, &params, &patch);
+                let call = api.patch_scale(&target.name, &params, &patch);
+                within(API_TIMEOUT, call).await.map(|_| None)
+            }
+            Op::DeletePod { name, uid, .. } => {
+                let params = DeleteParams {
+                    dry_run,
+                    preconditions: Some(Preconditions {
+                        uid: Some(uid.clone()),
+                        resource_version: None,
+                    }),
+                    ..DeleteParams::default()
+                };
+                let call = api.delete(name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
         }
     }
 
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
-        let target = op.target();
+        let object = op.object();
         let entry = AuditEntry {
             at: Timestamp::now(),
             context: self.context.clone(),
-            namespace: Some(target.namespace.clone()),
-            kind: target.kind.kind(),
-            name: target.name.clone(),
+            namespace: Some(object.namespace.into()),
+            kind: object.kind().into(),
+            name: object.name.into(),
             kubectl: op.kubectl().to_string(),
             outcome: outcome.replace('\n', " "),
         };
         // The disk may be slow; the other tasks of this thread go on meanwhile.
         tokio::task::block_in_place(|| self.audit.append(&entry))
     }
+}
+
+fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<Told, String> {
+    let now = pods(object);
+    if now != i64::from(from) {
+        return Err(format!(
+            "{} has {now} pods set now, not {from}. Close this and choose the number again.",
+            target.label()
+        ));
+    }
+    let mut text = scale_consequence(&bounded(&target.name), from, to);
+    let needs_name = deletes_disks(object, from, to);
+    if needs_name {
+        text = format!("{text} {}", disks_consequence(from, to));
+    }
+    Ok(Told {
+        text,
+        needs_name,
+        owner: None,
+    })
 }
 
 // Why the user has to be asked again: they accepted something else than what would happen now.
@@ -349,7 +486,12 @@ fn untold(op: &Op, now: &Told) -> Option<String> {
         )),
         Op::Scale {
             disks_go: false, ..
-        } if now.disks_go => Some(DISKS_GO_NOW.to_owned()),
+        } if now.needs_name => Some(DISKS_GO_NOW.to_owned()),
+        Op::DeletePod { gone: false, .. } if now.owner == Some(Owner::None) => Some(format!(
+            "Nothing would start {} again now; that was not so when you were asked. \
+             Close this and choose delete again.",
+            op.object().label()
+        )),
         _ => None,
     }
 }
@@ -367,29 +509,32 @@ fn scale_patch(uid: &str, to: i32) -> Value {
     json!({ "metadata": { "uid": uid }, "spec": { "replicas": to } })
 }
 
-pub fn api(client: &Client, target: &Target) -> Api<DynamicObject> {
-    let resource = target.kind.resource();
-    Api::namespaced_with(client.clone(), &target.namespace, &resource)
+pub fn api(client: &Client, object: &ObjectRef) -> Api<DynamicObject> {
+    Api::namespaced_with(client.clone(), object.namespace, &object.resource)
 }
 
 // The object, if it is still the one that was chosen.
-async fn read(client: &Client, target: &Target) -> Result<DynamicObject, String> {
-    let read = within(API_TIMEOUT, api(client, target).get(&target.name)).await;
-    let object = read.map_err(|err| unread(target, err))?;
-    if object.metadata.uid.as_deref() != Some(&target.uid) {
-        return Err(made_anew(target));
+async fn read<K>(api: Api<K>, chosen: &ObjectRef<'_>) -> Result<K, String>
+where
+    K: Resource + Clone + DeserializeOwned + std::fmt::Debug,
+{
+    let read = within(API_TIMEOUT, api.get(chosen.name)).await;
+    let object = read.map_err(|err| unread(chosen, err))?;
+    if object.meta().uid.as_deref() != Some(chosen.uid) {
+        return Err(made_anew(chosen));
     }
     Ok(object)
 }
 
 // The number a scale starts from.
 pub async fn current_pods(client: &Client, target: &Target) -> Result<i32, String> {
-    let object = read(client, target).await?;
+    let chosen = target.object();
+    let object = read(api(client, &chosen), &chosen).await?;
     Ok(i32::try_from(pods(&object.data)).unwrap_or(i32::MAX))
 }
 
-fn made_anew(target: &Target) -> String {
-    let name = target.label();
+fn made_anew(object: &ObjectRef) -> String {
+    let name = object.label();
     format!("{name} was deleted and made again since you chose it. Close this and choose it again.")
 }
 
@@ -399,10 +544,10 @@ fn may_not(verb: &str, resource: &str, namespace: &str) -> String {
     ))
 }
 
-fn unread(target: &Target, err: kube::Error) -> String {
-    let (name, failure) = (target.label(), Failure::from_error(&err.into()));
+fn unread(object: &ObjectRef, err: kube::Error) -> String {
+    let (name, failure) = (object.label(), Failure::from_error(&err.into()));
     match failure.kind {
-        ApiFailure::Denied => may_not("get", &target.kind.resource().plural, &target.namespace),
+        ApiFailure::Denied => may_not("get", &object.resource.plural, object.namespace),
         ApiFailure::NotFound => format!("{name} no longer exists."),
         _ => format!(
             "{name} could not be read, so nothing was changed.\n{}",
@@ -437,14 +582,14 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     const REFUSED: std::ops::Range<u16> = 400..500;
     let answered = matches!(&err, kube::Error::Api(status) if REFUSED.contains(&status.code));
     let failed = matches!(&err, kube::Error::Api(status) if status.code >= REFUSED.end);
-    let missing_right = matches!(&err, kube::Error::Api(status) if status.message.contains("cannot patch resource"));
+    let missing_right = matches!(&err, kube::Error::Api(status) if status.message.contains(&format!("cannot {} resource", op.right())));
     if names_the_uid(&err) {
-        return Refusal::Rejected(made_anew(op.target()));
+        return Refusal::Rejected(made_anew(&op.object()));
     }
     let failure = Failure::from_error(&err.into());
     match failure.kind {
         ApiFailure::Denied if missing_right => {
-            Refusal::NotAllowed(may_not("patch", &op.resource(), &op.target().namespace))
+            Refusal::NotAllowed(may_not(op.right(), &op.resource(), op.object().namespace))
         }
         ApiFailure::LoginExpired => Refusal::Rejected(failure.text),
         _ if answered => Refusal::Rejected(failure.text),
@@ -725,7 +870,7 @@ mod tests {
             false => (200, FIRST),
         });
         let client = ops(&runtime, &url, AuditLog::new(None)).client;
-        let read = runtime.block_on(owned_replica_sets(&client, op().target()));
+        let read = runtime.block_on(owned_replica_sets(&client, op().workload().unwrap()));
         assert_eq!(
             read,
             Ok(HashMap::from([
@@ -744,7 +889,7 @@ mod tests {
         let runtime = Runtime::new().unwrap();
         let (url, _requests) = stub(403, r#"{"message":"forbidden","code":403}"#);
         let client = ops(&runtime, &url, AuditLog::new(None)).client;
-        let read = runtime.block_on(owned_replica_sets(&client, op().target()));
+        let read = runtime.block_on(owned_replica_sets(&client, op().workload().unwrap()));
         assert_eq!(read, Err("you may not list replicasets (403)".into()));
     }
 
@@ -754,7 +899,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let client = ops(&runtime, &url, AuditLog::new(None)).client;
-        let target = op().target().clone();
+        let target = op().workload().unwrap().clone();
         let read = async {
             tokio::time::timeout(Duration::from_secs(3), owned_replica_sets(&client, &target)).await
         };
@@ -889,7 +1034,7 @@ mod tests {
     }
 
     fn scale(from: i32, to: i32) -> Op {
-        let target = op().target().clone();
+        let target = op().workload().unwrap().clone();
         Op::Scale {
             target,
             from,
@@ -906,7 +1051,7 @@ mod tests {
         let target = Target {
             kind: Workload::StatefulSet,
             name: "db".into(),
-            ..op().target().clone()
+            ..op().workload().unwrap().clone()
         };
         let from = 3;
         Op::Scale {
@@ -1106,7 +1251,7 @@ mod tests {
         let (url, requests) = stub(200, WEB);
         let path = scratch("unsaid");
         let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
-        let unsaid = Op::restart(op().target().clone());
+        let unsaid = Op::restart(op().workload().unwrap().clone());
         assert!(!runtime.block_on(ops.apply(&unsaid)).unwrap().ok);
         assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
         clean(&path);
@@ -1150,7 +1295,7 @@ mod tests {
             let config = kube::Config::new(url.parse().unwrap());
             let read = runtime.block_on(async {
                 let client = Client::try_from(config).unwrap();
-                current_pods(&client, op().target()).await
+                current_pods(&client, op().workload().unwrap()).await
             });
             assert_eq!(read, says.map_err(str::to_owned));
             let request = requests.recv().unwrap();
@@ -1176,6 +1321,172 @@ mod tests {
             assert_eq!(format!("{}s", kind.restart_command()), {
                 format!("kubectl rollout restart {plural}")
             });
+        }
+    }
+
+    fn delete_pod() -> Op {
+        Op::DeletePod {
+            namespace: "lab".into(),
+            name: "web-1-x".into(),
+            uid: "u-1".into(),
+            gone: false,
+        }
+    }
+
+    const POD: &str = r#"{"metadata":{"name":"web-1-x","namespace":"lab","uid":"u-1",
+        "ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"web-1","uid":"u-rs",
+        "controller":true}]}}"#;
+    const POD_LEAVING: &str = r#"{"metadata":{"name":"web-1-x","namespace":"lab","uid":"u-1",
+        "deletionTimestamp":"2026-12-26T10:00:00Z"}}"#;
+    const WEB_1: &str = r#"{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadata",
+        "metadata":{"name":"web-1","uid":"u-rs","ownerReferences":[{"apiVersion":"apps/v1",
+        "kind":"Deployment","name":"web","uid":"u-web","controller":true}]}}"#;
+    const NO_RIGHT: &str = r#"{"kind":"Status","status":"Failure","reason":"Forbidden","code":403,
+        "message":"pods \"web-1-x\" is forbidden: User \"u\" cannot delete resource \"pods\""}"#;
+
+    #[test]
+    fn a_deletion_is_tried_then_sent_for_exactly_the_pod_that_was_chosen() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(|request| match request.contains("/replicasets/") {
+            true => (200, WEB_1),
+            false => (200, POD),
+        });
+        let path = scratch("delete");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&delete_pod())).unwrap();
+        let says = "A new pod replaces it: the Deployment lab/web starts one.";
+        assert_eq!(checked.consequence.as_deref(), Some(says));
+        assert!(checked.verdict.allowed && checked.needs_name);
+        let owner = checked.owner.unwrap();
+        assert!(matches!(owner, Owner::Workload(target) if target.name == "web"));
+        assert!(runtime.block_on(ops.apply(&delete_pod())).unwrap().ok);
+        let sent: Vec<String> = requests.try_iter().collect();
+        let deletes: Vec<&String> = sent.iter().filter(|r| r.starts_with("DELETE ")).collect();
+        let [tried, sent] = deletes[..] else {
+            panic!("{sent:?}");
+        };
+        for request in [tried, sent] {
+            assert!(request.starts_with("DELETE /api/v1/namespaces/lab/pods/web-1-x"));
+            assert!(
+                request.contains(r#""preconditions":{"uid":"u-1"}"#),
+                "{request}"
+            );
+        }
+        assert!(tried.contains(r#""dryRun":["All"]"#), "{tried}");
+        assert!(!sent.contains("dryRun"), "{sent}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\tlab\tPod\tweb-1-x\tkubectl delete pod web-1-x -n lab\t"));
+        assert_eq!(
+            outcomes(&path),
+            [
+                "dry-run: Dry-run passed: Kubernetes would accept this.",
+                "sending",
+                "Done."
+            ]
+        );
+        clean(&path);
+    }
+
+    #[test]
+    fn a_replicaset_that_cannot_be_read_does_not_stand_in_the_way_of_a_deletion() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub_with(|request| match request.contains("/replicasets/") {
+            true => (403, NO_RIGHT),
+            false => (200, POD),
+        });
+        let path = scratch("delete-rs");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&delete_pod())).unwrap();
+        let says = "A new pod replaces it: the ReplicaSet lab/web-1 starts one.";
+        assert_eq!(checked.consequence.as_deref(), Some(says));
+        assert!(checked.verdict.allowed);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_pod_made_anew_or_already_being_deleted_is_never_deleted() {
+        let anew = "lab/web-1-x was deleted and made again since you chose it. \
+                    Close this and choose it again.";
+        for (body, says) in [
+            (r#"{"metadata":{"name":"web-1-x","uid":"u-2"}}"#, anew),
+            (POD_LEAVING, "lab/web-1-x is already being deleted."),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, body);
+            let path = scratch("delete-anew");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&delete_pod())).unwrap();
+            assert_eq!(checked.verdict.message, says);
+            assert!(!checked.verdict.allowed);
+            let outcome = runtime.block_on(ops.apply(&delete_pod())).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            let refused = format!("refused: {says}");
+            assert_eq!(outcomes(&path), [&refused, "sending", &refused]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_refused_deletion_names_the_delete_right_and_a_pod_made_anew() {
+        let anew = "Precondition failed: UID in precondition: u-1, UID in object meta: u-2";
+        let missing = r#"pods "web-1-x" is forbidden: User "u" cannot delete resource "pods" in API group "" in the namespace "lab""#;
+        for (err, says) in [
+            (
+                api_error(403, missing),
+                "You may not do this: 403, delete pods in namespace lab.",
+            ),
+            (
+                api_error(409, anew),
+                "Not done.\nlab/web-1-x was deleted and made again since you chose it. \
+                 Close this and choose it again.",
+            ),
+        ] {
+            assert_eq!(outcome(&delete_pod(), Err(err)).message, says);
+        }
+    }
+
+    #[test]
+    fn a_pod_that_lost_its_owner_under_the_accepted_dialog_is_not_deleted() {
+        const BARE: &str = r#"{"metadata":{"name":"web-1-x","namespace":"lab","uid":"u-1"}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub(200, BARE);
+        let path = scratch("delete-orphan");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let outcome = runtime.block_on(ops.apply(&delete_pod())).unwrap();
+        let says = "Nothing would start lab/web-1-x again now; that was not so when you were asked. \
+                    Close this and choose delete again.";
+        assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+        assert_eq!(outcomes(&path), ["sending", &format!("refused: {says}")]);
+        let mut told = delete_pod();
+        if let Op::DeletePod { gone, .. } = &mut told {
+            *gone = true;
+        }
+        assert!(runtime.block_on(ops.apply(&told)).unwrap().ok);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_pod_whose_replicaset_is_gone_is_not_said_to_be_replaced() {
+        const ANEW: &str = r#"{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadata",
+            "metadata":{"name":"web-1","uid":"u-new"}}"#;
+        const GONE: &str =
+            r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"no"}"#;
+        for (code, body) in [(404, GONE), (200, ANEW)] {
+            let runtime = Runtime::new().unwrap();
+            let (url, _requests) =
+                stub_with(move |request| match request.contains("/replicasets/") {
+                    true => (code, body),
+                    false => (200, POD),
+                });
+            let path = scratch("delete-rs-gone");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&delete_pod())).unwrap();
+            let says = "lab/web-1-x is gone for good: nothing starts it again.";
+            assert_eq!(checked.consequence.as_deref(), Some(says));
+            assert_eq!(checked.owner, Some(Owner::None));
+            clean(&path);
         }
     }
 }

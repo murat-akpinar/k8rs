@@ -57,7 +57,7 @@ pub struct Finding {
     pub commands: Vec<ShellCommand>,
 }
 
-const CRASH_LOOP: &str = "CrashLoopBackOff";
+pub const CRASH_LOOP: &str = "CrashLoopBackOff";
 const CONFIG_ERROR: &str = "CreateContainerConfigError";
 const STARTING_REASONS: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 const RESTART_WARN: i32 = 5;

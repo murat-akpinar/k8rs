@@ -2,12 +2,13 @@ use std::collections::HashMap;
 
 use ratatui::crossterm::event::KeyCode;
 
-use super::follow::{clear_followed, follow, pods_before, saw_followed};
+use super::follow::{clear_followed, follow, pods_before, pods_current, saw_followed};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
 use super::scale::open_scale;
-use super::{App, Tab, kind_state, pod_object, visible_rows};
+use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
+use crate::delete::warnings;
 use crate::follow::Before;
 use crate::k8s::{KindId, KindLoaded, Mark, bounded};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
@@ -42,6 +43,8 @@ pub struct Confirm {
     // The pods that were there when it was sent, if they were known.
     pub before: Option<Before>,
     pub replica_sets: ReplicaSets,
+    // What stands behind the pod that would be deleted, once it was read.
+    pub owner: Option<Owner>,
 }
 
 impl Confirm {
@@ -50,7 +53,7 @@ impl Confirm {
     }
 
     pub fn name_matches(&self) -> bool {
-        self.typed == self.op.target().name
+        self.typed == self.op.object().name
     }
 
     // Letters are text then, `q` and `?` too.
@@ -236,16 +239,64 @@ pub fn restart_owner(app: &App) -> Option<Target> {
     }
 }
 
+// The pod itself, by the uid it has now.
+fn selected_deletion(app: &App) -> Option<Op> {
+    app.overview.as_ref()?;
+    let (namespace, name) = selected_pod(app)?;
+    let uid = pod_object(app, &namespace, &name)?.metadata.uid.clone()?;
+    Some(Op::DeletePod {
+        namespace,
+        name,
+        uid,
+        gone: false,
+    })
+}
+
+pub fn offers_delete(app: &App) -> bool {
+    offers_writes(app) && selected_deletion(app).is_some()
+}
+
+pub fn delete_key(app: &mut App) {
+    if let Some(op) = selected_deletion(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
+// From the pods as they are now, so one that stopped since the dialog opened counts.
+pub fn delete_warnings(app: &App, c: &Confirm) -> Vec<String> {
+    let (Op::DeletePod { namespace, uid, .. }, Some(owner)) = (&c.op, &c.owner) else {
+        return Vec::new();
+    };
+    let mut pods = app.pod_objs.iter();
+    let Some(pod) = pods.find(|p| p.metadata.uid.as_ref() == Some(uid)) else {
+        return Vec::new();
+    };
+    let known = pods_current(app) && pods_known(app, namespace);
+    let none = HashMap::new();
+    let replica_sets = c.replica_sets.as_ref().unwrap_or(&none);
+    warnings(pod, owner, known.then_some(&app.pod_objs[..]), replica_sets)
+}
+
+// Says why not, or asks for the name of a protected context.
+fn may_write(app: &mut App) -> bool {
+    if app.read_only {
+        return false;
+    }
+    if app.name_clash {
+        say(app, Mark::Error, NAME_CLASH);
+        return false;
+    }
+    let open = write_ops(app).is_some();
+    if !open {
+        ask_for_writes(app);
+    }
+    open
+}
+
 pub fn write_key(app: &mut App, act: Act) {
-    let Some(goal) = selected_goal(app, act).filter(|_| !app.read_only) else {
+    let Some(goal) = selected_goal(app, act).filter(|_| may_write(app)) else {
         return;
     };
-    if app.name_clash {
-        return say(app, Mark::Error, NAME_CLASH);
-    }
-    if write_ops(app).is_none() {
-        return ask_for_writes(app);
-    }
     let pod = selected_pod(app).map(|(_, name)| name);
     match (goal, pod) {
         (Goal::Now(target), pod) => open(app, act, target, pod),
@@ -287,6 +338,7 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
         typed: String::new(),
         before: None,
         replica_sets: Ok(HashMap::new()),
+        owner: None,
     });
 }
 
@@ -391,10 +443,12 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                 match &mut c.op {
                     Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
+                    Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
                 c.replica_sets = checked.replica_sets;
+                c.owner = checked.owner;
                 c.stage = Stage::Answered(checked.verdict);
             }
         }
@@ -422,7 +476,7 @@ fn done(app: &mut App, id: u64, outcome: &Outcome) {
         return;
     };
     app.scale = None;
-    let text = format!("{}: {} accepted", c.op.target().label(), c.op.what());
+    let text = c.op.accepted();
     match outcome.message.split_once('\n') {
         None => say(app, Mark::Ok, &text),
         Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),
@@ -510,6 +564,7 @@ mod tests {
 
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            owner: None,
             replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
             needs_name: false,
@@ -652,7 +707,10 @@ mod tests {
         press(&mut a, KeyCode::Enter);
         let request = &a.op_requests[0];
         assert_eq!(request.step, Step::Send);
-        assert_eq!(*request.op.target(), target(Workload::Deployment, "web"));
+        assert_eq!(
+            *request.op.workload().unwrap(),
+            target(Workload::Deployment, "web")
+        );
     }
 
     #[test]
@@ -912,7 +970,10 @@ mod tests {
             }
             press(&mut a, KeyCode::Char('t'));
             let c = a.confirm.as_ref().unwrap();
-            assert_eq!(*c.op.target(), target(Workload::StatefulSet, "db"));
+            assert_eq!(
+                *c.op.workload().unwrap(),
+                target(Workload::StatefulSet, "db")
+            );
             assert_eq!(c.pod.as_deref(), Some("db-0"));
             press(&mut a, KeyCode::Esc);
             assert_eq!(a.detail, popup, "back to where it was opened");
@@ -940,7 +1001,10 @@ mod tests {
         let web = Owner::Workload(target(Workload::Deployment, "web"));
         answer(&mut a, Ok(web));
         let c = a.confirm.as_ref().unwrap();
-        assert_eq!(*c.op.target(), target(Workload::Deployment, "web"));
+        assert_eq!(
+            *c.op.workload().unwrap(),
+            target(Workload::Deployment, "web")
+        );
         assert_eq!(c.pod.as_deref(), Some("web-1-x"));
         assert!(a.status.is_none() && a.owner_wait.is_none() && a.owner.is_none());
     }
@@ -1000,5 +1064,234 @@ mod tests {
         let web = Owner::Workload(target(Workload::Deployment, "web"));
         apply_owner(&mut a, id, Ok(web));
         assert!(a.confirm.is_none() && a.owner.is_none());
+    }
+
+    // Pods, on lab/web-1-x of the Deployment web, which runs alone.
+    fn on_running_pod() -> App {
+        let mut p = pod("web-1-x", "apps/v1", "ReplicaSet", "web-1");
+        p.metadata.uid = Some("u-x".into());
+        p.status = from_value(json!({"phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}]}))
+        .unwrap();
+        on_pod(p)
+    }
+
+    fn can_delete() -> OpAnswer {
+        OpAnswer::Checked(Ok(Checked {
+            owner: Some(Owner::Workload(target(Workload::Deployment, "web"))),
+            replica_sets: Ok(HashMap::new()),
+            consequence: Some("c".into()),
+            needs_name: true,
+            verdict: Verdict {
+                allowed: true,
+                message: "m".into(),
+            },
+        }))
+    }
+
+    // The dialog of a deletion, with the dry-run accepted and drawn.
+    fn deleting() -> App {
+        let mut a = on_running_pod();
+        press(&mut a, KeyCode::Delete);
+        assert_eq!(steps(&mut a), [Step::Check]);
+        apply_op(&mut a, 1, can_delete());
+        saw_confirm(&mut a, true);
+        a
+    }
+
+    fn type_text(a: &mut App, text: &str) {
+        text.chars().for_each(|c| press(a, KeyCode::Char(c)));
+    }
+
+    #[test]
+    fn delete_asks_about_the_pod_itself_from_the_row_and_from_its_popup() {
+        for popup in [false, true] {
+            let mut a = on_running_pod();
+            if popup {
+                press(&mut a, KeyCode::Enter);
+            }
+            assert!(offers_delete(&a));
+            press(&mut a, KeyCode::Delete);
+            let op = Op::DeletePod {
+                namespace: "lab".into(),
+                name: "web-1-x".into(),
+                uid: "u-x".into(),
+                gone: false,
+            };
+            let step = Step::Check;
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+            assert!(a.owner_wait.is_none(), "no wait for the ReplicaSet");
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(a.detail, popup);
+        }
+    }
+
+    #[test]
+    fn delete_works_on_a_problem_that_has_a_pod_and_nowhere_else() {
+        use crate::rules::{Kind, Problems};
+        for (kind, opens) in [(Kind::Pod, true), (Kind::Job, false), (Kind::Node, false)] {
+            let mut a = on_running_pod();
+            a.tab = Tab::Problems;
+            a.problems = Problems::default();
+            a.problems.findings = vec![crate::rules::Finding {
+                severity: crate::rules::Severity::Error,
+                kind,
+                namespace: Some("lab".into()),
+                name: "web-1-x".into(),
+                container: None,
+                status: String::new(),
+                why: String::new(),
+                commands: vec![],
+            }];
+            assert_eq!(offers_delete(&a), opens, "{kind:?}");
+            press(&mut a, KeyCode::Delete);
+            assert_eq!(a.confirm.is_some(), opens, "{kind:?}");
+        }
+        let mut a = on_web();
+        press(&mut a, KeyCode::Delete);
+        assert!(a.confirm.is_none() && !offers_delete(&a), "a Deployment");
+    }
+
+    #[test]
+    fn only_the_whole_name_typed_by_hand_unlocks_a_deletion() {
+        let mut a = deleting();
+        for text in ["", "web-1", "-", "X", "x"] {
+            type_text(&mut a, text);
+            let unlocks = !a.confirm.as_ref().unwrap().can_confirm();
+            assert!(unlocks, "{}", a.confirm.as_ref().unwrap().typed);
+            press(&mut a, KeyCode::Enter);
+        }
+        assert_eq!(steps(&mut a), []);
+        press(&mut a, KeyCode::Backspace);
+        press(&mut a, KeyCode::Backspace);
+        crate::app::handle_paste(&mut a, "x");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "a paste is not typing");
+        type_text(&mut a, "x");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [Step::Send]);
+        assert!(!a.quit && !a.help);
+    }
+
+    #[test]
+    fn a_name_typed_for_one_deletion_is_not_there_for_the_next() {
+        let mut a = deleting();
+        type_text(&mut a, "web-1-x");
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(steps(&mut a), [Step::Cancel]);
+        press(&mut a, KeyCode::Delete);
+        apply_op(&mut a, 2, can_delete());
+        saw_confirm(&mut a, true);
+        assert_eq!(a.confirm.as_ref().unwrap().typed, "");
+        steps(&mut a);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), []);
+    }
+
+    #[test]
+    fn a_deleted_pod_is_told_and_nothing_is_followed() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 1, sent(true, "Done."));
+        assert!(a.follow.is_some());
+        saw_status(&mut a, true);
+        let mut b = on_running_pod();
+        std::mem::swap(&mut a.pod_objs, &mut b.pod_objs);
+        std::mem::swap(&mut a.pods, &mut b.pods);
+        a.tab = Tab::Pods;
+        press(&mut a, KeyCode::Delete);
+        apply_op(&mut a, 2, can_delete());
+        saw_confirm(&mut a, true);
+        type_text(&mut a, "web-1-x");
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 2, sent(true, "Done."));
+        let says = "lab/web-1-x was deleted";
+        assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
+        assert!(a.follow.is_none() && a.confirm.is_none());
+    }
+
+    #[test]
+    fn delete_goes_through_the_same_guards_as_the_other_writes() {
+        let mut a = on_running_pod();
+        a.read_only = true;
+        press(&mut a, KeyCode::Delete);
+        assert!(a.confirm.is_none() && a.status.is_none() && !offers_delete(&a));
+        a.read_only = false;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Delete);
+        assert!(a.confirm.is_none() && a.status.is_some() && !offers_delete(&a));
+        a.name_clash = false;
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Delete);
+        assert!(a.confirm.is_none() && a.name_prompt.is_some());
+    }
+
+    #[test]
+    fn the_warnings_follow_the_pods_while_the_dialog_is_open() {
+        let mut a = on_running_pod();
+        press(&mut a, KeyCode::Delete);
+        let shown = |a: &App| delete_warnings(a, a.confirm.as_ref().unwrap());
+        assert_eq!(
+            shown(&a),
+            Vec::<String>::new(),
+            "the owner is not known yet"
+        );
+        apply_op(&mut a, 1, can_delete());
+        let last =
+            "It is the last running pod of lab/web. The service stops until the new one is ready.";
+        assert_eq!(shown(&a), [last]);
+        let mut second = a.pod_objs[0].clone();
+        second.metadata.name = Some("web-1-y".into());
+        second.metadata.uid = Some("u-y".into());
+        apply_pods(&mut a, KindUpdate::Applied(second.clone()));
+        assert_eq!(shown(&a), Vec::<String>::new());
+        apply_pods(&mut a, KindUpdate::Deleted(second));
+        assert_eq!(shown(&a), [last]);
+        a.pod_objs.clear();
+        assert_eq!(shown(&a), Vec::<String>::new(), "it is gone already");
+    }
+
+    #[test]
+    fn a_deletion_is_sent_with_whether_the_user_was_told_it_is_for_good() {
+        for (owner, told) in [
+            (Owner::None, true),
+            (Owner::Workload(target(Workload::Deployment, "web")), false),
+        ] {
+            let mut a = on_running_pod();
+            press(&mut a, KeyCode::Delete);
+            let mut answer = can_delete();
+            if let OpAnswer::Checked(Ok(checked)) = &mut answer {
+                checked.owner = Some(owner);
+            }
+            apply_op(&mut a, 1, answer);
+            saw_confirm(&mut a, true);
+            steps(&mut a);
+            type_text(&mut a, "web-1-x");
+            press(&mut a, KeyCode::Enter);
+            let op = &a.op_requests[0].op;
+            assert!(
+                matches!(op, Op::DeletePod { gone, .. } if *gone == told),
+                "{op:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_warning_says_when_the_pods_are_out_of_date() {
+        let mut a = on_running_pod();
+        press(&mut a, KeyCode::Delete);
+        apply_op(&mut a, 1, can_delete());
+        let first = |a: &App| delete_warnings(a, a.confirm.as_ref().unwrap())[0].clone();
+        assert!(first(&a).starts_with("It is the last running pod"));
+        let refused = crate::k8s::Failure::from_error(&anyhow::anyhow!("refused"));
+        apply_pods(&mut a, KindUpdate::Failed(refused));
+        assert!(
+            first(&a).starts_with("k8rs cannot read the pods now."),
+            "{}",
+            first(&a)
+        );
+        let pod = a.pod_objs[0].clone();
+        apply_pods(&mut a, KindUpdate::Listed(vec![pod]));
+        assert!(first(&a).starts_with("It is the last running pod"));
     }
 }

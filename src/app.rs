@@ -32,10 +32,11 @@ mod reports;
 mod resources;
 mod scale;
 mod yaml;
-use confirm::{Act, clear_status, confirm_key, write_key};
+use confirm::{Act, clear_status, confirm_key, delete_key, write_key};
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
-    offers_restart, offers_scale, restart_owner, saw_confirm, saw_status,
+    delete_warnings, offers_delete, offers_restart, offers_scale, restart_owner, saw_confirm,
+    saw_status,
 };
 use contexts::contexts_key;
 pub use contexts::{
@@ -600,6 +601,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     match app.tab {
         _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
+        _ if code == KeyCode::Delete => delete_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),
@@ -756,6 +758,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('t') => write_key(app, Act::Restart),
         KeyCode::Char('s') => write_key(app, Act::Scale),
+        KeyCode::Delete => delete_key(app),
         _ => {}
     }
 }

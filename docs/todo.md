@@ -2241,7 +2241,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test for each case
   - Known limit (user, 2026-12-26): a Deployment that was deleted with `--cascade=orphan` and made again under the same name, with the dialog opened before Kubernetes gave it its old ReplicaSet back. Its pods are not counted, so the line can stay or say `✓` too early; the write itself is right. Reading the ReplicaSets again after the write would close it.
 
-- [ ] Delete pod (type the name)
+- [x] Delete pod (type the name)
   - Uses: `Ops`, `Confirm` (with `needs_name: true`); the owner of a pod; the Pods and Problems views and the pod popup
   - Produces:
     - the typed-name prompt UI; `Confirm::can_confirm` is true only on an exact match
@@ -2252,6 +2252,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit test: a mismatched or partial name never unlocks confirm; a paste into the prompt does what the paste box decided
   - Acceptance: unit tests for each warning, and for a pod that gets two of them
   - security-reviewer
+  - Decisions (user, 2026-12-26), texts in `docs/screens.md`:
+    - A pod of a controller k8rs does not know (an Argo Workflow, an operator's own kind). Options: (a) "may start a new one, but that is not certain", as for a Job; (b) "a new pod replaces it" for every controller. Taken: (a).
+    - A pod that has ended and has a controller. Options: (a) "has already ended. Only its entry and its logs go."; (b) the sentence of its owner. Taken: (a): its replacement may have started long ago.
+    - A pod that is being deleted already. Options: (a) say so and send nothing; (b) ask and send it again. Taken: (a): a second request changes nothing.
+    - A pod that loses its owner while the dialog is open (found in the review). Options: (a) nothing is sent and the dialog says why; (b) it is deleted. Taken: (a), as for restart and scale.
+    - The "last running" warning while the pod list is out of date (found in the review). Options: (a) say that it is not known; (b) no warning. Taken: (a).
+    - Known limit: without the right to read ReplicaSets, "last running" goes by the names of the ReplicaSets, so it can be wrong for a pod of an Argo Rollout or of an adopted ReplicaSet. Only the warning is affected.
+    - A static pod (its owner is a Node). Options: (a) say that only its entry goes and comes back; (b) the same, and refuse. Taken: (a).
 
 - [ ] Cordon and uncordon
   - Uses: `Ops`, `Confirm`; the Nodes tab and its popup

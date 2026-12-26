@@ -236,6 +236,7 @@ mod tests {
     fn answer_with(a: &mut App, allowed: bool, needs_name: bool) {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
+            owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             consequence: allowed.then(|| "c".into()),
             needs_name,

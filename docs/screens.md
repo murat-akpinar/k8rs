@@ -3768,12 +3768,22 @@ The `$` line shows `kubectl scale deployment web --replicas=3 -n lab` once the n
 | Pod | Text |
 |---|---|
 | has a controller | A new pod replaces it: the Deployment lab/web starts one. |
-| has none | lab/crash is gone for good: nothing starts it again. |
+| has none, or its ReplicaSet was deleted | lab/crash is gone for good: nothing starts it again. |
 | belongs to a Job | The Job lab/migrate may start a new one, but that is not certain. |
+| belongs to a controller k8rs does not know (user, 2026-12-26) | The Workflow build may start a new one, but that is not certain. |
+| its ReplicaSet belongs to something else than a Deployment, or cannot be read | A new pod replaces it: the Rollout web starts one. · A new pod replaces it: the ReplicaSet lab/web-1 starts one. |
+| is run by the kubelet from a file (its owner is a Node; user, 2026-12-26) | The node k8rs-control-plane runs this pod from a file: only its entry goes, and it comes back. Nothing restarts. |
+| has ended and has a controller (user, 2026-12-26) | lab/web-1-x has already ended. Only its entry and its logs go. |
+| is being deleted already (user, 2026-12-26) | `×` lab/web-1-x is already being deleted. (no dry-run, nothing is sent) |
 | the last running copy | `◷` It is the last running pod of lab/web. The service stops until the new one is ready. |
+| the pods cannot be read now (user, 2026-12-26) | `◷` k8rs cannot read the pods now. If this is the last running pod of lab/web, the service stops until the new one is ready. |
+| lost its owner since the dialog was accepted (user, 2026-12-26) | `×` Nothing would start lab/web-1-x again now; that was not so when you were asked. Close this and choose delete again. (nothing is sent) |
 | CrashLoopBackOff | `◷` It keeps crashing (CrashLoopBackOff). Deleting it will probably not fix that; read its logs first. |
 
-A pod can have both warnings.
+A pod can have both warnings. They follow the pods while the dialog is open:
+
+- "Last running" is said when something surely starts a new one (not of a Job, nor of an unknown kind behind a ReplicaSet, whose other pods k8rs cannot tell) and no other pod of the same owner runs as well as this one: a ready pod counts more than one where only a container runs.
+- "Keeps crashing" is also said right after a crash, when `kubectl get` prints `Error` for a while before it prints `CrashLoopBackOff` again.
 
 ### Rollout undo (`u`)
 

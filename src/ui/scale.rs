@@ -61,7 +61,7 @@ fn lines(app: &App, input: &ScaleInput, object_most: usize) -> Vec<Line<'static>
     let mut lines = vec![Line::default()];
     lines.extend(told.flat_map(|text| sentence(text, t)));
     lines.push(Line::default());
-    let mut rows = object_rows(VERB, &input.target, object_most, t);
+    let mut rows = object_rows(VERB, &input.target.object(), object_most, t);
     rows.extend(input.is_readable().then(|| number(input, t)));
     if !rows.is_empty() {
         lines.extend(rows);
@@ -76,7 +76,7 @@ fn lines(app: &App, input: &ScaleInput, object_most: usize) -> Vec<Line<'static>
 
 pub fn draw_scale(frame: &mut Frame, body: Rect, app: &App, input: &ScaleInput) {
     let keys = border_hints(input);
-    let head = (VERB, &input.target, keys.as_slice());
+    let head = (VERB, &input.target.object(), keys.as_slice());
     draw_dialog(
         frame,
         body,
@@ -279,6 +279,7 @@ mod tests {
     fn the_confirmation_of_a_scale_names_its_own_keys() {
         let mut a = asked("3");
         a.confirm = Some(Confirm {
+            owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
             op: Op::Scale {
@@ -330,6 +331,7 @@ mod tests {
     fn disks_dialog(typed: &str) -> App {
         let mut a = asked("1");
         a.confirm = Some(Confirm {
+            owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
             op: Op::Scale {

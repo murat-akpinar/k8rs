@@ -10,8 +10,10 @@ use kube::{Api, Client};
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, within};
 use crate::ops::{Target, Workload};
 
-const APPS: &str = "apps/v1";
-const REPLICA_SET: &str = "ReplicaSet";
+pub const APPS: &str = "apps/v1";
+pub const REPLICA_SET: &str = "ReplicaSet";
+// The error of `read_owner` when nothing is left behind the pod.
+pub const REPLICA_SET_GONE: &str = "its ReplicaSet was deleted";
 
 // --- START FEATURE: pod-owner ---
 // What restart, scale and edit on a pod act on. The names and uids are as the API sent them,
@@ -96,7 +98,7 @@ fn owner_behind(
     // One made anew under the same name is not the ReplicaSet this pod came from.
     let meta = found
         .filter(|meta| meta.uid.as_deref() == Some(&rs.uid))
-        .ok_or("its ReplicaSet was deleted")?;
+        .ok_or(REPLICA_SET_GONE)?;
     Ok(controller(&meta).map_or_else(
         || Owner::Other {
             kind: REPLICA_SET.into(),

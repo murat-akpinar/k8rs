@@ -126,6 +126,7 @@
 - Scale a workload from the UI after typing the number
 - Show a volume that does not attach or mount in Problems
 - Show the progress of a restart or a scale in the status line
+- Delete a pod after its name was typed
 
 ### Fixes
 

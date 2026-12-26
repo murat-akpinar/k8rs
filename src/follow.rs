@@ -12,7 +12,7 @@ use crate::ops::{Op, Target, Workload};
 use crate::owner::{Owner, PodOwner, owner_of};
 use crate::restart::{number, on_nodes, pods, replaced, surge};
 
-const HASH_LABEL: &str = "pod-template-hash";
+pub const HASH_LABEL: &str = "pod-template-hash";
 const REVISION_LABEL: &str = "controller-revision-hash";
 
 // --- START FEATURE: rollout-progress ---
@@ -65,12 +65,14 @@ pub enum Progress {
     Done(String),
 }
 
-pub fn goal_of(op: &Op) -> Goal {
+// A deletion is over once it was accepted.
+pub fn goal_of(op: &Op) -> Option<Goal> {
     match op {
-        Op::RolloutRestart { .. } => Goal::Restart,
-        Op::Scale { from, .. } => Goal::Scale {
+        Op::RolloutRestart { .. } => Some(Goal::Restart),
+        Op::Scale { from, .. } => Some(Goal::Scale {
             from: i64::from(*from),
-        },
+        }),
+        Op::DeletePod { .. } => None,
     }
 }
 

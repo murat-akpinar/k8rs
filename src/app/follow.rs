@@ -41,23 +41,24 @@ fn pods_of<'a>(app: &'a App, target: &Target, replica_sets: &ReplicaSets) -> Vec
         .collect()
 }
 
-fn pods_current(app: &App) -> bool {
+pub(super) fn pods_current(app: &App) -> bool {
     let failure = app.pods_error.as_ref();
     failure.is_none_or(Failure::is_unreadable)
 }
 
 // When the write is sent, so no pod that it starts is among them.
 pub fn pods_before(app: &App, c: &Confirm) -> Option<Before> {
-    let target = c.op.target();
+    let (target, goal) = (c.op.workload()?, goal_of(&c.op)?);
     let known = pods_current(app) && pods_known(app, &target.namespace);
-    known.then(|| before(goal_of(&c.op), &pods_of(app, target, &c.replica_sets)))
+    known.then(|| before(goal, &pods_of(app, target, &c.replica_sets)))
 }
 
 pub fn follow(app: &mut App, c: Confirm, accepted: String, template: Option<u64>) {
-    app.follow = Some(Follow {
+    let followed = c.op.workload().cloned().zip(goal_of(&c.op));
+    app.follow = followed.map(|(target, goal)| Follow {
         id: c.id,
-        target: c.op.target().clone(),
-        goal: goal_of(&c.op),
+        target,
+        goal,
         before: c.before,
         replica_sets: c.replica_sets,
         template,
@@ -358,6 +359,7 @@ mod tests {
             message: "m".into(),
         };
         let checked = Checked {
+            owner: None,
             replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
             consequence: None,
             needs_name: false,

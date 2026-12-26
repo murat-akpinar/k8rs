@@ -3,6 +3,7 @@ mod audit;
 mod capacity;
 mod cert_report;
 mod certs;
+mod delete;
 mod describe;
 mod drain;
 mod follow;
@@ -20,6 +21,7 @@ mod waste;
 mod yaml;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::io::Write;
@@ -617,7 +619,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     {
         check.cut.abort();
     }
-    let (tx, what, label) = (session.tx.clone(), op.what(), op.target().label());
+    let (tx, what, label) = (session.tx.clone(), op.what(), op.object().label());
     let (run, cut) = abortable(async move {
         let answer = run_step(&ops, &client, &op, step).await;
         let text = unseen(&answer, &op);
@@ -649,8 +651,19 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
     let why = |err: anyhow::Error| bounded(&format!("{err:#}"));
     match step {
         Step::Check => {
-            let owned = owned_replica_sets(client, op.target());
-            let (checked, replica_sets) = tokio::join!(ops.check(op), owned);
+            let list = async |target| match target {
+                Some(target) => owned_replica_sets(client, target).await,
+                None => Ok(HashMap::new()),
+            };
+            let (checked, mut replica_sets) = tokio::join!(ops.check(op), list(op.workload()));
+            // Of a pod the workload is known only after the check.
+            if let Ok(Checked {
+                owner: Some(Owner::Workload(target)),
+                ..
+            }) = &checked
+            {
+                replica_sets = list(Some(target)).await;
+            }
             let with = |checked| Checked {
                 replica_sets,
                 ..checked
@@ -665,7 +678,7 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
 
 // Of a cancel only the reason: `finish_op` counts them.
 fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
-    let name = op.target().label();
+    let name = op.object().label();
     match answer {
         OpAnswer::Checked(_) | OpAnswer::Cancelled(Ok(())) | OpAnswer::Refused(_) => None,
         OpAnswer::Cancelled(Err(why)) => Some(why.clone()),
@@ -861,7 +874,7 @@ fn sync_follow(app: &App, session: &Session) {
     };
     let (id, kind) = (*id, target.kind);
     let _guard = session.runtime.enter();
-    let api = ops::api(&session.cluster().watch_client, target);
+    let api = ops::api(&session.cluster().watch_client, &target.object());
     let config = watcher::Config::default().fields(&format!("metadata.name={}", target.name));
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
     let handle = watch_kind(api, config, move |o| rollout(kind, o), tx);
@@ -2292,7 +2305,7 @@ mod tests {
     #[test]
     fn a_scale_is_told_by_its_own_name_and_number_on_leaving() {
         let OpRequest { op, .. } = restart_web(1, Step::Send);
-        let target = op.target().clone();
+        let target = op.workload().unwrap().clone();
         let (from, to) = (2, 3);
         let disks_go = false;
         let scale = Op::Scale {
@@ -2316,7 +2329,7 @@ mod tests {
     #[test]
     fn a_number_is_not_read_through_the_connection_that_was_left() {
         let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
-        let target = restart_web(1, Step::Send).op.target().clone();
+        let target = restart_web(1, Step::Send).op.workload().unwrap().clone();
         app.scale_request = Some(ScaleRequest { id: 1, target });
         session.connected.set(true);
         drop_requests_until_connected(&mut app, &session);
@@ -2539,7 +2552,7 @@ mod tests {
         let web = restart(&before.2);
         let checked = runtime.block_on(ops.check(&web)).unwrap();
         assert!(checked.verdict.allowed, "{}", checked.verdict.message);
-        let (target, told) = (web.target().clone(), checked.consequence);
+        let (target, told) = (web.workload().unwrap().clone(), checked.consequence);
         let web = ops::Op::RolloutRestart { target, told };
         assert_eq!(state(), before, "a dry-run changes nothing");
         let outcome = runtime.block_on(ops.apply(&web)).unwrap();

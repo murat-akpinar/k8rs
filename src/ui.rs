@@ -26,8 +26,8 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_restart,
-    offers_scale, restart_owner, selected_subject, shown_status,
+    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_delete,
+    offers_restart, offers_scale, restart_owner, selected_subject, shown_status,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -472,6 +472,7 @@ struct PopupText {
 }
 
 const POPUP_BORDERS: u16 = 2;
+const DELETE_ROW: &str = "  Delete  delete this pod";
 
 // The rows of keys that work on what the popup shows (`detail_key`), with their two columns of
 // indent. The owner's row is there once the owner is known.
@@ -485,7 +486,9 @@ fn popup_keys(app: &App) -> Vec<String> {
         let scale = if t.kind.can_scale() { "  s scale" } else { "" };
         format!("  t restart{scale}  on the {} {}", t.kind.kind(), t.label())
     });
-    std::iter::once(read.to_owned()).chain(owner).collect()
+    let delete = offers_delete(app).then(|| DELETE_ROW.to_owned());
+    let rows = std::iter::once(read.to_owned()).chain(owner);
+    rows.chain(delete).collect()
 }
 
 // The rule stands above the keys.

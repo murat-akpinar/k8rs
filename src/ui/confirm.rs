@@ -8,13 +8,14 @@ use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
 use super::{fit_text, height, popup_block};
-use crate::app::{App, Confirm, Stage, Status, hard_wrap, shown_name};
+use crate::app::{App, Confirm, Stage, Status, delete_warnings, hard_wrap, shown_name};
 use crate::k8s::{Mark, bounded};
-use crate::ops::{Op, Target};
+use crate::ops::{ObjectRef, Op, Target};
 use crate::theme::Theme;
 
 pub const RESTART: &str = "⏎ restart";
 const SCALE: &str = "⏎ scale";
+const DELETE: &str = "⏎ delete";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
@@ -52,6 +53,7 @@ fn enter(c: &Confirm) -> &'static str {
     match c.op {
         Op::RolloutRestart { .. } => RESTART,
         Op::Scale { .. } => SCALE,
+        Op::DeletePod { .. } => DELETE,
     }
 }
 
@@ -132,28 +134,28 @@ fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'stati
     labelled(label, &kept, t)
 }
 
-fn whole_name(target: &Target) -> String {
-    bounded(&format!("{}/{}", target.namespace, target.name))
+fn whole_name(object: &ObjectRef) -> String {
+    bounded(&format!("{}/{}", object.namespace, object.name))
 }
 
-fn title(verb: &str, target: &Target) -> String {
-    format!("{verb} · {} · {}", target.kind.kind(), whole_name(target))
+fn title(verb: &str, object: &ObjectRef) -> String {
+    format!("{verb} · {} · {}", object.kind(), whole_name(object))
 }
 
-fn title_cuts(verb: &str, target: &Target) -> bool {
-    title(verb, target).chars().count() > TEXT_ROOM
+fn title_cuts(verb: &str, object: &ObjectRef) -> bool {
+    title(verb, object).chars().count() > TEXT_ROOM
 }
 
 pub(super) fn object_rows(
     verb: &str,
-    target: &Target,
+    object: &ObjectRef,
     most: usize,
     t: &Theme,
 ) -> Vec<Line<'static>> {
-    if !title_cuts(verb, target) {
+    if !title_cuts(verb, object) {
         return Vec::new();
     }
-    name_rows("Object", &whole_name(target), most, t)
+    name_rows("Object", &whole_name(object), most, t)
 }
 
 // Whose pod it is, when the dialog was opened on one.
@@ -161,7 +163,7 @@ pub(super) fn pod_text(verb: &str, pod: Option<&str>, target: &Target) -> Option
     let pod = fit_text(&bounded(pod?), POD_NAME_MAX);
     let kind = target.kind.kind();
     let mut owner = target.label();
-    if title_cuts(verb, target) {
+    if title_cuts(verb, &target.object()) {
         owner = fit_text(&owner, OWNER_NAME_MAX);
     }
     Some(format!("{pod} belongs to the {kind} {owner}."))
@@ -176,7 +178,11 @@ pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
 fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
     let mut rows = typed_name(&c.typed, TYPED_ROWS, t);
     if !c.name_matches() {
-        let kind = c.op.target().kind.kind();
+        let object = c.op.object();
+        let kind = match c.op {
+            Op::DeletePod { .. } => "pod",
+            _ => object.kind(),
+        };
         let how = format!("Type the {kind}'s name to {} it.", c.op.verb());
         rows.extend(labelled("", &[how.as_str()], t));
     }
@@ -187,19 +193,27 @@ fn verb(c: &Confirm) -> &'static str {
     match c.op {
         Op::RolloutRestart { .. } => "Restart",
         Op::Scale { .. } => "Scale",
+        Op::DeletePod { .. } => "Delete",
     }
 }
 
 fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let pod = pod_text(verb(c), c.pod.as_deref(), c.op.target());
+    let owner = c.op.workload();
+    let pod = owner.and_then(|owner| pod_text(verb(c), c.pod.as_deref(), owner));
     let mut lines = vec![Line::default()];
     let told = pod.iter().chain(&c.consequence);
     lines.extend(told.flat_map(|text| sentence(text, t)));
     if lines.len() > 1 {
         lines.push(Line::default());
     }
-    lines.extend(object_rows(verb(c), c.op.target(), object_most, t));
+    let warnings = delete_warnings(app, c);
+    if !warnings.is_empty() {
+        let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
+        lines.extend(warnings.iter().flat_map(rows));
+        lines.push(Line::default());
+    }
+    lines.extend(object_rows(verb(c), &c.op.object(), object_most, t));
     let context = shown_name(&app.raw_context);
     lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
     lines.push(Line::default());
@@ -217,7 +231,7 @@ pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
     draw_dialog(
         frame,
         body,
-        (verb(c), c.op.target(), &keys),
+        (verb(c), &c.op.object(), &keys),
         |most| lines(app, c, most),
         &app.theme,
     );
@@ -244,13 +258,13 @@ fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Li
 pub(super) fn draw_dialog(
     frame: &mut Frame,
     body: Rect,
-    (verb, target, keys): (&str, &Target, &[&str]),
+    (verb, object, keys): (&str, &ObjectRef, &[&str]),
     lines: impl Fn(usize) -> Vec<Line<'static>>,
     t: &Theme,
 ) {
     let lines = fit_lines(lines, usize::from(body.height.saturating_sub(BORDERS)));
     let high = height(&lines).saturating_add(BORDERS);
-    let title = fit_text(&title(verb, target), TEXT_ROOM);
+    let title = fit_text(&title(verb, object), TEXT_ROOM);
     let keys = match keys {
         [] => String::new(),
         keys => format!(" {} ", keys.join("   ")),
@@ -318,6 +332,7 @@ pub(super) mod tests {
     fn dialog(stage: Stage) -> App {
         let mut a = on_web();
         a.confirm = Some(Confirm {
+            owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
             op: Op::restart(Target {
@@ -419,7 +434,7 @@ pub(super) mod tests {
         a.raw_context = "c".repeat(253);
         let c = a.confirm.as_mut().unwrap();
         c.pod = Some("p".repeat(253));
-        let mut target = c.op.target().clone();
+        let mut target = c.op.workload().unwrap().clone();
         target.name = "w".repeat(253);
         c.op = Op::restart(target);
         let all = screen(80, 24, &a).join("\n");
@@ -453,7 +468,7 @@ pub(super) mod tests {
             let mut a = dialog(answered(false, &message));
             a.raw_context = context;
             let c = a.confirm.as_mut().unwrap();
-            let mut target = c.op.target().clone();
+            let mut target = c.op.workload().unwrap().clone();
             target.name = "w".repeat(253);
             c.op = Op::restart(target);
             c.consequence = Some(format!(
@@ -570,7 +585,7 @@ pub(super) mod tests {
             let mut a = dialog(Stage::Asking);
             let name = "w".repeat(long);
             let c = a.confirm.as_mut().unwrap();
-            let mut target = c.op.target().clone();
+            let mut target = c.op.workload().unwrap().clone();
             target.name = name.clone();
             c.op = Op::restart(target);
             let rows = screen(80, 24, &a);
@@ -591,7 +606,7 @@ pub(super) mod tests {
         a.raw_context = "c".repeat(253);
         let c = a.confirm.as_mut().unwrap();
         c.pod = Some("p".repeat(253));
-        let mut target = c.op.target().clone();
+        let mut target = c.op.workload().unwrap().clone();
         target.namespace = "n".repeat(63);
         target.name = format!("{}end", "w".repeat(250));
         c.op = Op::restart(target);
@@ -759,5 +774,213 @@ pub(super) mod tests {
         }
         a.read_only = true;
         assert!(!screen(120, 36, &a).join("\n").contains("t restart"));
+    }
+
+    fn pod(name: &str, status: k8s_openapi::serde_json::Value) -> k8s_openapi::api::core::v1::Pod {
+        use k8s_openapi::serde_json::{from_value, json};
+        from_value(
+            json!({"metadata": {"name": name, "namespace": "lab", "uid": "u",
+            "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "web-1",
+                "uid": "u-rs", "controller": true}]}, "status": status}),
+        )
+        .unwrap()
+    }
+
+    fn deleting(name: &str, consequence: &str) -> App {
+        let passed = answered(true, "Dry-run passed: Kubernetes would accept this.");
+        let mut a = dialog(passed);
+        (a.tab, a.pods_listed) = (Tab::Pods, true);
+        let c = a.confirm.as_mut().unwrap();
+        c.op = Op::DeletePod {
+            namespace: "lab".into(),
+            name: name.into(),
+            uid: "u".into(),
+            gone: false,
+        };
+        c.needs_name = true;
+        c.consequence = Some(consequence.into());
+        a
+    }
+
+    fn boxed(rows: &[String]) -> Vec<String> {
+        let inside = |r: &String| r.chars().skip(4).take(72).collect::<String>();
+        let rows: Vec<String> = rows.iter().map(inside).collect();
+        let top = rows.iter().position(|r| r.starts_with("╭─ Delete"));
+        let end = rows
+            .iter()
+            .rposition(|r| r.ends_with("─╯") && r.contains("esc"));
+        rows[top.unwrap()..=end.unwrap()].to_vec()
+    }
+
+    #[test]
+    fn a_deletion_is_drawn_as_in_the_mockups() {
+        use k8s_openapi::serde_json::json;
+        let mut a = deleting(
+            "crash",
+            "lab/crash is gone for good: nothing starts it again.",
+        );
+        let mut crash = pod(
+            "crash",
+            json!({"phase": "Running", "containerStatuses": [{"name": "c", "image": "i",
+                "imageID": "", "ready": false, "restartCount": 3,
+                "state": {"waiting": {"reason": "CrashLoopBackOff"}}}]}),
+        );
+        crash.metadata.owner_references = None;
+        a.pod_objs = vec![crash];
+        let c = a.confirm.as_mut().unwrap();
+        c.owner = Some(crate::owner::Owner::None);
+        c.typed = "cra".into();
+        let rows = screen(80, 24, &a);
+        assert_eq!(
+            boxed(&rows),
+            [
+                "╭─ Delete · Pod · lab/crash ───────────────────────────────────────────╮",
+                "│                                                                      │",
+                "│  lab/crash is gone for good: nothing starts it again.                │",
+                "│                                                                      │",
+                "│  ◷ It keeps crashing (CrashLoopBackOff). Deleting it will probably   │",
+                "│    not fix that; read its logs first.                                │",
+                "│                                                                      │",
+                "│  Context  kind-k8rs                                                  │",
+                "│                                                                      │",
+                "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+                "│                                                                      │",
+                "│  Name     cra▏                                                       │",
+                "│           Type the pod's name to delete it.                          │",
+                "│                                                                      │",
+                "╰───────────────────────────────────────────────────────── esc cancel ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert!(rows[22].contains("$ kubectl delete pod crash -n lab"));
+    }
+
+    fn of_web() -> Option<crate::owner::Owner> {
+        Some(crate::owner::Owner::Workload(Target {
+            kind: Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: "u-web".into(),
+        }))
+    }
+
+    fn running() -> k8s_openapi::serde_json::Value {
+        k8s_openapi::serde_json::json!({"phase": "Running",
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "containerStatuses": [
+                {"name": "a", "image": "i", "imageID": "", "ready": true, "restartCount": 0,
+                    "state": {"running": {}}},
+                {"name": "b", "image": "i", "imageID": "", "ready": false, "restartCount": 3,
+                    "state": {"waiting": {"reason": "CrashLoopBackOff"}}}]})
+    }
+
+    #[test]
+    fn enter_is_named_once_the_name_of_the_pod_is_typed() {
+        let name = "web-55ff88695f-l9gft";
+        let says = "A new pod replaces it: the Deployment lab/web starts one.";
+        let mut a = deleting(name, says);
+        let mut status = running();
+        status["containerStatuses"].as_array_mut().unwrap().pop();
+        a.pod_objs = vec![pod(name, status)];
+        let c = a.confirm.as_mut().unwrap();
+        (c.owner, c.typed) = (of_web(), name.into());
+        let rows = screen(80, 24, &a);
+        assert_eq!(
+            boxed(&rows),
+            [
+                "╭─ Delete · Pod · lab/web-55ff88695f-l9gft ────────────────────────────╮",
+                "│                                                                      │",
+                "│  A new pod replaces it: the Deployment lab/web starts one.           │",
+                "│                                                                      │",
+                "│  ◷ It is the last running pod of lab/web. The service stops until    │",
+                "│    the new one is ready.                                             │",
+                "│                                                                      │",
+                "│  Context  kind-k8rs                                                  │",
+                "│                                                                      │",
+                "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+                "│                                                                      │",
+                "│  Name     web-55ff88695f-l9gft▏                                      │",
+                "│                                                                      │",
+                "╰────────────────────────────────────────────── ⏎ delete   esc cancel ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn a_deletion_with_long_names_and_both_warnings_fits_with_every_part() {
+        // The longest name Kubernetes gives a pod it makes by itself.
+        let (namespace, name) = ("n".repeat(63), format!("{}x", "w".repeat(62)));
+        let owner = Target {
+            namespace: namespace.clone(),
+            name: "w".repeat(253),
+            kind: Workload::Deployment,
+            uid: "u-web".into(),
+        };
+        let mut a = deleting(&name, "");
+        let mut this = pod(&name, running());
+        this.metadata.namespace = Some(namespace.clone());
+        let owner = crate::owner::Owner::Workload(owner);
+        let says = crate::delete::consequence(&this, &owner).unwrap();
+        a.pod_objs = vec![this];
+        a.raw_context = "c".repeat(253);
+        let c = a.confirm.as_mut().unwrap();
+        (c.consequence, c.owner) = (Some(says), Some(owner));
+        if let Op::DeletePod { namespace: ns, .. } = &mut c.op {
+            ns.clone_from(&namespace);
+        }
+        for listed in [true, false] {
+            a.pods_listed = listed;
+            let rows = screen(80, 24, &a);
+            let all = rows.join("\n");
+            assert_eq!(all.contains("cannot read the pods"), !listed, "{all}");
+            assert_eq!(
+                text_of("Object", &rows),
+                format!("{namespace}/{name}"),
+                "{all}"
+            );
+            for part in [
+                "starts one.",
+                "ready.",
+                "read its logs first.",
+                "✓ Dry-run passed",
+                "Type the pod's name",
+                "esc cancel ─╯",
+            ] {
+                assert!(all.contains(part), "{part}: {all}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_delete_key_is_named_in_the_popup_and_the_help_only_where_it_works() {
+        let mut a = on_web();
+        a.tab = Tab::Pods;
+        crate::app::apply_pods(
+            &mut a,
+            crate::k8s::KindUpdate::Listed(vec![pod("p", running())]),
+        );
+        for (w, h) in [(120, 36), (80, 24)] {
+            a.detail = true;
+            let all = screen(w, h, &a).join("\n");
+            assert!(all.contains("│  Delete  delete this pod "), "{all}");
+            for detail in [true, false] {
+                a.detail = detail;
+                press(&mut a, '?');
+                let all = screen(w, h, &a).join("\n");
+                assert!(all.contains("Delete            delete the pod "), "{all}");
+                press(&mut a, '?');
+            }
+        }
+        a.read_only = true;
+        for detail in [true, false] {
+            a.detail = detail;
+            assert!(!screen(120, 36, &a).join("\n").contains("delete this pod"));
+            press(&mut a, '?');
+            assert!(!screen(120, 36, &a).join("\n").contains("delete the pod"));
+            press(&mut a, '?');
+        }
     }
 }

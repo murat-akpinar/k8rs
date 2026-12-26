@@ -6,8 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_restart,
-    offers_scale, offers_writes, selected_subject, table_len,
+    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_delete,
+    offers_restart, offers_scale, offers_writes, selected_subject, table_len,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -64,6 +64,7 @@ const RESTART: (&str, &str) = ("t", "restart");
 const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
 const WRITES_KEYS: (&str, &str) = ("t · s", "restart · scale");
 const WRITES_OWNER: (&str, &str) = ("t · s", "restart · scale its owner");
+const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -141,6 +142,7 @@ fn popup_keys(app: &App) -> Keys {
         Some(Subject::Pod { .. }) => {
             let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(write_keys(app, RESTART_OWNER, WRITES_OWNER));
+            keys.extend(offers_delete(app).then_some(DELETE));
             keys
         }
         Some(Subject::Node { .. }) => vec![CLOSE_POPUP, DESCRIBE_YAML],
@@ -173,6 +175,7 @@ fn tab_keys(app: &App) -> Keys {
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
+            keys.extend(offers_delete(app).then_some(DELETE));
             keys
         }
         Tab::Analysis => {
@@ -192,6 +195,7 @@ fn tab_keys(app: &App) -> Keys {
                 DESCRIBE_YAML,
             ];
             keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
+            keys.extend(offers_delete(app).then_some(DELETE));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
             keys
         }
