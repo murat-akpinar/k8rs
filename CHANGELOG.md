@@ -124,6 +124,7 @@
 - Keep pasted text from pressing keys
 - Restart a workload from the UI behind a confirmation
 - Scale a workload from the UI after typing the number
+- Show a volume that does not attach or mount in Problems
 
 ### Fixes
 

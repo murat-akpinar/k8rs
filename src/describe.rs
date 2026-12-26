@@ -13,7 +13,7 @@ use crate::k8s::{
     KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text, selects_pod,
     strip_control,
 };
-use crate::rules::pod_findings;
+use crate::rules::explain_pod;
 use crate::ui::{fit_text, format_age};
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -394,8 +394,10 @@ fn capitalised(text: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-fn why_section(pod: &Pod, now: Timestamp) -> Option<Section> {
-    let mut why: Vec<String> = pod_findings(pod, now).into_iter().map(|f| f.why).collect();
+fn why_section(pod: &Pod, events: &[Event], now: Timestamp) -> Option<Section> {
+    let events: Vec<&Event> = events.iter().collect();
+    let found = explain_pod(pod, &events, now).into_iter();
+    let mut why: Vec<String> = found.map(|f| f.why).collect();
     why.dedup();
     if why.is_empty() {
         return None;
@@ -455,7 +457,7 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     );
     let conditions = status.conditions.unwrap_or_default();
     let mut sections = vec![(String::new(), rows)];
-    sections.extend(why_section(pod, now));
+    sections.extend(why_section(pod, events, now));
     sections.push(containers_section(pod));
     sections.push(pod_conditions(&conditions));
     Describe {

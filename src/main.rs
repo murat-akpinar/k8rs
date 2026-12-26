@@ -80,7 +80,7 @@ use crate::k8s::{
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Op, Ops};
 use crate::owner::{Owner, read_owner};
-use crate::rules::PROBE_EVENTS;
+use crate::rules::POD_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
 
@@ -927,7 +927,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     // since `load` lists the same pods in pages of 500 and sets the peak (docs/todo.md).
     let all = watcher::Config::default();
     let small = all.clone().page_size(ROW_PAGE);
-    let probes = all.clone().fields(PROBE_EVENTS);
+    let warnings = all.clone().fields(POD_EVENTS);
     let nodes = Api::<Node>::all(client.clone());
     let pods = scoped_api::<Pod>(&client, pod_namespace);
     let events = Api::<CoreEvent>::all(client.clone());
@@ -936,7 +936,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     *session.watch_tasks.borrow_mut() = vec![
         watch_store(session, nodes, all.clone(), slim_node, Msg::Nodes),
         watch_store(session, pods, all, slim, Msg::Pods),
-        watch_store(session, events, probes, slim_event, Msg::Events),
+        watch_store(session, events, warnings, slim_event, Msg::Events),
         watch_store(session, jobs, small.clone(), slim_job, Msg::Jobs),
         watch_store(session, hpas, small, slim_hpa, Msg::Hpas),
     ];

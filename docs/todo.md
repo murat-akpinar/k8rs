@@ -2133,15 +2133,66 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The `$` line at the input. Options: (a) the scale command once the number can be checked, the tab's command until then; (b) always the tab's. Taken: (a).
     - Tests of earlier boxes that expected the screen without `s`, changed to the approved mockups: the key line `t restart   / filter` → `t restart   s scale   / filter`; the help `t  restart` → `t · s  restart · scale`; the popup `t restart  on the StatefulSet lab/db` → `t restart  s scale  on the StatefulSet lab/db`. `slim_hpa` keeps the target and the range for the warning, so its test expects `maxReplicas` 3 instead of 0, and now checks that the metrics are dropped and the target's texts are bounded. Not approved by the user beforehand.
 
-- [ ] Problems: a volume that does not attach or mount (user, 2026-12-25)
+- [x] Problems: a volume that does not attach or mount (user, 2026-12-25)
   - Why: Problems shows nothing for it. `waiting_diagnosis` (`src/rules.rs`) skips `ContainerCreating` with no time limit, and the event watch asks for `reason=Unhealthy` only (`PROBE_EVENTS`). A restart, delete or drain can cause it, and "Follow-up after a restart or a scale" shows the reason Problems gives.
   - Cases: the pod comes up on another node while the old one still holds the volume (`FailedAttachVolume`, Multi-Attach); `FailedMount`; the node was restarted.
   - Ask the user first: the sentences, and how long a pod may be in `ContainerCreating` without such an event before it is a finding. `docs/screens.md` is changed before the code.
   - Uses: `PROBE_EVENTS`, `is_probe_event`, `events_of_listed_pods`, `event_findings`, `next_wake` (`src/rules.rs`); the event watch (`src/main.rs`); `bounded`
   - Produces: a finding that says which volume, which node and why. It goes away when the pod starts. The "events denied" note no longer speaks of probe failures only.
-  - Check: the pod describe shows the same events (not tried yet).
+  - Check: the pod describe shows the same events (tried on kind 2026-12-26: it does).
   - Acceptance: unit tests for each case, for a pod that started since the event, for a pod that is gone, and for the time limit
   - Acceptance: against kind, a pod whose volume cannot be mounted (for example a Secret that does not exist): tui-snapshot of Problems and of describe. Multi-Attach needs a second node and an attachable disk, so it is covered by unit tests only.
+  - Decided by recommendation (unattended run), user to review:
+    - The sentences. Options: (a) the cause before the node, `the volume settings cannot be mounted: the Secret no-such-secret does not exist (node …)`; (b) the node first. Taken: (a): a narrow row cuts its end, and the cause is what helps. For Multi-Attach: `the volume … is still attached to another node; node … waits for it: …`. All texts are in `docs/screens.md`.
+    - STATUS. Options: (a) the event's reason (`FailedMount`), as `Unhealthy` has it; (b) `ContainerCreating`. Taken: (a): it is the word `kubectl describe` shows.
+    - Severity. Taken: an error with such an event, as for a missing ConfigMap (`CreateContainerConfigError`); a warning for the time limit, because the cause is not known.
+    - How long `ContainerCreating` may last without such an event. Options: 5, 10 or 15 minutes. Taken: 10, the time a Deployment waits by default before it says that it does not progress; a large image can take 5. It counts from the last change of a pod condition or the last stop of a container, because Kubernetes does not say since when a container waits. `PodInitializing` counts too.
+    - The end of that sentence. Taken: it says whether volumes and network are ready (condition `PodReadyToStartContainers`) or the image may still be downloading.
+    - When the volume finding ends. Options: (a) when the pod has its sandbox, which is made after the volumes; (b) when it is ready. Taken: (a): with (b) a slow image would read as a missing volume. A running pod whose Secret was deleted has no finding, although the kubelet goes on to report it (seen on kind).
+    - A failure that is not repeated (found in the review). Options: (a) taken as solved after 10 minutes; (b) shown until Kubernetes drops the event, after an hour. Taken: (a), except for Multi-Attach, which is reported once: one that is solved can stay up to an hour if the pod then waits for its network.
+    - The volume finding and the pod's other findings from the rules. Options: (a) it replaces them; (b) both rows. Taken: (a): after a node restart the old exit code says nothing about why the pod is not back.
+    - The name of the volume. Taken: the one in the event; for a claim that is the PersistentVolume. The claim's name would need the pod's volumes, which the pod list drops to save memory.
+    - "What it means" in the pod's describe view names the volume too (found in the review): `docs/screens.md` promises the same text in both. The Overview still counts such a pod as Pending, because its counts read no events (as with probe failures).
+    - The event watch. Options: (a) all pod warnings but the frequent reasons no rule reads (`BackOff`, `Failed`, `FailedScheduling`, `PolicyViolation`); (b) one watch per reason. Taken: (a): a field selector has no "or", and (b) is four connections. `FailedMapVolume` (a block volume) is read too.
+    - The note when events are denied. Options: (a) `some problems`; (b) name probe and volume failures. Taken: (a): (b) does not fit 80 columns.
+    - `scripts/cluster.sh seed-extra` makes a pod `lab/bad-volume`.
+    - A test of an earlier box that expected the old note, changed because this box asks for it: `so probe failures are not shown.` → `so some problems are not shown.` Approved by the user on 2026-12-26, as are the four of the "Scale" box.
+    - The store keeps the newest 1000 events; Multi-Attach is dropped last, because it is not repeated (found in the review).
+    - Found in the review of 2026-12-26: a newer failure with a cause of its own beats a Multi-Attach, a bare time-out does not; a pod held up by a sidecar that has not started is not said to download an image.
+    - Kept, found there again: a mount failure that was solved stays up to 10 minutes while the pod waits for its network, or for its image on a cluster without `PodReadyToStartContainers`. A shorter time would hide one the kubelet reports only every fifth minute.
+
+- [ ] Fix: scaling a StatefulSet down can delete its disks, and the dialog does not say so
+  - Found by the review of the write dialogs on 2026-12-26, as are the five boxes below. With `persistentVolumeClaimRetentionPolicy.whenScaled: Delete` Kubernetes deletes the claims of the pods that go. `scale_consequence` (`src/scale.rs`) sees two numbers only.
+  - Ask the user first: the sentence, and whether such a scale needs the typed name. `docs/screens.md` is changed before the code.
+  - The object is read in `Ops::consequence` (`src/ops.rs`) already.
+  - Acceptance: unit tests for `Delete` down, `Delete` up, `Retain`, the field missing, and a Deployment; tui-snapshot against kind
+
+- [ ] Fix: two long names can look the same in a write dialog
+  - The title and the sentences cut the end of a long name (`draw_dialog` in `src/ui/confirm.rs`, `bounded`), so two workloads that differ at the end cannot be told apart.
+  - Ask the user first: how the whole name is shown (the context name wraps, `context_rows`).
+  - Acceptance: a test with two names of 253 characters that differ in the last one, for the restart, the number input and the scale, at 80 columns; the screens differ
+
+- [ ] Fix: a restart refused for a paused rollout is accepted when the pause comes later
+  - `Ops::apply` (`src/ops.rs`) reads the object again before a scale only. A rollout paused under the open dialog gives "accepted" and no new pods.
+  - Acceptance: a test that pauses between the dry-run and the write: nothing is sent, the dialog says why, the audit log has the line
+
+- [ ] Fix: the number of pods a restart replaces with `ordinals.start` and a `partition`
+  - `statefulset` (`src/restart.rs`) takes the partition as an ordinal. Tried on kind in the review: Kubernetes does not behave so. Repeat it and write the numbers here before the code is changed.
+  - `a_statefulset_counts_only_the_pods_its_partition_lets_go` expects the wrong count for `of(3, 5, 7)`; show the user the old and the new expectation before the commit.
+
+- [ ] Fix: the result of a write can be cleared before it was drawn
+  - A key that arrives together with the answer clears the status line. Reproduce it first through `handle_key`.
+  - Acceptance: a test that applies the answer and a key without a draw between them; the line is still there
+
+- [ ] Fix: a `cancelled` line can be missing when k8rs is left at once
+  - Several cancels in a row on a slow disk, then quit: one line may not be written. Reproduce it first with a test. See also "Leaving k8rs does not wait for a disk that hangs".
+  - Acceptance: a test with a slow audit log and several cancels; every line is there, within `OP_EXIT_LIMIT`
+
+- [ ] Mount options in event messages
+  - Found at the security review of the volume findings: a storage driver may repeat its mount arguments in one line of a `FailedMount` message (`mount args: […]`), and those can hold a password. Problems, describe and the Events list show the message. Not seen; from memory of ceph-csi.
+  - Check first in the sources of ceph-csi, csi-driver-smb and csi-driver-nfs which messages they write and what they mask themselves; also the lines `Mounting arguments:` that the Events popup shows.
+  - If one can hold a secret: an entry in `OPENINGS` (`src/k8s.rs`), so that every screen hides it
+  - Acceptance: a unit test per message form found, or a note here that none holds a secret
 
 - [ ] Follow-up after a restart or a scale (user, 2026-12-25)
   - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules

@@ -3746,7 +3746,7 @@ mod tests {
             let rows = screen(w, h, &app);
             assert!(
                 rows[4].starts_with(
-                    "│ Note  Events are denied (403: list + watch), so probe failures are not shown."
+                    "│ Note  Events are denied (403: list + watch), so some problems are not shown."
                 ),
                 "{}",
                 rows[4]

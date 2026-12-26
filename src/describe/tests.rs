@@ -114,6 +114,25 @@ fn an_event_and_what_it_means_hide_the_query_of_an_address() {
 }
 
 #[test]
+fn what_it_means_names_the_missing_volume_like_the_problems_row() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/events/rebooted.json"
+    );
+    let list: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let events: Vec<Event> = from_value(list["items"].clone()).unwrap();
+    let now = "2026-12-26T08:00:00Z".parse().unwrap();
+    let d = describe_pod(&fixture("rebooted"), &events, now);
+    let why = rows(&d, "What it means");
+    let text: Vec<String> = why.iter().map(|r| flat(&r.1)).collect();
+    assert_eq!(
+        text.join(" "),
+        "The volume settings cannot be mounted: the Secret k8rs-tmp does not exist (node k8rs-control-plane)"
+    );
+}
+
+#[test]
 fn control_characters_never_reach_a_row() {
     let mut pod = fixture("web");
     pod.metadata.name = Some("we\u{1b}[2Jb".into());

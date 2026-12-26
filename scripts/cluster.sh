@@ -131,6 +131,18 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
+metadata: {name: bad-volume, namespace: lab}
+spec:
+  containers:
+    - name: c
+      image: busybox:1.36.1
+      command: ["sh", "-c", "sleep infinity"]
+      volumeMounts: [{name: settings, mountPath: /settings}]
+  volumes:
+    - {name: settings, secret: {secretName: no-such-secret}}
+---
+apiVersion: v1
+kind: Pod
 metadata: {name: init-crash, namespace: lab}
 spec:
   initContainers:

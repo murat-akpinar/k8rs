@@ -565,13 +565,21 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text.
 - The title counts findings. The list is always cluster-wide: `n` (namespace) and `/` (filter) are not offered here, and are left out of the key hints.
 - The `$` line follows the selected row: the first command of its finding (`kubectl logs … --previous`, `kubectl describe pod …`), or `kubectl get pods -A` when the list is empty.
-- A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out: those are normal starting up, not a problem. Example row (not in the sample data below):
+- A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out for the first 10 minutes: those are normal starting up, not a problem. Example row (not in the sample data below):
   `× lab/broken  CreateContainerError · it cannot start (CreateContainerError); kubelet says: failed to create c…`
 - In a kubelet message and a probe failure, what follows the `?` of an `http://` or `https://` address, or of the path in `HTTP lifecycle hook (<path>)`, is always replaced by `…`, in the row and the popup: a token can be written there (user, 2026-12-24). The same holds for a `?` written `%3F` in such an address, and for a redirect address after `Location header` or `parse`. Example: `Readiness probe failed: Get "http://10.244.0.25:81/health?…": dial tcp …`. A command the message repeats is replaced by `…` as a whole, the program name included, because a password can be written there: between the brackets of `Exec lifecycle hook ([…])`, and in `command '…' exited with`, `command timed out: "…"`, `command "…" timed out`, `exec: "…"`, the path after it in `exec: "…": stat …: no such file or directory`, and crun's ``executable file `…` not found``. One with no visible end is hidden to the end of the message. Example: `exec: "…": executable file not found in $PATH`. There is no `v` here; the YAML view shows the command with `v`.
 - Node findings (not ready, pressure) and probe failures from events use the same row, with `Node` or the pod name. The sample below has none of them: probe failures arrive with the events box, and `lab/unhealthy` joins the list then.
+- A pod that has not started because a volume is missing is an error row, from its events `FailedMount`, `FailedMapVolume` and `FailedAttachVolume`. STATUS is the event's reason, as `kubectl describe` shows it. It replaces the pod's other findings from the rules, and goes away when the pod starts. A pod that runs has no such row, although the kubelet goes on to report a Secret that was deleted under it. A failure the kubelet has not repeated for 10 minutes is taken as solved; Multi-Attach is reported once and stays. The pod's describe view says the same in "What it means". The cause comes before the node, so that a narrow screen cuts the node first:
+  `× lab/bad-volume  FailedMount · the volume settings cannot be mounted: the Secret no-such-secret does not exist (node k8rs-control-plane)`
+  `× lab/db-0  FailedAttachVolume · the volume pvc-1a2b is still attached to another node; node worker-2 waits for it: Volume is already used by pod(s) db-1`
+  `× lab/db-0  FailedAttachVolume · the volume pvc-1a2b cannot be attached: <message> (node worker-2)`
+  For a claim, Kubernetes names the PersistentVolume and not the claim. A message that names no volume reads `a volume cannot be mounted: <message> (node …)`.
+- A pod that is still starting after 10 minutes, without such an event, is a warning row. STATUS is `ContainerCreating` or `PodInitializing`:
+  `◷ lab/slow  ContainerCreating · it has been starting for over 10 minutes; its volumes or its network are not ready yet`
+  When these are ready (condition `PodReadyToStartContainers`) the end reads `; its image may still be downloading`; when Kubernetes does not say, or a sidecar has not started, there is no such end.
 - A failed Job (a `Failed=True` condition) is an error row `× lab/broken-job  BackoffLimitExceeded · the Job failed and will not run again; <condition message>`. STATUS is the condition's own reason. Its pods get no row of their own, and Jobs never reach the Overview.
 - An HPA whose `ScalingActive` condition is `False` is a warning row `◷ lab/web  FailedGetResourceMetric · metrics not available, the HPA does nothing: <condition message>`. STATUS is the condition's own reason. A reason that starts `FailedGet` and ends `Metric` reads "metrics not available, the HPA does nothing: "; any other reason (for example `InvalidSelector`) reads "the HPA is not scaling: ". `ScalingDisabled` (the target is scaled to 0) is not a problem and has no row. `AbleToScale` being `False` is the same kind of row (approved 2026-12-24 by the user): `FailedGetScale` (for example a deleted target) reads "the HPA cannot read its target, so it does nothing: ", `FailedUpdateScale` reads "the HPA cannot change its target's pod count: ", any other reason "the HPA is not scaling: ". An HPA has one row: `AbleToScale` wins, because Kubernetes leaves the old `ScalingActive` in place when it cannot read the target. The popup has no Container and no Where; its command is `kubectl describe hpa web -n lab`. HPAs never reach the Overview.
-- Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy`, `broken-job`, `demo/api` and `shop/worker`).
+- Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy` and `bad-volume`, `broken-job`, `demo/api` and `shop/worker`).
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -713,12 +721,12 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 
 - **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
-- **Events denied (403):** one `Note` line at the top of the block that names the missing permission (user, 2026-12-24); pod and node findings still show, and probe failures are simply absent. No retry loop.
+- **Events denied (403):** one `Note` line at the top of the block that names the missing permission (user, 2026-12-24); pod and node findings still show, and what only events tell (probe failures, why a volume is missing) is absent: `some problems`, so that the line fits 80 columns. No retry loop.
 - **Jobs denied (403):** a second `Note` line, `Jobs are denied (403: list + watch), so failed Jobs are not shown.`; other findings still show. No retry loop.
 - **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away with the next full list, not with a change to one object. With events denied too, each source has its own Note line.
 - **HorizontalPodAutoscalers denied (403):** a `Note` line, `HPAs are denied (403: list + watch), so stuck HPAs are not shown.` (the short name, so it fits 80 columns; user, 2026-12-24); other findings still show. No retry loop.
 - **HorizontalPodAutoscalers unreadable (any other failure):** `HPAs could not be read (<reason>), so stuck HPAs may be missing.` It goes away with the next full list, not with a change to one object. Each source has its own Note line.
-- **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so probe failures may be missing.` It goes away with the next full list, not with a change to one object.
+- **Events unreadable (any other failure):** the same `Note` line, `Events could not be read (<reason>), so some problems may be missing.` It goes away with the next full list, not with a change to one object.
 
 Loading, 120×36 and 80×24:
 
@@ -863,7 +871,7 @@ Events denied (403):
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
-│ Note  Events are denied (403: list + watch), so probe failures are not shown.                                        │
+│ Note  Events are denied (403: list + watch), so some problems are not shown.                                         │
 │                                                                                                                      │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before each restart      │
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-config does not exist                      │
@@ -902,7 +910,7 @@ Events denied (403):
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
-│ Note  Events are denied (403: list + watch), so probe failures are not shown.│
+│ Note  Events are denied (403: list + watch), so some problems are not shown. │
 │                                                                              │
 │▶× demo/api             CrashLoopBackOff · it crashed (exit code 1); Kubernet…│
 │ × lab/bad-config       CreateContainerConfigError · the ConfigMap no-such-co…│

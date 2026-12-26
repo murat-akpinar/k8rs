@@ -186,12 +186,17 @@ pub fn trim_event_rows(rows: &mut Vec<TableRow>) {
 
 // Keeps the newest EVENTS_MAX; the store stays in key order.
 pub fn trim_events(events: &mut Vec<Event>) {
+    trim_events_keeping(events, |_| false);
+}
+
+// The events `first` names go last, however old they are.
+pub fn trim_events_keeping(events: &mut Vec<Event>, first: impl Fn(&Event) -> bool) {
     let excess = events.len().saturating_sub(EVENTS_MAX);
     if excess == 0 {
         return;
     }
     let mut oldest_first: Vec<usize> = (0..events.len()).collect();
-    oldest_first.sort_by_key(|&i| event_time(&events[i]));
+    oldest_first.sort_by_key(|&i| (first(&events[i]), event_time(&events[i])));
     let drop: HashSet<usize> = oldest_first.into_iter().take(excess).collect();
     let mut at = 0;
     events.retain(|_| {

@@ -182,7 +182,7 @@ fn notes(app: &App) -> Vec<String> {
     let events = app
         .events_error
         .as_ref()
-        .map(|f| note_text(f, "Events", "probe failures"));
+        .map(|f| note_text(f, "Events", "some problems"));
     let jobs = app
         .jobs_error
         .as_ref()

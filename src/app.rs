@@ -12,11 +12,11 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, apply_watched, bounded, by_key, strip_control, trim_events,
+    apply_update, apply_watched, bounded, by_key, strip_control, trim_events_keeping,
 };
 use crate::marks::Marks;
 use crate::ops::Ops;
-use crate::rules::{Finding, Kind, Problems, Sources, is_probe_event, problems};
+use crate::rules::{Finding, Kind, Problems, Sources, is_reported_once, is_rule_event, problems};
 use crate::theme::Theme;
 use crate::versions::VersionRow;
 use crate::waste::WasteRow;
@@ -353,8 +353,8 @@ pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
 
 pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
     apply_watched(&mut app.event_objs, &mut app.events_error, update, by_key);
-    app.event_objs.retain(is_probe_event);
-    trim_events(&mut app.event_objs);
+    app.event_objs.retain(is_rule_event);
+    trim_events_keeping(&mut app.event_objs, is_reported_once);
 }
 
 pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
@@ -2608,6 +2608,63 @@ mod tests {
             .filter_map(|e| e.metadata.name.as_deref())
             .collect();
         assert_eq!(names, ["b"]);
+    }
+
+    #[test]
+    fn a_failure_reported_once_outlives_a_flood_of_newer_events() {
+        let event = |name: &str, reason: &str, message: &str, last: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": name, "namespace": "lab"}, "reason": reason,
+                "message": message, "lastTimestamp": last,
+                "involvedObject": {"kind": "Pod", "name": "p"}}))
+            .unwrap()
+        };
+        let mut all = vec![event(
+            "held",
+            "FailedAttachVolume",
+            "Multi-Attach error for volume \"pvc-1\" Volume is already used by pod(s) db-1",
+            "2026-12-26T07:00:00Z",
+        )];
+        all.extend((0..500).map(|i| {
+            let name = format!("probe-{i}");
+            event(&name, "Unhealthy", "eof", "2026-12-26T07:30:00Z")
+        }));
+        all.extend((0..500).map(|i| {
+            let name = format!("mount-{i}");
+            event(&name, "FailedMount", "boom", "2026-12-26T07:30:00Z")
+        }));
+        let mut a = app();
+        apply_events(&mut a, KindUpdate::Listed(all));
+        assert_eq!(a.event_objs.len(), 1000);
+        let names = a.event_objs.iter().map(|e| e.metadata.name.as_deref());
+        assert!(
+            names.flatten().any(|n| n == "held"),
+            "Multi-Attach is reported once"
+        );
+    }
+
+    #[test]
+    fn volume_events_of_pods_are_kept_for_the_rules() {
+        let reasons = ["FailedMount", "FailedMapVolume", "FailedAttachVolume"];
+        let event = |reason: &str, kind: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": format!("{reason}-{kind}"), "namespace": "lab"},
+                "reason": reason, "involvedObject": {"kind": kind, "name": "p"}}))
+            .unwrap()
+        };
+        let mut a = app();
+        let on_pods = reasons.map(|r| event(r, "Pod"));
+        let on_nodes = reasons.map(|r| event(r, "Node"));
+        apply_events(&mut a, KindUpdate::Listed([on_pods, on_nodes].concat()));
+        let kept = a.event_objs.iter().map(|e| e.reason.as_deref());
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [
+                Some("FailedAttachVolume"),
+                Some("FailedMapVolume"),
+                Some("FailedMount")
+            ]
+        );
     }
 
     #[test]

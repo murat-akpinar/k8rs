@@ -1,0 +1,73 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "count": 6,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-26T07:57:23Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "rebooted",
+                "namespace": "lab",
+                "resourceVersion": "649217",
+                "uid": "e59aba02-6454-472a-9566-4f53603c33d7"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-26T07:57:38Z",
+            "message": "MountVolume.SetUp failed for volume \"settings\" : secret \"k8rs-tmp\" not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-26T07:57:23Z",
+                "name": "rebooted.18f4beb6bdf487ef",
+                "namespace": "lab",
+                "resourceVersion": "649266",
+                "uid": "551a91da-3e56-438e-a284-644f0616a777"
+            },
+            "reason": "FailedMount",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        },
+        {
+            "apiVersion": "v1",
+            "count": 8,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-26T07:57:49Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "rebooted",
+                "namespace": "lab",
+                "resourceVersion": "649237",
+                "uid": "e59aba02-6454-472a-9566-4f53603c33d7"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-26T07:58:53Z",
+            "message": "MountVolume.SetUp failed for volume \"settings\" : secret \"k8rs-tmp\" not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-26T07:57:49Z",
+                "name": "rebooted.18f4bebcdc706c8c",
+                "namespace": "lab",
+                "resourceVersion": "649602",
+                "uid": "9b60ac10-00a1-4ac2-9de6-06da7774a694"
+            },
+            "reason": "FailedMount",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}

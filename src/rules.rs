@@ -10,6 +10,9 @@ use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
 use crate::k8s::{PRESSURES, ShellCommand, bounded, bounded_message, named_command, strip_control};
 
+mod volumes;
+pub use volumes::{is_reported_once, is_volume_event};
+
 const UNSCHEDULABLE: &str = "Unschedulable";
 const OOM_KILLED: &str = "OOMKilled";
 const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
@@ -94,14 +97,27 @@ pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
     let init = status.init_container_statuses.iter().flatten();
     let main = status.container_statuses.iter().flatten();
     let named = init.clone().count() + main.clone().count() > 1;
-    init.filter(|cs| !exited_cleanly(cs))
+    let mut found: Vec<Finding> = init
+        .filter(|cs| !exited_cleanly(cs))
         .chain(main)
         .filter_map(|cs| container_finding(pod, cs, named))
-        .collect()
+        .collect();
+    if found.is_empty() {
+        let slow = volumes::slow_start_diagnosis(pod, now);
+        found.extend(slow.map(|d| pod_finding(pod, d, None)));
+    }
+    found
+}
+
+// With the pod's own events: a missing volume is told by them only, and says more than the rest.
+pub fn explain_pod(pod: &Pod, events: &[&CoreEvent], now: Timestamp) -> Vec<Finding> {
+    volumes::volume_finding(pod, events, now).map_or_else(|| pod_findings(pod, now), |f| vec![f])
 }
 
 pub fn pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp> {
-    deletion_deadline(pod).filter(|d| *d > now)
+    deletion_deadline(pod)
+        .or_else(|| volumes::slow_start_deadline(pod))
+        .filter(|d| *d > now)
 }
 
 // What `problems` reads; a new source is one field here and one line at the app's call site.
@@ -132,21 +148,40 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
     } = *src;
     let failed = failed_job_uids(jobs);
     let kept: Vec<&Pod> = pods.iter().filter(|p| !owned_by(p, &failed)).collect();
-    let mut findings: Vec<Finding> = kept.iter().flat_map(|p| pod_findings(p, now)).collect();
+    let volume_events = volume_events_by_pod(events);
+    let of_pod = |p: &&Pod| {
+        let uid = p.metadata.uid.as_deref();
+        let events = uid.and_then(|u| volume_events.get(u));
+        explain_pod(p, events.map_or(&[], Vec::as_slice), now)
+    };
+    let mut findings: Vec<Finding> = kept.iter().flat_map(of_pod).collect();
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
     findings.extend(event_findings(&events_of_listed_pods(events, &kept, now)));
     findings.extend(jobs.iter().flat_map(job_findings));
     findings.extend(hpas.iter().flat_map(hpa_findings));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
+    let quiet = volume_events.values().flatten();
+    let quiet = quiet.filter_map(|e| volumes::quiet_at(e));
     Problems {
         findings,
         next_wake: pods
             .iter()
             .filter_map(|p| pod_deadline(p, now))
             .chain(nodes.iter().filter_map(|n| node_deadline(n, now)))
+            .chain(quiet.filter(|t| *t > now))
             .min(),
     }
+}
+
+fn volume_events_by_pod(events: &[CoreEvent]) -> HashMap<&str, Vec<&CoreEvent>> {
+    let mut by_pod: HashMap<&str, Vec<&CoreEvent>> = HashMap::new();
+    for e in events.iter().filter(|e| is_volume_event(e)) {
+        if let Some(uid) = e.involved_object.uid.as_deref() {
+            by_pod.entry(uid).or_default().push(e);
+        }
+    }
+    by_pod
 }
 
 fn failed_job_uids(jobs: &[Job]) -> HashSet<&str> {
@@ -337,17 +372,22 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 const PROBE_FAILED: &str = "Unhealthy";
 const FLAP_MIN: i32 = 3;
 const FLAP_WINDOW: SignedDuration = SignedDuration::from_hours(1);
-// The server-side twin of `is_probe_event`: the watch asks for these events only.
-pub const PROBE_EVENTS: &str = "type=Warning,reason=Unhealthy,involvedObject.kind=Pod";
+// What the watch asks for. A field selector has no "or", so it leaves out the frequent reasons no
+// rule reads; `is_rule_event` drops the rest.
+pub const POD_EVENTS: &str = "type=Warning,involvedObject.kind=Pod,reason!=BackOff,reason!=Failed,reason!=FailedScheduling,reason!=PolicyViolation";
 const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
 
 pub fn is_probe_event(e: &CoreEvent) -> bool {
     e.reason.as_deref() == Some(PROBE_FAILED) && e.involved_object.kind.as_deref() == Some("Pod")
 }
 
-// Events of a pod that is gone (or was replaced under the same name) are dropped. So are
-// those of a pod that has recovered, unless its probe failed FLAP_MIN times in the last hour:
-// that pod is flapping, and a readiness probe stops nothing, so `recovered` cannot tell.
+pub fn is_rule_event(e: &CoreEvent) -> bool {
+    is_probe_event(e) || is_volume_event(e)
+}
+
+// Probe events only. Events of a pod that is gone (or was replaced under the same name) are
+// dropped. So are those of a pod that has recovered, unless its probe failed FLAP_MIN times in the
+// last hour: that pod is flapping, and a readiness probe stops nothing, so `recovered` cannot tell.
 fn events_of_listed_pods(events: &[CoreEvent], pods: &[&Pod], now: Timestamp) -> Vec<CoreEvent> {
     let by_uid: HashMap<&str, &Pod> = pods
         .iter()
@@ -370,7 +410,8 @@ fn events_of_listed_pods(events: &[CoreEvent], pods: &[&Pod], now: Timestamp) ->
             !recovered(p, crate::k8s::event_time(e)) || (flapping(uid) && in_window(e))
         }),
     };
-    events.iter().filter(current).cloned().collect()
+    let probes = events.iter().filter(|e| is_probe_event(e));
+    probes.filter(current).cloned().collect()
 }
 
 // Ready now and no container stopped since the event: a liveness failure that kills the

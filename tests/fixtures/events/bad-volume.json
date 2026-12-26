@@ -1,0 +1,41 @@
+{
+    "apiVersion": "v1",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "count": 7,
+            "eventTime": null,
+            "firstTimestamp": "2026-12-26T07:56:20Z",
+            "involvedObject": {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "name": "bad-volume",
+                "namespace": "lab",
+                "resourceVersion": "649103",
+                "uid": "11a75d15-4b30-48f0-9237-ed898466e464"
+            },
+            "kind": "Event",
+            "lastTimestamp": "2026-12-26T07:56:52Z",
+            "message": "MountVolume.SetUp failed for volume \"settings\" : secret \"no-such-secret\" not found",
+            "metadata": {
+                "creationTimestamp": "2026-12-26T07:56:20Z",
+                "name": "bad-volume.18f4bea815de757d",
+                "namespace": "lab",
+                "resourceVersion": "649167",
+                "uid": "1d3da3dc-1d7c-4d15-94a4-880f07dd6d12"
+            },
+            "reason": "FailedMount",
+            "reportingComponent": "kubelet",
+            "reportingInstance": "k8rs-control-plane",
+            "source": {
+                "component": "kubelet",
+                "host": "k8rs-control-plane"
+            },
+            "type": "Warning"
+        }
+    ],
+    "kind": "List",
+    "metadata": {
+        "resourceVersion": ""
+    }
+}
