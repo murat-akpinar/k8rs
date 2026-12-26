@@ -128,6 +128,7 @@
 - Show a volume that does not attach or mount in Problems
 - Show the progress of a restart or a scale in the status line
 - Delete a pod after its name was typed
+- Close a node to new pods and open it again
 
 ### Fixes
 

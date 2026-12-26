@@ -3537,7 +3537,7 @@ The verdict row:
 | asking | `◌ Asking Kubernetes whether it would accept this (dry-run)…` |
 | accepted | `✓ Dry-run passed: Kubernetes would accept this.` |
 | rejected | `× Dry-run rejected, so nothing was changed.` and the server's reason under it |
-| 403 | `× You may not do this: 403, patch deployments in namespace lab.` · a scale: `patch deployments/scale` |
+| 403 | `× You may not do this: 403, patch deployments in namespace lab.` · a scale: `patch deployments/scale` · a node: `403, patch nodes.` |
 | not answered | `× Kubernetes did not answer the dry-run, so nothing was changed.` and the reason |
 | sending | `◌ Sending…` |
 | failed after an accepted dry-run | `× Not done.` and the reason |
@@ -3657,8 +3657,9 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Scale down, a StatefulSet that deletes the disks (`whenScaled: Delete`) | 3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted too, with the data on them. · one pod: Its disks (PersistentVolumeClaims) are deleted too, with the data on them. (the name has to be typed) |
 | Scale, the disks would go only since the dialog was accepted | `×` Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again. (nothing is sent) |
 | Scale, the number changed since it was read | `×` lab/web has 4 pods set now, not 3. Close this and choose the number again. (checked before the dry-run and again before the write; refused either way) |
-| Cordon | No new pods are placed on worker-2. The pods that run there stay. |
-| Uncordon | worker-2 takes new pods again. Pods that left it do not come back by themselves. |
+| Cordon | No new pods are placed on worker-2. The pods that run there stay. Kubernetes calls this cordon. |
+| Uncordon (user, 2026-12-26) | worker-2 takes new pods again. Pods that left it do not come back by themselves. Kubernetes calls this uncordon. |
+| Cordon or uncordon, somebody else did it already (user, 2026-12-26) | `×` worker-2 is already closed to new pods. · `×` worker-2 already takes new pods. (checked before the dry-run and again before the write; nothing is sent) |
 
 A restart that replaces pods while the app stays up ends with `Nothing else about lab/web changes.` The sentence comes from a read of the object when the dialog opens; until it answers only the context and `◌ Asking Kubernetes…` are there. A long context name takes a second row; a longer one keeps its end after `…`.
 
@@ -3821,6 +3822,23 @@ Same image in both: `Image    busybox:1.36.1 in both; other settings of the temp
 │                                                                      │
 ╰────────────────────────────────────────────── ⏎ cordon   esc cancel ─╯
 ```
+
+On a node that is closed (user, 2026-12-26):
+
+```text
+╭─ Open to new pods · Node · worker-2 ─────────────────────────────────╮
+│                                                                      │
+│  worker-2 takes new pods again. Pods that left it do not come back   │
+│  by themselves. Kubernetes calls this uncordon.                      │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰──────────────────────────────────────────── ⏎ uncordon   esc cancel ─╯
+```
+
+The key line and the help then say `o uncordon`. The dialog keeps the question it opened with, also when the node changes behind it.
 
 ### Drain (`i`)
 

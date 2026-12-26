@@ -32,11 +32,11 @@ mod reports;
 mod resources;
 mod scale;
 mod yaml;
-use confirm::{Act, clear_status, confirm_key, delete_key, write_key};
+use confirm::{Act, clear_status, confirm_key, cordon_key, delete_key, write_key};
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
-    delete_warnings, offers_delete, offers_restart, offers_scale, restart_owner, saw_confirm,
-    saw_status,
+    delete_warnings, offers_cordon, offers_delete, offers_restart, offers_scale, restart_owner,
+    saw_confirm, saw_status,
 };
 use contexts::contexts_key;
 pub use contexts::{
@@ -725,6 +725,7 @@ fn node_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Char('d') => open_describe(app),
         KeyCode::Char('y') => open_yaml(app),
+        KeyCode::Char('o') => cordon_key(app),
         code => table_key(app, code, app.nodes.len()),
     }
 }
@@ -759,6 +760,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('t') => write_key(app, Act::Restart),
         KeyCode::Char('s') => write_key(app, Act::Scale),
         KeyCode::Delete => delete_key(app),
+        KeyCode::Char('o') => cordon_key(app),
         _ => {}
     }
 }

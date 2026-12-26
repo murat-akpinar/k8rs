@@ -26,8 +26,8 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_delete,
-    offers_restart, offers_scale, restart_owner, selected_subject, shown_status,
+    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_cordon,
+    offers_delete, offers_restart, offers_scale, restart_owner, selected_subject, shown_status,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -478,8 +478,14 @@ const DELETE_ROW: &str = "  Delete  delete this pod";
 // indent. The owner's row is there once the owner is known.
 fn popup_keys(app: &App) -> Vec<String> {
     let read = match selected_subject(app) {
-        Some(Subject::Pod { .. }) => "  l logs     d describe   y YAML",
-        Some(Subject::Node { .. }) => "  d describe   y YAML",
+        Some(Subject::Pod { .. }) => "  l logs     d describe   y YAML".to_owned(),
+        Some(Subject::Node { .. }) => {
+            let cordon = offers_cordon(app).map_or("", |cordon| match cordon {
+                true => "   o close to new pods",
+                false => "   o open to new pods",
+            });
+            format!("  d describe   y YAML{cordon}")
+        }
         Some(Subject::Kind { .. }) | None => return Vec::new(),
     };
     let owner = restart_owner(app).map(|t| {
@@ -487,7 +493,7 @@ fn popup_keys(app: &App) -> Vec<String> {
         format!("  t restart{scale}  on the {} {}", t.kind.kind(), t.label())
     });
     let delete = offers_delete(app).then(|| DELETE_ROW.to_owned());
-    let rows = std::iter::once(read.to_owned()).chain(owner);
+    let rows = std::iter::once(read).chain(owner);
     rows.chain(delete).collect()
 }
 
@@ -614,14 +620,18 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
 
 const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
+const CORDON_HINT: &str = "o cordon";
+const UNCORDON_HINT: &str = "o uncordon";
 const DETAIL_HINT: &str = "⏎ detail";
 
 // The write keys of the row, after its read keys.
 fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
     let restart = offers_restart(app).then_some(RESTART_HINT);
+    let cordon = offers_cordon(app).map(|cordon| if cordon { CORDON_HINT } else { UNCORDON_HINT });
     restart
         .into_iter()
         .chain(offers_scale(app).then_some(SCALE_HINT))
+        .chain(cordon)
 }
 
 fn hints(app: &App) -> Vec<&'static str> {

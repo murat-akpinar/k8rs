@@ -2261,12 +2261,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Known limit: without the right to read ReplicaSets, "last running" goes by the names of the ReplicaSets, so it can be wrong for a pod of an Argo Rollout or of an adopted ReplicaSet. Only the warning is affected.
     - A static pod (its owner is a Node). Options: (a) say that only its entry goes and comes back; (b) the same, and refuse. Taken: (a).
 
-- [ ] Cordon and uncordon
+- [x] Cordon and uncordon
   - Uses: `Ops`, `Confirm`; the Nodes tab and its popup
   - Produces: `Op::Cordon { node: String, uid: String, cordon: bool }`, which patches `spec.unschedulable`; and `cordon_patch(cordon: bool) -> serde_json::Value` (via `k8s_openapi::serde_json`)
   - Acceptance, with writes enabled: `kubectl --context kind-k8rs get node k8rs-control-plane -o jsonpath='{.spec.unschedulable}'` follows both ways; audit lines written
   - Acceptance: unit test for `cordon_patch` and the consequence text, for both `true` and `false`
   - security-reviewer
+  - `cordon_patch` takes the uid too, like `scale_patch`, so a node made anew under the same name is left alone.
+  - Decisions (user, 2026-12-26), texts in `docs/screens.md`:
+    - The uncordon dialog, which was not drawn. Options: (a) the mirror of the cordon dialog, with `Kubernetes calls this uncordon.`; (b) without that sentence. Taken: (a).
+    - A node that somebody else closed or opened already. Options: (a) say so and send nothing; (b) send it anyway. Taken: (a), as for a pod that is being deleted already.
 
 - [ ] Drain
   - Uses: `drain_report` (Phase 5); `Op::Cordon`; `Ops`; `Confirm` with `needs_name: true`

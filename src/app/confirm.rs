@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use k8s_openapi::api::core::v1::Node;
 use ratatui::crossterm::event::KeyCode;
 
 use super::follow::{clear_followed, follow, pods_before, pods_current, saw_followed};
@@ -10,7 +11,7 @@ use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
 use crate::delete::warnings;
 use crate::follow::Before;
-use crate::k8s::{KindId, KindLoaded, Mark, bounded};
+use crate::k8s::{KindId, KindLoaded, Mark, bounded, cordoned};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
 use crate::owner::{Owner, PodOwner, ReplicaSetRef, ReplicaSets, owner_of};
 
@@ -262,6 +263,35 @@ pub fn delete_key(app: &mut App) {
     }
 }
 
+// What `o` would do to the selected node: close it (`true`) or open it again.
+pub fn offers_cordon(app: &App) -> Option<bool> {
+    match selected_cordon(app).filter(|_| offers_writes(app))? {
+        Op::Cordon { cordon, .. } => Some(cordon),
+        _ => None,
+    }
+}
+
+fn selected_cordon(app: &App) -> Option<Op> {
+    app.overview.as_ref()?;
+    let row = app
+        .nodes
+        .get(app.selected)
+        .filter(|_| app.tab == Tab::Nodes)?;
+    let is = |n: &&Node| n.metadata.name.as_ref() == Some(&row.name);
+    let node = app.node_objs.iter().find(is)?;
+    Some(Op::Cordon {
+        node: row.name.clone(),
+        uid: node.metadata.uid.clone()?,
+        cordon: !cordoned(node),
+    })
+}
+
+pub fn cordon_key(app: &mut App) {
+    if let Some(op) = selected_cordon(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
 // From the pods as they are now, so one that stopped since the dialog opened counts.
 pub fn delete_warnings(app: &App, c: &Confirm) -> Vec<String> {
     let (Op::DeletePod { namespace, uid, .. }, Some(owner)) = (&c.op, &c.owner) else {
@@ -444,6 +474,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                     Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
+                    Op::Cordon { .. } => {}
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
@@ -1293,5 +1324,106 @@ mod tests {
         let pod = a.pod_objs[0].clone();
         apply_pods(&mut a, KindUpdate::Listed(vec![pod]));
         assert!(first(&a).starts_with("It is the last running pod"));
+    }
+
+    fn node(name: &str, closed: bool) -> k8s_openapi::api::core::v1::Node {
+        from_value(
+            json!({"metadata": {"name": name, "uid": format!("u-{name}")},
+            "spec": {"unschedulable": closed}}),
+        )
+        .unwrap()
+    }
+
+    // Nodes, on `n1`.
+    fn on_node(closed: bool) -> App {
+        let mut a = app(Tab::Nodes);
+        let nodes = vec![node("n0", !closed), node("n1", closed)];
+        crate::app::apply_nodes(&mut a, KindUpdate::Listed(nodes));
+        a.selected = 1;
+        a
+    }
+
+    #[test]
+    fn o_closes_an_open_node_and_opens_a_closed_one_from_the_row_and_the_popup() {
+        for (closed, detail) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut a = on_node(closed);
+            a.detail = detail;
+            assert_eq!(offers_cordon(&a), Some(!closed));
+            press(&mut a, KeyCode::Char('o'));
+            let op = Op::Cordon {
+                node: "n1".into(),
+                uid: "u-n1".into(),
+                cordon: !closed,
+            };
+            let step = Step::Check;
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+        }
+    }
+
+    #[test]
+    fn a_node_that_changes_under_the_dialog_does_not_turn_the_question_around() {
+        let mut a = on_node(false);
+        press(&mut a, KeyCode::Char('o'));
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        crate::app::apply_nodes(&mut a, KindUpdate::Applied(node("n1", true)));
+        assert_eq!(offers_cordon(&a), Some(false));
+        press(&mut a, KeyCode::Enter);
+        let sent = a.op_requests.last().unwrap();
+        assert_eq!(sent.step, Step::Send);
+        assert!(matches!(sent.op, Op::Cordon { cordon: true, .. }));
+        apply_op(&mut a, 1, sent_ok());
+        let says = "n1 is closed to new pods";
+        assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
+        assert!(a.follow.is_none() && a.confirm.is_none());
+    }
+
+    fn sent_ok() -> OpAnswer {
+        sent(true, "Done.")
+    }
+
+    #[test]
+    fn o_does_nothing_without_a_node_and_outside_nodes() {
+        let mut empty = on_node(false);
+        crate::app::apply_nodes(&mut empty, KindUpdate::Listed(vec![]));
+        let mut unread = on_node(false);
+        unread.overview = None;
+        let mut problem = on_node(false);
+        problem.tab = Tab::Problems;
+        problem.problems.findings = vec![crate::rules::Finding {
+            severity: crate::rules::Severity::Error,
+            kind: crate::rules::Kind::Node,
+            namespace: None,
+            name: "n1".into(),
+            container: None,
+            status: String::new(),
+            why: String::new(),
+            commands: vec![],
+        }];
+        problem.selected = 0;
+        for mut a in [empty, unread, problem, on_web(), on_running_pod()] {
+            assert_eq!(offers_cordon(&a), None);
+            for detail in [false, true] {
+                a.detail = detail;
+                press(&mut a, KeyCode::Char('o'));
+                assert!(a.confirm.is_none() && a.op_requests.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn o_goes_through_the_same_guards_as_the_other_writes() {
+        let mut a = on_node(false);
+        a.read_only = true;
+        press(&mut a, KeyCode::Char('o'));
+        assert!(a.confirm.is_none() && a.status.is_none() && offers_cordon(&a).is_none());
+        a.read_only = false;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Char('o'));
+        assert!(a.confirm.is_none() && a.status.is_some() && offers_cordon(&a).is_none());
+        a.name_clash = false;
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Char('o'));
+        assert!(a.confirm.is_none() && a.name_prompt.is_some());
     }
 }

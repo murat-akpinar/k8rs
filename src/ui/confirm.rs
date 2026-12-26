@@ -16,6 +16,8 @@ use crate::theme::Theme;
 pub const RESTART: &str = "⏎ restart";
 const SCALE: &str = "⏎ scale";
 const DELETE: &str = "⏎ delete";
+const CORDON: &str = "⏎ cordon";
+const UNCORDON: &str = "⏎ uncordon";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
@@ -54,6 +56,8 @@ fn enter(c: &Confirm) -> &'static str {
         Op::RolloutRestart { .. } => RESTART,
         Op::Scale { .. } => SCALE,
         Op::DeletePod { .. } => DELETE,
+        Op::Cordon { cordon: true, .. } => CORDON,
+        Op::Cordon { cordon: false, .. } => UNCORDON,
     }
 }
 
@@ -135,7 +139,10 @@ fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'stati
 }
 
 fn whole_name(object: &ObjectRef) -> String {
-    bounded(&format!("{}/{}", object.namespace, object.name))
+    match object.namespace {
+        Some(namespace) => bounded(&format!("{namespace}/{}", object.name)),
+        None => bounded(object.name),
+    }
 }
 
 fn title(verb: &str, object: &ObjectRef) -> String {
@@ -194,6 +201,8 @@ fn verb(c: &Confirm) -> &'static str {
         Op::RolloutRestart { .. } => "Restart",
         Op::Scale { .. } => "Scale",
         Op::DeletePod { .. } => "Delete",
+        Op::Cordon { cordon: true, .. } => "Close to new pods",
+        Op::Cordon { cordon: false, .. } => "Open to new pods",
     }
 }
 
@@ -981,6 +990,120 @@ pub(super) mod tests {
             press(&mut a, '?');
             assert!(!screen(120, 36, &a).join("\n").contains("delete the pod"));
             press(&mut a, '?');
+        }
+    }
+
+    fn on_node(closed: bool) -> App {
+        let mut a = on_web();
+        a.tab = Tab::Nodes;
+        let node = k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+            "metadata": {"name": "worker-2", "uid": "u"}, "spec": {"unschedulable": closed}}));
+        crate::app::apply_nodes(&mut a, crate::k8s::KindUpdate::Listed(vec![node.unwrap()]));
+        a
+    }
+
+    fn cordoning(cordon: bool, consequence: &str) -> Vec<String> {
+        let passed = answered(true, "Dry-run passed: Kubernetes would accept this.");
+        let mut a = dialog(passed);
+        a.tab = Tab::Nodes;
+        let c = a.confirm.as_mut().unwrap();
+        c.op = Op::Cordon {
+            node: "worker-2".into(),
+            uid: "u".into(),
+            cordon,
+        };
+        c.consequence = Some(consequence.into());
+        screen(80, 24, &a)
+    }
+
+    #[test]
+    fn a_cordon_and_an_uncordon_are_drawn_as_in_the_mockups() {
+        let rows = cordoning(
+            true,
+            "No new pods are placed on worker-2. The pods that run there stay. \
+             Kubernetes calls this cordon.",
+        );
+        let all = rows.join("\n");
+        for row in [
+            "╭─ Close to new pods · Node · worker-2 ────────────────────────────────╮",
+            "│  No new pods are placed on worker-2. The pods that run there stay.   │",
+            "│  Kubernetes calls this cordon.                                       │",
+            "╰────────────────────────────────────────────── ⏎ cordon   esc cancel ─╯",
+        ] {
+            assert!(all.contains(row), "{row}\n{all}");
+        }
+        assert!(rows[22].starts_with(" $ kubectl cordon worker-2 "), "{all}");
+
+        let rows = cordoning(
+            false,
+            "worker-2 takes new pods again. Pods that left it do not come back by themselves. \
+             Kubernetes calls this uncordon.",
+        );
+        let all = rows.join("\n");
+        for row in [
+            "╭─ Open to new pods · Node · worker-2 ─────────────────────────────────╮",
+            "│  worker-2 takes new pods again. Pods that left it do not come back   │",
+            "│  by themselves. Kubernetes calls this uncordon.                      │",
+            "╰──────────────────────────────────────────── ⏎ uncordon   esc cancel ─╯",
+        ] {
+            assert!(all.contains(row), "{row}\n{all}");
+        }
+        assert!(
+            rows[22].starts_with(" $ kubectl uncordon worker-2 "),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn the_cordon_key_is_named_after_what_it_would_do_and_only_where_it_works() {
+        for (closed, line, popup, help) in [
+            (
+                false,
+                "o cordon",
+                "o close to new pods",
+                "o                 cordon ",
+            ),
+            (
+                true,
+                "o uncordon",
+                "o open to new pods",
+                "o                 uncordon ",
+            ),
+        ] {
+            let mut a = on_node(closed);
+            for (w, h, gap) in [(120, 36, "   "), (80, 24, "  ")] {
+                let rows = screen(w, h, &a);
+                let wanted = format!("⏎ detail{gap}{line}{gap}j/k move");
+                assert!(
+                    rows[usize::from(h) - 1].contains(&wanted),
+                    "{}",
+                    rows.join("\n")
+                );
+                for detail in [false, true] {
+                    a.detail = detail;
+                    press(&mut a, '?');
+                    let all = screen(w, h, &a).join("\n");
+                    assert!(all.contains(help), "{all}");
+                    press(&mut a, '?');
+                }
+                let all = screen(w, h, &a).join("\n");
+                let row = format!("│  d describe   y YAML   {popup} ");
+                assert!(all.contains(&row), "{all}");
+                a.detail = false;
+            }
+            a.read_only = true;
+            for detail in [false, true] {
+                a.detail = detail;
+                assert!(
+                    !screen(120, 36, &a)
+                        .join("\n")
+                        .contains(line.split(' ').nth(1).unwrap())
+                );
+                assert!(!screen(120, 36, &a).join("\n").contains(popup));
+                press(&mut a, '?');
+                assert!(!screen(120, 36, &a).join("\n").contains(help));
+                press(&mut a, '?');
+            }
         }
     }
 }

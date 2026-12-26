@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
-use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use k8s_openapi::serde_json::{Value, json};
@@ -16,7 +16,9 @@ use kube::{Api, Client};
 use crate::audit::{AuditEntry, AuditLog};
 use crate::delete;
 use crate::follow::rollout;
-use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
+use crate::k8s::{
+    API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, cordoned, named_command, within,
+};
 use crate::owner::{
     Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, ReplicaSets, owner_of, read_owner,
 };
@@ -100,6 +102,12 @@ pub enum Op {
         // The user was told that nothing starts it again.
         gone: bool,
     },
+    Cordon {
+        node: String,
+        uid: String,
+        // `false` opens it again.
+        cordon: bool,
+    },
 }
 
 // An object's name for a sentence on the screen, never for a call: it is cleaned and cut.
@@ -110,7 +118,8 @@ pub fn object_label(namespace: &str, name: &str) -> String {
 // What a write changes, whatever its kind.
 pub struct ObjectRef<'a> {
     resource: ApiResource,
-    pub namespace: &'a str,
+    // A node has none.
+    pub namespace: Option<&'a str>,
     pub name: &'a str,
     uid: &'a str,
 }
@@ -121,7 +130,10 @@ impl ObjectRef<'_> {
     }
 
     pub fn label(&self) -> String {
-        object_label(self.namespace, self.name)
+        match self.namespace {
+            Some(namespace) => object_label(namespace, self.name),
+            None => fit_text(&bounded(self.name), LABEL_MAX),
+        }
     }
 }
 
@@ -129,7 +141,7 @@ impl Target {
     pub fn object(&self) -> ObjectRef<'_> {
         ObjectRef {
             resource: self.kind.resource(),
-            namespace: &self.namespace,
+            namespace: Some(&self.namespace),
             name: &self.name,
             uid: &self.uid,
         }
@@ -151,7 +163,7 @@ impl Op {
     pub fn workload(&self) -> Option<&Target> {
         match self {
             Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => Some(target),
-            Self::DeletePod { .. } => None,
+            Self::DeletePod { .. } | Self::Cordon { .. } => None,
         }
     }
 
@@ -165,8 +177,14 @@ impl Op {
                 ..
             } => ObjectRef {
                 resource: ApiResource::erase::<Pod>(&()),
-                namespace,
+                namespace: Some(namespace),
                 name,
+                uid,
+            },
+            Self::Cordon { node, uid, .. } => ObjectRef {
+                resource: ApiResource::erase::<Node>(&()),
+                namespace: None,
+                name: node,
                 uid,
             },
         }
@@ -178,6 +196,8 @@ impl Op {
             Self::RolloutRestart { .. } => "restart",
             Self::Scale { .. } => "scale",
             Self::DeletePod { .. } => "delete",
+            Self::Cordon { cordon: true, .. } => "cordon",
+            Self::Cordon { cordon: false, .. } => "uncordon",
         }
     }
 
@@ -187,6 +207,7 @@ impl Op {
             Self::RolloutRestart { .. } => "restart".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
             Self::DeletePod { .. } => "deletion".into(),
+            Self::Cordon { .. } => self.verb().into(),
         }
     }
 
@@ -195,6 +216,8 @@ impl Op {
         let name = self.object().label();
         match self {
             Self::DeletePod { .. } => format!("{name} was deleted"),
+            Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
+            Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
             _ => format!("{name}: {} accepted", self.what()),
         }
     }
@@ -202,7 +225,7 @@ impl Op {
     // What a role has to name for the right to it.
     fn right(&self) -> &'static str {
         match self {
-            Self::RolloutRestart { .. } | Self::Scale { .. } => "patch",
+            Self::RolloutRestart { .. } | Self::Scale { .. } | Self::Cordon { .. } => "patch",
             Self::DeletePod { .. } => "delete",
         }
     }
@@ -210,7 +233,7 @@ impl Op {
     fn resource(&self) -> String {
         let resource = self.object().resource.plural;
         match self {
-            Self::RolloutRestart { .. } | Self::DeletePod { .. } => resource,
+            Self::RolloutRestart { .. } | Self::DeletePod { .. } | Self::Cordon { .. } => resource,
             Self::Scale { .. } => format!("{resource}/scale"),
         }
     }
@@ -226,8 +249,10 @@ impl Op {
                 (target.kind.scale_command(), number)
             }
             Self::DeletePod { .. } => ("kubectl delete pod", ShellCommand::default()),
+            Self::Cordon { cordon: true, .. } => ("kubectl cordon", ShellCommand::default()),
+            Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
         };
-        let flags = flags.namespace(Some(object.namespace));
+        let flags = flags.namespace(object.namespace);
         named_command(command, &[object.name], flags)
     }
 }
@@ -316,7 +341,11 @@ impl Ops {
             Ok::<Value, String>(object.data)
         };
         match op {
-            Op::DeletePod { .. } => self.deletion(&chosen).await,
+            Op::DeletePod { namespace, .. } => self.deletion(namespace, &chosen).await,
+            Op::Cordon { cordon, .. } => {
+                let node = read(Api::<Node>::all(self.client.clone()), &chosen).await?;
+                cordoning(&chosen.label(), *cordon, cordoned(&node))
+            }
             Op::RolloutRestart { target, .. } => {
                 let text = consequence(target, &data().await?)?;
                 Ok(Told {
@@ -331,12 +360,9 @@ impl Ops {
         }
     }
 
-    async fn deletion(&self, chosen: &ObjectRef<'_>) -> Result<Told, String> {
-        let pod: Pod = read(
-            Api::namespaced(self.client.clone(), chosen.namespace),
-            chosen,
-        )
-        .await?;
+    async fn deletion(&self, namespace: &str, chosen: &ObjectRef<'_>) -> Result<Told, String> {
+        let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
+        let pod = read(pods, chosen).await?;
         let owner = match owner_of(&pod) {
             PodOwner::Known(owner) => owner,
             PodOwner::Behind(rs) => match read_owner(&self.client, &rs).await {
@@ -437,6 +463,11 @@ impl Ops {
                 let call = api.delete(name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
+            Op::Cordon { node, uid, cordon } => {
+                let patch = Patch::Merge(cordon_patch(uid, *cordon));
+                let call = api.patch(node, &params, &patch);
+                within(API_TIMEOUT, call).await.map(|_| None)
+            }
         }
     }
 
@@ -445,7 +476,7 @@ impl Ops {
         let entry = AuditEntry {
             at: Timestamp::now(),
             context: self.context.clone(),
-            namespace: Some(object.namespace.into()),
+            namespace: object.namespace.map(Into::into),
             kind: object.kind().into(),
             name: object.name.into(),
             kubectl: op.kubectl().to_string(),
@@ -472,6 +503,26 @@ fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<To
     Ok(Told {
         text,
         needs_name,
+        owner: None,
+    })
+}
+
+fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
+    let text = match (cordon, closed) {
+        (true, true) => return Err(format!("{node} is already closed to new pods.")),
+        (false, false) => return Err(format!("{node} already takes new pods.")),
+        (true, false) => format!(
+            "No new pods are placed on {node}. The pods that run there stay. \
+             Kubernetes calls this cordon."
+        ),
+        (false, true) => format!(
+            "{node} takes new pods again. Pods that left it do not come back by themselves. \
+             Kubernetes calls this uncordon."
+        ),
+    };
+    Ok(Told {
+        text,
+        needs_name: false,
         owner: None,
     })
 }
@@ -509,8 +560,15 @@ fn scale_patch(uid: &str, to: i32) -> Value {
     json!({ "metadata": { "uid": uid }, "spec": { "replicas": to } })
 }
 
+fn cordon_patch(uid: &str, cordon: bool) -> Value {
+    json!({ "metadata": { "uid": uid }, "spec": { "unschedulable": cordon } })
+}
+
 pub fn api(client: &Client, object: &ObjectRef) -> Api<DynamicObject> {
-    Api::namespaced_with(client.clone(), object.namespace, &object.resource)
+    match object.namespace {
+        Some(namespace) => Api::namespaced_with(client.clone(), namespace, &object.resource),
+        None => Api::all_with(client.clone(), &object.resource),
+    }
 }
 
 // The object, if it is still the one that was chosen.
@@ -538,9 +596,10 @@ fn made_anew(object: &ObjectRef) -> String {
     format!("{name} was deleted and made again since you chose it. Close this and choose it again.")
 }
 
-fn may_not(verb: &str, resource: &str, namespace: &str) -> String {
+fn may_not(verb: &str, resource: &str, namespace: Option<&str>) -> String {
+    let place = namespace.map_or_else(String::new, |ns| format!(" in namespace {ns}"));
     bounded(&format!(
-        "You may not do this: 403, {verb} {resource} in namespace {namespace}."
+        "You may not do this: 403, {verb} {resource}{place}."
     ))
 }
 
@@ -1487,6 +1546,134 @@ mod tests {
             assert_eq!(checked.consequence.as_deref(), Some(says));
             assert_eq!(checked.owner, Some(Owner::None));
             clean(&path);
+        }
+    }
+
+    fn cordon(cordon: bool) -> Op {
+        Op::Cordon {
+            node: "worker-2".into(),
+            uid: "u-1".into(),
+            cordon,
+        }
+    }
+
+    const OPEN_NODE: &str = r#"{"metadata":{"name":"worker-2","uid":"u-1"},"spec":{}}"#;
+    const CLOSED_NODE: &str =
+        r#"{"metadata":{"name":"worker-2","uid":"u-1"},"spec":{"unschedulable":true}}"#;
+
+    #[test]
+    fn the_patch_of_a_cordon_sets_only_unschedulable_on_the_chosen_node() {
+        for (cordon, text) in [
+            (
+                true,
+                r#"{"metadata":{"uid":"u-1"},"spec":{"unschedulable":true}}"#,
+            ),
+            (
+                false,
+                r#"{"metadata":{"uid":"u-1"},"spec":{"unschedulable":false}}"#,
+            ),
+        ] {
+            assert_eq!(cordon_patch("u-1", cordon).to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_cordon_and_an_uncordon_are_tried_then_sent_and_leave_their_lines() {
+        for (close, node, says, command) in [
+            (
+                true,
+                OPEN_NODE,
+                "No new pods are placed on worker-2. The pods that run there stay. \
+                 Kubernetes calls this cordon.",
+                "kubectl cordon worker-2",
+            ),
+            (
+                false,
+                CLOSED_NODE,
+                "worker-2 takes new pods again. Pods that left it do not come back by \
+                 themselves. Kubernetes calls this uncordon.",
+                "kubectl uncordon worker-2",
+            ),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, node);
+            let path = scratch("cordon");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&cordon(close))).unwrap();
+            assert_eq!(checked.consequence.as_deref(), Some(says));
+            assert!(checked.verdict.allowed && !checked.needs_name);
+            assert!(runtime.block_on(ops.apply(&cordon(close))).unwrap().ok);
+            let sent: Vec<String> = requests.try_iter().collect();
+            let patches: Vec<&String> = sent.iter().filter(|r| r.starts_with("PATCH ")).collect();
+            let [tried, sent] = patches[..] else {
+                panic!("{sent:?}");
+            };
+            assert!(
+                tried.starts_with("PATCH /api/v1/nodes/worker-2?&dryRun=All"),
+                "{tried}"
+            );
+            assert!(sent.starts_with("PATCH /api/v1/nodes/worker-2?"), "{sent}");
+            assert!(!sent.contains("dryRun"), "{sent}");
+            let body =
+                format!(r#"{{"metadata":{{"uid":"u-1"}},"spec":{{"unschedulable":{close}}}}}"#);
+            assert!(tried.ends_with(&body) && sent.ends_with(&body), "{sent}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                text.contains(&format!("\t-\tNode\tworker-2\t{command}\t")),
+                "{text}"
+            );
+            assert_eq!(
+                outcomes(&path),
+                [
+                    "dry-run: Dry-run passed: Kubernetes would accept this.",
+                    "sending",
+                    "Done."
+                ]
+            );
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_node_that_is_so_already_or_was_made_anew_is_not_changed() {
+        let anew = "worker-2 was deleted and made again since you chose it. \
+                    Close this and choose it again.";
+        const OTHER: &str = r#"{"metadata":{"name":"worker-2","uid":"u-2"},"spec":{}}"#;
+        for (close, node, says) in [
+            (true, CLOSED_NODE, "worker-2 is already closed to new pods."),
+            (false, OPEN_NODE, "worker-2 already takes new pods."),
+            (true, OTHER, anew),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, node);
+            let path = scratch("cordon-already");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&cordon(close))).unwrap();
+            assert_eq!(checked.verdict.message, says);
+            assert!(!checked.verdict.allowed);
+            let outcome = runtime.block_on(ops.apply(&cordon(close))).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            let refused = format!("refused: {says}");
+            assert_eq!(outcomes(&path), [&refused, "sending", &refused]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_node_is_named_without_a_namespace() {
+        let missing = r#"nodes "worker-2" is forbidden: User "u" cannot patch resource "nodes" in API group "" at the cluster scope"#;
+        let refused = outcome(&cordon(true), Err(api_error(403, missing)));
+        assert_eq!(refused.message, "You may not do this: 403, patch nodes.");
+        let unreadable = unread(&cordon(true).object(), api_error(403, "forbidden"));
+        assert_eq!(unreadable, "You may not do this: 403, get nodes.");
+        for (close, verb, accepted) in [
+            (true, "cordon", "worker-2 is closed to new pods"),
+            (false, "uncordon", "worker-2 takes new pods again"),
+        ] {
+            let op = cordon(close);
+            assert_eq!((op.verb(), op.what().as_str()), (verb, verb));
+            assert_eq!(op.accepted(), accepted);
         }
     }
 }

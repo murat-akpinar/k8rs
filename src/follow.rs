@@ -72,7 +72,7 @@ pub fn goal_of(op: &Op) -> Option<Goal> {
         Op::Scale { from, .. } => Some(Goal::Scale {
             from: i64::from(*from),
         }),
-        Op::DeletePod { .. } => None,
+        Op::DeletePod { .. } | Op::Cordon { .. } => None,
     }
 }
 

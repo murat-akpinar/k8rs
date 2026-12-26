@@ -6,8 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_delete,
-    offers_restart, offers_scale, offers_writes, selected_subject, table_len,
+    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_cordon,
+    offers_delete, offers_restart, offers_scale, offers_writes, selected_subject, table_len,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -65,6 +65,8 @@ const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
 const WRITES_KEYS: (&str, &str) = ("t · s", "restart · scale");
 const WRITES_OWNER: (&str, &str) = ("t · s", "restart · scale its owner");
 const DELETE: (&str, &str) = ("Delete", "delete the pod");
+const CORDON: (&str, &str) = ("o", "cordon");
+const UNCORDON: (&str, &str) = ("o", "uncordon");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -137,6 +139,10 @@ fn write_keys(
     offers_restart(app).then_some(keys)
 }
 
+fn cordon_key(app: &App) -> Option<(&'static str, &'static str)> {
+    offers_cordon(app).map(|cordon| if cordon { CORDON } else { UNCORDON })
+}
+
 fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
@@ -145,7 +151,11 @@ fn popup_keys(app: &App) -> Keys {
             keys.extend(offers_delete(app).then_some(DELETE));
             keys
         }
-        Some(Subject::Node { .. }) => vec![CLOSE_POPUP, DESCRIBE_YAML],
+        Some(Subject::Node { .. }) => {
+            let mut keys = vec![CLOSE_POPUP, DESCRIBE_YAML];
+            keys.extend(cordon_key(app));
+            keys
+        }
         Some(Subject::Kind { .. }) | None => vec![CLOSE_POPUP],
     }
 }
@@ -171,7 +181,11 @@ fn log_keys(app: &App, view: &LogView) -> Keys {
 fn tab_keys(app: &App) -> Keys {
     let rows = has_rows(app);
     match app.tab {
-        Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
+        Tab::Nodes if rows => {
+            let mut keys = vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML];
+            keys.extend(cordon_key(app));
+            keys
+        }
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
