@@ -14,3 +14,7 @@ ratatui = "0.30.2"
 serde-saphyr = "2.2.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "time"] }
 x509-parser = "0.18.1"
+
+[lints.clippy]
+# eprintln! panics when the terminal is gone; print_error (src/main.rs) does not.
+print_stderr = "warn"
