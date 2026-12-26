@@ -7,6 +7,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `img/logo.png` → the logo at the top of both READMEs
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
+- `tests/closed_terminal.rs` → runs the built binary with a stderr that cannot be written
 - `tests/fixtures/` → test data: `deployments/web`, `statefulsets/db`, `daemonsets/kindnet`, `services/{kube-dns,orphan}`, `jobs/{broken-job,migrate}` (+ `broken-job-pod`), `cronjobs/tick`, `ingresses/dead-end`, `networkpolicies/web-allow-all`, `pvcs/{data,unbound}`, `pvs/data`, `configmaps/app-settings`, `storageclasses/standard` (JSON plus the `kubectl get --no-headers` line), `rbac/{role,rolebinding}-pod-reader` and `gateway-api/{gatewayclass-k8rs-none,gateway-front,httproute-front}` (JSON only), `cert.pem` (self-signed certificate, no key), `kubeconfig/minimal.yaml` (one fake cluster, context and user, no credentials), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `clippy.toml` → bans every write call of kube outside `src/ops.rs` (decision 014); a kube update goes through the list again
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
@@ -126,6 +127,7 @@ Look here before writing something new. If something already does the job, don't
 | end a call to the API server at a limit of its own (`within`) | src/k8s.rs |
 | read or change the marks file off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
+| a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!` | src/main.rs |
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
 | cut text to a width with `…` (`fit_text`) | src/ui.rs |

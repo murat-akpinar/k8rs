@@ -1240,6 +1240,11 @@ fn forward<K: Send + 'static>(
     });
 }
 
+// Not eprintln: it panics when the terminal is gone, and ratatui's panic hook then aborts.
+fn print_error(text: &str) {
+    let _ = writeln!(std::io::stderr(), "k8rs: {text}");
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match parse(&args) {
@@ -1253,14 +1258,14 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Command::Invalid(msg) => {
-            eprintln!("k8rs: {msg}\n\n{USAGE}");
+            print_error(&format!("{msg}\n\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match start(options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("k8rs: {err}");
+            print_error(&err);
             ExitCode::FAILURE
         }
     }
@@ -1271,10 +1276,10 @@ fn choose_flavour(chosen: Option<Flavour>, path: Option<&Path>) -> Flavour {
     match (chosen, path) {
         (Some(flavour), Some(path)) => {
             if let Err(err) = write_saved(path, flavour) {
-                eprintln!(
-                    "k8rs: could not save the theme to {}: {err}",
+                print_error(&format!(
+                    "could not save the theme to {}: {err}",
                     path.display()
-                );
+                ));
             }
             flavour
         }
@@ -1383,19 +1388,18 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             leave_terminal(terminal);
             if let Some(text) = leave_ops(&mut app, &session, OP_EXIT_LIMIT) {
                 for line in text.lines() {
-                    let _ = writeln!(std::io::stderr(), "k8rs: {line}");
+                    print_error(line);
                 }
             }
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
-                // Not eprintln: it panics when the terminal is gone.
-                let _ = writeln!(std::io::stderr(), "k8rs: {text}");
+                print_error(&text);
             }
             result
         }
         Err(err) => {
             // Raw mode is on if only the alternate screen failed; otherwise this does nothing.
             if let Err(reset) = disable_raw_mode() {
-                eprintln!("k8rs: could not reset the terminal: {reset}");
+                print_error(&format!("could not reset the terminal: {reset}"));
             }
             Err(format!("needs an interactive terminal ({err})"))
         }

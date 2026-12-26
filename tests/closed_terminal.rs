@@ -1,0 +1,44 @@
+use std::fs::OpenOptions;
+use std::process::{Command, Stdio};
+
+// A write to /dev/full fails like one to a terminal that is gone.
+fn exit_code_with_unwritable_stderr(args: &[&str]) -> Option<i32> {
+    let full = OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let home = env!("CARGO_TARGET_TMPDIR");
+    // setsid: without a controlling terminal the TUI cannot start, wherever the test runs.
+    Command::new("setsid")
+        .args(["--wait", env!("CARGO_BIN_EXE_k8rs")])
+        .args(args)
+        .env("KUBECONFIG", "tests/fixtures/kubeconfig/minimal.yaml")
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("XDG_STATE_HOME", home)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(full)
+        .status()
+        .expect("setsid runs")
+        .code()
+}
+
+#[test]
+fn an_error_that_cannot_be_printed_still_exits_with_1() {
+    let code = exit_code_with_unwritable_stderr(&["--context", "missing"]);
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_missing_terminal_with_an_unwritable_stderr_still_exits_with_1() {
+    let code = exit_code_with_unwritable_stderr(&[]);
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_wrong_argument_with_an_unwritable_stderr_still_exits_with_2() {
+    let code = exit_code_with_unwritable_stderr(&["--no-such-flag"]);
+    assert_eq!(code, Some(2));
+}

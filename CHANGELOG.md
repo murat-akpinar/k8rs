@@ -201,6 +201,7 @@
 - Tell every cancel without an audit line when k8rs is left
 - Hide the mount options a storage driver repeats in a message
 - Follow a restart or a scale in the rare cases too
+- Exit normally when the terminal is gone and an error cannot be printed
 
 ### Maintenance
 
