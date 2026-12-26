@@ -2056,13 +2056,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot of the popup of a `lab/web-*` pod and of `lab/crash`
   - security-reviewer
 
-- [ ] Pasted text never presses a key (from the k9s comparison, 2026-12-25)
+- [x] Pasted text never presses a key (from the k9s comparison, 2026-12-25)
   - Why: k8rs does not turn on bracketed paste, so a paste arrives as single key presses (`spawn_terminal_reader` and the `Event::Key` arm, `src/main.rs`). Harmless while k8rs only reads; with write keys a paste can open a dialog and answer it. In k9s a paste scaled a Deployment to 1,000 (https://github.com/derailed/k9s/issues/4292, open). Comes before the first write key.
   - Ask the user first: does a paste go into the typed-name prompt and the number input, or are those typed by hand? The answer goes into `docs/screens.md`; Scale and Delete pod, which add those inputs, follow it. Into the `/` filter it goes as text, up to `MAX_FILTER`.
   - Uses: `EnableBracketedPaste` / `DisableBracketedPaste` and `Event::Paste` (crossterm 0.29, feature `bracketed-paste`, on by default); the `terminal-lifecycle` feature
   - Produces: a paste goes to an open text input, through `strip_control` and as one line, or nowhere. Leaving the terminal, by quit or by panic, turns it off again; ratatui's panic hook does not do that (`ratatui-0.30.2/src/init.rs`), so k8rs adds its own step.
   - Acceptance: unit tests: a paste holding `s`, digits and newlines changes nothing on every tab; in the filter it is text and does not press `Enter`
   - Acceptance: in tmux, `tmux paste-buffer -p` on Pods does nothing, and into `/` filters; after quitting, and after a panic (`K8RS_TEST_PANIC`), a paste into the shell shows no `200~`
+  - Decided by recommendation (unattended run), user to review:
+    - A paste into the typed-name prompt and the number input. Options: (a) typed by hand, the paste does nothing; (b) the paste goes in as text and `Enter` is still a separate key. Taken: (a): typing the name is the check that the right object is meant, and a pasted number is what went wrong in k9s. It costs typing a long pod name in "Delete pod". It already holds for the name prompt of a protected context.
+    - What the prompt says when a paste is ignored. Options: (a) nothing; (b) a new row "Type it by hand". Taken: (a): the rows of the approved mockups stay as they are, and the row under the input already says to type the name in "Delete pod".
+    - A paste of several lines into the filter. Options: (a) the line breaks are dropped and the parts joined; (b) only the first line; (c) a space for each break. Taken: (a): it is what `strip_control` does, and it repairs a name the terminal had wrapped.
+    - A paste longer than the filter takes. Options: (a) cut at `MAX_FILTER`; (b) refused whole. Taken: (a), as with typed text.
+    - Text that hides the end-of-paste code `ESC[201~` (found in the review). Options: (a) name the limit in `docs/screens.md`; (b) ignore keys that arrive right after a paste. Taken: (a): cleaning pasted text is the terminal's job (tmux 3.8a does it by default), crossterm ends the paste there, and a time limit would guess and could swallow real keys.
 
 - [ ] Rollout restart from the UI
   - Uses: `Owner::Workload(Target)` (`src/owner.rs`) for `t` on a pod; any other `Owner` offers no key. `refresh_owner` (`src/app/owner.rs`) reads the ReplicaSet only while the popup is open, so `t` on a row of the list has to ask for it too. `Op::RolloutRestart` can hold the `Target` in place of its four fields.

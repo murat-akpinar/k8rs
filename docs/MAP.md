@@ -160,4 +160,5 @@ Look here before writing something new. If something already does the job, don't
 | whether a node is Ready (`is_ready`) or closed to new pods (`cordoned`) | src/k8s.rs, src/k8s/nodes.rs |
 | whether a Service has a selector that no live pod of its namespace matches (`matches_no_pod`); the same rule as the pod count of Resources; Waste judges Services and Ingress backends with it | src/k8s/services.rs |
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |
+| pasted text: `handle_paste`, the only way in; a new text input takes a paste only if it is added there | src/app.rs |
 | tests: a function's time grows linearly with its input, two sizes compared instead of a fixed limit (`assert_linear`) | src/k8s.rs |

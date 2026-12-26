@@ -11,7 +11,7 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, apply_watched, bounded, by_key, trim_events,
+    apply_update, apply_watched, bounded, by_key, strip_control, trim_events,
 };
 use crate::marks::Marks;
 use crate::ops::Ops;
@@ -547,6 +547,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
+}
+
+// Text for the filter, or nothing: the name prompt is there to be typed by hand, and no paste is a key.
+pub fn handle_paste(app: &mut App, text: &str) {
+    if app.name_prompt.is_some() || !app.typing {
+        return;
+    }
+    set_filter(app, |f| {
+        let room = MAX_FILTER.saturating_sub(f.chars().count());
+        f.extend(strip_control(text).chars().take(room));
+    });
 }
 
 // Nothing is open over the tab. It sees `r` too: Analysis and Resources retry their own lists.

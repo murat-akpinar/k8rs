@@ -149,6 +149,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
 - **Letters used by read keys:** `b c d f g j k l n p q r v x y` and `G`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **A paste is never a key press.** It goes into the open `/` filter as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
@@ -3493,6 +3494,7 @@ A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at
 - **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`.
 - **The target is fixed when the dialog opens.** A change in the list behind it does not change it. A context switch closes it.
 - **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
+- **A name or a number is typed by hand:** a paste into a dialog's input does nothing. Typing it is the moment to read it.
 - **While a call is on its way** (`◌ Sending…`) no key works except Ctrl+C.
 - **After it:** on success the dialog closes and the status line says so. On failure it stays open and says why, so a failure is never missed.
 - **The server's reason** goes through `strip_control` and `bounded` like all API text, and takes at most 3 rows.

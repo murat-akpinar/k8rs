@@ -47,7 +47,10 @@ use tokio::sync::{mpsc as async_mpsc, watch};
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEvent};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
+};
+use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::disable_raw_mode;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -57,9 +60,9 @@ use crate::app::{
     RETRY_SECONDS, ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas,
     apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
     apply_marks, apply_nodes, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
-    connect_ops, handle_key, open_contexts, refresh_owner, refresh_problems, refresh_reports,
-    reset_for_context, resume_view, retry_kind, retry_version, wake_in, wants_retry,
-    wants_version_retry,
+    connect_ops, handle_key, handle_paste, open_contexts, refresh_owner, refresh_problems,
+    refresh_reports, reset_for_context, resume_view, retry_kind, retry_version, wake_in,
+    wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -1053,15 +1056,32 @@ fn stop_on_signal(session: &Session) -> Result<(), String> {
 // both print their errors. Leaving must stay silent.
 fn leave_terminal<B: ratatui::backend::Backend>(mut terminal: ratatui::Terminal<B>) {
     let _ = ratatui::try_restore();
+    paste_mode_off();
     let _ = terminal.show_cursor();
     std::mem::forget(terminal);
 }
 
+// A bracketed paste arrives as one `Event::Paste`, not as key presses. ratatui does not turn it off.
+fn paste_mode_off() {
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+}
+
+// Set before `try_init`, so ratatui's hook runs first and this one before the message is printed.
+fn add_paste_panic_hook() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        paste_mode_off();
+        hook(info);
+    }));
+}
+
 fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
+    add_paste_panic_hook();
     match ratatui::try_init() {
         Ok(mut terminal) => {
             begin_load(&session);
-            let result = run(&mut terminal, app, &session, &rx)
+            let result = execute!(std::io::stdout(), EnableBracketedPaste)
+                .and_then(|()| run(&mut terminal, app, &session, &rx))
                 .map_err(|err| format!("terminal error: {err}"));
             leave_terminal(terminal);
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
@@ -1208,6 +1228,7 @@ fn apply_store_msg(app: &mut App, msg: Msg) {
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
         Msg::Terminal(Event::Key(key)) => apply_key(app, session, key),
+        Msg::Terminal(Event::Paste(text)) => handle_paste(app, &text),
         Msg::Terminal(_) => {}
         Msg::Nodes(epoch, _)
         | Msg::Pods(epoch, _)
@@ -1558,6 +1579,82 @@ mod tests {
         app.writes_on = true;
         app.contexts_loading = true;
         app
+    }
+
+    fn paste(app: &mut App, text: &str) {
+        apply_msg(app, &session(), Msg::Terminal(Event::Paste(text.into())));
+    }
+
+    fn drawn(app: &App) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(120, 36);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| ui::draw(frame, app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn asked_for_anything(app: &App) -> bool {
+        app.quit
+            || app.contexts_request
+            || app.mark_request.is_some()
+            || app.switch_request.is_some()
+            || app.log_request.is_some()
+            || app.describe_request.is_some()
+            || app.yaml_request.is_some()
+    }
+
+    #[test]
+    fn a_paste_presses_no_key_on_any_tab() {
+        for tab in '1'..='6' {
+            let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char(tab)));
+            let before = drawn(&app);
+            paste(&mut app, "s42\r\nq?x/ldy\n3\n");
+            assert!(drawn(&app) == before, "tab {tab}");
+            assert!(!asked_for_anything(&app) && !app.typing, "tab {tab}");
+            assert!(app.filter.is_empty() && app.resources.row_filter.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open() {
+        for (tab, resources) in [('3', false), ('6', true)] {
+            let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char(tab)));
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('/')));
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('w')));
+            app.selected = 3;
+            paste(&mut app, "eb-\x1b[31m\r\nq2\t\n");
+            let filter = |app: &App| match resources {
+                true => app.resources.row_filter.clone(),
+                false => app.filter.clone(),
+            };
+            assert_eq!(filter(&app), "web-[31mq2", "tab {tab}");
+            assert!(app.typing && app.selected == 0 && !asked_for_anything(&app));
+            paste(&mut app, &"é".repeat(300));
+            assert_eq!(filter(&app).chars().count(), 253);
+            handle_key(&mut app, KeyEvent::from(KeyCode::Esc));
+            assert!(!app.typing && filter(&app).is_empty());
+            paste(&mut app, "web");
+            assert!(filter(&app).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_paste_does_not_fill_in_the_name_prompt() {
+        let mut app = with_writes_on(MarksFile::new(None, None).read());
+        (app.writes_on, app.contexts_loading) = (false, false);
+        app.typing = true;
+        app.name_prompt = Some(crate::app::NamePrompt {
+            ask: crate::app::Ask::TurnWritesOn,
+            raw: "prod".into(),
+            shown: "prod".into(),
+            name_clash: false,
+            typed: String::new(),
+        });
+        paste(&mut app, "prod\n");
+        let typed = app.name_prompt.as_ref().map(|p| p.typed.as_str());
+        assert_eq!(typed, Some(""));
+        assert!(!app.writes_on && app.filter.is_empty());
     }
 
     #[test]

@@ -121,6 +121,7 @@
 - Protect contexts so they start with writes off
 - Add the write gate and a rollout restart behind it
 - Name the owner behind a pod in its popup
+- Keep pasted text from pressing keys
 
 ### Fixes
 
