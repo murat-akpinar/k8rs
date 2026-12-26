@@ -44,6 +44,7 @@
 - Add regression and review rules
 - Record the move to Rust 1.101
 - Name the riskiest change in the box summary
+- Shorten the map and settle plugin precedence
 
 ### Features
 
