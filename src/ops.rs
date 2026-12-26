@@ -363,6 +363,22 @@ const CLOSED_ALREADY: &str = "The node is closed already. Each eviction gets its
 const DISKS_GO_NOW: &str = "Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again.";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
+// What `work` gave, or nothing when `stop` came first.
+pub async fn unless<T>(stop: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::pin!(stop);
+    let done = tokio::select! {
+        biased;
+        () = &mut stop => return None,
+        done = work => done,
+    };
+    // It may have come after it was asked in the poll that ended the work: ask once more.
+    tokio::select! {
+        biased;
+        () = &mut stop => None,
+        () = std::future::ready(()) => Some(done),
+    }
+}
+
 impl Ops {
     // `client` must not repeat a request by itself, as `Cluster.client` does; `watch_client` does not.
     pub fn new(context: String, client: Client, audit: AuditLog) -> Self {
@@ -511,13 +527,10 @@ impl Ops {
     ) -> Result<Option<Outcome>> {
         self.record(op, "sending")?;
         // The dialog may have been open for long: what refuses the check refuses the write too.
-        let now = tokio::select! {
-            biased;
-            () = stop => {
-                self.cancel(op)?;
-                return Ok(None);
-            }
-            now = self.consequence(op) => now,
+        let now = unless(stop, self.consequence(op)).await;
+        let Some(now) = now else {
+            self.cancel(op)?;
+            return Ok(None);
         };
         let changed = match now {
             Ok(now) => untold(op, &now),
@@ -1543,6 +1556,23 @@ pub mod tests {
         let refused = format!("refused: {says}");
         assert_eq!(outcomes(&path), ["sending", refused.as_str()]);
         clean(&path);
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_the_work_ends_still_counts() {
+        let runtime = Runtime::new().unwrap();
+        for (comes, expected) in [(true, None), (false, Some("answer"))] {
+            let stopped = std::cell::Cell::new(false);
+            let stop = std::future::poll_fn(|_| match stopped.get() {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            });
+            let work = async {
+                stopped.set(comes);
+                "answer"
+            };
+            assert_eq!(runtime.block_on(unless(stop, work)), expected);
+        }
     }
 
     #[test]

@@ -8,7 +8,9 @@ use crate::drain::{
     NodeDrain, PodRef, SkipReason, budgets_in_the_way, listed, pods_text, shared_text,
 };
 use crate::k8s::{Mark, bounded};
-use crate::ops::{NOTHING, Op, Ops, Outcome, no_line, node_label, object_label, without_lead};
+use crate::ops::{
+    NOTHING, Op, Ops, Outcome, no_line, node_label, object_label, unless, without_lead,
+};
 
 // --- START FEATURE: drain-node ---
 // The one write that changes more than one object (decision 014). One pod at a time, and nothing is
@@ -292,11 +294,7 @@ async fn quit(halt: &mut watch::Receiver<Halt>) {
 // What `work` gave, or nothing when k8rs was left first.
 async fn unless_quit<T>(halt: &watch::Receiver<Halt>, work: impl Future<Output = T>) -> Option<T> {
     let mut halt = halt.clone();
-    tokio::select! {
-        biased;
-        () = quit(&mut halt) => None,
-        done = work => Some(done),
-    }
+    unless(quit(&mut halt), work).await
 }
 
 impl<T: Fn(Progress)> Run<'_, T> {
