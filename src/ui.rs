@@ -2,6 +2,7 @@ mod analysis;
 mod confirm;
 mod contexts;
 mod describe;
+mod drain;
 mod failure;
 mod guard;
 mod help;
@@ -27,7 +28,8 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_cordon,
-    offers_delete, offers_restart, offers_scale, restart_owner, selected_subject, shown_status,
+    offers_delete, offers_drain, offers_restart, offers_scale, restart_owner, selected_subject,
+    shown_status,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -484,7 +486,8 @@ fn popup_keys(app: &App) -> Vec<String> {
                 true => "   o close to new pods",
                 false => "   o open to new pods",
             });
-            format!("  d describe   y YAML{cordon}")
+            let drain = if offers_drain(app) { "   i drain" } else { "" };
+            format!("  d describe   y YAML{cordon}{drain}")
         }
         Some(Subject::Kind { .. }) | None => return Vec::new(),
     };
@@ -622,6 +625,7 @@ const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
 const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
+const DRAIN_HINT: &str = "i drain";
 const DETAIL_HINT: &str = "⏎ detail";
 
 // The write keys of the row, after its read keys.
@@ -632,6 +636,7 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
         .into_iter()
         .chain(offers_scale(app).then_some(SCALE_HINT))
         .chain(cordon)
+        .chain(offers_drain(app).then_some(DRAIN_HINT))
 }
 
 fn hints(app: &App) -> Vec<&'static str> {

@@ -7,7 +7,8 @@ use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_cordon,
-    offers_delete, offers_restart, offers_scale, offers_writes, selected_subject, table_len,
+    offers_delete, offers_drain, offers_restart, offers_scale, offers_writes, selected_subject,
+    table_len,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -67,6 +68,7 @@ const WRITES_OWNER: (&str, &str) = ("t · s", "restart · scale its owner");
 const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const CORDON: (&str, &str) = ("o", "cordon");
 const UNCORDON: (&str, &str) = ("o", "uncordon");
+const DRAIN: (&str, &str) = ("i", "drain");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -154,6 +156,7 @@ fn popup_keys(app: &App) -> Keys {
         Some(Subject::Node { .. }) => {
             let mut keys = vec![CLOSE_POPUP, DESCRIBE_YAML];
             keys.extend(cordon_key(app));
+            keys.extend(offers_drain(app).then_some(DRAIN));
             keys
         }
         Some(Subject::Kind { .. }) | None => vec![CLOSE_POPUP],
@@ -184,6 +187,7 @@ fn tab_keys(app: &App) -> Keys {
         Tab::Nodes if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML];
             keys.extend(cordon_key(app));
+            keys.extend(offers_drain(app).then_some(DRAIN));
             keys
         }
         Tab::Problems if rows => {

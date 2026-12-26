@@ -1,26 +1,33 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Node, Pod};
+use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use k8s_openapi::serde_json::{Value, json};
 use kube::api::{
-    ApiResource, DeleteParams, DynamicObject, Patch, PatchParams, Preconditions, Resource,
+    ApiResource, DeleteParams, DynamicObject, EvictParams, ListParams, Patch, PatchParams,
+    PostParams, Preconditions, Resource,
 };
 use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
 use crate::delete;
+use crate::drain::{NodeDrain, PodRef, would_be_lost};
+use crate::evict::Plan;
 use crate::follow::rollout;
 use crate::k8s::{
-    API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, cordoned, named_command, within,
+    API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned, named_command,
+    slim, slim_pdb, within,
 };
 use crate::owner::{
-    Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, ReplicaSets, owner_of, read_owner,
+    Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, ReplicaSets, not_allowed_or, owner_of,
+    read_owner,
 };
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
@@ -108,6 +115,16 @@ pub enum Op {
         // `false` opens it again.
         cordon: bool,
     },
+    // Never sent as one call: `evict::drain` closes the node, then evicts pod by pod.
+    Drain {
+        node: String,
+        uid: String,
+    },
+    // One pod of a drain of `node`.
+    Evict {
+        node: String,
+        pod: PodRef,
+    },
 }
 
 // An object's name for a sentence on the screen, never for a call: it is cleaned and cut.
@@ -132,9 +149,13 @@ impl ObjectRef<'_> {
     pub fn label(&self) -> String {
         match self.namespace {
             Some(namespace) => object_label(namespace, self.name),
-            None => fit_text(&bounded(self.name), LABEL_MAX),
+            None => node_label(self.name),
         }
     }
+}
+
+pub fn node_label(name: &str) -> String {
+    fit_text(&bounded(name), LABEL_MAX)
 }
 
 impl Target {
@@ -163,7 +184,7 @@ impl Op {
     pub fn workload(&self) -> Option<&Target> {
         match self {
             Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => Some(target),
-            Self::DeletePod { .. } | Self::Cordon { .. } => None,
+            _ => None,
         }
     }
 
@@ -181,7 +202,13 @@ impl Op {
                 name,
                 uid,
             },
-            Self::Cordon { node, uid, .. } => ObjectRef {
+            Self::Evict { pod, .. } => ObjectRef {
+                resource: ApiResource::erase::<Pod>(&()),
+                namespace: Some(&pod.namespace),
+                name: &pod.name,
+                uid: &pod.uid,
+            },
+            Self::Cordon { node, uid, .. } | Self::Drain { node, uid } => ObjectRef {
                 resource: ApiResource::erase::<Node>(&()),
                 namespace: None,
                 name: node,
@@ -198,6 +225,8 @@ impl Op {
             Self::DeletePod { .. } => "delete",
             Self::Cordon { cordon: true, .. } => "cordon",
             Self::Cordon { cordon: false, .. } => "uncordon",
+            Self::Drain { .. } => "drain",
+            Self::Evict { .. } => "evict",
         }
     }
 
@@ -207,7 +236,8 @@ impl Op {
             Self::RolloutRestart { .. } => "restart".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
             Self::DeletePod { .. } => "deletion".into(),
-            Self::Cordon { .. } => self.verb().into(),
+            Self::Cordon { .. } | Self::Drain { .. } => self.verb().into(),
+            Self::Evict { .. } => "eviction".into(),
         }
     }
 
@@ -225,21 +255,28 @@ impl Op {
     // What a role has to name for the right to it.
     fn right(&self) -> &'static str {
         match self {
-            Self::RolloutRestart { .. } | Self::Scale { .. } | Self::Cordon { .. } => "patch",
             Self::DeletePod { .. } => "delete",
+            Self::Evict { .. } => "create",
+            _ => "patch",
         }
     }
 
     fn resource(&self) -> String {
         let resource = self.object().resource.plural;
         match self {
-            Self::RolloutRestart { .. } | Self::DeletePod { .. } | Self::Cordon { .. } => resource,
             Self::Scale { .. } => format!("{resource}/scale"),
+            Self::Evict { .. } => format!("{resource}/eviction"),
+            _ => resource,
         }
     }
 
     pub fn kubectl(&self) -> ShellCommand {
         let object = self.object();
+        // kubectl has no command for one eviction, so its line names the drain it belongs to.
+        let (name, namespace) = match self {
+            Self::Evict { node, .. } => (node.as_str(), None),
+            _ => (object.name, object.namespace),
+        };
         let (command, flags) = match self {
             Self::RolloutRestart { target, .. } => {
                 (target.kind.restart_command(), ShellCommand::default())
@@ -251,9 +288,11 @@ impl Op {
             Self::DeletePod { .. } => ("kubectl delete pod", ShellCommand::default()),
             Self::Cordon { cordon: true, .. } => ("kubectl cordon", ShellCommand::default()),
             Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
+            Self::Drain { .. } | Self::Evict { .. } => {
+                ("kubectl drain", " --ignore-daemonsets".into())
+            }
         };
-        let flags = flags.namespace(object.namespace);
-        named_command(command, &[object.name], flags)
+        named_command(command, &[name], flags.namespace(namespace))
     }
 }
 
@@ -275,6 +314,8 @@ pub struct Checked {
     pub owner: Option<Owner>,
     // It cannot be undone, so `Enter` is not enough.
     pub needs_name: bool,
+    // What a drain would do, also when it is refused.
+    pub plan: Option<Plan>,
     pub verdict: Verdict,
 }
 
@@ -292,6 +333,16 @@ pub struct Outcome {
     pub message: String,
 }
 
+impl Outcome {
+    pub fn refused(message: String) -> Self {
+        Self {
+            ok: false,
+            template: None,
+            message,
+        }
+    }
+}
+
 pub struct Ops {
     context: String,
     client: Client,
@@ -302,6 +353,13 @@ const LABEL_MAX: usize = 60;
 const FIELD_MANAGER: &str = "k8rs";
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 const CONFLICT: u16 = 409;
+const TOO_MANY: u16 = 429;
+const BUDGETS: &str = "poddisruptionbudgets";
+const NOT_DONE: &str = "Not done.";
+// How the first line of a message ends when a read or a dry-run failed.
+pub const NOTHING: &str = "Nothing was changed.";
+const UNCHANGED: &str = "nothing was changed.";
+const CLOSED_ALREADY: &str = "The node is closed already. Each eviction gets its own dry-run.";
 const DISKS_GO_NOW: &str = "Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again.";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
@@ -317,6 +375,9 @@ impl Ops {
 
     // The dry-run, after a read that says what the change will do or why it would be pointless.
     pub async fn check(&self, op: &Op) -> Result<Checked> {
+        if matches!(op, Op::Drain { .. }) {
+            return self.check_drain(op).await;
+        }
         let (told, verdict) = match self.consequence(op).await {
             Ok(told) => (Some(told), self.dry_run(op).await?),
             Err(message) => {
@@ -330,6 +391,40 @@ impl Ops {
             needs_name: told.as_ref().is_some_and(|told| told.needs_name),
             owner: told.as_ref().and_then(|told| told.owner.clone()),
             consequence: told.map(|told| told.text),
+            plan: None,
+            verdict,
+        })
+    }
+
+    // Of a drain only the cordon is tried here; each eviction is, right before it is sent.
+    async fn check_drain(&self, op: &Op) -> Result<Checked> {
+        let plan = self.plan(op).await;
+        let refusal = match &plan {
+            Ok(plan) => plan.refusal(),
+            Err(why) => Some(why.clone()),
+        };
+        let plan = plan.ok();
+        let verdict = match refusal {
+            Some(message) => {
+                self.record(op, &format!("refused: {message}"))?;
+                let allowed = false;
+                Verdict { allowed, message }
+            }
+            None if plan.as_ref().is_some_and(|plan| plan.closed) => {
+                self.record(op, &format!("dry-run: {CLOSED_ALREADY}"))?;
+                Verdict {
+                    allowed: true,
+                    message: CLOSED_ALREADY.into(),
+                }
+            }
+            None => self.dry_run(op).await?,
+        };
+        Ok(Checked {
+            replica_sets: Ok(HashMap::new()),
+            consequence: plan.as_ref().map(Plan::consequence),
+            owner: None,
+            needs_name: true,
+            plan,
             verdict,
         })
     }
@@ -345,6 +440,19 @@ impl Ops {
             Op::Cordon { cordon, .. } => {
                 let node = read(Api::<Node>::all(self.client.clone()), &chosen).await?;
                 cordoning(&chosen.label(), *cordon, cordoned(&node))
+            }
+            Op::Drain { .. } => {
+                let plan = self.plan(op).await?;
+                plan.refusal().map_or(Ok(()), Err)?;
+                Ok(Told {
+                    text: plan.consequence(),
+                    needs_name: true,
+                    owner: None,
+                })
+            }
+            Op::Evict { pod, .. } => {
+                let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
+                evicting(&read(pods, &chosen).await?)
             }
             Op::RolloutRestart { target, .. } => {
                 let text = consequence(target, &data().await?)?;
@@ -391,21 +499,34 @@ impl Ops {
 
     // The line before the call is what a full disk, a crash or Ctrl+C cannot take away (decision 016).
     pub async fn apply(&self, op: &Op) -> Result<Outcome> {
+        let sent = self.apply_unless(op, std::future::pending()).await?;
+        Ok(sent.unwrap_or_else(|| Outcome::refused(NOTHING.into())))
+    }
+
+    // Nothing when `stop` came before the call was sent; from then on its answer is waited for.
+    pub async fn apply_unless(
+        &self,
+        op: &Op,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Option<Outcome>> {
         self.record(op, "sending")?;
         // The dialog may have been open for long: what refuses the check refuses the write too.
-        let changed = match self.consequence(op).await {
+        let now = tokio::select! {
+            biased;
+            () = stop => {
+                self.cancel(op)?;
+                return Ok(None);
+            }
+            now = self.consequence(op) => now,
+        };
+        let changed = match now {
             Ok(now) => untold(op, &now),
             Err(why) => Some(why),
         };
         let (mut outcome, line) = match changed {
             Some(message) => {
                 let line = format!("refused: {message}");
-                let refused = Outcome {
-                    ok: false,
-                    template: None,
-                    message,
-                };
-                (refused, line)
+                (Outcome::refused(message), line)
             }
             None => {
                 let outcome = outcome(op, self.send(op, false).await);
@@ -414,13 +535,49 @@ impl Ops {
             }
         };
         if let Err(err) = self.record(op, &line) {
-            let reason = bounded(&format!("{err:#}"));
-            outcome.message = format!(
-                "{}\nThe audit log has no line for this result: {reason}",
-                outcome.message
-            );
+            outcome.message = format!("{}\n{}", outcome.message, no_line(&err));
         }
-        Ok(outcome)
+        Ok(Some(outcome))
+    }
+
+    // What a drain would do to the node as it is now.
+    pub async fn plan(&self, op: &Op) -> Result<Plan, String> {
+        let chosen = op.object();
+        let node = Api::<Node>::all(self.client.clone());
+        let pods = Api::<Pod>::all(self.client.clone());
+        let budgets = Api::<PodDisruptionBudget>::all(self.client.clone());
+        let here = ListParams::default().fields(&format!("spec.nodeName={}", chosen.name));
+        let (node, pods, budgets) = tokio::join!(
+            read(node, &chosen),
+            list(pods, here, slim, API_TIMEOUT),
+            list(budgets, ListParams::default(), slim_pdb, API_TIMEOUT),
+        );
+        let node = node?;
+        let pods = pods.map_err(|err| unlisted(&chosen, err))?;
+        let (mut budgets, unread) = match budgets {
+            Ok(budgets) => (budgets, None),
+            Err(err) => (Vec::new(), Some(not_allowed_or(err, "list", BUDGETS))),
+        };
+        budgets.sort_by(|a, b| a.metadata.namespace.cmp(&b.metadata.namespace));
+        Ok(Plan {
+            closed: cordoned(&node),
+            drain: NodeDrain::of(&node, &pods, &budgets, false),
+            unread,
+        })
+    }
+
+    // Whether the object went, or another one has its name now.
+    pub async fn is_gone(&self, op: &Op) -> Result<bool, String> {
+        let object = op.object();
+        let read = api(&self.client, &object);
+        let read = within(API_TIMEOUT, read.get_metadata_opt(object.name)).await;
+        let found = read.map_err(|err| unread(&object, err))?;
+        Ok(found.is_none_or(|now| now.metadata.uid.as_deref() != Some(object.uid)))
+    }
+
+    // How a drain ended.
+    pub fn ended(&self, op: &Op, how: &str) -> Result<()> {
+        self.record(op, how)
     }
 
     pub fn refuse(&self, op: &Op) -> Result<()> {
@@ -452,21 +609,26 @@ impl Ops {
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
             Op::DeletePod { name, uid, .. } => {
-                let params = DeleteParams {
-                    dry_run,
-                    preconditions: Some(Preconditions {
-                        uid: Some(uid.clone()),
-                        resource_version: None,
-                    }),
-                    ..DeleteParams::default()
-                };
+                let params = delete_params(uid, dry_run);
                 let call = api.delete(name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
-            Op::Cordon { node, uid, cordon } => {
-                let patch = Patch::Merge(cordon_patch(uid, *cordon));
-                let call = api.patch(node, &params, &patch);
+            // Only ever tried: what is sent of a drain is a `Cordon` and the evictions.
+            Op::Drain { node, uid } => {
+                let params = PatchParams {
+                    dry_run: true,
+                    ..params
+                };
+                patch_cordon(&api, node, cordon_patch(uid, true), &params).await
+            }
+            Op::Evict { pod, .. } => {
+                let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
+                let params = evict_params(&pod.uid, dry_run);
+                let call = pods.evict(&pod.name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
+            }
+            Op::Cordon { node, uid, cordon } => {
+                patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
             }
         }
     }
@@ -503,6 +665,18 @@ fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<To
     Ok(Told {
         text,
         needs_name,
+        owner: None,
+    })
+}
+
+// Asked again for every pod, because a drain can take long.
+fn evicting(pod: &Pod) -> Result<Told, String> {
+    if would_be_lost(pod) {
+        return Err("nothing would start it again now.".into());
+    }
+    Ok(Told {
+        text: String::new(),
+        needs_name: false,
         owner: None,
     })
 }
@@ -564,6 +738,39 @@ fn cordon_patch(uid: &str, cordon: bool) -> Value {
     json!({ "metadata": { "uid": uid }, "spec": { "unschedulable": cordon } })
 }
 
+// No grace period, so a pod keeps its own and its preStop hook runs.
+fn delete_params(uid: &str, dry_run: bool) -> DeleteParams {
+    DeleteParams {
+        dry_run,
+        preconditions: Some(Preconditions {
+            uid: Some(uid.to_owned()),
+            resource_version: None,
+        }),
+        ..DeleteParams::default()
+    }
+}
+
+fn evict_params(uid: &str, dry_run: bool) -> EvictParams {
+    EvictParams {
+        delete_options: Some(delete_params(uid, false)),
+        post_options: PostParams {
+            dry_run,
+            ..PostParams::default()
+        },
+    }
+}
+
+async fn patch_cordon(
+    api: &Api<DynamicObject>,
+    node: &str,
+    patch: Value,
+    params: &PatchParams,
+) -> kube::Result<Option<u64>> {
+    let patch = Patch::Merge(patch);
+    within(API_TIMEOUT, api.patch(node, params, &patch)).await?;
+    Ok(None)
+}
+
 pub fn api(client: &Client, object: &ObjectRef) -> Api<DynamicObject> {
     match object.namespace {
         Some(namespace) => Api::namespaced_with(client.clone(), namespace, &object.resource),
@@ -582,6 +789,31 @@ where
         return Err(made_anew(chosen));
     }
     Ok(object)
+}
+
+// Page by page without the bulk; the limit covers all of them.
+async fn list<K>(
+    api: Api<K>,
+    params: ListParams,
+    keep: fn(&K) -> K,
+    limit: Duration,
+) -> kube::Result<Vec<K>>
+where
+    K: Clone + DeserializeOwned + std::fmt::Debug,
+{
+    let read = async {
+        let mut params = params.limit(PAGE_SIZE);
+        let mut all = Vec::new();
+        loop {
+            let page = api.list(&params).await?;
+            all.extend(page.items.iter().map(keep));
+            match page.metadata.continue_.filter(|token| !token.is_empty()) {
+                Some(token) => params = params.continue_token(&token),
+                None => return Ok(all),
+            }
+        }
+    };
+    within(limit, read).await
 }
 
 // The number a scale starts from.
@@ -608,8 +840,17 @@ fn unread(object: &ObjectRef, err: kube::Error) -> String {
     match failure.kind {
         ApiFailure::Denied => may_not("get", &object.resource.plural, object.namespace),
         ApiFailure::NotFound => format!("{name} no longer exists."),
+        _ => format!("{name} could not be read, so {UNCHANGED}\n{}", failure.text),
+    }
+}
+
+fn unlisted(node: &ObjectRef, err: kube::Error) -> String {
+    let failure = Failure::from_error(&err.into());
+    match failure.kind {
+        ApiFailure::Denied => may_not("list", "pods", None),
         _ => format!(
-            "{name} could not be read, so nothing was changed.\n{}",
+            "The pods of {} could not be read, so {UNCHANGED}\n{}",
+            node.label(),
             failure.text
         ),
     }
@@ -621,11 +862,37 @@ fn names_the_uid(err: &kube::Error) -> bool {
     let kube::Error::Api(status) = err else {
         return false;
     };
-    if status.code == CONFLICT && status.message.contains("UID in precondition") {
+    let says = |text| status.message.contains(text);
+    if status.code == CONFLICT
+        && (says("UID in precondition") || says("the UID in the precondition"))
+    {
         return true;
     }
     let mut causes = status.details.iter().flat_map(|d| &d.causes);
     causes.any(|c| c.field == "metadata.uid")
+}
+
+// The reason alone, for a sentence that already says that it was not done.
+pub fn without_lead(message: &str) -> &str {
+    match message.split_once('\n') {
+        Some((lead, why)) if lead == NOT_DONE || lead.ends_with(UNCHANGED) => why,
+        _ => message,
+    }
+}
+
+// The server names the budget only in a cause: "The disruption budget web needs 2 healthy pods and
+// has 2 currently".
+fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
+    let (Op::Evict { pod, .. }, kube::Error::Api(status)) = (op, err) else {
+        return None;
+    };
+    let mut causes = status.details.iter().flat_map(|d| &d.causes);
+    let cause = causes.find(|c| status.code == TOO_MANY && c.reason == "DisruptionBudget")?;
+    let named = cause.message.strip_prefix("The disruption budget ")?;
+    let ends = [" needs ", " is still being "];
+    let (name, _) = ends.iter().find_map(|end| named.split_once(end))?;
+    let budget = object_label(&pod.namespace, name);
+    Some(format!("the budget {budget} allows no eviction now."))
 }
 
 enum Refusal {
@@ -645,6 +912,9 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     if names_the_uid(&err) {
         return Refusal::Rejected(made_anew(&op.object()));
     }
+    if let Some(budget) = held_by(op, &err) {
+        return Refusal::Rejected(budget);
+    }
     let failure = Failure::from_error(&err.into());
     match failure.kind {
         ApiFailure::Denied if missing_right => {
@@ -657,20 +927,37 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     }
 }
 
+const NO_LINE: &str = "The audit log has no line for this result: ";
+
+pub fn no_line(err: &anyhow::Error) -> String {
+    format!("{NO_LINE}{}", bounded(&format!("{err:#}")))
+}
+
+impl Outcome {
+    // The line that says that the audit log took none for the result.
+    pub fn unlogged(&self) -> Option<String> {
+        let line = self.message.lines().find(|line| line.starts_with(NO_LINE));
+        line.map(str::to_owned)
+    }
+}
+
 fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
     let message = match result.map_err(|err| refusal(op, err)) {
         Ok(_) => {
             return Verdict {
                 allowed: true,
-                message: "Dry-run passed: Kubernetes would accept this.".into(),
+                message: match op {
+                    Op::Drain { .. } => "Dry-run passed: Kubernetes would close the node.".into(),
+                    _ => "Dry-run passed: Kubernetes would accept this.".into(),
+                },
             };
         }
         Err(Refusal::NotAllowed(text)) => text,
         Err(Refusal::Rejected(reason) | Refusal::Failed(reason)) => {
-            format!("Dry-run rejected, so nothing was changed.\n{reason}")
+            format!("Dry-run rejected, so {UNCHANGED}\n{reason}")
         }
         Err(Refusal::NoAnswer(reason)) => {
-            format!("Kubernetes did not answer the dry-run, so nothing was changed.\n{reason}")
+            format!("Kubernetes did not answer the dry-run, so {UNCHANGED}\n{reason}")
         }
     };
     Verdict {
@@ -689,7 +976,7 @@ fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
             };
         }
         Err(Refusal::NotAllowed(text)) => text,
-        Err(Refusal::Rejected(reason)) => format!("Not done.\n{reason}"),
+        Err(Refusal::Rejected(reason)) => format!("{NOT_DONE}\n{reason}"),
         Err(Refusal::Failed(reason) | Refusal::NoAnswer(reason)) => {
             format!("{NO_ANSWER}\n{reason}")
         }
@@ -703,14 +990,13 @@ fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
 // --- END FEATURE: write-gate ---
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::owner::owned_replica_sets;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::sync::mpsc::{Receiver, channel};
-    use std::time::Duration;
     use tokio::runtime::Runtime;
 
     const TOLD: &str = "Kubernetes replaces the 2 pods of lab/web with new ones, a few at a time. \
@@ -735,7 +1021,7 @@ mod tests {
     }
 
     // The answer is chosen by the first line of the request.
-    fn stub_with(
+    pub fn stub_with(
         mut answer: impl FnMut(&str) -> (u16, &'static str) + Send + 'static,
     ) -> (String, Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -772,24 +1058,24 @@ mod tests {
         (url, rx)
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    pub fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("k8rs-ops-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(dir.join("audit.log"));
         dir.join("audit.log")
     }
 
-    fn clean(path: &std::path::Path) {
+    pub fn clean(path: &std::path::Path) {
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 
-    fn ops(runtime: &Runtime, url: &str, audit: AuditLog) -> Ops {
+    pub fn ops(runtime: &Runtime, url: &str, audit: AuditLog) -> Ops {
         let _guard = runtime.enter();
         let config = crate::k8s::watch_config(&kube::Config::new(url.parse().unwrap()));
         Ops::new("kind-k8rs".into(), Client::try_from(config).unwrap(), audit)
     }
 
-    fn outcomes(path: &std::path::Path) -> Vec<String> {
+    pub fn outcomes(path: &std::path::Path) -> Vec<String> {
         let text = std::fs::read_to_string(path).unwrap();
         text.lines()
             .map(|l| l.rsplit('\t').next().unwrap().to_owned())
@@ -941,6 +1227,29 @@ mod tests {
         let first = requests.recv().unwrap();
         assert!(first.starts_with("GET /apis/apps/v1/namespaces/lab/replicasets?"));
         assert!(first.contains("limit="), "{first}");
+    }
+
+    #[test]
+    fn a_list_keeps_no_bulk_and_ends_also_when_its_pages_do_not() {
+        const PAGE: &str = r#"{"apiVersion":"v1","kind":"PodList","metadata":{"continue":"next"},
+            "items":[{"metadata":{"name":"a","annotations":{"big":"x"}}}]}"#;
+        const LAST: &str = r#"{"apiVersion":"v1","kind":"PodList","metadata":{},"items":[]}"#;
+        let runtime = Runtime::new().unwrap();
+        let read = |last: &'static str, limit: Duration| {
+            let (url, _requests) = stub_with(move |request| match request.contains("continue=") {
+                true => (200, last),
+                false => (200, PAGE),
+            });
+            let client = ops(&runtime, &url, AuditLog::new(None)).client;
+            let read = list(Api::<Pod>::all(client), ListParams::default(), slim, limit);
+            runtime.block_on(async { tokio::time::timeout(Duration::from_secs(2), read).await })
+        };
+        let pods = read(LAST, API_TIMEOUT).unwrap().unwrap();
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].metadata.name.as_deref(), Some("a"));
+        assert!(pods[0].metadata.annotations.is_none(), "{pods:?}");
+        let endless = read(PAGE, Duration::from_millis(100));
+        assert!(endless.expect("an end within 2 s").is_err());
     }
 
     #[test]
@@ -1675,5 +1984,162 @@ mod tests {
             assert_eq!((op.verb(), op.what().as_str()), (verb, verb));
             assert_eq!(op.accepted(), accepted);
         }
+    }
+
+    fn drain() -> Op {
+        Op::Drain {
+            node: "worker-2".into(),
+            uid: "u-1".into(),
+        }
+    }
+
+    fn evict() -> Op {
+        Op::Evict {
+            node: "worker-2".into(),
+            pod: PodRef {
+                namespace: "shop".into(),
+                name: "db-0".into(),
+                uid: "u-1".into(),
+            },
+        }
+    }
+
+    const MOVES: &str = r#"{"apiVersion":"v1","kind":"PodList","metadata":{},"items":[
+        {"metadata":{"namespace":"shop","name":"db-0","uid":"u-1","ownerReferences":[{"apiVersion":
+        "apps/v1","kind":"StatefulSet","name":"db","uid":"u-db","controller":true}]},
+        "spec":{"nodeName":"worker-2","containers":[]},"status":{"phase":"Running"}}]}"#;
+    const LOST: &str = r#"{"apiVersion":"v1","kind":"PodList","metadata":{},"items":[
+        {"metadata":{"namespace":"shop","name":"api","uid":"u-2"},
+        "spec":{"nodeName":"worker-2","containers":[]},"status":{"phase":"Running"}}]}"#;
+    const NO_BUDGETS: &str = r#"{"apiVersion":"policy/v1","kind":"PodDisruptionBudgetList",
+        "metadata":{},"items":[]}"#;
+    const FORBIDDEN: &str =
+        r#"{"kind":"Status","status":"Failure","reason":"Forbidden","code":403,"message":"no"}"#;
+
+    type Answer = (u16, &'static str);
+
+    // What the check of a drain asks, says and writes down.
+    fn checked_drain(node: &'static str, pods: Answer, budgets: Answer) -> (Checked, Vec<String>) {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(move |request| match request {
+            r if r.contains("/pods?") => pods,
+            r if r.contains("/poddisruptionbudgets") => budgets,
+            _ => (200, node),
+        });
+        let path = scratch("drain-check");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&drain())).unwrap();
+        let start = if checked.verdict.allowed {
+            "dry-run: "
+        } else {
+            "refused: "
+        };
+        let said = checked.verdict.message.replace('\n', " ");
+        assert_eq!(outcomes(&path), [format!("{start}{said}")]);
+        clean(&path);
+        (checked, requests.try_iter().collect())
+    }
+
+    #[test]
+    fn the_check_of_a_drain_reads_the_node_its_pods_and_the_budgets_and_tries_the_cordon() {
+        let (checked, requests) = checked_drain(OPEN_NODE, (200, MOVES), (200, NO_BUDGETS));
+        let says = "Dry-run passed: Kubernetes would close the node.";
+        assert_eq!(checked.verdict.message, says);
+        assert!(checked.verdict.allowed && checked.needs_name);
+        assert!(checked.consequence.unwrap().contains("its pod is evicted"));
+        assert_eq!(checked.plan.unwrap().drain.report.evicted.len(), 1);
+        let pods = requests.iter().find(|r| r.contains("/pods?")).unwrap();
+        assert!(
+            pods.contains("fieldSelector=spec.nodeName%3Dworker-2"),
+            "{pods}"
+        );
+        let writes = requests.iter().filter(|r| !r.starts_with("GET "));
+        let writes: Vec<&String> = writes.collect();
+        assert!(
+            writes.len() == 1 && writes[0].contains("dryRun=All"),
+            "{writes:?}"
+        );
+        assert!(writes[0].starts_with("PATCH /api/v1/nodes/worker-2?"));
+        assert!(writes[0].ends_with(r#"{"metadata":{"uid":"u-1"},"spec":{"unschedulable":true}}"#));
+    }
+
+    #[test]
+    fn a_closed_node_needs_no_dry_run_of_the_cordon() {
+        let (checked, requests) = checked_drain(CLOSED_NODE, (200, MOVES), (200, NO_BUDGETS));
+        assert!(checked.verdict.allowed && checked.plan.unwrap().closed);
+        let says = "The node is closed already. Each eviction gets its own dry-run.";
+        assert_eq!(checked.verdict.message, says);
+        assert!(requests.iter().all(|r| r.starts_with("GET ")));
+    }
+
+    #[test]
+    fn a_drain_is_refused_for_a_pod_that_would_be_lost_or_pods_that_cannot_be_read() {
+        let (checked, requests) = checked_drain(OPEN_NODE, (200, LOST), (200, NO_BUDGETS));
+        assert!(!checked.verdict.allowed && checked.plan.is_some());
+        let says = "k8rs does not drain this node: 1 of its pods would be lost.";
+        assert_eq!(checked.verdict.message, says);
+        assert!(requests.iter().all(|r| r.starts_with("GET ")));
+        let (checked, _) = checked_drain(OPEN_NODE, (403, FORBIDDEN), (200, NO_BUDGETS));
+        assert!(!checked.verdict.allowed && checked.plan.is_none());
+        let says = "You may not do this: 403, list pods.";
+        assert_eq!(checked.verdict.message, says);
+    }
+
+    #[test]
+    fn budgets_that_cannot_be_read_do_not_forbid_a_drain() {
+        let (checked, _) = checked_drain(OPEN_NODE, (200, MOVES), (403, FORBIDDEN));
+        assert!(checked.verdict.allowed);
+        let unread = checked.plan.unwrap().unread;
+        let says = "you may not list poddisruptionbudgets (403)";
+        assert_eq!(unread.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_refused_eviction_names_its_budget_its_right_or_a_pod_made_anew() {
+        let held = |cause: &str| {
+            let body = json!({"status": "Failure", "code": 429, "reason": "TooManyRequests",
+                "message": "Cannot evict pod as it would violate the pod's disruption budget.",
+                "details": {"causes": [{"reason": "DisruptionBudget", "message": cause}]}});
+            kube::Error::Api(Box::new(k8s_openapi::serde_json::from_value(body).unwrap()))
+        };
+        let missing = r#"pods "db-0" is forbidden: User "u" cannot create resource "pods/eviction" in API group "" in the namespace "shop""#;
+        let anew = r#"Operation cannot be fulfilled on Pod "db-0": the UID in the precondition (u-1) does not match the UID in record (u-2). The object might have been deleted and then recreated"#;
+        for (err, says) in [
+            (
+                held("The disruption budget db needs 2 healthy pods and has 2 currently"),
+                "Not done.\nthe budget shop/db allows no eviction now.",
+            ),
+            (
+                held("The disruption budget a b\u{1b} is still being processed by the server."),
+                "Not done.\nthe budget shop/a b allows no eviction now.",
+            ),
+            (
+                held("something else"),
+                "Not done.\nCannot evict pod as it would violate the pod's disruption budget.",
+            ),
+            (api_error(429, "slow down"), "Not done.\nslow down"),
+            (
+                api_error(403, missing),
+                "You may not do this: 403, create pods/eviction in namespace shop.",
+            ),
+            (
+                api_error(409, anew),
+                "Not done.\nshop/db-0 was deleted and made again since you chose it. \
+                 Close this and choose it again.",
+            ),
+        ] {
+            assert_eq!(outcome(&evict(), Err(err)).message, says);
+        }
+    }
+
+    #[test]
+    fn a_drain_and_each_of_its_evictions_name_the_same_command() {
+        let command = "kubectl drain worker-2 --ignore-daemonsets";
+        assert_eq!(drain().kubectl(), command);
+        assert_eq!(evict().kubectl(), command);
+        assert_eq!(
+            (drain().what(), evict().what()),
+            ("drain".into(), "eviction".into())
+        );
     }
 }

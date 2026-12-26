@@ -2272,7 +2272,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The uncordon dialog, which was not drawn. Options: (a) the mirror of the cordon dialog, with `Kubernetes calls this uncordon.`; (b) without that sentence. Taken: (a).
     - A node that somebody else closed or opened already. Options: (a) say so and send nothing; (b) send it anyway. Taken: (a), as for a pod that is being deleted already.
 
-- [ ] Drain
+- [x] Drain
   - Uses: `drain_report` (Phase 5); `Op::Cordon`; `Ops`; `Confirm` with `needs_name: true`
   - `drain_report` takes the budgets sorted by namespace, as their store keeps them.
   - `evicted` leaves out finished pods, which `kubectl drain` evicts too. This drain evicts them as well: the approved Drain safety screen already says "the drain removes 3 finished pods" (`docs/screens.md`).
@@ -2291,6 +2291,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit test: the eviction params carry no grace period; a cordoned node gives a drain without a cordon step; finished pods are evicted
   - Acceptance: unit tests: after a 429 no further eviction is sent, and the message names the PDB and says the node stays cordoned; the done, stopped and timed-out texts name the pods that are left
   - security-reviewer
+  - Tried on kind v1.37.0 (2026-12-26): the API server honours a dry-run on an eviction (201, the pod stays), answers it with 429 and the name of the budget in a cause when a budget is full, and checks a uid (409).
+  - `delete_options` is not `None`: it carries the uid of the pod and no grace period, so a pod made anew under the same name, like the next `db-0` on another node, is left alone.
+  - Produces also: `Op::Evict { node, pod }`, one per pod, with its own dry-run and audit lines. `src/evict.rs` runs them one after the other; the calls stay in `src/ops.rs`.
+  - From the reviews: the cordon gets its own dry-run after `Enter`, because the question may have been about a node that was closed then and is open now; the pods and budgets are kept without their bulk (`slim`, `slim_pdb`) and one 10 s limit covers all pages; leaving k8rs takes back an eviction that was not sent yet.
+  - Decisions (user, 2026-12-26), texts in `docs/screens.md`:
+    - A node that is closed already. Options: (a) say so, no dry-run until the first eviction; (b) dry-run the first eviction. Taken: (a): with (b) a full budget would forbid the drain, and it is only a warning.
+    - Budgets that cannot be read. Options: (a) warn and allow; (b) refuse. Taken: (a): the API server checks them anyway.
+    - A pod that comes between the question and the cordon. Options: (a) it goes too, unless it would be lost; (b) only the pods that were counted go. Taken: (a), as kubectl does.
+    - The cluster for the acceptance. Options: (a) a second kind cluster of two nodes, `k8rs-drain`, deleted afterwards; (b) `scripts/cluster.sh down && up`. Taken: (a), an exception to "only `kind-k8rs`" for this box.
 
 - [ ] Rollout undo (Deployments)
   - Uses: `Ops`, `Confirm`; the Deployments view; the owner of a pod; the Problems view

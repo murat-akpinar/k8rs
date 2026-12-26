@@ -6,6 +6,7 @@ mod certs;
 mod delete;
 mod describe;
 mod drain;
+mod evict;
 mod follow;
 mod k8s;
 mod marks;
@@ -71,6 +72,7 @@ use crate::app::{
     wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
+use crate::evict::Halt;
 use crate::follow::{Rollout, rollout};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
 use crate::k8s::{
@@ -177,7 +179,7 @@ enum Msg {
     Owner(u64, Result<Owner, String>),
     CurrentPods(u64, Result<i32, String>),
     Follow(u64, Box<KindUpdate<Rollout>>),
-    Op(u64, OpAnswer),
+    Op(u64, Box<OpAnswer>),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
     Report(u64, ReportUpdate),
@@ -233,6 +235,8 @@ struct OpTask {
     over: Option<oneshot::Receiver<()>>,
     // Ends this step but not its wait for the one before it, whose audit line would be lost.
     cut: AbortHandle,
+    // Ends a drain before its next pod.
+    halt: Option<watch::Sender<Halt>>,
     answered: bool,
 }
 
@@ -607,6 +611,9 @@ fn begin_current_pods(session: &Session, request: ScaleRequest) {
 // cancel that follows it; what was sent runs to its end and to its audit line.
 fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let OpRequest { id, op, step } = request;
+    if step == Step::Stop {
+        return halt_drains(session, Some(id), Halt::Stop);
+    }
     // A dialog opens only with an `Ops`, and both go with the context.
     let Some((ops, step)) = ops_for(app, step) else {
         return;
@@ -614,17 +621,20 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let client = session.cluster().client.clone();
     let mut tasks = session.op_tasks.borrow_mut();
     let before = tasks.last_mut().and_then(|t| t.over.take());
-    if step == Step::Cancel
-        && let Some(check) = tasks.pop_if(|t| t.step == Step::Check)
-    {
-        check.cut.abort();
-    }
+    let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
+    check.inspect(|check| check.cut.abort());
     let (tx, what, label) = (session.tx.clone(), op.what(), op.object().label());
+    let (halt, halted) = watch::channel(Halt::Go);
     let (run, cut) = abortable(async move {
-        let answer = run_step(&ops, &client, &op, step).await;
+        let answer = match (&op, step) {
+            (Op::Drain { node, uid }, Step::Send) => {
+                run_drain(&ops, (node, uid), halted, (id, &tx)).await
+            }
+            _ => run_step(&ops, &client, &op, step).await,
+        };
         let text = unseen(&answer, &op);
         // A closed channel means the UI has already exited.
-        let _ = tx.send(Msg::Op(id, answer));
+        let _ = tx.send(Msg::Op(id, Box::new(answer)));
         text
     });
     let (running, over) = oneshot::channel::<()>();
@@ -643,8 +653,36 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         handle,
         over: Some(over),
         cut,
+        halt: Some(halt),
         answered: false,
     });
+}
+
+// By `Esc` one drain, by leaving k8rs all of them; no other eviction is sent.
+fn halt_drains(session: &Session, id: Option<u64>, halt: Halt) {
+    let tasks = session.op_tasks.borrow();
+    let meant = tasks.iter().filter(|t| id.is_none_or(|id| t.id == id));
+    for sender in meant.filter_map(|t| t.halt.as_ref()) {
+        sender.send_replace(halt);
+    }
+}
+
+async fn run_drain(
+    ops: &Ops,
+    node: (&str, &str),
+    halt: watch::Receiver<Halt>,
+    (id, tx): (u64, &mpsc::Sender<Msg>),
+) -> OpAnswer {
+    let tell = |at| {
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::Op(id, Box::new(OpAnswer::Draining(at))));
+    };
+    match evict::drain(ops, node, halt, evict::PACE, tell).await {
+        Ok(Ok(drained)) => OpAnswer::Drained(drained),
+        Ok(Err((refused, None))) => OpAnswer::Sent(Ok(refused)),
+        Ok(Err((refused, Some(plan)))) => OpAnswer::NotDrained(plan, refused),
+        Err(err) => OpAnswer::Sent(Err(bounded(&format!("{err:#}")))),
+    }
 }
 
 async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
@@ -671,7 +709,8 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
             OpAnswer::Checked(checked.map(with).map_err(why))
         }
         Step::Send => OpAnswer::Sent(ops.apply(op).await.map_err(why)),
-        Step::Cancel => OpAnswer::Cancelled(ops.cancel(op).map_err(why)),
+        // A stop has no step of its own, see `halt_drains`.
+        Step::Stop | Step::Cancel => OpAnswer::Cancelled(ops.cancel(op).map_err(why)),
         Step::Refuse => OpAnswer::Refused(ops.refuse(op).map_err(why)),
     }
 }
@@ -680,9 +719,17 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
 fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
     let name = op.object().label();
     match answer {
-        OpAnswer::Checked(_) | OpAnswer::Cancelled(Ok(())) | OpAnswer::Refused(_) => None,
+        OpAnswer::Checked(_)
+        | OpAnswer::Cancelled(Ok(()))
+        | OpAnswer::Refused(_)
+        | OpAnswer::Draining(_) => None,
+        OpAnswer::Drained(drained) => {
+            let lost = drained.unlogged.iter().map(|line| format!(" {line}"));
+            let lost: String = lost.collect();
+            Some(format!("the drain of {name}: {}{lost}", drained.summary()))
+        }
         OpAnswer::Cancelled(Err(why)) => Some(why.clone()),
-        OpAnswer::Sent(Ok(outcome)) => {
+        OpAnswer::Sent(Ok(outcome)) | OpAnswer::NotDrained(_, outcome) => {
             let message = outcome.message.replace('\n', " ");
             Some(format!("the {} of {name}: {message}", op.what()))
         }
@@ -694,14 +741,19 @@ fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
 }
 
 fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
+    // Not over yet, so leaving still waits for it.
+    let over = !matches!(answer, OpAnswer::Draining(_));
     let step = match &answer {
         OpAnswer::Checked(_) => Step::Check,
-        OpAnswer::Sent(_) => Step::Send,
+        OpAnswer::Sent(_)
+        | OpAnswer::NotDrained(..)
+        | OpAnswer::Draining(_)
+        | OpAnswer::Drained(_) => Step::Send,
         OpAnswer::Cancelled(_) => Step::Cancel,
         OpAnswer::Refused(_) => Step::Refuse,
     };
     for task in session.op_tasks.borrow_mut().iter_mut() {
-        task.answered |= (task.id, task.step) == (id, step);
+        task.answered |= over && (task.id, task.step) == (id, step);
     }
     apply_op(app, id, answer);
 }
@@ -720,6 +772,7 @@ fn start_ops(app: &mut App, session: &Session) {
 // However the event loop ended.
 fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String> {
     cancel_confirm(app);
+    halt_drains(session, None, Halt::Quit);
     start_ops(app, session);
     finish_op(session, limit)
 }
@@ -736,7 +789,7 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
             let done = tokio::time::timeout_at(end, task.handle).await;
             let text = done.map(|done| done.ok().flatten());
             match (task.step, text) {
-                (Step::Cancel, Ok(None)) | (Step::Check | Step::Refuse, Err(_)) => {}
+                (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop | Step::Refuse, Err(_)) => {}
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
                 (_, Ok(text)) => told.extend(text),
                 (Step::Send, Err(_)) => told.push(format!(
@@ -1502,7 +1555,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
         Msg::CurrentPods(id, now) => apply_current_pods(app, id, now),
         Msg::Follow(id, update) => apply_followed(app, id, *update),
-        Msg::Op(id, answer) => on_op(app, session, id, answer),
+        Msg::Op(id, answer) => on_op(app, session, id, *answer),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Report(id, update) => apply_reports(app, id, update),
@@ -2259,6 +2312,7 @@ mod tests {
             handle,
             over: None,
             cut,
+            halt: None,
             answered: false,
         });
     }
@@ -2279,6 +2333,46 @@ mod tests {
             let wait = async { tokio::time::timeout(Duration::from_millis(300), gone).await };
             assert_eq!(session.runtime.block_on(wait).is_ok(), cut, "{step:?}");
         }
+    }
+
+    #[test]
+    fn a_stop_reaches_the_running_drain_and_leaving_ends_it_at_once() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        give_ops(&mut app);
+        let (halt, halted) = watch::channel(Halt::Go);
+        running(&session, Step::Send, async { None });
+        session.op_tasks.borrow_mut()[0].halt = Some(halt);
+        begin_op(&app, &session, restart_web(2, Step::Stop));
+        assert_eq!(*halted.borrow(), Halt::Go, "the stop of another dialog");
+        begin_op(&app, &session, restart_web(1, Step::Stop));
+        assert_eq!(*halted.borrow(), Halt::Stop);
+        assert_eq!(session.op_tasks.borrow().len(), 1, "no step of its own");
+        leave_ops(&mut app, &session, Duration::from_millis(50));
+        assert_eq!(*halted.borrow(), Halt::Quit);
+    }
+
+    #[test]
+    fn a_drain_that_was_left_says_how_far_it_came() {
+        let op = Op::Drain {
+            node: "n1".into(),
+            uid: "u".into(),
+        };
+        let answer = OpAnswer::Drained(evict::Drained {
+            node: "n1".into(),
+            end: evict::End::Stopped,
+            evicted: 1,
+            total: 2,
+            removed: 0,
+            left: vec![],
+            of_daemonsets: 0,
+            of_the_node: 0,
+            unlogged: Some("The audit log has no line for this result: disk full".into()),
+        });
+        let text = unseen(&answer, &op).unwrap_or_default();
+        let says = "the drain of n1: Stopped by you after 1 of 2 pods.";
+        assert!(text.starts_with(says), "{text}");
+        assert!(text.ends_with("for this result: disk full"), "{text}");
     }
 
     #[test]
@@ -2352,15 +2446,15 @@ mod tests {
             }))
         };
         running(&session, Step::Send, async { Some("told".into()) });
-        apply_msg(&mut app, &session, Msg::Op(1, sent()));
+        apply_msg(&mut app, &session, Msg::Op(1, Box::new(sent())));
         let told = finish_op(&session, Duration::from_millis(50));
         assert_eq!(told.as_deref(), Some("told"), "nothing was drawn since");
 
         running(&session, Step::Send, async { Some("told".into()) });
-        apply_msg(&mut app, &session, Msg::Op(7, sent()));
+        apply_msg(&mut app, &session, Msg::Op(7, Box::new(sent())));
         forget_shown_op(&session);
         assert!(!session.op_tasks.borrow().is_empty(), "of another dialog");
-        apply_msg(&mut app, &session, Msg::Op(1, sent()));
+        apply_msg(&mut app, &session, Msg::Op(1, Box::new(sent())));
         forget_shown_op(&session);
         assert_eq!(finish_op(&session, Duration::from_millis(50)), None);
     }

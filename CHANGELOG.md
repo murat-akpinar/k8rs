@@ -129,6 +129,7 @@
 - Show the progress of a restart or a scale in the status line
 - Delete a pod after its name was typed
 - Close a node to new pods and open it again
+- Drain a node one pod at a time
 
 ### Fixes
 

@@ -359,6 +359,7 @@ mod tests {
             message: "m".into(),
         };
         let checked = Checked {
+            plan: None,
             owner: None,
             replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
             consequence: None,

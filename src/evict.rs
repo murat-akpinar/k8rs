@@ -1,0 +1,1284 @@
+use std::time::Duration;
+
+use anyhow::Result;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::drain::{
+    NodeDrain, PodRef, SkipReason, budgets_in_the_way, listed, pods_text, shared_text,
+};
+use crate::k8s::{Mark, bounded};
+use crate::ops::{NOTHING, Op, Ops, Outcome, no_line, node_label, object_label, without_lead};
+
+// --- START FEATURE: drain-node ---
+// The one write that changes more than one object (decision 014). One pod at a time, and nothing is
+// sent after a refusal, a stop or a pod that does not go. Every call is an `Op` of its own, so it
+// has its dry-run and its audit lines.
+pub const EVICT_WAIT: Duration = Duration::from_secs(120);
+const LAST_SHOWN: usize = 2;
+
+pub struct Pace {
+    wait: Duration,
+    poll: Duration,
+    slowest_poll: Duration,
+}
+
+pub const PACE: Pace = Pace {
+    wait: EVICT_WAIT,
+    poll: Duration::from_secs(1),
+    slowest_poll: Duration::from_secs(8),
+};
+
+// `Quit` does not wait for the pod that is stopping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Halt {
+    Go,
+    Stop,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    // Before the drain.
+    pub closed: bool,
+    pub drain: NodeDrain,
+    // Why the budgets could not be read.
+    pub unread: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    pub total: usize,
+    pub gone: usize,
+    // How many follow after `now`.
+    pub more: usize,
+    // The last ones that went, oldest first.
+    pub last: Vec<PodRef>,
+    pub now: Option<PodRef>,
+    // Since its eviction was accepted.
+    pub waited: Option<Duration>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    Done,
+    Stopped,
+    TimedOut(PodRef),
+    // Without a pod it stopped before the first one.
+    Refused(Option<PodRef>, String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drained {
+    pub node: String,
+    pub end: End,
+    pub evicted: usize,
+    pub total: usize,
+    pub removed: usize,
+    pub left: Vec<PodRef>,
+    pub of_daemonsets: usize,
+    pub of_the_node: usize,
+    pub unlogged: Option<String>,
+}
+
+fn label(pod: &PodRef) -> String {
+    object_label(&pod.namespace, &pod.name)
+}
+
+fn finished_text(n: usize) -> String {
+    format!("{n} finished {}", if n == 1 { "pod" } else { "pods" })
+}
+
+impl Plan {
+    // Why it is not drained at all: k8rs offers neither `--force` nor the deletion of local data.
+    pub fn refusal(&self) -> Option<String> {
+        let lost = self.drain.lost().len();
+        (lost > 0)
+            .then(|| format!("k8rs does not drain this node: {lost} of its pods would be lost.",))
+    }
+
+    pub fn consequence(&self) -> String {
+        const NEW_ONES: &str = "Their controllers start new ones on other nodes.";
+        const NEW_ONE: &str = "Its controller starts a new one on another node.";
+        let node = node_label(&self.drain.name);
+        let pods = match self.drain.report.evicted.len() {
+            0 => String::new(),
+            1 => format!("its pod is evicted. {NEW_ONE}"),
+            n => format!("its {n} pods are evicted one after the other. {NEW_ONES}"),
+        };
+        match (self.closed, pods.is_empty()) {
+            (false, true) => {
+                format!("{node} is closed to new pods. It has no pods that have to move.")
+            }
+            (true, true) => {
+                format!("{node} is closed to new pods already. It has no pods that have to move.")
+            }
+            (false, false) => format!("{node} is closed to new pods, then {pods}"),
+            (true, false) => {
+                let pods = pods.replacen("its", "Its", 1);
+                format!("{node} is closed to new pods already. {pods}")
+            }
+        }
+    }
+
+    // A budget is only a warning, because it can change while the drain runs.
+    pub fn warnings(&self, nowhere_to_go: bool) -> Vec<String> {
+        const STOPS: &str = "The drain will probably stop there.";
+        let (full, shared) = budgets_in_the_way(&self.drain);
+        let held = match full.as_slice() {
+            [] => None,
+            [one] => Some(format!(
+                "The budget {one} allows no eviction right now. {STOPS}"
+            )),
+            many => Some(format!(
+                "The budgets {} allow no eviction right now. {STOPS}",
+                listed(many)
+            )),
+        };
+        let shared = (shared > 0).then(|| {
+            let them = if shared == 1 { "it" } else { "them" };
+            format!(
+                "{}, so Kubernetes refuses to evict {them}. The drain will stop there.",
+                shared_text(shared)
+            )
+        });
+        let unread = self.unread.as_ref().map(|why| {
+            format!(
+                "The budgets could not be checked: {why}. \
+                 The drain stops at the first pod that one of them holds."
+            )
+        });
+        let waits = nowhere_to_go && !self.drain.report.evicted.is_empty();
+        let waits =
+            waits.then(|| "No other node can take its pods. The new ones will wait.".to_owned());
+        held.into_iter()
+            .chain(shared)
+            .chain(unread)
+            .chain(waits)
+            .collect()
+    }
+
+    fn came_to_be_lost(&self) -> Option<String> {
+        let lost: Vec<String> = self.drain.lost().into_iter().map(label).collect();
+        let why = || format!("{} came meanwhile and would be lost.", listed(&lost));
+        (!lost.is_empty()).then(why)
+    }
+
+    // In the order they go: the finished ones last, so a drain that stops has not taken their logs.
+    fn queue(&self) -> Vec<PodRef> {
+        let report = &self.drain.report;
+        let finished = report.skipped.iter();
+        let finished = finished.filter(|(_, why)| *why == SkipReason::Finished);
+        let finished = finished.map(|(pod, _)| pod);
+        report.evicted.iter().chain(finished).cloned().collect()
+    }
+}
+
+impl Drained {
+    // The first row of the dialog; the server's reason may follow in the next line.
+    pub fn headline(&self) -> (Mark, String) {
+        match &self.end {
+            End::Done => {
+                let evicted = match self.evicted {
+                    0 => "no pod had to move".into(),
+                    n => format!("{} evicted", pods_text(n)),
+                };
+                let removed = match self.removed {
+                    0 => String::new(),
+                    n => format!(", {} removed", finished_text(n)),
+                };
+                let node = &self.node;
+                (Mark::Ok, format!("{node} is drained: {evicted}{removed}."))
+            }
+            End::Stopped if self.total == 0 => (Mark::Warn, "Stopped by you.".into()),
+            End::Stopped => (
+                Mark::Warn,
+                format!("Stopped by you after {}.", self.so_far()),
+            ),
+            End::TimedOut(pod) => {
+                let (pod, limit) = (label(pod), EVICT_WAIT.as_secs());
+                let text = format!("Timed out: {pod} was still there after {limit} s.");
+                (Mark::Error, text)
+            }
+            End::Refused(Some(pod), why) => {
+                (Mark::Error, format!("Stopped at {}: {why}", label(pod)))
+            }
+            End::Refused(None, why) => {
+                (Mark::Error, format!("Stopped before the first pod: {why}"))
+            }
+        }
+    }
+
+    fn so_far(&self) -> String {
+        format!("{} of {}", self.evicted, pods_text(self.total))
+    }
+
+    fn still_there(&self) -> String {
+        let left: Vec<String> = self.left.iter().map(label).collect();
+        listed(&left)
+    }
+
+    fn who_stays(&self) -> Option<String> {
+        let of_daemonsets = match self.of_daemonsets {
+            0 => None,
+            1 => Some("1 pod of a DaemonSet".to_owned()),
+            n => Some(format!("{n} pods of DaemonSets")),
+        };
+        let of_the_node = match self.of_the_node {
+            0 => None,
+            1 => Some("1 static pod".to_owned()),
+            n => Some(format!("{n} static pods")),
+        };
+        let who: Vec<String> = of_daemonsets.into_iter().chain(of_the_node).collect();
+        let verb = match self.of_daemonsets + self.of_the_node {
+            1 => "stays",
+            _ => "stay",
+        };
+        (!who.is_empty()).then(|| format!("{} {verb}.", who.join(" and ")))
+    }
+
+    // The paragraphs under it.
+    pub fn details(&self) -> Vec<String> {
+        if self.end == End::Done {
+            let closed = "The node stays closed to new pods. Press o on it to open it again.";
+            let rows = self.who_stays().into_iter().chain([closed.to_owned()]);
+            return vec![rows.collect::<Vec<_>>().join("\n")];
+        }
+        let evicted = match (self.evicted, self.total) {
+            (_, 0) => String::new(),
+            (1, _) => format!("{} was evicted. ", self.so_far()),
+            _ => format!("{} were evicted. ", self.so_far()),
+        };
+        vec![
+            format!("{evicted}Still there:\n{}", self.still_there()),
+            "k8rs does not try again by itself. The node stays closed to new pods: \
+             press i to go on later, or o to open it again."
+                .into(),
+        ]
+    }
+
+    // For the audit log and for the terminal when k8rs is left.
+    pub fn summary(&self) -> String {
+        let (_, headline) = self.headline();
+        if self.end == End::Done {
+            return headline;
+        }
+        format!(
+            "{headline} Still there: {}. The node stays closed to new pods.",
+            self.still_there()
+        )
+    }
+}
+
+struct Run<'a, T> {
+    ops: &'a Ops,
+    node: &'a str,
+    halt: watch::Receiver<Halt>,
+    pace: Pace,
+    tell: T,
+    at: Progress,
+    unlogged: Option<String>,
+}
+
+fn is_halted(halt: &watch::Receiver<Halt>) -> bool {
+    *halt.borrow() != Halt::Go
+}
+
+// Also when nobody is left who could say so.
+async fn quit(halt: &mut watch::Receiver<Halt>) {
+    let _ = halt.wait_for(|halt| *halt == Halt::Quit).await;
+}
+
+// What `work` gave, or nothing when k8rs was left first.
+async fn unless_quit<T>(halt: &watch::Receiver<Halt>, work: impl Future<Output = T>) -> Option<T> {
+    let mut halt = halt.clone();
+    tokio::select! {
+        biased;
+        () = quit(&mut halt) => None,
+        done = work => Some(done),
+    }
+}
+
+impl<T: Fn(Progress)> Run<'_, T> {
+    fn told(&mut self, change: impl FnOnce(&mut Progress)) {
+        change(&mut self.at);
+        (self.tell)(self.at.clone());
+    }
+
+    fn over(self, end: End, plan: &Plan, queue: &[PodRef]) -> Drained {
+        let Progress { gone, total, .. } = self.at;
+        Drained {
+            node: node_label(self.node),
+            end,
+            evicted: gone.min(total),
+            total,
+            removed: gone.saturating_sub(total),
+            left: queue[gone..].to_vec(),
+            of_daemonsets: plan.drain.skipped(SkipReason::DaemonSet),
+            of_the_node: plan.drain.skipped(SkipReason::Static),
+            unlogged: self.unlogged,
+        }
+    }
+
+    async fn all(&mut self, queue: &[PodRef]) -> End {
+        for (i, pod) in queue.iter().enumerate() {
+            if is_halted(&self.halt) {
+                return End::Stopped;
+            }
+            // The finished ones are not among the pods that move.
+            let last = if i < self.at.total {
+                self.at.total
+            } else {
+                queue.len()
+            };
+            self.told(|at| {
+                at.now = Some(pod.clone());
+                at.waited = None;
+                at.more = last - i - 1;
+            });
+            if let Some(end) = self.one(pod).await {
+                return end;
+            }
+            self.at.gone += 1;
+            self.at.last.push(pod.clone());
+            let old = self.at.last.len().saturating_sub(LAST_SHOWN);
+            self.at.last.drain(..old);
+        }
+        End::Done
+    }
+
+    // Why the drain ends here, or nothing once the pod is gone.
+    async fn one(&mut self, pod: &PodRef) -> Option<End> {
+        let op = Op::Evict {
+            node: self.node.to_owned(),
+            pod: pod.clone(),
+        };
+        let checked = match unless_quit(&self.halt, self.ops.check(&op)).await {
+            Some(Ok(checked)) => Some(checked.verdict),
+            Some(Err(err)) => return Some(self.no_log(pod, &err)),
+            None => None,
+        };
+        if let Some(refused) = checked.as_ref().filter(|verdict| !verdict.allowed) {
+            return self.refused(&op, pod, &refused.message).await;
+        }
+        if checked.is_none() || is_halted(&self.halt) {
+            let lost = self.ops.cancel(&op).err();
+            self.keep_unlogged(lost.map(|err| no_line(&err)));
+            return Some(End::Stopped);
+        }
+        let mut halt = self.halt.clone();
+        let outcome = match self.ops.apply_unless(&op, quit(&mut halt)).await {
+            Ok(Some(outcome)) => outcome,
+            Ok(None) => return Some(End::Stopped),
+            Err(err) => return Some(self.no_log(pod, &err)),
+        };
+        if !outcome.ok
+            && let Some(end) = self.refused(&op, pod, &outcome.message).await
+        {
+            return Some(end);
+        }
+        self.keep_unlogged(outcome.unlogged());
+        if !outcome.ok {
+            return None;
+        }
+        self.wait(&op, pod).await
+    }
+
+    fn keep_unlogged(&mut self, line: Option<String>) {
+        self.unlogged = self.unlogged.take().or(line);
+    }
+
+    fn no_log(&self, pod: &PodRef, err: &anyhow::Error) -> End {
+        let why = format!("the audit log cannot be written.\n{}", reason(err));
+        End::Refused(Some(pod.clone()), why)
+    }
+
+    // Somebody else may have deleted it first; that is no failure.
+    async fn refused(&self, op: &Op, pod: &PodRef, message: &str) -> Option<End> {
+        match self.ops.is_gone(op).await {
+            Ok(true) => None,
+            _ => Some(End::Refused(
+                Some(pod.clone()),
+                without_lead(message).to_owned(),
+            )),
+        }
+    }
+
+    // Only reads, each with its own limit; one that fails is tried again, ever more slowly.
+    async fn wait(&mut self, op: &Op, pod: &PodRef) -> Option<End> {
+        let start = Instant::now();
+        let mut pause = self.pace.poll;
+        loop {
+            self.told(|at| at.waited = Some(start.elapsed()));
+            let mut halt = self.halt.clone();
+            let gone = tokio::select! {
+                gone = self.ops.is_gone(op) => gone,
+                () = quit(&mut halt) => return Some(End::Stopped),
+            };
+            pause = match &gone {
+                Ok(true) => return None,
+                Ok(false) => self.pace.poll,
+                Err(_) => (pause * 2).min(self.pace.slowest_poll),
+            };
+            if start.elapsed() >= self.pace.wait {
+                return Some(match gone {
+                    Err(why) => {
+                        let why = without_lead(&why).to_owned();
+                        End::Refused(Some(pod.clone()), why)
+                    }
+                    Ok(_) => End::TimedOut(pod.clone()),
+                });
+            }
+            tokio::select! {
+                () = tokio::time::sleep(pause) => {}
+                () = quit(&mut halt) => return Some(End::Stopped),
+            }
+        }
+    }
+}
+
+fn reason(err: &anyhow::Error) -> String {
+    bounded(&format!("{err:#}"))
+}
+
+// With what the drain would do now, when that is why.
+pub type NotDrained = (Outcome, Option<Plan>);
+
+// The plan again and, on an open node, the cordon; with the line the audit log did not take. The
+// outcome says why nothing was changed.
+async fn close_node(
+    ops: &Ops,
+    (node, uid): (&str, &str),
+    halt: &watch::Receiver<Halt>,
+) -> Result<Result<(Plan, Option<String>), NotDrained>> {
+    let op = whole(node, uid);
+    let left = || Ok(Err((Outcome::refused(NOTHING.into()), None)));
+    let plan = match unless_quit(halt, ops.plan(&op)).await {
+        Some(Ok(plan)) => match plan.refusal() {
+            None => plan,
+            Some(message) => return not_drained(ops, &op, message, Some(plan)),
+        },
+        Some(Err(message)) => return not_drained(ops, &op, message, None),
+        None => {
+            ops.cancel(&op)?;
+            return left();
+        }
+    };
+    if is_halted(halt) {
+        ops.cancel(&op)?;
+        return left();
+    }
+    if plan.closed {
+        return Ok(Ok((plan, None)));
+    }
+    // The question may have been about a closed node, so nothing tried this yet.
+    let closing = closing(node, uid);
+    let tried = ops.dry_run(&closing).await?;
+    if !tried.allowed {
+        return Ok(Err((Outcome::refused(tried.message), None)));
+    }
+    let mut leaves = halt.clone();
+    match ops.apply_unless(&closing, quit(&mut leaves)).await? {
+        Some(closed) if closed.ok => Ok(Ok((plan, closed.unlogged()))),
+        Some(refused) => Ok(Err((refused, None))),
+        None => left(),
+    }
+}
+
+fn not_drained<T>(
+    ops: &Ops,
+    op: &Op,
+    message: String,
+    plan: Option<Plan>,
+) -> Result<Result<T, NotDrained>> {
+    ops.ended(op, &format!("refused: {message}"))?;
+    Ok(Err((Outcome::refused(message), plan)))
+}
+
+// The outcome says why nothing was drained; the error is the audit log's.
+pub async fn drain(
+    ops: &Ops,
+    (node, uid): (&str, &str),
+    halt: watch::Receiver<Halt>,
+    pace: Pace,
+    tell: impl Fn(Progress),
+) -> Result<Result<Drained, NotDrained>> {
+    let op = whole(node, uid);
+    let (asked, lost_line) = match close_node(ops, (node, uid), &halt).await? {
+        Ok(closed) => closed,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    // A pod may have come until the node was closed.
+    let (plan, stop) = match unless_quit(&halt, ops.plan(&op)).await {
+        Some(Ok(plan)) => {
+            let stop = plan.came_to_be_lost();
+            (plan, stop.map(|why| End::Refused(None, why)))
+        }
+        Some(Err(why)) => {
+            let why = without_lead(&why).to_owned();
+            (asked, Some(End::Refused(None, why)))
+        }
+        None => (asked, Some(End::Stopped)),
+    };
+    let queue = plan.queue();
+    let at = Progress {
+        total: plan.drain.report.evicted.len(),
+        ..Progress::default()
+    };
+    let mut run = Run {
+        ops,
+        node,
+        halt,
+        pace,
+        tell,
+        at,
+        unlogged: lost_line,
+    };
+    let end = match stop {
+        Some(end) => end,
+        None => run.all(&queue).await,
+    };
+    let mut drained = run.over(end, &plan, &queue);
+    if let Err(err) = ops.ended(&op, &drained.summary()) {
+        drained.unlogged.get_or_insert_with(|| no_line(&err));
+    }
+    Ok(Ok(drained))
+}
+
+fn whole(node: &str, uid: &str) -> Op {
+    Op::Drain {
+        node: node.to_owned(),
+        uid: uid.to_owned(),
+    }
+}
+
+fn closing(node: &str, uid: &str) -> Op {
+    Op::Cordon {
+        node: node.to_owned(),
+        uid: uid.to_owned(),
+        cordon: true,
+    }
+}
+// --- END FEATURE: drain-node ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::AuditLog;
+    use crate::drain::Blocker;
+    use crate::ops::tests::{clean, ops, outcomes, scratch, stub_with};
+    use k8s_openapi::serde_json::{Value, json};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use tokio::runtime::Runtime;
+
+    const QUICK: Pace = Pace {
+        wait: Duration::from_millis(60),
+        poll: Duration::from_millis(2),
+        slowest_poll: Duration::from_millis(4),
+    };
+
+    // A cluster of one node, `worker-2`, that answers like a v1.37.0 server.
+    #[derive(Clone, Default)]
+    struct Fake {
+        closed: bool,
+        pods: Vec<Value>,
+        // One that is placed there while the node is being closed.
+        late: Option<Value>,
+        // The pods of `lab/web`, by the call that is refused: the dry-run or the eviction itself.
+        held: Option<(&'static str, bool)>,
+        // It stays although its eviction was accepted.
+        stays: Option<&'static str>,
+        // Gone, or without a controller, when its turn comes.
+        gone: Option<&'static str>,
+        orphaned: Option<&'static str>,
+        // Nobody may close the node.
+        fixed: bool,
+    }
+
+    fn pod(name: &str) -> Value {
+        json!({"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"namespace": "shop", "name": name, "uid": format!("u-{name}"),
+                "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rs",
+                    "uid": "u-rs", "controller": true}]},
+            "spec": {"nodeName": "worker-2", "containers": []}, "status": {"phase": "Running"}})
+    }
+
+    fn with(mut pod: Value, path: &str, value: Value) -> Value {
+        *pod.pointer_mut(path).unwrap() = value;
+        pod
+    }
+
+    fn finished(name: &str) -> Value {
+        with(pod(name), "/status/phase", json!("Succeeded"))
+    }
+
+    fn alone(name: &str) -> Value {
+        with(pod(name), "/metadata/ownerReferences", json!([]))
+    }
+
+    fn of_daemonset(name: &str) -> Value {
+        with(
+            pod(name),
+            "/metadata/ownerReferences/0/kind",
+            json!("DaemonSet"),
+        )
+    }
+
+    const HELD: &str = r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",
+        "message":"Cannot evict pod as it would violate the pod's disruption budget.",
+        "reason":"TooManyRequests","details":{"causes":[{"reason":"DisruptionBudget",
+        "message":"The disruption budget web needs 2 healthy pods and has 2 currently"}]},"code":429}"#;
+    const NOT_FOUND: &str =
+        r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"no"}"#;
+    const ACCEPTED: &str =
+        r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success","code":201}"#;
+
+    fn leaked(value: Value) -> &'static str {
+        Box::leak(value.to_string().into_boxed_str())
+    }
+
+    impl Fake {
+        fn of(pods: Vec<Value>) -> Self {
+            Self {
+                pods,
+                ..Self::default()
+            }
+        }
+
+        fn answer(&mut self, request: &str) -> (u16, &'static str) {
+            let list = |kind: &str, items: &[Value]| {
+                leaked(json!({"apiVersion": "v1", "kind": kind, "metadata": {}, "items": items}))
+            };
+            let node = |closed: bool| {
+                leaked(json!({"apiVersion": "v1", "kind": "Node",
+                    "metadata": {"name": "worker-2", "uid": "u-n"},
+                    "spec": {"unschedulable": closed}}))
+            };
+            let dry = request.contains("dryRun=All");
+            if request.starts_with("PATCH ") && self.fixed {
+                return (
+                    403,
+                    r#"{"kind":"Status","status":"Failure","reason":"Forbidden","code":403,"message":"nodes \"worker-2\" is forbidden: User \"half\" cannot patch resource \"nodes\" in API group \"\" at the cluster scope"}"#,
+                );
+            }
+            if request.starts_with("PATCH ") {
+                if !dry {
+                    self.closed = true;
+                    self.pods.extend(self.late.take());
+                }
+                return (200, node(self.closed));
+            }
+            if request.contains("/nodes/worker-2") {
+                return (200, node(self.closed));
+            }
+            if request.contains("/poddisruptionbudgets") {
+                return (200, list("PodDisruptionBudgetList", &[]));
+            }
+            if request.contains("/pods?") {
+                return (200, list("PodList", &self.pods));
+            }
+            let name = request.split("/pods/").nth(1).unwrap();
+            let name = name.split(['/', '?', ' ']).next().unwrap().to_owned();
+            if self.gone == Some(&name) {
+                self.pods.retain(|p| p["metadata"]["name"] != name);
+            }
+            let Some(at) = self.pods.iter().position(|p| p["metadata"]["name"] == name) else {
+                return (404, NOT_FOUND);
+            };
+            if request.starts_with("GET ") {
+                if self.orphaned == Some(&name) {
+                    self.pods[at]["metadata"]["ownerReferences"] = json!([]);
+                }
+                return (200, leaked(self.pods[at].clone()));
+            }
+            if self.held == Some((&name, dry)) {
+                return (429, HELD);
+            }
+            if !dry && self.stays != Some(&name) {
+                self.pods.remove(at);
+            }
+            (201, ACCEPTED)
+        }
+    }
+
+    struct Ran {
+        result: Result<Result<Drained, NotDrained>>,
+        told: Vec<Progress>,
+        // Every request that is not a read, without its protocol.
+        writes: Vec<String>,
+        lines: Vec<String>,
+    }
+
+    impl Ran {
+        fn drained(&self) -> &Drained {
+            self.result.as_ref().unwrap().as_ref().unwrap()
+        }
+
+        fn headline(&self) -> String {
+            self.drained().headline().1
+        }
+
+        fn sent(&self) -> Vec<&str> {
+            let short = |w: &'_ String| -> &'static str {
+                let line = w.lines().next().unwrap();
+                let line = line.split(" HTTP").next().unwrap();
+                Box::leak(line.replace("/api/v1/", "").into_boxed_str())
+            };
+            self.writes.iter().map(short).collect()
+        }
+    }
+
+    // `halt` is told every step and may answer it.
+    fn run(test: &str, mut fake: Fake, halt: impl Fn(&Progress) -> Option<Halt> + Sync) -> Ran {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(move |request| fake.answer(request));
+        let path = scratch(&format!("drain-{test}"));
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let (stop, halted) = watch::channel(Halt::Go);
+        let told = Mutex::new(Vec::new());
+        let tell = |progress: Progress| {
+            if let Some(halt) = halt(&progress) {
+                stop.send_replace(halt);
+            }
+            told.lock().unwrap().push(progress);
+        };
+        let node = ("worker-2", "u-n");
+        let result = runtime.block_on(drain(&ops, node, halted, QUICK, tell));
+        let lines = outcomes(&path);
+        clean(&path);
+        Ran {
+            result,
+            told: told.into_inner().unwrap(),
+            writes: requests
+                .try_iter()
+                .filter(|r| !r.starts_with("GET "))
+                .collect(),
+            lines,
+        }
+    }
+
+    fn go(_: &Progress) -> Option<Halt> {
+        None
+    }
+
+    fn names(pods: &[PodRef]) -> Vec<&str> {
+        pods.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_drain_closes_the_node_then_evicts_one_pod_after_the_other_and_the_finished_last() {
+        let pods = vec![finished("done"), of_daemonset("agent"), pod("a"), pod("b")];
+        let ran = run("whole", Fake::of(pods), go);
+        assert_eq!(
+            ran.sent(),
+            [
+                "PATCH nodes/worker-2?&dryRun=All&fieldManager=k8rs",
+                "PATCH nodes/worker-2?&fieldManager=k8rs",
+                "POST namespaces/shop/pods/a/eviction?&dryRun=All",
+                "POST namespaces/shop/pods/a/eviction?",
+                "POST namespaces/shop/pods/b/eviction?&dryRun=All",
+                "POST namespaces/shop/pods/b/eviction?",
+                "POST namespaces/shop/pods/done/eviction?&dryRun=All",
+                "POST namespaces/shop/pods/done/eviction?",
+            ]
+        );
+        for body in &ran.writes[2..4] {
+            assert!(body.contains(r#""preconditions":{"uid":"u-a"}"#), "{body}");
+            assert!(!body.contains("gracePeriodSeconds"), "{body}");
+        }
+        let tried = "dry-run: Dry-run passed: Kubernetes would accept this.";
+        let evicted = [tried, "sending", "Done."];
+        let mut lines = vec![tried, "sending", "Done."];
+        lines.extend(evicted.iter().cycle().take(9));
+        lines.push("worker-2 is drained: 2 pods evicted, 1 finished pod removed.");
+        assert_eq!(ran.lines, lines);
+        assert_eq!(ran.drained().end, End::Done);
+        assert!(ran.drained().left.is_empty());
+        assert_eq!(
+            (ran.drained().of_daemonsets, ran.drained().of_the_node),
+            (1, 0)
+        );
+        let last = ran.told.iter().rfind(|p| p.gone == 1).unwrap();
+        assert_eq!(
+            (last.total, last.more),
+            (2, 0),
+            "the finished one is no move"
+        );
+        assert_eq!(names(&last.last), ["a"]);
+        assert_eq!(last.now.as_ref().unwrap().name, "b");
+        assert!(ran.told.iter().any(|p| p.waited.is_some()));
+    }
+
+    // The question may have been about a closed node, which somebody opened since.
+    #[test]
+    fn an_open_node_is_not_closed_before_a_dry_run_allowed_it() {
+        let fake = Fake {
+            fixed: true,
+            ..Fake::of(vec![pod("a")])
+        };
+        let ran = run("fixed", fake, go);
+        assert_eq!(
+            ran.sent(),
+            ["PATCH nodes/worker-2?&dryRun=All&fieldManager=k8rs"]
+        );
+        let (refused, _) = ran.result.unwrap().unwrap_err();
+        let says = "You may not do this: 403, patch nodes.";
+        assert_eq!((refused.ok, refused.message.as_str()), (false, says));
+        assert_eq!(ran.lines, [format!("dry-run: {says}")]);
+    }
+
+    #[test]
+    fn a_line_the_audit_log_did_not_take_is_said_also_when_the_pod_went_anyway() {
+        let runtime = Runtime::new().unwrap();
+        let path = scratch("drain-line-lost");
+        let log = path.clone();
+        let mut fake = Fake::of(vec![pod("a")]);
+        let (url, _requests) = stub_with(move |request| {
+            let answer = fake.answer(request);
+            if request.starts_with("POST ") && !request.contains("dryRun=All") {
+                std::fs::remove_file(&log).unwrap();
+                std::fs::create_dir(&log).unwrap();
+                return (500, r#"{"message":"etcd is slow","code":500}"#);
+            }
+            if log.is_dir() {
+                std::fs::remove_dir(&log).unwrap();
+            }
+            answer
+        });
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let (_stop, halt) = watch::channel(Halt::Go);
+        let node = ("worker-2", "u-n");
+        let result = runtime.block_on(drain(&ops, node, halt, QUICK, |_| {}));
+        let drained = result.unwrap().unwrap();
+        assert_eq!(drained.end, End::Done);
+        let told = drained.unlogged.expect("the user is told");
+        assert!(
+            told.starts_with("The audit log has no line for this result: "),
+            "{told}"
+        );
+        clean(&path);
+    }
+
+    // Quits while the server answers the `nth` read of the pod.
+    fn quit_at_read(test: &str, nth: usize) -> (Drained, Vec<String>, Vec<String>) {
+        let runtime = Runtime::new().unwrap();
+        let path = scratch(&format!("drain-quit-{test}"));
+        let mut fake = Fake::of(vec![pod("a"), pod("b")]);
+        let (stop, halt) = watch::channel(Halt::Go);
+        let mut reads = 0;
+        let (url, requests) = stub_with(move |request| {
+            reads += usize::from(request.starts_with("GET ") && request.contains("/pods/a"));
+            if reads == nth {
+                stop.send_replace(Halt::Quit);
+            }
+            fake.answer(request)
+        });
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let node = ("worker-2", "u-n");
+        let result = runtime.block_on(drain(&ops, node, halt, QUICK, |_| {}));
+        let lines = outcomes(&path);
+        clean(&path);
+        let posts = requests.try_iter().filter(|r| r.starts_with("POST "));
+        (result.unwrap().unwrap(), posts.collect(), lines)
+    }
+
+    #[test]
+    fn leaving_before_an_eviction_was_sent_takes_it_back() {
+        for (test, nth, tried) in [("check", 1, 0), ("apply", 2, 1)] {
+            let (drained, posts, lines) = quit_at_read(test, nth);
+            assert_eq!(drained.end, End::Stopped, "{test}");
+            assert_eq!(names(&drained.left), ["a", "b"]);
+            assert_eq!(posts.len(), tried, "{posts:?}");
+            assert!(posts.iter().all(|r| r.contains("dryRun=All")), "{posts:?}");
+            assert_eq!(lines[lines.len() - 2], "cancelled", "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_refused_drain_brings_the_plan_that_names_the_pods() {
+        let ran = run("names", Fake::of(vec![pod("a"), alone("tool")]), go);
+        let (_, plan) = ran.result.unwrap().unwrap_err();
+        let plan = plan.expect("the plan of now");
+        assert_eq!(plan.drain.lost()[0].name, "tool");
+    }
+
+    #[test]
+    fn a_pod_of_two_budgets_is_not_called_a_full_budget() {
+        let budget = |name: &str, app: &str, allowed: i32| {
+            let budget = json!({"metadata": {"namespace": "shop", "name": name},
+                "spec": {"selector": {"matchLabels": {"app": app}}},
+                "status": {"disruptionsAllowed": allowed, "currentHealthy": 2,
+                    "desiredHealthy": 1, "expectedPods": 2}});
+            k8s_openapi::serde_json::from_value(budget).unwrap()
+        };
+        let labelled = |name: &str, app: &str| {
+            let mut pod = pod(name);
+            pod["metadata"]["labels"] = json!({"app": app});
+            pod["status"]["conditions"] = json!([{"type": "Ready", "status": "True"}]);
+            pod
+        };
+        let budgets = [
+            budget("a", "web", 1),
+            budget("b", "web", 1),
+            budget("c", "db", 0),
+        ];
+        let warned = |pods: &[Value]| {
+            let mut plan = plan(pods, false);
+            let node = json!({"metadata": {"name": "worker-2"}});
+            let node = k8s_openapi::serde_json::from_value(node).unwrap();
+            let pods: Vec<_> = pods
+                .iter()
+                .map(|p| k8s_openapi::serde_json::from_value(p.clone()).unwrap())
+                .collect();
+            plan.drain = NodeDrain::of(&node, &pods, &budgets, false);
+            plan.warnings(false)
+        };
+        assert_eq!(
+            warned(&[labelled("w", "web")]),
+            [
+                "1 pod matches more than one budget, so Kubernetes refuses to evict it. The drain will stop there."
+            ]
+        );
+        assert_eq!(
+            warned(&[
+                labelled("w", "web"),
+                labelled("v", "web"),
+                labelled("d", "db")
+            ]),
+            [
+                "The budget shop/c allows no eviction right now. The drain will probably stop there.",
+                "2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_node_is_drained_without_a_cordon() {
+        let fake = Fake {
+            closed: true,
+            ..Fake::of(vec![pod("a")])
+        };
+        let ran = run("closed", fake, go);
+        assert_eq!(ran.drained().end, End::Done);
+        assert_eq!(ran.sent().len(), 2);
+        assert!(ran.sent().iter().all(|r| r.starts_with("POST ")));
+    }
+
+    #[test]
+    fn after_a_refused_eviction_nothing_else_is_sent_and_the_budget_is_named() {
+        for dry in [true, false] {
+            let fake = Fake {
+                held: Some(("b", dry)),
+                ..Fake::of(vec![pod("a"), pod("b"), pod("c")])
+            };
+            let ran = run(&format!("held-{dry}"), fake, go);
+            let b = "namespaces/shop/pods/b/eviction?";
+            let of_b = ran.sent().iter().filter(|r| r.contains(b)).count();
+            assert_eq!(of_b, if dry { 1 } else { 2 });
+            assert!(!ran.sent().iter().any(|r| r.contains("/pods/c/")));
+            let says = "Stopped at shop/b: the budget shop/web allows no eviction now.";
+            assert_eq!(ran.headline(), says);
+            assert_eq!(names(&ran.drained().left), ["b", "c"]);
+            let details = ran.drained().details().join("\n");
+            assert!(details.contains("1 of 3 pods was evicted."), "{details}");
+            assert!(details.contains("shop/b, shop/c"), "{details}");
+            assert!(details.contains("The node stays closed"), "{details}");
+            assert!(ran.lines.last().unwrap().starts_with(says));
+        }
+    }
+
+    #[test]
+    fn a_pod_that_does_not_go_ends_the_drain() {
+        let fake = Fake {
+            stays: Some("a"),
+            ..Fake::of(vec![pod("a"), pod("b")])
+        };
+        let ran = run("stays", fake, go);
+        assert_eq!(
+            ran.headline(),
+            "Timed out: shop/a was still there after 120 s."
+        );
+        assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
+        assert_eq!(names(&ran.drained().left), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_stop_finishes_the_pod_on_its_way_and_sends_no_other() {
+        let stop = |p: &Progress| p.waited.map(|_| Halt::Stop);
+        let ran = run("stop", Fake::of(vec![pod("a"), pod("b")]), stop);
+        assert_eq!(ran.headline(), "Stopped by you after 1 of 2 pods.");
+        assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
+        assert_eq!(names(&ran.drained().left), ["b"]);
+    }
+
+    #[test]
+    fn a_stop_before_an_eviction_is_sent_takes_it_back() {
+        let stop = |p: &Progress| (p.now.is_some() && p.waited.is_none()).then_some(Halt::Stop);
+        let ran = run("stop-dry", Fake::of(vec![pod("a")]), stop);
+        assert_eq!(ran.headline(), "Stopped by you after 0 of 1 pod.");
+        assert!(ran.sent().iter().all(|r| !r.ends_with("eviction?")));
+        assert_eq!(names(&ran.drained().left), ["a"]);
+    }
+
+    #[test]
+    fn leaving_does_not_wait_for_the_pod_that_is_stopping() {
+        let fake = Fake {
+            stays: Some("a"),
+            ..Fake::of(vec![pod("a"), pod("b")])
+        };
+        let ran = run("quit", fake, |p| p.waited.map(|_| Halt::Quit));
+        assert_eq!(ran.drained().end, End::Stopped);
+        assert_eq!(names(&ran.drained().left), ["a", "b"]);
+        assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
+    }
+
+    #[test]
+    fn a_node_with_a_pod_that_would_be_lost_is_not_even_closed() {
+        let ran = run("lost", Fake::of(vec![pod("a"), alone("b")]), go);
+        let (refused, _) = ran.result.unwrap().unwrap_err();
+        let says = "k8rs does not drain this node: 1 of its pods would be lost.";
+        assert_eq!((refused.ok, refused.message.as_str()), (false, says));
+        assert!(ran.writes.is_empty(), "{:?}", ran.writes);
+        assert_eq!(ran.lines, [format!("refused: {says}")]);
+    }
+
+    #[test]
+    fn a_pod_that_came_while_the_node_was_closed_goes_too_unless_it_would_be_lost() {
+        let late = |late| Fake {
+            late: Some(late),
+            ..Fake::of(vec![pod("a")])
+        };
+        let ran = run("late", late(pod("b")), go);
+        assert_eq!((ran.drained().evicted, ran.drained().total), (2, 2));
+        let ran = run("late-lost", late(alone("b")), go);
+        assert!(
+            ran.sent().iter().all(|r| r.starts_with("PATCH ")),
+            "only the node was closed"
+        );
+        assert_eq!(
+            ran.headline(),
+            "Stopped before the first pod: shop/b came meanwhile and would be lost."
+        );
+        assert_eq!(names(&ran.drained().left), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_pod_that_went_by_itself_is_not_a_failure() {
+        let fake = Fake {
+            gone: Some("a"),
+            ..Fake::of(vec![pod("a"), pod("b")])
+        };
+        let ran = run("went", fake, go);
+        assert_eq!(ran.drained().end, End::Done);
+        assert!(!ran.sent().iter().any(|r| r.contains("/pods/a/")));
+    }
+
+    #[test]
+    fn a_pod_that_lost_its_controller_meanwhile_is_not_evicted() {
+        let fake = Fake {
+            orphaned: Some("a"),
+            ..Fake::of(vec![pod("a")])
+        };
+        let ran = run("orphaned", fake, go);
+        assert_eq!(
+            ran.headline(),
+            "Stopped at shop/a: nothing would start it again now."
+        );
+        assert!(
+            ran.sent().iter().all(|r| r.starts_with("PATCH ")),
+            "only the node was closed"
+        );
+    }
+
+    #[test]
+    fn without_an_audit_log_nothing_is_sent() {
+        let runtime = Runtime::new().unwrap();
+        let mut fake = Fake::of(vec![pod("a")]);
+        let (url, requests) = stub_with(move |request| fake.answer(request));
+        let blocked = PathBuf::from("/dev/null/k8rs/audit.log");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(blocked)));
+        let (_stop, halt) = watch::channel(Halt::Go);
+        let node = ("worker-2", "u-n");
+        let result = runtime.block_on(drain(&ops, node, halt, QUICK, |_| {}));
+        assert!(result.is_err());
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+    }
+
+    fn plan(pods: &[Value], closed: bool) -> Plan {
+        let pods: Vec<_> = pods
+            .iter()
+            .map(|p| k8s_openapi::serde_json::from_value(p.clone()).unwrap())
+            .collect();
+        let node = k8s_openapi::serde_json::from_value(json!({"metadata": {"name": "worker-2"}}));
+        Plan {
+            closed,
+            drain: NodeDrain::of(&node.unwrap(), &pods, &[], false),
+            unread: None,
+        }
+    }
+
+    #[test]
+    fn the_question_counts_the_pods_and_says_what_happens_to_them() {
+        let one = [pod("a")];
+        let two = [pod("a"), pod("b"), finished("done"), of_daemonset("d")];
+        for (pods, closed, says) in [
+            (
+                &two[..],
+                false,
+                "worker-2 is closed to new pods, then its 2 pods are evicted one after the \
+                 other. Their controllers start new ones on other nodes.",
+            ),
+            (
+                &one[..],
+                false,
+                "worker-2 is closed to new pods, then its pod is evicted. Its controller starts \
+                 a new one on another node.",
+            ),
+            (
+                &[],
+                false,
+                "worker-2 is closed to new pods. It has no pods that have to move.",
+            ),
+            (
+                &two[..],
+                true,
+                "worker-2 is closed to new pods already. Its 2 pods are evicted one after the \
+                 other. Their controllers start new ones on other nodes.",
+            ),
+            (
+                &one[..],
+                true,
+                "worker-2 is closed to new pods already. Its pod is evicted. Its controller \
+                 starts a new one on another node.",
+            ),
+            (
+                &[],
+                true,
+                "worker-2 is closed to new pods already. It has no pods that have to move.",
+            ),
+        ] {
+            assert_eq!(plan(pods, closed).consequence(), says);
+        }
+    }
+
+    #[test]
+    fn a_pod_with_two_reasons_to_be_lost_counts_once_and_a_budget_does_not_count() {
+        let mut both = alone("a");
+        both["spec"]["volumes"] = json!([{"name": "v", "emptyDir": {}}]);
+        let mut plan = plan(&[both, pod("b"), pod("c")], false);
+        let says = "k8rs does not drain this node: 1 of its pods would be lost.";
+        assert_eq!(plan.refusal().as_deref(), Some(says));
+        let moves = plan.drain.report.evicted.clone();
+        let held = |name: &str, pod: usize| Blocker::Pdb {
+            namespace: "shop".into(),
+            name: name.into(),
+            pods: vec![moves[pod].clone()],
+        };
+        plan.drain.report.blockers = vec![held("web", 1)];
+        assert_eq!(plan.refusal(), None);
+        assert_eq!(
+            plan.warnings(false),
+            [
+                "The budget shop/web allows no eviction right now. The drain will probably stop there."
+            ]
+        );
+        plan.drain.report.blockers.push(held("db\u{1b}", 2));
+        plan.unread = Some("timed out".into());
+        assert_eq!(
+            plan.warnings(true),
+            [
+                "The budgets shop/db, shop/web allow no eviction right now. The drain will \
+                 probably stop there.",
+                "The budgets could not be checked: timed out. The drain stops at the first pod \
+                 that one of them holds.",
+                "No other node can take its pods. The new ones will wait.",
+            ]
+        );
+    }
+
+    fn drained(end: End) -> Drained {
+        let left = ["a", "b", "c", "d", "e", "f"].map(|name| PodRef {
+            namespace: "shop".into(),
+            name: name.into(),
+            uid: String::new(),
+        });
+        Drained {
+            node: "worker-2".into(),
+            left: if end == End::Done {
+                vec![]
+            } else {
+                left.to_vec()
+            },
+            end,
+            evicted: 8,
+            total: 14,
+            removed: 1,
+            of_daemonsets: 2,
+            of_the_node: 0,
+            unlogged: None,
+        }
+    }
+
+    #[test]
+    fn the_end_is_said_in_words_with_the_pods_that_are_left() {
+        let done = drained(End::Done);
+        assert_eq!(
+            done.headline(),
+            (
+                Mark::Ok,
+                "worker-2 is drained: 8 pods evicted, 1 finished pod removed.".into()
+            )
+        );
+        assert_eq!(
+            done.details(),
+            [
+                "2 pods of DaemonSets stay.\nThe node stays closed to new pods. Press o on it to \
+                 open it again."
+            ]
+        );
+        let stopped = drained(End::Stopped);
+        assert_eq!(
+            stopped.headline(),
+            (Mark::Warn, "Stopped by you after 8 of 14 pods.".into())
+        );
+        assert_eq!(
+            stopped.details(),
+            [
+                "8 of 14 pods were evicted. Still there:\nshop/a, shop/b, shop/c, shop/d and 2 \
+                 more",
+                "k8rs does not try again by itself. The node stays closed to new pods: press i \
+                 to go on later, or o to open it again.",
+            ]
+        );
+        assert_eq!(
+            stopped.summary(),
+            "Stopped by you after 8 of 14 pods. Still there: shop/a, shop/b, shop/c, shop/d and \
+             2 more. The node stays closed to new pods."
+        );
+    }
+
+    #[test]
+    fn the_pods_that_stay_and_a_drain_with_nothing_to_move_have_their_own_words() {
+        let stay = |of_daemonsets, of_the_node| {
+            let drained = Drained {
+                of_daemonsets,
+                of_the_node,
+                ..drained(End::Done)
+            };
+            drained.details()[0].lines().next().unwrap().to_owned()
+        };
+        assert_eq!(stay(1, 0), "1 pod of a DaemonSet stays.");
+        assert_eq!(stay(0, 1), "1 static pod stays.");
+        assert_eq!(stay(2, 4), "2 pods of DaemonSets and 4 static pods stay.");
+        assert!(stay(0, 0).starts_with("The node stays closed"));
+        let nothing = Drained {
+            evicted: 0,
+            total: 0,
+            removed: 0,
+            ..drained(End::Done)
+        };
+        let says = "worker-2 is drained: no pod had to move.";
+        assert_eq!(nothing.headline().1, says);
+    }
+}

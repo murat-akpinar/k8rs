@@ -3882,6 +3882,21 @@ Refused, on the sample node. `Enter` is never offered:
 
 Only pods without a controller and pods with emptyDir data refuse a drain. A budget alone does not, because it can change while the drain runs; it is a warning: `◷ The budget lab/web allows no eviction right now. The drain will probably stop there.` Without another node that takes pods: `◷ No other node can take its pods. The new ones will wait.`
 
+More sentences of the question (user, 2026-12-26):
+
+| When | What the dialog says |
+|---|---|
+| one pod | worker-2 is closed to new pods, then its pod is evicted. Its controller starts a new one on another node. |
+| no pod has to move | worker-2 is closed to new pods. It has no pods that have to move. |
+| the node is closed already (user, 2026-12-26) | worker-2 is closed to new pods already. Its 8 pods are evicted one after the other. Their controllers start new ones on other nodes. · in place of the dry-run: `✓ The node is closed already. Each eviction gets its own dry-run.` |
+| the budgets cannot be read (user, 2026-12-26) | `◷` The budgets could not be checked: you may not list poddisruptionbudgets (403). The drain stops at the first pod that one of them holds. |
+| more than one budget | `◷` The budgets lab/web, lab/db allow no eviction right now. The drain will probably stop there. |
+| pods that more than one budget matches, whatever they allow | `◷` 2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there. |
+| after `Enter`: a pod that would be lost came since | the refused dialog, with the pods as they are now |
+| the pods cannot be read | `×` You may not do this: 403, list pods. · `×` The pods of worker-2 could not be read, so nothing was changed. and the reason (no dry-run) |
+
+Until the name matches, the row under it says `Type the node's name to drain it.` The pods are read again right before the node is closed and once it is: one that came meanwhile goes too, unless it would be lost (user, 2026-12-26).
+
 While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120 s) before the next one. Only the last two finished ones are listed:
 
 ```text
@@ -3900,6 +3915,8 @@ While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120
 ╰─────────────────────────────────────────────────────────── esc stop ─╯
 ```
 
+- Until the eviction of a pod is accepted its row says `asking for its eviction` in place of `stopping · 12 s of 120 s`. A long name goes on in the next row, and its state stands under it.
+- Finished pods go last and are not among the `8 pods`.
 - **`Esc`** stops: the eviction already sent is finished, no other one is sent. The row says `◌ Stopping after shop/web-6b8f9d7c5-xw2vd…`.
 - **`q`, `x`, `?` and the tab keys do nothing** while a drain runs, so it cannot be left half done by accident.
 - **Ctrl+C** quits at once. No other eviction is sent, and the node stays closed; the audit log has every eviction sent so far.
@@ -3936,6 +3953,11 @@ The first row for the other ends; the rest is as in "stopped":
 - by `Esc`: `◷ Stopped by you after 5 of 8 pods.`
 - timed out: `× Timed out: shop/web-6b8f9d7c5-xw2vd was still there after 120 s.`
 - any other error: `× Stopped at shop/db-0: <reason>.`
+- the pod lost its controller while the drain ran: `× Stopped at shop/db-0: nothing would start it again now.`
+- a pod came while the node was being closed and would be lost: `× Stopped before the first pod: shop/tool came meanwhile and would be lost.`
+- the audit log took no line for a result: one more row, `◷ The audit log has no line for this result: <reason>`
+
+A drain that had nothing to move ends with `✓ worker-2 is drained: no pod had to move.` The row about the pods that stay also counts the static ones: `2 pods of DaemonSets and 4 static pods stay.` After Ctrl+C the first row and the pods that are left are said on the terminal; when an eviction has no answer within 2 s, only that it may have been done. An eviction that was not sent yet is taken back.
 
 More than 4 pods left are cut to `… and N more`.
 

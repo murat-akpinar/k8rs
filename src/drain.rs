@@ -27,7 +27,7 @@ pub enum SkipReason {
     Finished,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Blocker {
     Pdb {
         namespace: String,
@@ -47,7 +47,7 @@ impl Blocker {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrainReport {
     pub evicted: Vec<PodRef>,
     pub skipped: Vec<(PodRef, SkipReason)>,
@@ -85,6 +85,11 @@ fn skip_reason(pod: &Pod) -> Option<SkipReason> {
     } else {
         None
     }
+}
+
+// By a drain: nothing starts it again, or its data goes with it. A finished one has nothing to lose.
+pub fn would_be_lost(pod: &Pod) -> bool {
+    skip_reason(pod).is_none() && (controller(&pod.metadata).is_none() || has_empty_dir(pod))
 }
 
 fn has_empty_dir(pod: &Pod) -> bool {
@@ -192,6 +197,7 @@ impl DrainReport {
 
 // --- START FEATURE: drain-rows ---
 // The report as the Analysis tab words it. Names come raw from the API and are cleaned here.
+#[derive(Clone, Debug, PartialEq)]
 pub struct NodeDrain {
     // As the API sent it.
     pub name: String,
@@ -237,7 +243,7 @@ pub fn rank(mark: Mark) -> u8 {
     }
 }
 
-fn takes_pods(node: &Node) -> bool {
+pub fn takes_pods(node: &Node) -> bool {
     is_ready(node) && !cordoned(node)
 }
 
@@ -256,13 +262,7 @@ pub fn drain_nodes(
     let row = |node: &Node| {
         let name = node.metadata.name.as_deref();
         let here = on.get(&name).into_iter().flatten().copied();
-        let report = drain_report(node, here, pdbs);
-        NodeDrain {
-            name: name.unwrap_or_default().to_owned(),
-            blocked: report.blocked(),
-            nowhere_to_go: open == usize::from(takes_pods(node)),
-            report,
-        }
+        NodeDrain::of(node, here, pdbs, open == usize::from(takes_pods(node)))
     };
     let mut rows: Vec<NodeDrain> = nodes.iter().map(row).collect();
     rows.sort_by_key(|r| rank(r.mark(unchecked)));
@@ -362,19 +362,44 @@ pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
     rows
 }
 
-fn pods_text(n: usize) -> String {
+pub fn pods_text(n: usize) -> String {
     format!("{n} {}", if n == 1 { "pod" } else { "pods" })
 }
 
-fn name_list(pods: &[&PodRef]) -> String {
-    let names = pods.iter().take(NAMES_SHOWN);
-    let names: Vec<String> = names
-        .map(|p| format!("{}/{}", p.namespace, p.name))
-        .collect();
-    match pods.len().saturating_sub(NAMES_SHOWN) {
-        0 => names.join(", "),
-        more => format!("{} and {more} more", names.join(", ")),
+// The first names, and how many more there are.
+pub fn listed(names: &[String]) -> String {
+    let shown = names[..names.len().min(NAMES_SHOWN)].join(", ");
+    match names.len().saturating_sub(NAMES_SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
+}
+
+fn name_list(pods: &[&PodRef]) -> String {
+    let names = pods.iter().map(|p| format!("{}/{}", p.namespace, p.name));
+    listed(&names.collect::<Vec<_>>())
+}
+
+// The budgets that are full, with how many pods they hold, and how many pods have more than one.
+fn in_the_way(rows: &[DrainRow]) -> (BTreeMap<String, usize>, usize) {
+    let mut full = BTreeMap::new();
+    for row in rows {
+        if let [one] = row.budgets.as_slice() {
+            *full.entry(format!("{}/{one}", row.namespace)).or_default() += 1;
+        }
+    }
+    let shared = rows.iter().filter(|r| r.budgets.len() > 1).count();
+    (full, shared)
+}
+
+pub fn budgets_in_the_way(node: &NodeDrain) -> (Vec<String>, usize) {
+    let (full, shared) = in_the_way(&drain_rows(node, Unchecked::Nothing));
+    (full.keys().map(|name| bounded(name)).collect(), shared)
+}
+
+pub fn shared_text(n: usize) -> String {
+    let verb = if n == 1 { "matches" } else { "match" };
+    format!("{} {verb} more than one budget", pods_text(n))
 }
 
 fn budgets_fact(rows: &[DrainRow], unchecked: Unchecked) -> String {
@@ -385,20 +410,13 @@ fn budgets_fact(rows: &[DrainRow], unchecked: Unchecked) -> String {
         Unchecked::BudgetsUnread => return "not checked: the list could not be read".into(),
         Unchecked::Nothing | Unchecked::OutOfDate => {}
     }
-    let mut full: BTreeMap<String, usize> = BTreeMap::new();
-    for row in rows {
-        if let [one] = row.budgets.as_slice() {
-            *full.entry(format!("{}/{one}", row.namespace)).or_default() += 1;
-        }
-    }
+    let (full, shared) = in_the_way(rows);
     let full = full.iter();
     let mut parts: Vec<String> = full
         .map(|(name, n)| format!("{name} allows no eviction right now ({})", pods_text(*n)))
         .collect();
-    let shared = rows.iter().filter(|r| r.budgets.len() > 1).count();
     if shared > 0 {
-        let verb = if shared == 1 { "matches" } else { "match" };
-        parts.push(format!("{} {verb} more than one budget", pods_text(shared)));
+        parts.push(shared_text(shared));
     }
     if parts.is_empty() {
         return "none holds a pod back".into();
@@ -406,18 +424,22 @@ fn budgets_fact(rows: &[DrainRow], unchecked: Unchecked) -> String {
     parts.join(" · ")
 }
 
-fn stay_fact(node: &NodeDrain) -> String {
-    let parts = [
-        (node.skipped(SkipReason::DaemonSet), "from DaemonSets"),
-        (node.skipped(SkipReason::Static), "static"),
-    ];
-    let parts = parts.iter().filter(|(n, _)| *n > 0);
-    let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
-    let stay = if parts.is_empty() {
-        "none".into()
-    } else {
-        parts.join(" · ")
+// The pods without a controller and those with local data, by name.
+pub fn lost_names(node: &NodeDrain) -> (String, String) {
+    let (alone, local) = node.lost_by_reason();
+    let names = |pods: &[&PodRef]| match pods {
+        [] => "none".into(),
+        pods => bounded(&name_list(pods)),
     };
+    (names(&alone), names(&local))
+}
+
+pub fn budgets_text(node: &NodeDrain) -> String {
+    budgets_fact(&drain_rows(node, Unchecked::Nothing), Unchecked::Nothing)
+}
+
+fn stay_fact(node: &NodeDrain) -> String {
+    let stay = node.stay_text();
     match node.finished() {
         0 => stay,
         1 => format!("{stay}; the drain removes 1 finished pod"),
@@ -425,12 +447,41 @@ fn stay_fact(node: &NodeDrain) -> String {
     }
 }
 
+fn stay_text(node: &NodeDrain) -> String {
+    let parts = [
+        (node.skipped(SkipReason::DaemonSet), "from DaemonSets"),
+        (node.skipped(SkipReason::Static), "static"),
+    ];
+    let parts = parts.iter().filter(|(n, _)| *n > 0);
+    let parts: Vec<String> = parts.map(|(n, what)| format!("{n} {what}")).collect();
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 impl NodeDrain {
+    pub fn of<'a>(
+        node: &Node,
+        pods: impl IntoIterator<Item = &'a Pod>,
+        pdbs: &[PodDisruptionBudget],
+        nowhere_to_go: bool,
+    ) -> Self {
+        let report = drain_report(node, pods, pdbs);
+        Self {
+            name: node.metadata.name.clone().unwrap_or_default(),
+            blocked: report.blocked(),
+            nowhere_to_go,
+            report,
+        }
+    }
+
     pub fn pods(&self) -> usize {
         self.report.evicted.len() + self.report.skipped.len()
     }
 
-    fn skipped(&self, reason: SkipReason) -> usize {
+    pub fn skipped(&self, reason: SkipReason) -> usize {
         let skipped = self.report.skipped.iter();
         skipped.filter(|(_, r)| *r == reason).count()
     }
@@ -441,6 +492,32 @@ impl NodeDrain {
 
     pub fn stay(&self) -> usize {
         self.report.skipped.len() - self.finished()
+    }
+
+    pub fn stay_text(&self) -> String {
+        stay_text(self)
+    }
+
+    // The pods without a controller, and those with emptyDir data.
+    fn lost_by_reason(&self) -> (Vec<&PodRef>, Vec<&PodRef>) {
+        let (mut alone, mut local) = (Vec::new(), Vec::new());
+        for blocker in &self.report.blockers {
+            match blocker {
+                Blocker::NoController(pod) => alone.push(pod),
+                Blocker::EmptyDir(pod) => local.push(pod),
+                Blocker::Pdb { .. } => {}
+            }
+        }
+        (alone, local)
+    }
+
+    // The pods a drain would delete for good, or whose data it would; each once.
+    pub fn lost(&self) -> Vec<&PodRef> {
+        let blockers = self.report.blockers.iter();
+        let lost = blockers.filter(|b| !matches!(b, Blocker::Pdb { .. }));
+        let lost: HashSet<&PodRef> = lost.flat_map(Blocker::pods).collect();
+        let pods = self.report.evicted.iter();
+        pods.filter(|pod| lost.contains(pod)).collect()
     }
 
     // The pods that have to go and that nothing holds back.
@@ -484,14 +561,7 @@ impl NodeDrain {
 
     pub fn summary(&self, unchecked: Unchecked) -> Summary {
         let rows = drain_rows(self, unchecked);
-        let (mut alone, mut local) = (Vec::new(), Vec::new());
-        for blocker in &self.report.blockers {
-            match blocker {
-                Blocker::NoController(pod) => alone.push(pod),
-                Blocker::EmptyDir(pod) => local.push(pod),
-                Blocker::Pdb { .. } => {}
-            }
-        }
+        let (alone, local) = self.lost_by_reason();
         let list = |pods: &[&PodRef], one: &str, many: &str| match pods.len() {
             0 => "none".to_owned(),
             n => {

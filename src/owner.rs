@@ -81,10 +81,12 @@ pub fn owner_of(pod: &Pod) -> PodOwner {
     }
 }
 
-fn not_allowed_or(err: kube::Error, verb: &str) -> String {
+const REPLICA_SETS: &str = "replicasets";
+
+pub fn not_allowed_or(err: kube::Error, verb: &str, resource: &str) -> String {
     let failure = Failure::from_error(&err.into());
     match failure.kind {
-        ApiFailure::Denied => format!("you may not {verb} replicasets (403)"),
+        ApiFailure::Denied => format!("you may not {verb} {resource} (403)"),
         _ => failure.text,
     }
 }
@@ -94,7 +96,7 @@ fn owner_behind(
     rs: &ReplicaSetRef,
     read: kube::Result<Option<ObjectMeta>>,
 ) -> Result<Owner, String> {
-    let found = read.map_err(|err| not_allowed_or(err, "get"))?;
+    let found = read.map_err(|err| not_allowed_or(err, "get", REPLICA_SETS))?;
     // One made anew under the same name is not the ReplicaSet this pod came from.
     let meta = found
         .filter(|meta| meta.uid.as_deref() == Some(&rs.uid))
@@ -154,7 +156,7 @@ pub async fn owned_replica_sets(client: &Client, target: &Target) -> ReplicaSets
     };
     within(LIST_LIMIT, read)
         .await
-        .map_err(|err| not_allowed_or(err, "list"))
+        .map_err(|err| not_allowed_or(err, "list", REPLICA_SETS))
 }
 // --- END FEATURE: pod-owner ---
 

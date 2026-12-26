@@ -10,6 +10,8 @@ use super::owner::read_of;
 use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
 use crate::delete::warnings;
+use crate::drain::takes_pods;
+use crate::evict::{Drained, Plan, Progress};
 use crate::follow::Before;
 use crate::k8s::{KindId, KindLoaded, Mark, bounded, cordoned};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
@@ -28,6 +30,9 @@ pub enum Stage {
     // Also what came back of a write that failed: the dialog stays open and says why.
     Answered(Verdict),
     Sending,
+    // The node is closed and its pods go, one after the other.
+    Draining { at: Progress, stopping: bool },
+    Ended(Drained),
 }
 
 pub struct Confirm {
@@ -46,6 +51,7 @@ pub struct Confirm {
     pub replica_sets: ReplicaSets,
     // What stands behind the pod that would be deleted, once it was read.
     pub owner: Option<Owner>,
+    pub plan: Option<Plan>,
 }
 
 impl Confirm {
@@ -66,6 +72,11 @@ impl Confirm {
         matches!(&self.stage, Stage::Answered(verdict) if verdict.allowed)
     }
 
+    // Sent, and not over: it cannot be closed or taken back.
+    pub fn is_running(&self) -> bool {
+        matches!(self.stage, Stage::Sending | Stage::Draining { .. })
+    }
+
     // Nothing was refused yet, so closing it is a decision worth a line in the audit log.
     pub fn can_cancel(&self) -> bool {
         self.stage == Stage::Asking || self.is_allowed()
@@ -77,6 +88,8 @@ pub enum Step {
     Check,
     Send,
     Cancel,
+    // A drain ends before its next pod.
+    Stop,
     // The guard closed since the key: only a line in the audit log.
     Refuse,
 }
@@ -93,6 +106,10 @@ pub struct OpRequest {
 pub enum OpAnswer {
     Checked(Result<Checked, String>),
     Sent(Result<Outcome, String>),
+    Draining(Progress),
+    Drained(Drained),
+    // Nothing was changed, because of what the node has now.
+    NotDrained(Plan, Outcome),
     Cancelled(Result<(), String>),
     Refused(Result<(), String>),
 }
@@ -272,6 +289,13 @@ pub fn offers_cordon(app: &App) -> Option<bool> {
 }
 
 fn selected_cordon(app: &App) -> Option<Op> {
+    let (node, uid, closed) = selected_node(app)?;
+    let cordon = !closed;
+    Some(Op::Cordon { node, uid, cordon })
+}
+
+// Its name, its uid and whether it is closed to new pods.
+fn selected_node(app: &App) -> Option<(String, String, bool)> {
     app.overview.as_ref()?;
     let row = app
         .nodes
@@ -279,17 +303,39 @@ fn selected_cordon(app: &App) -> Option<Op> {
         .filter(|_| app.tab == Tab::Nodes)?;
     let is = |n: &&Node| n.metadata.name.as_ref() == Some(&row.name);
     let node = app.node_objs.iter().find(is)?;
-    Some(Op::Cordon {
-        node: row.name.clone(),
-        uid: node.metadata.uid.clone()?,
-        cordon: !cordoned(node),
-    })
+    let uid = node.metadata.uid.clone()?;
+    Some((row.name.clone(), uid, cordoned(node)))
 }
 
 pub fn cordon_key(app: &mut App) {
     if let Some(op) = selected_cordon(app).filter(|_| may_write(app)) {
         open_confirm(app, op, None);
     }
+}
+
+fn selected_drain(app: &App) -> Option<Op> {
+    let (node, uid, _) = selected_node(app)?;
+    Some(Op::Drain { node, uid })
+}
+
+pub fn offers_drain(app: &App) -> bool {
+    offers_writes(app) && selected_drain(app).is_some()
+}
+
+pub fn drain_key(app: &mut App) {
+    if let Some(op) = selected_drain(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
+// From the nodes as they are now.
+pub fn drain_warnings(app: &App, c: &Confirm) -> Vec<String> {
+    let Some(plan) = &c.plan else {
+        return Vec::new();
+    };
+    let other = |n: &&Node| n.metadata.name.as_deref() != Some(&plan.drain.name);
+    let mut others = app.node_objs.iter().filter(other);
+    plan.warnings(!others.any(takes_pods))
 }
 
 // From the pods as they are now, so one that stopped since the dialog opened counts.
@@ -369,6 +415,7 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
         before: None,
         replica_sets: Ok(HashMap::new()),
         owner: None,
+        plan: None,
     });
 }
 
@@ -400,7 +447,10 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
     if code == KeyCode::Enter {
         return send(app);
     }
-    let Some(c) = app.confirm.as_mut().filter(|c| c.stage != Stage::Sending) else {
+    if code == KeyCode::Esc {
+        stop_drain(app);
+    }
+    let Some(c) = app.confirm.as_mut().filter(|c| !c.is_running()) else {
         return;
     };
     match code {
@@ -422,6 +472,22 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
     }
 }
 
+// The pod that is stopping is waited for; the task ends before the next one.
+fn stop_drain(app: &mut App) {
+    let Some(c) = &mut app.confirm else {
+        return;
+    };
+    if let Stage::Draining { stopping, .. } = &mut c.stage
+        && !std::mem::replace(stopping, true)
+    {
+        app.op_requests.push(OpRequest {
+            id: c.id,
+            op: c.op.clone(),
+            step: Step::Stop,
+        });
+    }
+}
+
 fn send(app: &mut App) {
     let ready = app.confirm.as_ref().filter(|c| c.can_confirm() && c.seen);
     let before = ready.map(|c| pods_before(app, c));
@@ -438,7 +504,7 @@ fn send(app: &mut App) {
 
 // By `Esc`, and by leaving k8rs with the dialog open. What is being sent cannot be taken back.
 pub fn cancel_confirm(app: &mut App) {
-    let open = app.confirm.take_if(|c| c.stage != Stage::Sending);
+    let open = app.confirm.take_if(|c| !c.is_running());
     let cancelled = open.filter(Confirm::can_cancel);
     app.op_requests.extend(cancelled.map(|c| OpRequest {
         id: c.id,
@@ -452,7 +518,7 @@ pub fn cancel_confirm(app: &mut App) {
 pub fn saw_confirm(app: &mut App, drawn: bool) {
     let shown = drawn && !app.help;
     if let Some(c) = &mut app.confirm {
-        c.seen = shown && matches!(c.stage, Stage::Answered(_));
+        c.seen = shown && matches!(c.stage, Stage::Answered(_) | Stage::Ended(_));
     }
 }
 
@@ -474,24 +540,39 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                     Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
-                    Op::Cordon { .. } => {}
+                    Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } => {}
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
                 c.replica_sets = checked.replica_sets;
                 c.owner = checked.owner;
+                c.plan = checked.plan;
                 c.stage = Stage::Answered(checked.verdict);
             }
         }
         OpAnswer::Sent(Ok(outcome)) if outcome.ok => done(app, id, &outcome),
         OpAnswer::Sent(Ok(outcome)) => refuse(app, id, outcome.message),
+        OpAnswer::NotDrained(plan, outcome) => {
+            if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+                c.plan = Some(plan);
+            }
+            refuse(app, id, outcome.message);
+        }
         OpAnswer::Checked(Err(why)) | OpAnswer::Sent(Err(why)) => {
             refuse(app, id, format!("{NOT_LOGGED}\n{why}"));
         }
-        OpAnswer::Refused(Ok(())) => refuse(app, id, WRITES_OFF.into()),
-        OpAnswer::Refused(Err(why)) => {
-            let text = format!("{WRITES_OFF}\nThe audit log has no line for this: {why}");
-            refuse(app, id, text);
+        OpAnswer::Refused(logged) => refuse(app, id, writes_off(logged)),
+        OpAnswer::Draining(at) => {
+            if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+                let stopping = matches!(c.stage, Stage::Draining { stopping: true, .. });
+                c.stage = Stage::Draining { at, stopping };
+            }
+        }
+        OpAnswer::Drained(drained) => {
+            if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+                c.seen = false;
+                c.stage = Stage::Ended(drained);
+            }
         }
         OpAnswer::Cancelled(Ok(())) => {}
         OpAnswer::Cancelled(Err(why)) => {
@@ -499,6 +580,11 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
             say(app, Mark::Warn, &text);
         }
     }
+}
+
+fn writes_off(logged: Result<(), String>) -> String {
+    let lost = |why| format!("{WRITES_OFF}\nThe audit log has no line for this: {why}");
+    logged.map_or_else(lost, |()| WRITES_OFF.into())
 }
 
 // What follows the first line of the message is that its audit line is missing.
@@ -599,6 +685,7 @@ mod tests {
             replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
             needs_name: false,
+            plan: None,
             verdict: Verdict {
                 allowed,
                 message: "m".into(),
@@ -1109,6 +1196,7 @@ mod tests {
 
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            plan: None,
             owner: Some(Owner::Workload(target(Workload::Deployment, "web"))),
             replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
@@ -1425,5 +1513,200 @@ mod tests {
         a.marks = Marks::of(&["dev"]);
         press(&mut a, KeyCode::Char('o'));
         assert!(a.confirm.is_none() && a.name_prompt.is_some());
+    }
+
+    // Nodes, on `n1`, with the question about its two pods accepted and its name typed.
+    fn asked_to_drain() -> App {
+        let mut a = on_node(false);
+        press(&mut a, KeyCode::Char('i'));
+        apply_op(&mut a, 1, can_drain());
+        saw_confirm(&mut a, true);
+        type_text(&mut a, "n1");
+        a
+    }
+
+    fn can_drain() -> OpAnswer {
+        let mut answer = passed(true);
+        if let OpAnswer::Checked(Ok(checked)) = &mut answer {
+            checked.needs_name = true;
+            checked.plan = Some(plan());
+        }
+        answer
+    }
+
+    fn plan() -> Plan {
+        let pods: Vec<Pod> = ["a", "b"]
+            .map(|name| {
+                let mut pod = pod(name, "apps/v1", "ReplicaSet", "web-1");
+                pod.spec.get_or_insert_default().node_name = Some("n1".into());
+                pod
+            })
+            .into();
+        Plan {
+            closed: false,
+            drain: crate::drain::NodeDrain::of(&node("n1", false), &pods, &[], false),
+            unread: None,
+        }
+    }
+
+    fn draining() -> App {
+        let mut a = asked_to_drain();
+        press(&mut a, KeyCode::Enter);
+        steps(&mut a);
+        apply_op(&mut a, 1, OpAnswer::Draining(Progress::default()));
+        saw_confirm(&mut a, true);
+        a
+    }
+
+    fn drained() -> OpAnswer {
+        OpAnswer::Drained(Drained {
+            node: "n1".into(),
+            end: crate::evict::End::Done,
+            evicted: 2,
+            total: 2,
+            removed: 0,
+            left: vec![],
+            of_daemonsets: 0,
+            of_the_node: 0,
+            unlogged: None,
+        })
+    }
+
+    #[test]
+    fn i_asks_about_the_node_of_the_row_and_of_the_popup_also_when_it_is_closed() {
+        for (closed, detail) in [(false, false), (true, false), (false, true)] {
+            let mut a = on_node(closed);
+            a.detail = detail;
+            assert!(offers_drain(&a));
+            press(&mut a, KeyCode::Char('i'));
+            let op = Op::Drain {
+                node: "n1".into(),
+                uid: "u-n1".into(),
+            };
+            let step = Step::Check;
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+        }
+        for mut a in [on_web(), on_running_pod()] {
+            press(&mut a, KeyCode::Char('i'));
+            assert!(a.confirm.is_none() && !offers_drain(&a));
+        }
+    }
+
+    #[test]
+    fn i_goes_through_the_same_guards_as_the_other_writes() {
+        let mut a = on_node(false);
+        a.read_only = true;
+        press(&mut a, KeyCode::Char('i'));
+        assert!(a.confirm.is_none() && a.status.is_none() && !offers_drain(&a));
+        a.read_only = false;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Char('i'));
+        assert!(a.confirm.is_none() && a.status.is_some() && !offers_drain(&a));
+        a.name_clash = false;
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Char('i'));
+        assert!(a.confirm.is_none() && a.name_prompt.is_some());
+    }
+
+    #[test]
+    fn a_drain_needs_the_whole_name_of_the_node() {
+        let mut a = asked_to_drain();
+        steps(&mut a);
+        press(&mut a, KeyCode::Backspace);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), []);
+        type_text(&mut a, "1");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [Step::Send]);
+    }
+
+    #[test]
+    fn while_a_drain_runs_only_esc_and_ctrl_c_do_something() {
+        let mut a = draining();
+        let others = "qx?123456jkgGiodyrtsnl/".chars().map(KeyCode::Char);
+        let named = [
+            KeyCode::Tab,
+            KeyCode::BackTab,
+            KeyCode::Enter,
+            KeyCode::Delete,
+            KeyCode::Backspace,
+            KeyCode::Left,
+            KeyCode::Right,
+        ];
+        for code in others.chain(named) {
+            press(&mut a, code);
+            let stage = &a.confirm.as_ref().expect("it keeps the screen").stage;
+            let going = matches!(
+                stage,
+                Stage::Draining {
+                    stopping: false,
+                    ..
+                }
+            );
+            assert!(going && a.op_requests.is_empty(), "{code:?}");
+            assert!(!a.quit && !a.help && a.tab == Tab::Nodes, "{code:?}");
+            assert!(!a.contexts_loading && a.name_prompt.is_none(), "{code:?}");
+        }
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(steps(&mut a), [Step::Stop], "asked for once");
+        apply_op(&mut a, 1, OpAnswer::Draining(Progress::default()));
+        let stage = &a.confirm.as_ref().unwrap().stage;
+        assert!(matches!(stage, Stage::Draining { stopping: true, .. }));
+        handle_key(
+            &mut a,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        );
+        assert!(a.quit);
+        cancel_confirm(&mut a);
+        assert_eq!(steps(&mut a), [], "what was sent is not cancelled");
+    }
+
+    #[test]
+    fn the_end_of_a_drain_stays_until_it_was_read_and_the_next_one_starts_anew() {
+        let mut a = draining();
+        press(&mut a, KeyCode::Esc);
+        steps(&mut a);
+        apply_op(&mut a, 1, drained());
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_some(), "not on the screen yet");
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_none());
+        assert_eq!(steps(&mut a), [], "nothing is left to cancel");
+        press(&mut a, KeyCode::Char('i'));
+        apply_op(&mut a, 1, OpAnswer::Draining(Progress::default()));
+        apply_op(&mut a, 1, drained());
+        let c = a.confirm.as_ref().unwrap();
+        assert!(c.stage == Stage::Asking && c.typed.is_empty() && c.plan.is_none());
+    }
+
+    #[test]
+    fn a_drain_refused_after_enter_shows_the_pods_that_refuse_it() {
+        let mut a = asked_to_drain();
+        press(&mut a, KeyCode::Enter);
+        let mut now = plan();
+        now.unread = Some("another plan".into());
+        apply_op(
+            &mut a,
+            1,
+            OpAnswer::NotDrained(now.clone(), Outcome::refused("no".into())),
+        );
+        let c = a.confirm.as_ref().unwrap();
+        assert_eq!(c.plan, Some(now));
+        assert!(matches!(&c.stage, Stage::Answered(v) if !v.allowed && v.message == "no"));
+    }
+
+    #[test]
+    fn a_drain_warns_while_no_other_node_takes_pods() {
+        let mut a = asked_to_drain();
+        let shown = |a: &App| drain_warnings(a, a.confirm.as_ref().unwrap());
+        let says = "No other node can take its pods. The new ones will wait.";
+        assert_eq!(shown(&a), [says], "`n0` is closed");
+        let mut n0 = node("n0", false);
+        n0.status =
+            from_value(json!({"conditions": [{"type": "Ready", "status": "True"}]})).unwrap();
+        crate::app::apply_nodes(&mut a, KindUpdate::Applied(n0));
+        assert_eq!(shown(&a), Vec::<String>::new());
     }
 }

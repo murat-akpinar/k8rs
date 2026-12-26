@@ -4,11 +4,15 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
+use super::drain;
 use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
 use super::{fit_text, height, popup_block};
-use crate::app::{App, Confirm, Stage, Status, delete_warnings, hard_wrap, shown_name};
+use crate::app::{
+    App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
+};
+use crate::evict::End;
 use crate::k8s::{Mark, bounded};
 use crate::ops::{ObjectRef, Op, Target};
 use crate::theme::Theme;
@@ -18,6 +22,7 @@ const SCALE: &str = "⏎ scale";
 const DELETE: &str = "⏎ delete";
 const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
+const DRAIN: &str = "⏎ drain";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
@@ -58,12 +63,16 @@ fn enter(c: &Confirm) -> &'static str {
         Op::DeletePod { .. } => DELETE,
         Op::Cordon { cordon: true, .. } => CORDON,
         Op::Cordon { cordon: false, .. } => UNCORDON,
+        Op::Drain { .. } | Op::Evict { .. } => DRAIN,
     }
 }
 
 fn esc(c: &Confirm) -> Option<&'static str> {
     match c.stage {
-        Stage::Sending => None,
+        Stage::Draining {
+            stopping: false, ..
+        } => Some("esc stop"),
+        Stage::Sending | Stage::Draining { .. } => None,
         _ if c.can_cancel() && goes_back(c) => Some("esc back"),
         _ if c.can_cancel() => Some("esc cancel"),
         _ => Some("esc close"),
@@ -76,14 +85,14 @@ fn border_hints(c: &Confirm) -> impl Iterator<Item = &'static str> {
 }
 
 pub fn hints(c: &Confirm) -> Vec<&'static str> {
-    if c.stage == Stage::Sending {
-        return vec!["Ctrl+C quit"];
+    if c.is_running() {
+        return esc(c).into_iter().chain(["Ctrl+C quit"]).collect();
     }
     let more = ["? help", "q quit"].into_iter().filter(|_| !c.has_input());
     border_hints(c).chain(more).collect()
 }
 
-fn cut_rows(text: &str, width: usize, most: usize) -> Vec<String> {
+pub(super) fn cut_rows(text: &str, width: usize, most: usize) -> Vec<String> {
     let mut rows = wrap(text, width);
     if rows.len() > most {
         rows.truncate(most);
@@ -100,6 +109,8 @@ fn answer(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
         Stage::Sending => (None, "Sending…"),
         Stage::Answered(v) if v.allowed => (Some(Mark::Ok), v.message.as_str()),
         Stage::Answered(v) => (Some(Mark::Error), v.message.as_str()),
+        // They have rows of their own.
+        Stage::Draining { .. } | Stage::Ended(_) => return Vec::new(),
     };
     marked_text(mark, message, t)
 }
@@ -188,6 +199,7 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
         let object = c.op.object();
         let kind = match c.op {
             Op::DeletePod { .. } => "pod",
+            Op::Drain { .. } => "node",
             _ => object.kind(),
         };
         let how = format!("Type the {kind}'s name to {} it.", c.op.verb());
@@ -197,17 +209,35 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
 }
 
 fn verb(c: &Confirm) -> &'static str {
+    match &c.stage {
+        Stage::Draining { .. } => return "Draining",
+        Stage::Ended(drained) if drained.end == End::Done => return "Drain done",
+        Stage::Ended(_) => return "Drain stopped",
+        _ => {}
+    }
     match c.op {
         Op::RolloutRestart { .. } => "Restart",
         Op::Scale { .. } => "Scale",
         Op::DeletePod { .. } => "Delete",
         Op::Cordon { cordon: true, .. } => "Close to new pods",
         Op::Cordon { cordon: false, .. } => "Open to new pods",
+        Op::Drain { .. } | Op::Evict { .. } => "Drain",
     }
 }
 
 fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
+    let object = object_rows(verb(c), &c.op.object(), object_most, t);
+    match (&c.stage, &c.plan) {
+        (Stage::Draining { at, stopping }, _) => {
+            return drain::running(&c.op, (at, *stopping), object, t);
+        }
+        (Stage::Ended(drained), _) => return drain::ended(drained, object, t),
+        (Stage::Answered(v), Some(plan)) if !v.allowed && plan.refusal().is_some() => {
+            return drain::refused(plan, answer(c, t), object, t);
+        }
+        _ => {}
+    }
     let owner = c.op.workload();
     let pod = owner.and_then(|owner| pod_text(verb(c), c.pod.as_deref(), owner));
     let mut lines = vec![Line::default()];
@@ -216,13 +246,17 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     if lines.len() > 1 {
         lines.push(Line::default());
     }
-    let warnings = delete_warnings(app, c);
+    if let Some(plan) = &c.plan {
+        lines.extend(drain::facts(plan, t));
+    }
+    let mut warnings = delete_warnings(app, c);
+    warnings.extend(drain_warnings(app, c));
     if !warnings.is_empty() {
         let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
         lines.extend(warnings.iter().flat_map(rows));
         lines.push(Line::default());
     }
-    lines.extend(object_rows(verb(c), &c.op.object(), object_most, t));
+    lines.extend(object);
     let context = shown_name(&app.raw_context);
     lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
     lines.push(Line::default());
@@ -308,6 +342,7 @@ pub(super) mod tests {
     use super::*;
     use crate::app::{Stage, Status, offers_restart};
     use crate::app::{Tab, give_ops, handle_key};
+    use crate::evict::{Drained, Plan, Progress};
     use crate::k8s::{Mark, TableRow};
     use crate::ops::{Verdict, Workload};
     use crate::theme::{Flavour, theme};
@@ -342,6 +377,7 @@ pub(super) mod tests {
         let mut a = on_web();
         a.confirm = Some(Confirm {
             owner: None,
+            plan: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
             op: Op::restart(Target {
@@ -814,7 +850,7 @@ pub(super) mod tests {
     fn boxed(rows: &[String]) -> Vec<String> {
         let inside = |r: &String| r.chars().skip(4).take(72).collect::<String>();
         let rows: Vec<String> = rows.iter().map(inside).collect();
-        let top = rows.iter().position(|r| r.starts_with("╭─ Delete"));
+        let top = rows.iter().position(|r| r.starts_with("╭─ D"));
         let end = rows
             .iter()
             .rposition(|r| r.ends_with("─╯") && r.contains("esc"));
@@ -1073,7 +1109,7 @@ pub(super) mod tests {
             let mut a = on_node(closed);
             for (w, h, gap) in [(120, 36, "   "), (80, 24, "  ")] {
                 let rows = screen(w, h, &a);
-                let wanted = format!("⏎ detail{gap}{line}{gap}j/k move");
+                let wanted = format!("⏎ detail{gap}{line}{gap}i drain{gap}j/k move");
                 assert!(
                     rows[usize::from(h) - 1].contains(&wanted),
                     "{}",
@@ -1105,5 +1141,332 @@ pub(super) mod tests {
                 press(&mut a, '?');
             }
         }
+    }
+
+    fn node_pod(
+        namespace: &str,
+        name: &str,
+        more: k8s_openapi::serde_json::Value,
+    ) -> k8s_openapi::serde_json::Value {
+        let mut pod = k8s_openapi::serde_json::json!({
+            "metadata": {"namespace": namespace, "name": name, "uid": name},
+            "spec": {"nodeName": "worker-2", "containers": []}, "status": {"phase": "Running"}});
+        for (key, value) in more.as_object().unwrap() {
+            pod["metadata"][key] = value.clone();
+        }
+        pod
+    }
+
+    fn owned(kind: &str) -> k8s_openapi::serde_json::Value {
+        k8s_openapi::serde_json::json!({"ownerReferences": [{"apiVersion": "apps/v1",
+            "kind": kind, "name": "o", "uid": "o", "controller": true}]})
+    }
+
+    fn plan_of(
+        pods: Vec<k8s_openapi::serde_json::Value>,
+        pdbs: k8s_openapi::serde_json::Value,
+    ) -> Plan {
+        use k8s_openapi::serde_json::{from_value, json};
+        let pods: Vec<k8s_openapi::api::core::v1::Pod> = from_value(json!(pods)).unwrap();
+        let pdbs: Vec<k8s_openapi::api::policy::v1::PodDisruptionBudget> =
+            from_value(pdbs).unwrap();
+        let node = from_value(json!({"metadata": {"name": "worker-2"}})).unwrap();
+        Plan {
+            closed: false,
+            drain: crate::drain::NodeDrain::of(&node, &pods, &pdbs, false),
+            unread: None,
+        }
+    }
+
+    // The Nodes tab with `worker-2` and another node that takes pods, and a drain in `stage`.
+    fn drain(stage: Stage, plan: Option<Plan>) -> App {
+        use k8s_openapi::serde_json::{from_value, json};
+        let mut a = dialog(stage);
+        a.tab = Tab::Nodes;
+        let node = |name: &str| {
+            json!({"metadata": {"name": name, "uid": "u"},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]}})
+        };
+        let nodes = from_value(json!([node("worker-1"), node("worker-2")])).unwrap();
+        crate::app::apply_nodes(&mut a, crate::k8s::KindUpdate::Listed(nodes));
+        let c = a.confirm.as_mut().unwrap();
+        c.op = Op::Drain {
+            node: "worker-2".into(),
+            uid: "u".into(),
+        };
+        c.consequence = plan.as_ref().map(Plan::consequence);
+        c.needs_name = true;
+        c.plan = plan;
+        a
+    }
+
+    // What the box shows, without its frame's left and right end and trailing space.
+    fn inside(rows: &[String]) -> Vec<String> {
+        boxed(rows)
+            .iter()
+            .map(|r| r.trim_matches('│').trim_end().to_owned())
+            .collect()
+    }
+
+    fn pod_refs(names: &[&str]) -> Vec<crate::drain::PodRef> {
+        let one = |name: &&str| crate::drain::PodRef {
+            namespace: "shop".into(),
+            name: (*name).into(),
+            uid: String::new(),
+        };
+        names.iter().map(one).collect()
+    }
+
+    #[test]
+    fn the_question_of_a_drain_is_drawn_as_in_the_mockup() {
+        let mut pods: Vec<_> = (0..8)
+            .map(|i| node_pod("shop", &format!("p{i}"), owned("ReplicaSet")))
+            .collect();
+        pods.extend(["d1", "d2"].map(|n| node_pod("kube-system", n, owned("DaemonSet"))));
+        let mut finished = node_pod("shop", "done", owned("Job"));
+        finished["status"]["phase"] = "Succeeded".into();
+        pods.push(finished);
+        let passed = answered(true, "Dry-run passed: Kubernetes would close the node.");
+        let mut a = drain(
+            passed,
+            Some(plan_of(pods, k8s_openapi::serde_json::json!([]))),
+        );
+        a.confirm.as_mut().unwrap().typed = "worker-2".into();
+        let rows = screen(80, 24, &a);
+        assert_eq!(
+            boxed(&rows),
+            [
+                "╭─ Drain · Node · worker-2 ────────────────────────────────────────────╮",
+                "│                                                                      │",
+                "│  worker-2 is closed to new pods, then its 8 pods are evicted one     │",
+                "│  after the other. Their controllers start new ones on other nodes.   │",
+                "│                                                                      │",
+                "│  Stay     2 from DaemonSets                                          │",
+                "│  Removed  1 finished pod, with its logs                              │",
+                "│                                                                      │",
+                "│  Context  kind-k8rs                                                  │",
+                "│                                                                      │",
+                "│  ✓ Dry-run passed: Kubernetes would close the node.                  │",
+                "│                                                                      │",
+                "│  Name     worker-2▏                                                  │",
+                "│                                                                      │",
+                "╰─────────────────────────────────────────────── ⏎ drain   esc cancel ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert!(rows[22].starts_with(" $ kubectl drain worker-2 --ignore-daemonsets "));
+        a.confirm.as_mut().unwrap().typed.pop();
+        let all = screen(80, 24, &a).join("\n");
+        assert!(all.contains("Type the node's name to drain it.") && !all.contains("⏎ drain"));
+    }
+
+    #[test]
+    fn a_refused_drain_is_drawn_as_in_the_mockup() {
+        let none = k8s_openapi::serde_json::json!({});
+        let mut pods = vec![node_pod("demo", "api", none.clone())];
+        let named = ["bad-config", "bad-image", "bad-name"].map(String::from);
+        let rest = (0..10).map(|i| format!("x{i}"));
+        pods.extend(
+            named
+                .into_iter()
+                .chain(rest)
+                .map(|n| node_pod("lab", &n, none.clone())),
+        );
+        let mut web = owned("ReplicaSet");
+        web["labels"] = k8s_openapi::serde_json::json!({"app": "web"});
+        pods.extend(["web-1", "web-2"].map(|n| node_pod("lab", n, web.clone())));
+        let pdbs = k8s_openapi::serde_json::json!([{"metadata": {"namespace": "lab", "name": "web"},
+            "spec": {"selector": {"matchLabels": {"app": "web"}}}}]);
+        let plan = plan_of(pods, pdbs);
+        let refused = answered(false, &plan.refusal().unwrap_or_default());
+        let rows = screen(80, 24, &drain(refused, Some(plan)));
+        assert_eq!(
+            inside(&rows),
+            [
+                "╭─ Drain · Node · worker-2 ────────────────────────────────────────────╮",
+                "",
+                "  × k8rs does not drain this node: 14 of its pods would be lost.",
+                "",
+                "  No controller  demo/api, lab/bad-config, lab/bad-image,",
+                "                 lab/bad-name and 10 more",
+                "  Local data     none",
+                "  Budgets        lab/web allows no eviction right now (2 pods)",
+                "",
+                "  k8rs has no --force and deletes no local data. Delete or move these",
+                "  pods yourself first.",
+                "",
+                "╰────────────────────────────────────────────────────────── esc close ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+    }
+
+    fn progress() -> Progress {
+        let mut pods = pod_refs(&[
+            "cart-7d9f5c6b8-2kq4x",
+            "web-6b8f9d7c5-p8zlm",
+            "web-6b8f9d7c5-xw2vd",
+        ]);
+        Progress {
+            total: 8,
+            gone: 5,
+            more: 2,
+            now: pods.pop(),
+            last: pods,
+            waited: Some(std::time::Duration::from_millis(12_900)),
+        }
+    }
+
+    #[test]
+    fn a_running_drain_is_drawn_as_in_the_mockup() {
+        let stage = |stopping| Stage::Draining {
+            at: progress(),
+            stopping,
+        };
+        let rows = screen(80, 24, &drain(stage(false), None));
+        assert_eq!(
+            inside(&rows),
+            [
+                "╭─ Draining · Node · worker-2 ─────────────────────────────────────────╮",
+                "",
+                "  5 of 8 pods are gone   ━━━━━━━━━━━━━━━━━━──────────",
+                "",
+                "  ✓ closed to new pods",
+                "  ✓ shop/cart-7d9f5c6b8-2kq4x",
+                "  ✓ shop/web-6b8f9d7c5-p8zlm",
+                "  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 120 s",
+                "  · 2 more to go",
+                "",
+                "  Esc stops before the next pod. worker-2 then stays closed.",
+                "",
+                "╰─────────────────────────────────────────────────────────── esc stop ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert_eq!(rows[23].trim_end(), "  esc stop  Ctrl+C quit");
+        let rows = screen(80, 24, &drain(stage(true), None));
+        let all = rows.join("\n");
+        assert!(
+            all.contains("│  ◌ Stopping after shop/web-6b8f9d7c5-xw2vd…"),
+            "{all}"
+        );
+        assert!(
+            !all.contains("esc stop") && !all.contains("Esc stops"),
+            "{all}"
+        );
+        assert_eq!(rows[23].trim_end(), "  Ctrl+C quit");
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_end_and_its_state_goes_to_the_next_row() {
+        let name = format!("{}-nhzbc", "p".repeat(52));
+        let mut at = progress();
+        at.now = pod_refs(&[&name]).pop();
+        let stage = Stage::Draining {
+            at,
+            stopping: false,
+        };
+        let rows = inside(&screen(80, 24, &drain(stage, None)));
+        let row = rows.iter().position(|r| r.ends_with("-nhzbc")).unwrap();
+        assert_eq!(rows[row + 1], "    stopping · 12 s of 120 s");
+    }
+
+    fn drained(end: End, left: &[&str]) -> Stage {
+        Stage::Ended(Drained {
+            node: "worker-2".into(),
+            evicted: if end == End::Done { 8 } else { 5 },
+            end,
+            total: 8,
+            removed: 1,
+            left: pod_refs(left),
+            of_daemonsets: 2,
+            of_the_node: 0,
+            unlogged: None,
+        })
+    }
+
+    #[test]
+    fn the_ends_of_a_drain_are_drawn_as_in_the_mockups() {
+        let rows = screen(80, 24, &drain(drained(End::Done, &[]), None));
+        assert_eq!(
+            inside(&rows),
+            [
+                "╭─ Drain done · Node · worker-2 ───────────────────────────────────────╮",
+                "",
+                "  ✓ worker-2 is drained: 8 pods evicted, 1 finished pod removed.",
+                "",
+                "  2 pods of DaemonSets stay.",
+                "  The node stays closed to new pods. Press o on it to open it again.",
+                "",
+                "╰────────────────────────────────────────────────────────── esc close ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert_eq!(rows[23].trim_end(), "  esc close  ? help  q quit");
+        let left = ["db-0", "db-1", "web-6b8f9d7c5-xw2vd"];
+        let why = "the budget shop/db allows no eviction now.";
+        let end = End::Refused(pod_refs(&left[..1]).pop(), why.into());
+        let rows = screen(80, 24, &drain(drained(end, &left), None));
+        assert_eq!(
+            inside(&rows),
+            [
+                "╭─ Drain stopped · Node · worker-2 ────────────────────────────────────╮",
+                "",
+                "  × Stopped at shop/db-0: the budget shop/db allows no eviction now.",
+                "",
+                "  5 of 8 pods were evicted. Still there:",
+                "  shop/db-0, shop/db-1, shop/web-6b8f9d7c5-xw2vd",
+                "",
+                "  k8rs does not try again by itself. The node stays closed to new",
+                "  pods: press i to go on later, or o to open it again.",
+                "",
+                "╰────────────────────────────────────────────────────────── esc close ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+    }
+
+    #[test]
+    fn long_names_do_not_hide_how_many_pods_are_left() {
+        let names = ["a", "b", "c", "d", "e"].map(|n| n.repeat(50));
+        let left: Vec<&str> = names.iter().map(String::as_str).collect();
+        let end = End::TimedOut(pod_refs(&left[..1]).remove(0));
+        let rows = inside(&screen(80, 24, &drain(drained(end, &left), None)));
+        let all = rows.join("\n");
+        assert!(
+            all.contains(&names[3]) && all.contains("and 1 more"),
+            "{all}"
+        );
+        assert!(
+            all.contains("or o to open it again.") && all.contains("esc close"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn the_drain_key_is_named_in_the_line_the_popup_and_the_help() {
+        let mut a = on_node(false);
+        let line = "  d describe  y YAML  ⏎ detail  o cordon  i drain  j/k move  ? help  q quit";
+        assert_eq!(screen(80, 24, &a)[23].trim_end(), line);
+        press(&mut a, '?');
+        assert!(
+            screen(80, 24, &a)
+                .join("\n")
+                .contains("  i                 drain")
+        );
+        press(&mut a, '?');
+        a.detail = true;
+        let all = screen(80, 24, &a).join("\n");
+        assert!(
+            all.contains("  d describe   y YAML   o close to new pods   i drain "),
+            "{all}"
+        );
+        a.read_only = true;
+        assert!(!screen(80, 24, &a).join("\n").contains("i drain"));
     }
 }

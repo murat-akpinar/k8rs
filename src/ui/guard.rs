@@ -45,10 +45,19 @@ pub fn hints(p: &NamePrompt) -> Vec<&'static str> {
 }
 
 pub(super) fn labelled(label: &str, rows: &[&str], t: &Theme) -> Vec<Line<'static>> {
+    labelled_at(LABEL, label, rows, t)
+}
+
+pub(super) fn labelled_at(
+    width: usize,
+    label: &str,
+    rows: &[&str],
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let row = |(i, text): (usize, &&str)| {
         let label = if i == 0 { label } else { "" };
         Line::from(vec![
-            Span::styled(format!("  {label:<LABEL$}"), t.muted),
+            Span::styled(format!("  {label:<width$}"), t.muted),
             Span::styled((*text).to_owned(), t.text),
         ])
     };
