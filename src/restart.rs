@@ -36,7 +36,7 @@ fn on_delete(object: &Value) -> bool {
     object.pointer("/spec/updateStrategy/type") == Some(&Value::from("OnDelete"))
 }
 
-fn on_nodes(object: &Value) -> i64 {
+pub fn on_nodes(object: &Value) -> i64 {
     number(object, "/status/desiredNumberScheduled", 0)
 }
 
@@ -62,7 +62,7 @@ pub fn surge(kind: Workload, object: &Value) -> i64 {
     hundredths(limit.unwrap_or(&share), pods(object)).saturating_add(99) / 100
 }
 
-fn number(object: &Value, path: &str, unset: i64) -> i64 {
+pub fn number(object: &Value, path: &str, unset: i64) -> i64 {
     let value = object.pointer(path).and_then(Value::as_i64);
     value.unwrap_or(unset)
 }

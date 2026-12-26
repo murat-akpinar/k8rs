@@ -1,5 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::jiff::Timestamp;
@@ -8,7 +10,9 @@ use kube::api::{ApiResource, DynamicObject, Patch, PatchParams};
 use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
+use crate::follow::rollout;
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
+use crate::owner::ReplicaSets;
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
 use crate::ui::fit_text;
@@ -159,6 +163,7 @@ pub struct Verdict {
 // it may go on.
 #[derive(Debug, PartialEq)]
 pub struct Checked {
+    pub replica_sets: ReplicaSets,
     pub consequence: Option<String>,
     // Data goes with it, so `Enter` is not enough.
     pub needs_name: bool,
@@ -173,6 +178,8 @@ struct Told {
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
     pub ok: bool,
+    // What a restart made of the pod template, see `Rollout`.
+    pub template: Option<u64>,
     pub message: String,
 }
 
@@ -210,6 +217,7 @@ impl Ops {
             }
         };
         Ok(Checked {
+            replica_sets: Ok(HashMap::new()),
             needs_name: told.as_ref().is_some_and(|told| told.disks_go),
             consequence: told.map(|told| told.text),
             verdict,
@@ -244,7 +252,7 @@ impl Ops {
 
     pub async fn dry_run(&self, op: &Op) -> Result<Verdict> {
         tokio::task::block_in_place(|| self.audit.check())?;
-        let verdict = verdict(op, self.send(op, true).await);
+        let verdict = verdict(op, self.send(op, true).await.map(drop));
         self.record(op, &format!("dry-run: {}", verdict.message))?;
         Ok(verdict)
     }
@@ -260,7 +268,12 @@ impl Ops {
         let (mut outcome, line) = match changed {
             Some(message) => {
                 let line = format!("refused: {message}");
-                (Outcome { ok: false, message }, line)
+                let refused = Outcome {
+                    ok: false,
+                    template: None,
+                    message,
+                };
+                (refused, line)
             }
             None => {
                 let outcome = outcome(op, self.send(op, false).await);
@@ -286,7 +299,7 @@ impl Ops {
         self.record(op, "cancelled")
     }
 
-    async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<()> {
+    async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<Option<u64>> {
         let target = op.target();
         let params = PatchParams {
             dry_run,
@@ -299,12 +312,13 @@ impl Ops {
             Op::RolloutRestart { .. } => {
                 let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
                 let call = call.patch(&target.name, &params, &patch);
-                within(API_TIMEOUT, call).await.map(drop)
+                let made = within(API_TIMEOUT, call).await?;
+                Ok(Some(rollout(target.kind, &made).template))
             }
             Op::Scale { to, .. } => {
                 let patch = Patch::Merge(scale_patch(&target.uid, *to));
                 let call = call.patch_scale(&target.name, &params, &patch);
-                within(API_TIMEOUT, call).await.map(drop)
+                within(API_TIMEOUT, call).await.map(|_| None)
             }
         }
     }
@@ -461,11 +475,12 @@ fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
     }
 }
 
-fn outcome(op: &Op, result: kube::Result<()>) -> Outcome {
+fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
     let message = match result.map_err(|err| refusal(op, err)) {
-        Ok(_) => {
+        Ok(template) => {
             return Outcome {
                 ok: true,
+                template,
                 message: "Done.".into(),
             };
         }
@@ -475,13 +490,18 @@ fn outcome(op: &Op, result: kube::Result<()>) -> Outcome {
             format!("{NO_ANSWER}\n{reason}")
         }
     };
-    Outcome { ok: false, message }
+    Outcome {
+        ok: false,
+        template: None,
+        message,
+    }
 }
 // --- END FEATURE: write-gate ---
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner::owned_replica_sets;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
@@ -611,6 +631,26 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_brings_back_the_template_it_made_and_a_scale_none() {
+        const AFTER: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web",
+            "uid":"u-1"},"spec":{"replicas":2,"template":{"metadata":{"annotations":{"a":"b"}}}}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub_with(|request| match request.contains("/web?") {
+            true if request.starts_with("PATCH ") => (200, AFTER),
+            _ => (200, WEB),
+        });
+        let path = scratch("template");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let after = k8s_openapi::serde_json::from_str(AFTER).unwrap();
+        let made = rollout(Workload::Deployment, &after).template;
+        let outcome = runtime.block_on(ops.apply(&op())).unwrap();
+        assert_eq!(outcome.template, Some(made));
+        let outcome = runtime.block_on(ops.apply(&scale(2, 3))).unwrap();
+        assert_eq!((outcome.ok, outcome.template), (true, None));
+        clean(&path);
+    }
+
+    #[test]
     fn nothing_is_sent_when_the_audit_log_cannot_take_a_line() {
         let runtime = Runtime::new().unwrap();
         let (url, requests) = stub(200, OBJECT);
@@ -667,6 +707,59 @@ mod tests {
             assert_eq!(outcomes(&path), ["sending", &says.replace('\n', " ")]);
             clean(&path);
         }
+    }
+
+    #[test]
+    fn the_replicasets_of_a_deployment_are_read_page_by_page() {
+        const FIRST: &str = r#"{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList",
+            "metadata":{"continue":"next"},"items":[{"metadata":{"uid":"u-a","ownerReferences":[
+            {"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"u-1","controller":true}
+            ]}},{"metadata":{"uid":"u-other"}}]}"#;
+        const LAST: &str = r#"{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList",
+            "metadata":{},"items":[{"metadata":{"uid":"u-b","ownerReferences":[
+            {"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"u-1","controller":true}
+            ]}}]}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(|request| match request.contains("continue=next") {
+            true => (200, LAST),
+            false => (200, FIRST),
+        });
+        let client = ops(&runtime, &url, AuditLog::new(None)).client;
+        let read = runtime.block_on(owned_replica_sets(&client, op().target()));
+        assert_eq!(
+            read,
+            Ok(HashMap::from([
+                ("u-a".into(), true),
+                ("u-other".into(), false),
+                ("u-b".into(), true),
+            ]))
+        );
+        let first = requests.recv().unwrap();
+        assert!(first.starts_with("GET /apis/apps/v1/namespaces/lab/replicasets?"));
+        assert!(first.contains("limit="), "{first}");
+    }
+
+    #[test]
+    fn replicasets_that_may_not_be_listed_are_not_called_none() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub(403, r#"{"message":"forbidden","code":403}"#);
+        let client = ops(&runtime, &url, AuditLog::new(None)).client;
+        let read = runtime.block_on(owned_replica_sets(&client, op().target()));
+        assert_eq!(read, Err("you may not list replicasets (403)".into()));
+    }
+
+    #[test]
+    fn a_slow_list_of_replicasets_does_not_hold_up_the_dialog() {
+        let runtime = Runtime::new().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let client = ops(&runtime, &url, AuditLog::new(None)).client;
+        let target = op().target().clone();
+        let read = async {
+            tokio::time::timeout(Duration::from_secs(3), owned_replica_sets(&client, &target)).await
+        };
+        let read = runtime.block_on(read).expect("an end within 3 s");
+        assert_eq!(read, Err("timed out".into()));
     }
 
     fn api_error(code: u16, message: &str) -> kube::Error {

@@ -41,9 +41,9 @@ use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
-use kube::Api;
 use kube::core::{DynamicObject, NamespaceResourceScope};
 use kube::runtime::watcher;
+use kube::{Api, Client};
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -82,8 +82,8 @@ use crate::k8s::{
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::marks::{Marks, MarksFile};
-use crate::ops::{Op, Ops};
-use crate::owner::{Owner, read_owner};
+use crate::ops::{Checked, Op, Ops};
+use crate::owner::{Owner, owned_replica_sets, read_owner};
 use crate::rules::POD_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
@@ -609,6 +609,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let Some((ops, step)) = ops_for(app, step) else {
         return;
     };
+    let client = session.cluster().client.clone();
     let mut tasks = session.op_tasks.borrow_mut();
     let before = tasks.last_mut().and_then(|t| t.over.take());
     if step == Step::Cancel
@@ -618,7 +619,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     }
     let (tx, what, label) = (session.tx.clone(), op.what(), op.target().label());
     let (run, cut) = abortable(async move {
-        let answer = run_step(&ops, &op, step).await;
+        let answer = run_step(&ops, &client, &op, step).await;
         let text = unseen(&answer, &op);
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::Op(id, answer));
@@ -644,10 +645,18 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     });
 }
 
-async fn run_step(ops: &Ops, op: &Op, step: Step) -> OpAnswer {
+async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
     let why = |err: anyhow::Error| bounded(&format!("{err:#}"));
     match step {
-        Step::Check => OpAnswer::Checked(ops.check(op).await.map_err(why)),
+        Step::Check => {
+            let owned = owned_replica_sets(client, op.target());
+            let (checked, replica_sets) = tokio::join!(ops.check(op), owned);
+            let with = |checked| Checked {
+                replica_sets,
+                ..checked
+            };
+            OpAnswer::Checked(checked.map(with).map_err(why))
+        }
         Step::Send => OpAnswer::Sent(ops.apply(op).await.map_err(why)),
         Step::Cancel => OpAnswer::Cancelled(ops.cancel(op).map_err(why)),
         Step::Refuse => OpAnswer::Refused(ops.refuse(op).map_err(why)),
@@ -2293,7 +2302,11 @@ mod tests {
             disks_go,
         };
         let message = "Done.".into();
-        let done = OpAnswer::Sent(Ok(ops::Outcome { ok: true, message }));
+        let done = OpAnswer::Sent(Ok(ops::Outcome {
+            ok: true,
+            template: None,
+            message,
+        }));
         let says = "the scaling to 3 of lab/web: Done.";
         assert_eq!(unseen(&done, &scale).as_deref(), Some(says));
         let says = "the restart of lab/web: Done.";
@@ -2319,7 +2332,11 @@ mod tests {
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
         let sent = || {
             let message = "Done.".into();
-            OpAnswer::Sent(Ok(ops::Outcome { ok: true, message }))
+            OpAnswer::Sent(Ok(ops::Outcome {
+                ok: true,
+                template: None,
+                message,
+            }))
         };
         running(&session, Step::Send, async { Some("told".into()) });
         apply_msg(&mut app, &session, Msg::Op(1, sent()));

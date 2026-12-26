@@ -279,6 +279,7 @@ mod tests {
     fn the_confirmation_of_a_scale_names_its_own_keys() {
         let mut a = asked("3");
         a.confirm = Some(Confirm {
+            replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
             op: Op::Scale {
                 target: Target {
@@ -329,6 +330,7 @@ mod tests {
     fn disks_dialog(typed: &str) -> App {
         let mut a = asked("1");
         a.confirm = Some(Confirm {
+            replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
             op: Op::Scale {
                 target: Target {

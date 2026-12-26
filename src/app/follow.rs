@@ -1,13 +1,16 @@
+use std::collections::HashMap;
+
 use k8s_openapi::api::core::v1::Pod;
 
-use super::confirm::Status;
+use super::confirm::{Confirm, Status};
 use super::{App, findings_of, pods_known};
 use crate::follow::{
     Before, Goal, Progress, Rollout, before, belongs_to, count, goal_of, has_ended, is_leaving,
-    is_new, is_ready, progress,
+    is_new, is_ready, may_be_adopted, progress,
 };
 use crate::k8s::{ApiFailure, Failure, KindUpdate, Mark, bounded};
-use crate::ops::{Op, Target};
+use crate::ops::Target;
+use crate::owner::ReplicaSets;
 use crate::rules::Severity;
 
 // --- START FEATURE: follow-write ---
@@ -19,6 +22,9 @@ pub struct Follow {
     goal: Goal,
     // `None` when the pod list could not tell.
     before: Option<Before>,
+    replica_sets: ReplicaSets,
+    // Of this restart; from the first look at the workload when the answer did not say.
+    template: Option<u64>,
     // What the status line says of the write until there is progress.
     accepted: String,
     now: Option<Rollout>,
@@ -27,9 +33,12 @@ pub struct Follow {
     pub over: bool,
 }
 
-fn pods_of<'a>(app: &'a App, target: &Target) -> Vec<&'a Pod> {
+fn pods_of<'a>(app: &'a App, target: &Target, replica_sets: &ReplicaSets) -> Vec<&'a Pod> {
+    let none = HashMap::new();
+    let replica_sets = replica_sets.as_ref().unwrap_or(&none);
     let all = app.pod_objs.iter();
-    all.filter(|p| belongs_to(p, target)).collect()
+    all.filter(|p| belongs_to(p, target, replica_sets))
+        .collect()
 }
 
 fn pods_current(app: &App) -> bool {
@@ -38,18 +47,20 @@ fn pods_current(app: &App) -> bool {
 }
 
 // When the write is sent, so no pod that it starts is among them.
-pub fn pods_before(app: &App, op: &Op) -> Option<Before> {
-    let target = op.target();
+pub fn pods_before(app: &App, c: &Confirm) -> Option<Before> {
+    let target = c.op.target();
     let known = pods_current(app) && pods_known(app, &target.namespace);
-    known.then(|| before(goal_of(op), &pods_of(app, target)))
+    known.then(|| before(goal_of(&c.op), &pods_of(app, target, &c.replica_sets)))
 }
 
-pub fn follow(app: &mut App, id: u64, op: &Op, before: Option<Before>, accepted: String) {
+pub fn follow(app: &mut App, c: Confirm, accepted: String, template: Option<u64>) {
     app.follow = Some(Follow {
-        id,
-        target: op.target().clone(),
-        goal: goal_of(op),
-        before,
+        id: c.id,
+        target: c.op.target().clone(),
+        goal: goal_of(&c.op),
+        before: c.before,
+        replica_sets: c.replica_sets,
+        template,
         accepted,
         now: None,
         line: None,
@@ -88,8 +99,9 @@ pub fn apply_followed(app: &mut App, id: u64, update: KindUpdate<Rollout>) {
     let now = now.filter(|now| now.uid.as_ref() == Some(&f.target.uid));
     let label = f.target.label();
     // Then the pods that come are not the ones this restart asked for.
-    let changed = |old: &Rollout| now.as_ref().is_some_and(|now| now.template != old.template);
-    let undone = f.goal == Goal::Restart && f.now.as_ref().is_some_and(changed);
+    let changed = |asked| now.as_ref().is_some_and(|now| now.template != asked);
+    let undone = f.goal == Goal::Restart && f.template.is_some_and(changed);
+    f.template = f.template.or(now.as_ref().map(|now| now.template));
     f.now = now;
     if undone {
         return overtaken(app);
@@ -186,7 +198,7 @@ pub fn refresh_follow(app: &mut App) {
         let why = format!("the pods of {} cannot be read", bounded(namespace));
         return cannot_show(app, &why);
     }
-    let pods = pods_of(app, &f.target);
+    let pods = pods_of(app, &f.target, &f.replica_sets);
     let Some(before) = &f.before else {
         let pods = format!("the pods of {}", bounded(namespace));
         return cannot_show(app, &format!("{pods} were not known when it was sent"));
@@ -194,6 +206,9 @@ pub fn refresh_follow(app: &mut App) {
     // Out of date until the watch is back.
     if !pods_current(app) {
         return;
+    }
+    if let Some(why) = hidden(app, f, now) {
+        return cannot_show(app, &why);
     }
     match progress(f.goal, now, &count(f.goal, &pods, before)) {
         Progress::Nothing => nothing_to_follow(app),
@@ -203,6 +218,15 @@ pub fn refresh_follow(app: &mut App) {
             Some((mark, why)) => tell(app, Some(mark), &format!("{label}: {text} · {why}")),
         },
     }
+}
+
+// Why the pods cannot be told: one that is here may be of the workload or not.
+fn hidden(app: &App, f: &Follow, now: &Rollout) -> Option<String> {
+    let why = f.replica_sets.as_ref().err()?;
+    let selector = now.selector.as_ref()?;
+    let mut all = app.pod_objs.iter();
+    let unclear = all.any(|p| may_be_adopted(p, &f.target, selector));
+    unclear.then(|| why.clone())
 }
 
 // What Problems says of a new pod that is not ready.
@@ -307,6 +331,15 @@ mod tests {
     }
 
     fn sent_after(message: &str, pods: impl FnOnce(&mut App)) -> App {
+        sent_by(message, None, &[], pods)
+    }
+
+    fn sent_by(
+        message: &str,
+        template: Option<u64>,
+        replica_sets: &[&str],
+        pods: impl FnOnce(&mut App),
+    ) -> App {
         let mut a = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
         a.tab = Tab::Resources;
         give_ops(&mut a);
@@ -325,6 +358,7 @@ mod tests {
             message: "m".into(),
         };
         let checked = Checked {
+            replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
             consequence: None,
             needs_name: false,
             verdict,
@@ -339,6 +373,7 @@ mod tests {
         );
         let outcome = Outcome {
             ok: true,
+            template,
             message: message.into(),
         };
         apply_op(&mut a, 1, OpAnswer::Sent(Ok(outcome)));
@@ -517,6 +552,92 @@ mod tests {
             assert_eq!(line(&a), Some((Some(Mark::Warn), says)));
             assert!(a.follow.as_ref().unwrap().over);
         }
+    }
+
+    #[test]
+    fn a_restart_undone_before_the_first_look_at_the_workload_ends_it() {
+        let at = |template| Rollout { template, ..set(2) };
+        let old = |a: &mut App| see(a, vec![pod("old-1", true), pod("old-2", true)]);
+        let mut a = sent_by("Done.", Some(7), &[], old);
+        told(&mut a, KindUpdate::Listed(vec![at(7)]));
+        assert_eq!(line(&a), Some((None, "lab/web: 0 of 2 new pods ready")));
+        let mut a = sent_by("Done.", Some(7), &[], old);
+        told(&mut a, KindUpdate::Listed(vec![at(1)]));
+        let says =
+            "lab/web: this restart was undone, replaced or paused, so it is not followed any more";
+        assert_eq!(line(&a), Some((Some(Mark::Warn), says)));
+    }
+
+    // As after a Deployment was deleted with `--cascade=orphan` and made again as `web`: the pods
+    // keep the ReplicaSet and the hash of the old name.
+    fn adopted(uid: &str) -> Pod {
+        let mut pod = pod(uid, true);
+        let owner = &mut pod.metadata.owner_references.as_mut().unwrap()[0];
+        (owner.name, owner.uid) = ("shop-5f".into(), "u-adopted".into());
+        pod
+    }
+
+    #[test]
+    fn the_pods_of_an_adopted_replicaset_are_counted_and_are_not_new_after_a_restart() {
+        let old = || vec![adopted("old-1"), adopted("old-2")];
+        let mut a = sent_by("Done.", None, &["u-adopted"], |a| see(a, old()));
+        let (min_ready, available) = (5, 2);
+        let now = Rollout {
+            min_ready,
+            available,
+            ..set(2)
+        };
+        told(&mut a, KindUpdate::Listed(vec![now]));
+        see(&mut a, old());
+        assert_eq!(line(&a), Some((None, "lab/web: 0 of 2 new pods ready")));
+        // Kubernetes counts on two of the three, so on one new pod at most.
+        let new = [pod("new-1", true), pod("new-2", true)];
+        see(&mut a, [vec![adopted("old-1")], new.to_vec()].concat());
+        assert_eq!(line(&a).unwrap().0, None);
+        see(&mut a, new.to_vec());
+        let done = "lab/web: all 2 new pods are ready";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), done)));
+    }
+
+    #[test]
+    fn pods_whose_replicasets_may_not_be_listed_are_not_called_gone() {
+        const WHY: &str = "you may not list replicasets (403)";
+        let says = format!("lab/web: restart accepted. Its progress cannot be shown: {WHY}");
+        let app = |label: &str| Some(from_value(json!({"matchLabels": {"app": label}})).unwrap());
+        let shop = |mut pod: Pod| {
+            let labels = pod.metadata.labels.as_mut().unwrap();
+            labels.insert("app".into(), "shop".into());
+            pod
+        };
+        let of = |from, now: Rollout, label, pods: Vec<Pod>| {
+            let mut a = scaled(from, &[], set(9));
+            let f = a.follow.as_mut().unwrap();
+            (f.replica_sets, f.line, f.over) = (Err(WHY.into()), None, false);
+            see(&mut a, pods.into_iter().map(shop).collect());
+            let selector = app(label);
+            told(
+                &mut a,
+                KindUpdate::Listed(vec![Rollout { selector, ..now }]),
+            );
+            line(&a).map(|(mark, text)| (mark, text.to_owned()))
+        };
+        let hidden = || Some((Some(Mark::Warn), says.clone()));
+        let done = |text: &str| Some((Some(Mark::Ok), format!("lab/web: {text}")));
+        assert_eq!(of(3, set(0), "shop", vec![adopted("old-1")]), hidden());
+        assert_eq!(of(0, set(1), "shop", vec![adopted("old-1")]), hidden());
+        let both = || vec![pod("new-1", true), adopted("old-1")];
+        assert_eq!(of(5, set(1), "shop", both()), hidden(), "one by name");
+        assert_eq!(of(5, set(1), "web", both()), done("1 pod is running"));
+        let mut ended = adopted("old-1");
+        ended.status.as_mut().unwrap().phase = Some("Failed".into());
+        let ended = vec![pod("new-1", true), ended];
+        assert_eq!(of(5, set(1), "shop", ended), done("1 pod is running"));
+        // The status may be older than the pods.
+        let late = Rollout {
+            available: 1,
+            ..set(0)
+        };
+        assert_eq!(of(1, late, "shop", vec![]), done("every pod has stopped"));
     }
 
     #[test]

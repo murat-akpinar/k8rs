@@ -236,6 +236,7 @@ mod tests {
     fn answer_with(a: &mut App, allowed: bool, needs_name: bool) {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
+            replica_sets: Ok(std::collections::HashMap::new()),
             consequence: allowed.then(|| "c".into()),
             needs_name,
             verdict: Verdict {
@@ -449,7 +450,11 @@ mod tests {
         apply_op(
             &mut a,
             id,
-            OpAnswer::Sent(Ok(Outcome { ok: true, message })),
+            OpAnswer::Sent(Ok(Outcome {
+                ok: true,
+                template: None,
+                message,
+            })),
         );
         assert!(a.confirm.is_none() && a.scale.is_none());
         let status = a.status.as_ref().unwrap();

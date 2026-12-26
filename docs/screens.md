@@ -4176,8 +4176,9 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | going on | `◌ lab/web: 1 of 2 new pods ready` · scaling down: `◌ lab/web: 2 pods still have to stop` (one pod: `1 pod still has to stop`) |
 | stuck | `× lab/web: 0 of 1 new pods ready · ImagePullBackOff: the image busybox:doesnotexist could not be pulled…` (the sentence of Problems) |
 | held up by what Problems has as a warning | the same with `◷`: `◷ lab/web: 0 of 1 new pods ready · Pending: no node can accept it: …` |
+| ready, but `minReadySeconds` is not over | `◌ lab/web: all 2 new pods are ready · must stay ready for 30 s` · `◌ lab/web: 3 pods are running · must stay ready for 30 s` |
 | done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` · one pod: `✓ lab/web: the new pod is ready`, `✓ lab/web: 1 pod is running` · scaled down, but a pod that is left is not ready: `✓ lab/web: 2 pods have stopped` (`1 pod has stopped`) |
-| the progress cannot be read | `◷ lab/web: restart accepted. Its progress cannot be shown: you may not list or watch deployments (403)` · `…: the pods of lab cannot be read` · `…: the pods of lab were not known when it was sent` |
+| the progress cannot be read | `◷ lab/web: restart accepted. Its progress cannot be shown: you may not list or watch deployments (403)` · `…: the pods of lab cannot be read` · `…: the pods of lab were not known when it was sent` · `…: you may not list replicasets (403)`, only when a pod matches the Deployment's selector and its ReplicaSet is not named after it |
 | the write does not hold any more (`rollout undo`, another restart, a new image, a pause, another number) | `◷ lab/web: this restart was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this scale was undone or replaced, so it is not followed any more` |
 | a restart was accepted | `✓ lab/web: restart accepted`; `◷ lab/web: restart accepted. The audit log has no line for this result: <reason>` |
 | a scale was accepted | `✓ lab/web: scaling to 3 accepted`, with the same ending when the audit log has no line |
@@ -4190,6 +4191,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 
 - A `✓`, and any line about something that is over, goes away with the next key press after it was on the screen. `◌` and stuck stay until they change.
 - "New" after a restart is a pod of a template that no pod of the workload had when `Enter` was pressed; after a scale, a pod that was not there then. Their number is the new pods that are here plus the ones that are still missing.
+- The pods of a ReplicaSet that a Deployment adopted are counted too. Which ones it has is read when the dialog opens (`list replicasets`, 2 s at most); without an answer only the ReplicaSets named after the Deployment are known.
 - While a rollout goes on, a Deployment may keep pods above its number (`maxSurge`); a scale down does not wait for the ones that are not ready. A restart that replaces nothing by itself (`OnDelete`, no pods) keeps its `accepted` line.
 - `accepted` stands until the first progress. A line that has to be read first, such as a missing audit line, stands over the progress until the next key.
 - One line at a time: a new operation replaces the older one's line. A context switch clears it.

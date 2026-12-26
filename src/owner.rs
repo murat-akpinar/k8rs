@@ -1,9 +1,13 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
 use k8s_openapi::api::apps::v1::ReplicaSet;
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
+use kube::api::ListParams;
 use kube::{Api, Client};
 
-use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, within};
+use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, within};
 use crate::ops::{Target, Workload};
 
 const APPS: &str = "apps/v1";
@@ -75,18 +79,20 @@ pub fn owner_of(pod: &Pod) -> PodOwner {
     }
 }
 
+fn not_allowed_or(err: kube::Error, verb: &str) -> String {
+    let failure = Failure::from_error(&err.into());
+    match failure.kind {
+        ApiFailure::Denied => format!("you may not {verb} replicasets (403)"),
+        _ => failure.text,
+    }
+}
+
 // The error is the rest of "not known: ".
 fn owner_behind(
     rs: &ReplicaSetRef,
     read: kube::Result<Option<ObjectMeta>>,
 ) -> Result<Owner, String> {
-    let found = read.map_err(|err| {
-        let failure = Failure::from_error(&err.into());
-        match failure.kind {
-            ApiFailure::Denied => "you may not get replicasets (403)".into(),
-            _ => failure.text,
-        }
-    })?;
+    let found = read.map_err(|err| not_allowed_or(err, "get"))?;
     // One made anew under the same name is not the ReplicaSet this pod came from.
     let meta = found
         .filter(|meta| meta.uid.as_deref() == Some(&rs.uid))
@@ -105,6 +111,48 @@ pub async fn read_owner(client: &Client, rs: &ReplicaSetRef) -> Result<Owner, St
     let api = Api::<ReplicaSet>::namespaced(client.clone(), &rs.namespace);
     let read = within(API_TIMEOUT, api.get_metadata_opt(&rs.name)).await;
     owner_behind(rs, read.map(|found| found.map(|o| o.metadata)))
+}
+
+// Those of the namespace by uid, and whether the Deployment owns them; the error is why they could
+// not be listed.
+pub type ReplicaSets = Result<HashMap<String, bool>, String>;
+
+fn owned_by<'a>(
+    target: &Target,
+    all: impl Iterator<Item = &'a ObjectMeta>,
+) -> HashMap<String, bool> {
+    let owns = |meta: &ObjectMeta| {
+        let owner = controller(meta).map(|o| named(o, &target.namespace));
+        owner.is_some_and(|owner| owner == Owner::Workload(target.clone()))
+    };
+    all.filter_map(|m| Some((m.uid.clone()?, owns(m))))
+        .collect()
+}
+
+// The dialog of a write waits for this one, and can do without it.
+const LIST_LIMIT: Duration = Duration::from_secs(2);
+
+// The ones it adopted are among them. Page by page, and only the uids are kept.
+pub async fn owned_replica_sets(client: &Client, target: &Target) -> ReplicaSets {
+    if target.kind != Workload::Deployment {
+        return Ok(HashMap::new());
+    }
+    let api = Api::<ReplicaSet>::namespaced(client.clone(), &target.namespace);
+    let read = async {
+        let mut owned = HashMap::new();
+        let mut params = ListParams::default().limit(PAGE_SIZE);
+        loop {
+            let page = api.list_metadata(&params).await?;
+            owned.extend(owned_by(target, page.items.iter().map(|rs| &rs.metadata)));
+            match page.metadata.continue_.filter(|t| !t.is_empty()) {
+                Some(token) => params = params.continue_token(&token),
+                None => return Ok(owned),
+            }
+        }
+    };
+    within(LIST_LIMIT, read)
+        .await
+        .map_err(|err| not_allowed_or(err, "list"))
 }
 // --- END FEATURE: pod-owner ---
 
@@ -166,6 +214,41 @@ mod tests {
             of("DaemonSet", "agent"),
             PodOwner::Known(workload(Workload::DaemonSet, "agent"))
         );
+    }
+
+    #[test]
+    fn a_deployment_owns_the_replicasets_that_name_its_uid() {
+        let rs = |uid: &str, api, kind| ObjectMeta {
+            uid: Some(uid.into()),
+            ..owned(api, kind, "web")
+        };
+        let all = [
+            rs("u-adopted", "apps/v1", "Deployment"),
+            rs("u-rollout", "argoproj.io/v1alpha1", "Rollout"),
+            ObjectMeta {
+                uid: Some("u-alone".into()),
+                ..ObjectMeta::default()
+            },
+        ];
+        let of = |uid: &str| {
+            let target = Target {
+                kind: Workload::Deployment,
+                namespace: "lab".into(),
+                name: "web".into(),
+                uid: uid.into(),
+            };
+            owned_by(&target, all.iter())
+        };
+        let is = |adopted| {
+            let all = [
+                ("u-adopted", adopted),
+                ("u-rollout", false),
+                ("u-alone", false),
+            ];
+            HashMap::from(all.map(|(uid, owned)| (uid.to_owned(), owned)))
+        };
+        assert_eq!(of("u-1"), is(true));
+        assert_eq!(of("u-before"), is(false), "made again under the same name");
     }
 
     #[test]

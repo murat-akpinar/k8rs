@@ -318,6 +318,7 @@ pub(super) mod tests {
     fn dialog(stage: Stage) -> App {
         let mut a = on_web();
         a.confirm = Some(Confirm {
+            replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
             op: Op::restart(Target {
                 kind: Workload::Deployment,

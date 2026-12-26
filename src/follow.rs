@@ -1,14 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use k8s_openapi::api::core::v1::Pod;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+use k8s_openapi::serde::Deserialize;
 use k8s_openapi::serde_json::Value;
 use kube::core::DynamicObject;
 
-use crate::k8s::condition_true;
+use crate::k8s::{condition_true, labels_match};
 use crate::ops::{Op, Target, Workload};
 use crate::owner::{Owner, PodOwner, owner_of};
-use crate::restart::{pods, replaced, surge};
+use crate::restart::{number, on_nodes, pods, replaced, surge};
 
 const HASH_LABEL: &str = "pod-template-hash";
 const REVISION_LABEL: &str = "controller-revision-hash";
@@ -29,6 +31,12 @@ pub struct Rollout {
     pub pods: i64,
     pub replaced: i64,
     pub surge: i64,
+    // How long a pod has to stay ready before Kubernetes counts on it, and how many have.
+    pub min_ready: i64,
+    pub available: i64,
+    // Of a DaemonSet, the nodes it should run on: only their pods are in `available`.
+    pub nodes: Option<i64>,
+    pub selector: Option<LabelSelector>,
     // Tells one template from another; the template itself can hold passwords.
     pub template: u64,
 }
@@ -70,11 +78,24 @@ pub fn rollout(kind: Workload, object: &DynamicObject) -> Rollout {
     let mut hasher = DefaultHasher::new();
     let template = object.data.pointer("/spec/template");
     template.map(Value::to_string).hash(&mut hasher);
+    let status = |field| number(&object.data, &format!("/status/{field}"), 0);
+    let available = match kind {
+        // Both go by the oldest pod of a node, which may be the one that is replaced.
+        Workload::DaemonSet => status("numberAvailable").min(status("updatedNumberScheduled")),
+        _ => status("availableReplicas"),
+    };
     Rollout {
         uid: object.metadata.uid.clone(),
         pods: pods(&object.data),
         replaced: replaced(kind, &object.data),
         surge: surge(kind, &object.data),
+        min_ready: number(&object.data, "/spec/minReadySeconds", 0),
+        available,
+        nodes: (kind == Workload::DaemonSet).then(|| on_nodes(&object.data)),
+        selector: object
+            .data
+            .pointer("/spec/selector")
+            .and_then(|s| LabelSelector::deserialize(s).ok()),
         template: hasher.finish(),
     }
 }
@@ -84,13 +105,13 @@ pub fn progress(goal: Goal, now: &Rollout, seen: &Counts) -> Progress {
     let expected = seen.new + (now.pods - seen.stay).max(0);
     match goal {
         Goal::Restart if now.replaced <= 0 => Progress::Nothing,
-        Goal::Restart => coming(now.replaced, seen),
+        Goal::Restart => coming(now.replaced, now, seen),
         Goal::Scale { from } if now.pods > from => match seen.ready >= now.pods {
-            true => Progress::Done(running(now.pods)),
-            false => coming(expected.max(now.pods - from), seen),
+            true => came(running(now.pods), now, seen),
+            false => coming(expected.max(now.pods - from), now, seen),
         },
         Goal::Scale { from } => match still_to_stop(now, seen) {
-            0 if seen.stay < now.pods => coming(expected, seen),
+            0 if seen.stay < now.pods => coming(expected, now, seen),
             0 => stopped(from, now.pods, seen),
             1 => Progress::Going("1 pod still has to stop".into()),
             left => Progress::Going(format!("{left} pods still have to stop")),
@@ -98,11 +119,21 @@ pub fn progress(goal: Goal, now: &Rollout, seen: &Counts) -> Progress {
     }
 }
 
-fn coming(new: i64, seen: &Counts) -> Progress {
+fn coming(new: i64, now: &Rollout, seen: &Counts) -> Progress {
     match seen.new_ready {
         ready if ready < new => Progress::Going(format!("{ready} of {new} new pods ready")),
-        _ if new == 1 => Progress::Done("the new pod is ready".into()),
-        _ => Progress::Done(format!("all {new} new pods are ready")),
+        _ if new == 1 => came("the new pod is ready".into(), now, seen),
+        _ => came(format!("all {new} new pods are ready"), now, seen),
+    }
+}
+
+// By the count of Kubernetes, because the clock here may be another one than the cluster's.
+fn came(text: String, now: &Rollout, seen: &Counts) -> Progress {
+    match now.min_ready {
+        wait if wait > 0 && now.available < now.nodes.unwrap_or(seen.ready) => {
+            Progress::Going(format!("{text} · must stay ready for {wait} s"))
+        }
+        _ => Progress::Done(text),
     }
 }
 
@@ -133,8 +164,10 @@ fn running(pods: i64) -> String {
 }
 
 // A pod names only its ReplicaSet, which a Deployment names after itself and the hash in the pod's
-// label. A selector would not do: two Deployments may share one by mistake.
-pub fn belongs_to(pod: &Pod, target: &Target) -> bool {
+// label. That is only for one made since `replica_sets` was read: an adopted one has any name and
+// maybe no hash, and a Deployment of the same name may have left some. A selector would not do: two
+// Deployments may share one by mistake.
+pub fn belongs_to(pod: &Pod, target: &Target, replica_sets: &HashMap<String, bool>) -> bool {
     if pod.metadata.namespace.as_ref() != Some(&target.namespace) {
         return false;
     }
@@ -143,10 +176,21 @@ pub fn belongs_to(pod: &Pod, target: &Target) -> bool {
         PodOwner::Known(_) => false,
         PodOwner::Behind(rs) => {
             let hash = pod.metadata.labels.iter().find_map(|l| l.get(HASH_LABEL));
-            target.kind == Workload::Deployment
-                && hash.is_some_and(|hash| rs.name == format!("{}-{hash}", target.name))
+            let own = |hash| rs.name == format!("{}-{hash}", target.name);
+            let listed = replica_sets.get(&rs.uid).copied();
+            target.kind == Workload::Deployment && listed.unwrap_or_else(|| hash.is_some_and(own))
         }
     }
+}
+
+// Whether a pod may be of a ReplicaSet that the Deployment adopted, when nothing says which it has.
+pub fn may_be_adopted(pod: &Pod, target: &Target, selector: &LabelSelector) -> bool {
+    let labels = pod.metadata.labels.clone().unwrap_or_default();
+    pod.metadata.namespace.as_ref() == Some(&target.namespace)
+        && matches!(owner_of(pod), PodOwner::Behind(_))
+        && labels_match(selector, &labels)
+        && !has_ended(pod)
+        && !belongs_to(pod, target, &HashMap::new())
 }
 
 // A restart changes the template, and an old pod may be made again from the old one meanwhile; a
@@ -199,7 +243,8 @@ pub fn count(goal: Goal, pods: &[&Pod], before: &Before) -> Counts {
             continue;
         }
         let (new, ready) = (is_new(goal, pod, before), is_ready(pod));
-        templates.extend(template(pod));
+        // Without a hash too: an adopted ReplicaSet has none.
+        templates.insert(template(pod));
         seen.stay += 1;
         seen.ready += i64::from(ready);
         seen.new += i64::from(new);
@@ -331,6 +376,7 @@ mod tests {
             belongs_to(
                 &pod("p", "apps/v1", kind, owner, "Running"),
                 &target(workload),
+                &HashMap::new(),
             )
         };
         assert!(of("StatefulSet", ("web", "u-web"), Workload::StatefulSet));
@@ -346,9 +392,138 @@ mod tests {
         assert!(!of("ReplicaSet", ("web-5f", "u-rs"), Workload::StatefulSet));
         let mut other = pod("p", "apps/v1", "ReplicaSet", ("web-5f", "u-rs"), "Running");
         other.metadata.namespace = Some("demo".into());
-        assert!(!belongs_to(&other, &target(Workload::Deployment)));
+        assert!(!belongs_to(
+            &other,
+            &target(Workload::Deployment),
+            &HashMap::new()
+        ));
         let job = pod("p", "batch/v1", "Job", ("web", "u-web"), "Running");
-        assert!(!belongs_to(&job, &target(Workload::Deployment)));
+        assert!(!belongs_to(
+            &job,
+            &target(Workload::Deployment),
+            &HashMap::new()
+        ));
+    }
+
+    // Measured on kind v1.37.0: they carry no hash, and neither do the ones a scale adds.
+    #[test]
+    fn a_pod_of_an_adopted_replicaset_belongs_to_the_deployment() {
+        let owned = HashMap::from([("u-legacy".to_owned(), true)]);
+        let mut pod = pod(
+            "p",
+            "apps/v1",
+            "ReplicaSet",
+            ("legacy", "u-legacy"),
+            "Running",
+        );
+        pod.metadata.labels = None;
+        assert!(belongs_to(&pod, &target(Workload::Deployment), &owned));
+        assert!(!belongs_to(&pod, &target(Workload::StatefulSet), &owned));
+        let none = HashMap::new();
+        assert!(!belongs_to(&pod, &target(Workload::Deployment), &none));
+    }
+
+    #[test]
+    fn a_pod_left_by_an_earlier_deployment_of_the_same_name_does_not_belong_to_it() {
+        let pod = pod(
+            "p",
+            "apps/v1",
+            "ReplicaSet",
+            ("web-5f", "u-left"),
+            "Running",
+        );
+        let of = |all| belongs_to(&pod, &target(Workload::Deployment), &all);
+        assert!(!of(HashMap::from([("u-left".to_owned(), false)])));
+        assert!(
+            of(HashMap::from([("u-other".to_owned(), false)])),
+            "made since the list"
+        );
+    }
+
+    #[test]
+    fn new_pods_are_not_done_before_kubernetes_counts_on_them() {
+        let of = |goal, min_ready, available, new| {
+            let now = Rollout {
+                pods: 3,
+                replaced: 3,
+                min_ready,
+                available,
+                ..Rollout::default()
+            };
+            let seen = Counts {
+                stay: 3,
+                ready: 3,
+                new,
+                new_ready: new,
+                ..Counts::default()
+            };
+            progress(goal, &now, &seen)
+        };
+        let wait = "all 3 new pods are ready · must stay ready for 30 s";
+        assert_eq!(of(Goal::Restart, 30, 2, 3), going(wait));
+        assert_eq!(
+            of(Goal::Restart, 30, 3, 3),
+            done("all 3 new pods are ready")
+        );
+        assert_eq!(of(Goal::Restart, 0, 0, 3), done("all 3 new pods are ready"));
+        let up = Goal::Scale { from: 1 };
+        let wait = "3 pods are running · must stay ready for 30 s";
+        assert_eq!(of(up, 30, 1, 2), going(wait));
+        assert_eq!(of(up, 30, 3, 2), done("3 pods are running"));
+        let down = Goal::Scale { from: 5 };
+        assert_eq!(
+            of(down, 30, 2, 0),
+            done("3 pods are running"),
+            "nothing new"
+        );
+    }
+
+    #[test]
+    fn a_workload_says_how_long_a_pod_has_to_stay_ready_and_how_many_did() {
+        let of = |kind, status: Value| {
+            let object = json!({"apiVersion": "apps/v1", "kind": "X", "metadata": {},
+                "spec": {"minReadySeconds": 30}, "status": status});
+            let now = rollout(kind, &from_value(object).unwrap());
+            (now.min_ready, now.available)
+        };
+        let replicas = || json!({"availableReplicas": 2});
+        assert_eq!(of(Workload::Deployment, replicas()), (30, 2));
+        assert_eq!(of(Workload::StatefulSet, replicas()), (30, 2));
+        assert_eq!(
+            of(
+                Workload::DaemonSet,
+                json!({"numberAvailable": 4, "updatedNumberScheduled": 4})
+            ),
+            (30, 4)
+        );
+        assert_eq!(of(Workload::Deployment, json!({})), (30, 0));
+    }
+
+    // The third pod is on a node that got a taint since: it runs on, but Kubernetes does not count it.
+    #[test]
+    fn a_daemonset_waits_for_its_nodes_and_not_for_a_pod_it_should_not_run() {
+        let of = |available, updated, ready| {
+            let object = json!({"apiVersion": "apps/v1", "kind": "X", "metadata": {},
+                "spec": {"minReadySeconds": 30}, "status": {"desiredNumberScheduled": 2,
+                "numberMisscheduled": 1, "numberAvailable": available,
+                "updatedNumberScheduled": updated}});
+            let now = rollout(Workload::DaemonSet, &from_value(object).unwrap());
+            let (stay, new, new_ready) = (3, 2, 2);
+            let seen = Counts {
+                stay,
+                ready,
+                new,
+                new_ready,
+                ..Counts::default()
+            };
+            progress(Goal::Restart, &now, &seen)
+        };
+        let ready = "all 2 new pods are ready";
+        assert_eq!(of(2, 2, 3), done(ready));
+        let wait = going(&format!("{ready} · must stay ready for 30 s"));
+        assert_eq!(of(1, 2, 2), wait);
+        // Measured on kind v1.37.0: beside its new pod (maxSurge) the old one is still counted.
+        assert_eq!(of(2, 1, 3), wait);
     }
 
     #[test]
@@ -413,6 +588,9 @@ mod tests {
         let (a, b, c) = (of("a", "5f"), of("b", "5f"), of("c", "7c"));
         let mixed = |pods: &[&Pod]| count(Goal::Restart, pods, &Before::new()).mixed;
         assert!(!mixed(&[&a, &b]) && mixed(&[&a, &c]) && !mixed(&[]));
+        let mut adopted = of("d", "5f");
+        adopted.metadata.labels = None;
+        assert!(mixed(&[&adopted, &c]) && !mixed(&[&adopted, &adopted]));
     }
 
     #[test]

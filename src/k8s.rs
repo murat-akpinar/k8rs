@@ -87,7 +87,7 @@ pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 pub const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
-const PAGE_SIZE: u32 = 500;
+pub const PAGE_SIZE: u32 = 500;
 pub(crate) const MAX_ERROR_CHARS: usize = 400;
 
 pub struct Cluster {

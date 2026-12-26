@@ -2232,13 +2232,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A pod that is slow to stop has no reason in the line: at the end of every normal grace period Problems has a row for a moment, so the line would flash `×` (seen on kind).
     - Not said: a pod that Kubernetes cannot create at all (a quota, a webhook) stays `◌ 0 of 2 new pods ready`, because no pod exists that Problems could speak of.
 
-- [ ] Follow-up after a restart or a scale: rare cases (found in the review, 2026-12-26)
+- [x] Follow-up after a restart or a scale: rare cases (found in the review, 2026-12-26)
   - Uses: `Rollout`, `progress`, `belongs_to` (`src/follow.rs`); `Ops::send`, `Outcome` (`src/ops.rs`)
   - Cases:
     - A restart that is undone before the first LIST of the follow watch: the line stays at `0 of 2 new pods ready`. The answer to the patch has the template to compare with.
     - `minReadySeconds`: `✓` comes when the pods are ready, before Kubernetes counts them as available.
     - A Deployment that adopted a ReplicaSet with a name of its own: its pods are not counted. Check on kind which labels they carry.
   - Acceptance: a unit test for each case
+  - Known limit (user, 2026-12-26): a Deployment that was deleted with `--cascade=orphan` and made again under the same name, with the dialog opened before Kubernetes gave it its old ReplicaSet back. Its pods are not counted, so the line can stay or say `✓` too early; the write itself is right. Reading the ReplicaSets again after the write would close it.
 
 - [ ] Delete pod (type the name)
   - Uses: `Ops`, `Confirm` (with `needs_name: true`); the owner of a pod; the Pods and Problems views and the pod popup

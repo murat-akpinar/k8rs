@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ratatui::crossterm::event::KeyCode;
 
 use super::follow::{clear_followed, follow, pods_before, saw_followed};
@@ -9,7 +11,7 @@ use super::{App, Tab, kind_state, pod_object, visible_rows};
 use crate::follow::Before;
 use crate::k8s::{KindId, KindLoaded, Mark, bounded};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
-use crate::owner::{Owner, PodOwner, ReplicaSetRef, owner_of};
+use crate::owner::{Owner, PodOwner, ReplicaSetRef, ReplicaSets, owner_of};
 
 const NAME_CLASH: &str = "Writes are off: two kubeconfig files use the same name (x shows which)";
 const NOT_LOGGED: &str = "Not sent: the audit log cannot be written.";
@@ -39,6 +41,7 @@ pub struct Confirm {
     pub typed: String,
     // The pods that were there when it was sent, if they were known.
     pub before: Option<Before>,
+    pub replica_sets: ReplicaSets,
 }
 
 impl Confirm {
@@ -283,6 +286,7 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
         needs_name: false,
         typed: String::new(),
         before: None,
+        replica_sets: Ok(HashMap::new()),
     });
 }
 
@@ -338,7 +342,7 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
 
 fn send(app: &mut App) {
     let ready = app.confirm.as_ref().filter(|c| c.can_confirm() && c.seen);
-    let before = ready.map(|c| pods_before(app, &c.op));
+    let before = ready.map(|c| pods_before(app, c));
     if let (Some(c), Some(before)) = (&mut app.confirm, before) {
         c.before = before;
         c.stage = Stage::Sending;
@@ -390,10 +394,11 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
+                c.replica_sets = checked.replica_sets;
                 c.stage = Stage::Answered(checked.verdict);
             }
         }
-        OpAnswer::Sent(Ok(outcome)) if outcome.ok => done(app, id, &outcome.message),
+        OpAnswer::Sent(Ok(outcome)) if outcome.ok => done(app, id, &outcome),
         OpAnswer::Sent(Ok(outcome)) => refuse(app, id, outcome.message),
         OpAnswer::Checked(Err(why)) | OpAnswer::Sent(Err(why)) => {
             refuse(app, id, format!("{NOT_LOGGED}\n{why}"));
@@ -412,17 +417,17 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
 }
 
 // What follows the first line of the message is that its audit line is missing.
-fn done(app: &mut App, id: u64, message: &str) {
+fn done(app: &mut App, id: u64, outcome: &Outcome) {
     let Some(c) = app.confirm.take_if(|c| c.id == id) else {
         return;
     };
     app.scale = None;
     let text = format!("{}: {} accepted", c.op.target().label(), c.op.what());
-    match message.split_once('\n') {
+    match outcome.message.split_once('\n') {
         None => say(app, Mark::Ok, &text),
         Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),
     }
-    follow(app, id, &c.op, c.before, text);
+    follow(app, c, text, outcome.template);
 }
 // --- END FEATURE: confirm-write ---
 
@@ -505,6 +510,7 @@ mod tests {
 
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
             needs_name: false,
             verdict: Verdict {
@@ -517,6 +523,7 @@ mod tests {
     fn sent(ok: bool, message: &str) -> OpAnswer {
         OpAnswer::Sent(Ok(Outcome {
             ok,
+            template: None,
             message: message.into(),
         }))
     }
