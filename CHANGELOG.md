@@ -42,6 +42,7 @@
 - Decide the write operations
 - Draw the write dialogs
 - Add regression and review rules
+- Record the move to Rust 1.101
 
 ### Features
 
