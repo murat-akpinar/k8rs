@@ -17,6 +17,7 @@ mod rules;
 mod scale;
 mod theme;
 mod ui;
+mod undo;
 mod versions;
 mod waste;
 mod yaml;
@@ -65,15 +66,15 @@ use crate::app::{
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
     YamlRequest, apply_current_pods, apply_describe, apply_events, apply_followed, apply_hpas,
     apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
-    apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_version,
-    apply_yaml, cancel_confirm, connect_ops, handle_key, handle_paste, open_contexts, ops_for,
-    refresh_follow, refresh_owner, refresh_problems, refresh_reports, reset_for_context,
-    resume_view, retry_kind, retry_version, saw_confirm, saw_status, wake_in, wants_retry,
-    wants_version_retry,
+    apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
+    apply_version, apply_yaml, cancel_confirm, connect_ops, handle_key, handle_paste,
+    open_contexts, ops_for, refresh_follow, refresh_owner, refresh_problems, refresh_reports,
+    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, wake_in,
+    wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::evict::Halt;
-use crate::follow::{Rollout, rollout};
+use crate::follow::{Rollout, goal_of, rollout};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
@@ -87,7 +88,7 @@ use crate::k8s::{
 };
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Op, Ops};
-use crate::owner::{Owner, owned_replica_sets, read_owner};
+use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
 use crate::rules::POD_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
@@ -177,6 +178,7 @@ enum Msg {
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Owner(u64, Result<Owner, String>),
+    Standing(u64, Result<Standing, String>),
     CurrentPods(u64, Result<i32, String>),
     Follow(u64, Box<KindUpdate<Rollout>>),
     Op(u64, Box<OpAnswer>),
@@ -590,9 +592,19 @@ fn watch_kind_yaml(
 fn begin_owner(session: &Session, request: OwnerRequest) {
     let (cluster, tx) = (session.cluster(), session.tx.clone());
     session.runtime.spawn(async move {
-        let owner = read_owner(&cluster.client, &request.replica_set).await;
-        // A closed channel means the UI has already exited.
-        let _ = tx.send(Msg::Owner(request.id, owner));
+        let (client, rs) = (&cluster.client, &request.replica_set);
+        // Apart, because only `u` waits for the longer one. A closed channel means the UI has exited.
+        let owner = async {
+            let owner = read_owner(client, rs).await;
+            let _ = tx.send(Msg::Owner(request.id, owner));
+        };
+        let standing = async {
+            if request.wants_standing {
+                let standing = read_standing(client, rs).await;
+                let _ = tx.send(Msg::Standing(request.id, standing));
+            }
+        };
+        tokio::join!(owner, standing);
     });
 }
 
@@ -693,7 +705,9 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
                 Some(target) => owned_replica_sets(client, target).await,
                 None => Ok(HashMap::new()),
             };
-            let (checked, mut replica_sets) = tokio::join!(ops.check(op), list(op.workload()));
+            // Only the progress after the write needs them.
+            let followed = op.workload().filter(|_| goal_of(op).is_some());
+            let (checked, mut replica_sets) = tokio::join!(ops.check(op), list(followed));
             // Of a pod the workload is known only after the check.
             if let Ok(Checked {
                 owner: Some(Owner::Workload(target)),
@@ -1557,6 +1571,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
+        Msg::Standing(id, standing) => apply_standing(app, id, standing),
         Msg::CurrentPods(id, now) => apply_current_pods(app, id, now),
         Msg::Follow(id, update) => apply_followed(app, id, *update),
         Msg::Op(id, answer) => on_op(app, session, id, *answer),

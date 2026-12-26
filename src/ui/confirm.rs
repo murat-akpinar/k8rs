@@ -8,7 +8,7 @@ use super::drain;
 use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
-use super::{fit_text, height, popup_block};
+use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
 };
@@ -18,6 +18,7 @@ use crate::ops::{ObjectRef, Op, Target};
 use crate::theme::Theme;
 
 pub const RESTART: &str = "⏎ restart";
+const GO_BACK: &str = "⏎ go back";
 const SCALE: &str = "⏎ scale";
 const DELETE: &str = "⏎ delete";
 const CORDON: &str = "⏎ cordon";
@@ -32,6 +33,7 @@ const SENTENCE_ROOM: usize = TEXT_ROOM - 1;
 const SENTENCE_ROWS: usize = 4;
 const REASON_ROWS: usize = 3;
 const CONTEXT_ROWS: usize = 2;
+const IMAGES: usize = 3;
 const POD_NAME_MAX: usize = 60;
 // Leaves the pod's sentence two rows when the name stands whole under it.
 const OWNER_NAME_MAX: usize = 38;
@@ -59,6 +61,7 @@ pub fn goes_back(c: &Confirm) -> bool {
 fn enter(c: &Confirm) -> &'static str {
     match c.op {
         Op::RolloutRestart { .. } => RESTART,
+        Op::RolloutUndo { .. } => GO_BACK,
         Op::Scale { .. } => SCALE,
         Op::DeletePod { .. } => DELETE,
         Op::Cordon { cordon: true, .. } => CORDON,
@@ -217,6 +220,7 @@ fn verb(c: &Confirm) -> &'static str {
     }
     match c.op {
         Op::RolloutRestart { .. } => "Restart",
+        Op::RolloutUndo { .. } => "Go back",
         Op::Scale { .. } => "Scale",
         Op::DeletePod { .. } => "Delete",
         Op::Cordon { cordon: true, .. } => "Close to new pods",
@@ -248,6 +252,12 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     }
     if let Some(plan) = &c.plan {
         lines.extend(drain::facts(plan, t));
+    }
+    if let Op::RolloutUndo { to: Some(to), .. } = &c.op {
+        // Only the first try of `fit_lines` has room for every row.
+        let most = if object_most == usize::MAX { IMAGES } else { 1 };
+        lines.extend(undo::images(to, most, t));
+        lines.push(Line::default());
     }
     let mut warnings = delete_warnings(app, c);
     warnings.extend(drain_warnings(app, c));
@@ -346,6 +356,7 @@ pub(super) mod tests {
     use crate::k8s::{Mark, TableRow};
     use crate::ops::{Verdict, Workload};
     use crate::theme::{Flavour, theme};
+    use crate::undo::{GoBack, Image};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -443,6 +454,179 @@ pub(super) mod tests {
             rows[23].trim_end(),
             "  ⏎ restart  esc cancel  ? help  q quit"
         );
+    }
+
+    fn going_back(images: &[(&str, Option<&str>, Option<&str>)]) -> App {
+        let mut a = dialog(answered(
+            true,
+            "Dry-run passed: Kubernetes would accept this.",
+        ));
+        let c = a.confirm.as_mut().unwrap();
+        let text = "lab/web goes back to its previous version, revision 1. Kubernetes replaces \
+                    the 2 pods of lab/web with new ones, a few at a time.";
+        c.consequence = Some(text.into());
+        c.op = Op::RolloutUndo {
+            target: c.op.workload().unwrap().clone(),
+            pod: None,
+            to: Some(GoBack {
+                content: 0,
+                revision: 1,
+                text: text.into(),
+                images: images
+                    .iter()
+                    .map(|(container, old, new)| Image {
+                        container: (*container).into(),
+                        old: old.map(Into::into),
+                        new: new.map(Into::into),
+                    })
+                    .collect(),
+            }),
+        };
+        a
+    }
+
+    #[test]
+    fn the_undo_dialog_is_drawn_as_in_the_mockup_at_80x24() {
+        let a = going_back(&[("web", Some("busybox:doesnotexist"), Some("busybox:1.36.1"))]);
+        let rows = screen(80, 24, &a);
+        let box_rows: Vec<String> = rows
+            .iter()
+            .map(|r| r.chars().skip(4).take(72).collect::<String>())
+            .skip_while(|r| !r.starts_with("╭─ Go back"))
+            .take(13)
+            .collect();
+        assert_eq!(
+            box_rows,
+            [
+                "╭─ Go back · Deployment · lab/web ─────────────────────────────────────╮",
+                "│                                                                      │",
+                "│  lab/web goes back to its previous version, revision 1. Kubernetes   │",
+                "│  replaces the 2 pods of lab/web with new ones, a few at a time.      │",
+                "│                                                                      │",
+                "│  Image    busybox:doesnotexist → busybox:1.36.1                      │",
+                "│           Everything else in the pod template goes back as well.     │",
+                "│                                                                      │",
+                "│  Context  kind-k8rs                                                  │",
+                "│                                                                      │",
+                "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+                "│                                                                      │",
+                "╰───────────────────────────────────────────── ⏎ go back   esc cancel ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert!(
+            rows[22].contains("$ kubectl rollout undo deployment web --to-revision=1 -n lab"),
+            "{}",
+            rows[22]
+        );
+    }
+
+    #[test]
+    fn every_container_has_its_image_row() {
+        let shown = |images: &[(&str, Option<&str>, Option<&str>)]| {
+            let inner = |r: &String| r.chars().skip(5).take(70).collect::<String>();
+            let rows = screen(80, 24, &going_back(images));
+            let rows: Vec<String> = rows.iter().map(|r| inner(r).trim_end().into()).collect();
+            let first = rows.iter().position(|r| r.starts_with("  Image")).unwrap();
+            let rows = rows[first..].iter().take_while(|r| !r.is_empty());
+            rows.map(|r| r[9..].trim().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&[("c", Some("busybox:1.36.1"), Some("busybox:1.36.1"))]).join(" "),
+            "busybox:1.36.1 in both; other settings of the template differ."
+        );
+        let all = [
+            ("web", Some("a:2"), Some("a:1")),
+            ("new", Some("n:1"), None),
+            ("log", Some("l:1"), Some("l:1")),
+            ("extra", Some("e:1"), Some("e:1")),
+        ];
+        assert_eq!(
+            shown(&all),
+            [
+                "web: a:2 → a:1",
+                "new: n:1 → none",
+                "log: l:1 in both",
+                "and 1 more container",
+                "Everything else in the pod template goes back as well.",
+            ]
+        );
+        let same = [("a", Some("l:1"), Some("l:1")), ("b", None, None)];
+        assert_eq!(
+            shown(&same).last().unwrap(),
+            "Other settings of the template differ."
+        );
+        let old = format!("registry.example.com/{}:old", "x".repeat(80));
+        let new = format!("registry.example.com/{}:new", "x".repeat(80));
+        let rows = shown(&[("c", Some(&old), Some(&new))]);
+        assert!(
+            rows[0].starts_with('…') && rows[0].ends_with("x:old →"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].starts_with('…') && rows[1].ends_with("x:new"),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_answer_to_an_undo_stays_on_the_screen_with_the_longest_names() {
+        let image = |end: &str| format!("{}{end}", "i".repeat(200));
+        let (old, new) = (image("1"), image("2"));
+        let long = "c".repeat(63);
+        let one = (long.as_str(), Some(old.as_str()), Some(new.as_str()));
+        for (allowed, message) in [
+            (
+                true,
+                "Dry-run passed: Kubernetes would accept this.".to_owned(),
+            ),
+            (
+                false,
+                format!("Not done.\n{}", "exceeded quota ".repeat(40)),
+            ),
+        ] {
+            let mut a = going_back(&[one; 6]);
+            a.raw_context = "x".repeat(253);
+            let c = a.confirm.as_mut().unwrap();
+            c.stage = answered(allowed, &message);
+            c.pod = Some("p".repeat(253));
+            let label = format!("lab/{}…", "w".repeat(55));
+            c.consequence = Some(format!(
+                "{label} goes back to its previous version, revision 123. Kubernetes may stop \
+                 all 3 pods of {label} before the new ones are ready. In between the app can be \
+                 down."
+            ));
+            let Op::RolloutUndo { target, .. } = &mut c.op else {
+                unreachable!()
+            };
+            target.name = "w".repeat(253);
+            let all = screen(80, 24, &a).join("\n");
+            for part in ["Image", "Context", message.lines().next().unwrap(), " ─╯"] {
+                assert!(all.contains(part), "{part}: {all}");
+            }
+            assert!(
+                allowed || all.matches("exceeded quota").count() > 3,
+                "{all}"
+            );
+        }
+    }
+
+    #[test]
+    fn going_back_is_named_where_it_works() {
+        let a = on_web();
+        let keys = |a: &App| screen(120, 36, a)[35].clone();
+        assert!(keys(&a).contains("u go back"), "{}", keys(&a));
+        let mut help = on_web();
+        handle_key(
+            &mut help,
+            KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE),
+        );
+        let all = screen(120, 36, &help).join("\n");
+        assert!(all.contains("go back to the previous version"), "{all}");
+        let mut b = on_web();
+        b.resources.kind = crate::k8s::KindId::StatefulSet;
+        assert!(!keys(&b).contains("u go back"), "{}", keys(&b));
     }
 
     #[test]
@@ -721,7 +905,7 @@ pub(super) mod tests {
         assert!(offers_restart(&a));
         let line = |a: &App| screen(120, 36, a)[35].trim_end().to_owned();
         assert!(
-            line(&a).contains("y YAML   t restart   s scale   / filter"),
+            line(&a).contains("y YAML   t restart   s scale   u go back   / filter"),
             "{}",
             line(&a)
         );

@@ -3794,7 +3794,7 @@ On a Deployment in Resources, and in Problems on a pod of the newest revision wh
 ╭─ Go back · Deployment · lab/web ─────────────────────────────────────╮
 │                                                                      │
 │  lab/web goes back to its previous version, revision 1. Kubernetes   │
-│  replaces its pods a few at a time.                                  │
+│  replaces the 2 pods of lab/web with new ones, a few at a time.      │
 │                                                                      │
 │  Image    busybox:doesnotexist → busybox:1.36.1                      │
 │           Everything else in the pod template goes back as well.     │
@@ -3806,7 +3806,24 @@ On a Deployment in Resources, and in Problems on a pod of the newest revision wh
 ╰───────────────────────────────────────────── ⏎ go back   esc cancel ─╯
 ```
 
-Same image in both: `Image    busybox:1.36.1 in both; other settings of the template differ.` More than one container: one row each, changed ones first. No older revision: `× lab/web has no previous version to go back to.`
+What Kubernetes does with the pods is the restart's sentence, without `Nothing else … changes.` (user, 2026-12-27).
+
+Same image in both: `Image    busybox:1.36.1 in both; other settings of the template differ.` More than one container: one row each, changed ones first, `web: a:2 → a:1` · `log: l:1 in both` · `new: n:1 → none` for one that only one version has; at most three (one when the dialog would not fit), then `and 2 more containers`. A long image keeps its end after `…`, and the new one takes a second row.
+
+Only the pod template goes back, and the annotation `kubernetes.io/change-cause` with it, so `kubectl rollout history` stays right. kubectl puts back every annotation of the Deployment and drops the ones added since; k8rs leaves them alone (user, 2026-12-27).
+
+Refused, and nothing is sent (user, 2026-12-27):
+
+| When | Text |
+|---|---|
+| no older revision | `×` lab/web has no previous version to go back to. |
+| the rollout is paused | `×` The rollout of lab/web is paused, so going back would do nothing until it is resumed. |
+| the last change is not worked out by Kubernetes yet | `×` Kubernetes has not finished reading the last change of lab/web yet. Close this and try again in a moment. |
+| the revision, its template, an image or the sentence changed since the dialog was accepted | `×` Going back would now do something else than it says above, so it was not sent. Close this and choose it again. |
+| the pod in Problems is not of the newest version any more | `×` web-1-x is not of the newest version of lab/web, so going back would not help it. |
+| somebody changed the Deployment while the change was on its way | `×` Not done. lab/web changed at the same moment. Close this and try again. |
+
+In Problems whether `u` helps is known only once the ReplicaSets were read, which happens when the pod's popup opens; it then has the row `u go back to revision 1 (busybox:1.36.1)`, without the image when that ReplicaSet could not be read. Where going back is no help the row is missing and `u` says why. On the row itself the key line does not name it: `u` reads first, then opens the dialog or says why not; when the versions could not be read: `× web-1-x: version unknown: you may not list replicasets (403)`. Once it is done the status line says `✓ lab/web goes back to revision 1`.
 
 ### Cordon and uncordon (`o`)
 

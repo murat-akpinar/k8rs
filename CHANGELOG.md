@@ -133,6 +133,7 @@
 - Delete a pod after its name was typed
 - Close a node to new pods and open it again
 - Drain a node one pod at a time
+- Take a deployment back to its previous version
 
 ### Fixes
 

@@ -13,6 +13,7 @@ mod pods;
 mod problems;
 mod resources;
 mod scale;
+mod undo;
 mod yaml;
 
 use std::borrow::Cow;
@@ -28,8 +29,8 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_cordon,
-    offers_delete, offers_drain, offers_restart, offers_scale, restart_owner, selected_subject,
-    shown_status,
+    offers_delete, offers_drain, offers_restart, offers_scale, offers_undo, restart_owner,
+    selected_subject, shown_status, undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -496,7 +497,8 @@ fn popup_keys(app: &App) -> Vec<String> {
         format!("  t restart{scale}  on the {} {}", t.kind.kind(), t.label())
     });
     let delete = offers_delete(app).then(|| DELETE_ROW.to_owned());
-    let rows = std::iter::once(read).chain(owner);
+    let undo = undo_offer(app).map(undo::key_row);
+    let rows = undo.into_iter().chain([read]).chain(owner);
     rows.chain(delete).collect()
 }
 
@@ -623,6 +625,7 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
 
 const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
+const UNDO_HINT: &str = "u go back";
 const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
 const DRAIN_HINT: &str = "i drain";
@@ -635,6 +638,7 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
     restart
         .into_iter()
         .chain(offers_scale(app).then_some(SCALE_HINT))
+        .chain(offers_undo(app).then_some(UNDO_HINT))
         .chain(cordon)
         .chain(offers_drain(app).then_some(DRAIN_HINT))
 }

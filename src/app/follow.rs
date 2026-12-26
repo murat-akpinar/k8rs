@@ -360,6 +360,7 @@ mod tests {
         };
         let checked = Checked {
             plan: None,
+            undo: None,
             owner: None,
             replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
             consequence: None,

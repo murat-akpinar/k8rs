@@ -22,13 +22,28 @@ pub fn consequence(target: &Target, object: &Value) -> Result<String, String> {
     }
     Ok(match target.kind {
         Workload::DaemonSet => daemonset(&name, object),
-        _ if pods(object) <= 0 => format!("{name} has no pods now, so nothing is replaced."),
-        Workload::Deployment => deployment(&name, object),
+        _ if pods(object) <= 0 => no_pods(&name),
+        Workload::Deployment => match deployment(&name, object) {
+            (text, true) => and_no_more(&name, &text),
+            (text, false) => text,
+        },
         Workload::StatefulSet => statefulset(&name, object),
     })
 }
 
-fn paused(object: &Value) -> bool {
+// How a Deployment replaces its pods when its template changes.
+pub fn replacing(name: &str, object: &Value) -> String {
+    match pods(object) {
+        ..=0 => no_pods(name),
+        _ => deployment(name, object).0,
+    }
+}
+
+fn no_pods(name: &str) -> String {
+    format!("{name} has no pods now, so nothing is replaced.")
+}
+
+pub fn paused(object: &Value) -> bool {
     object.pointer("/spec/paused") == Some(&Value::Bool(true))
 }
 
@@ -81,10 +96,11 @@ fn hundredths(value: &Value, all: i64) -> i64 {
     }
 }
 
-fn deployment(name: &str, object: &Value) -> String {
+// With whether the app stays up meanwhile.
+fn deployment(name: &str, object: &Value) -> (String, bool) {
     let pods = pods(object);
     if object.pointer("/spec/strategy/type") == Some(&Value::from("Recreate")) {
-        return stops_first(name, pods);
+        return (stops_first(name, pods), false);
     }
     let share = Value::from(DEFAULT_SHARE);
     let limit = |field: &str| {
@@ -97,14 +113,14 @@ fn deployment(name: &str, object: &Value) -> String {
         n => n,
     };
     match pods {
-        _ if unavailable >= pods => may_stop_all(name, pods),
-        1 => and_no_more(name, &one(name)),
-        _ => and_no_more(
-            name,
-            &format!(
+        _ if unavailable >= pods => (may_stop_all(name, pods), false),
+        1 => (one(name), true),
+        _ => {
+            let text = format!(
                 "Kubernetes replaces the {pods} pods of {name} with new ones, a few at a time."
-            ),
-        ),
+            );
+            (text, true)
+        }
     }
 }
 

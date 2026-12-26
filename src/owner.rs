@@ -4,11 +4,12 @@ use std::time::Duration;
 use k8s_openapi::api::apps::v1::ReplicaSet;
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
-use kube::api::ListParams;
+use kube::api::{ApiResource, DynamicObject, ListParams};
 use kube::{Api, Client};
 
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, within};
 use crate::ops::{Target, Workload};
+use crate::undo::{image_text, previous_version, revision};
 
 pub const APPS: &str = "apps/v1";
 pub const REPLICA_SET: &str = "ReplicaSet";
@@ -81,7 +82,7 @@ pub fn owner_of(pod: &Pod) -> PodOwner {
     }
 }
 
-const REPLICA_SETS: &str = "replicasets";
+pub const REPLICA_SETS: &str = "replicasets";
 
 pub fn not_allowed_or(err: kube::Error, verb: &str, resource: &str) -> String {
     let failure = Failure::from_error(&err.into());
@@ -117,6 +118,99 @@ pub async fn read_owner(client: &Client, rs: &ReplicaSetRef) -> Result<Owner, St
     owner_behind(rs, read.map(|found| found.map(|o| o.metadata)))
 }
 
+// How the version of a pod's ReplicaSet stands among those of its Deployment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Standing {
+    Newest {
+        revision: i64,
+        before: Option<Before>,
+    },
+    Older,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Before {
+    pub revision: i64,
+    // When its ReplicaSet could be read.
+    pub image: Option<String>,
+}
+
+// All that tells one ReplicaSet from another: their annotations can be large and hold passwords.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    pub uid: String,
+    pub name: String,
+    pub owner: Option<String>,
+    // 0 when it has no number.
+    pub revision: i64,
+}
+
+impl Version {
+    fn of(meta: ObjectMeta) -> Option<Self> {
+        Some(Self {
+            owner: controller(&meta).map(|o| o.uid.clone()),
+            revision: revision(&meta).unwrap_or(0),
+            uid: meta.uid?,
+            name: meta.name?,
+        })
+    }
+}
+
+pub async fn read_versions(client: &Client, namespace: &str) -> kube::Result<Vec<Version>> {
+    let mut all = Vec::new();
+    let keep = |meta| all.extend(Version::of(meta));
+    for_each_replica_set(client, namespace, API_TIMEOUT, keep).await?;
+    Ok(all)
+}
+
+// With the version before it.
+fn standing<'a>(rs: &ReplicaSetRef, all: &'a [Version]) -> Option<(Standing, Option<&'a Version>)> {
+    let mine = all.iter().find(|v| v.uid == rs.uid)?;
+    let mut siblings = all.iter().filter(|v| v.owner == mine.owner);
+    if mine.revision == 0 || siblings.any(|v| v.revision > mine.revision) {
+        return Some((Standing::Older, None));
+    }
+    let was = previous_version(mine.owner.as_deref()?, mine.revision, all);
+    let newest = Standing::Newest {
+        revision: mine.revision,
+        before: was.map(|v| Before {
+            revision: v.revision,
+            image: None,
+        }),
+    };
+    Some((newest, was))
+}
+
+// Whether a rollout undo would help the pod behind `rs`.
+pub async fn read_standing(client: &Client, rs: &ReplicaSetRef) -> Result<Standing, String> {
+    let all = read_versions(client, &rs.namespace).await;
+    let all = all.map_err(|err| not_allowed_or(err, "list", REPLICA_SETS))?;
+    let (mut standing, was) = standing(rs, &all).ok_or(REPLICA_SET_GONE)?;
+    if let (
+        Standing::Newest {
+            before: Some(b), ..
+        },
+        Some(was),
+    ) = (&mut standing, was)
+    {
+        // Only for the key's text, so it can do without.
+        let read = read_version(client, &rs.namespace, was).await;
+        b.image = read.ok().map(|rs| image_text(&rs));
+    }
+    Ok(standing)
+}
+
+// As JSON: see `undo.rs`.
+pub async fn read_version(
+    client: &Client,
+    namespace: &str,
+    version: &Version,
+) -> kube::Result<DynamicObject> {
+    let kind = ApiResource::erase::<ReplicaSet>(&());
+    let api = Api::<DynamicObject>::namespaced_with(client.clone(), namespace, &kind);
+    within(API_TIMEOUT, api.get(&version.name)).await
+}
+
 // Those of the namespace by uid, and whether the Deployment owns them; the error is why they could
 // not be listed.
 pub type ReplicaSets = Result<HashMap<String, bool>, String>;
@@ -136,33 +230,44 @@ fn owned_by<'a>(
 // The dialog of a write waits for this one, and can do without it.
 const LIST_LIMIT: Duration = Duration::from_secs(2);
 
-// The ones it adopted are among them. Page by page, and only the uids are kept.
-pub async fn owned_replica_sets(client: &Client, target: &Target) -> ReplicaSets {
-    if target.kind != Workload::Deployment {
-        return Ok(HashMap::new());
-    }
-    let api = Api::<ReplicaSet>::namespaced(client.clone(), &target.namespace);
+// Page by page, the metadata only.
+async fn for_each_replica_set(
+    client: &Client,
+    namespace: &str,
+    limit: Duration,
+    mut keep: impl FnMut(ObjectMeta),
+) -> kube::Result<()> {
+    let api = Api::<ReplicaSet>::namespaced(client.clone(), namespace);
     let read = async {
-        let mut owned = HashMap::new();
         let mut params = ListParams::default().limit(PAGE_SIZE);
         loop {
             let page = api.list_metadata(&params).await?;
-            owned.extend(owned_by(target, page.items.iter().map(|rs| &rs.metadata)));
+            page.items.into_iter().for_each(|rs| keep(rs.metadata));
             match page.metadata.continue_.filter(|t| !t.is_empty()) {
                 Some(token) => params = params.continue_token(&token),
-                None => return Ok(owned),
+                None => return Ok(()),
             }
         }
     };
-    within(LIST_LIMIT, read)
-        .await
-        .map_err(|err| not_allowed_or(err, "list", REPLICA_SETS))
+    within(limit, read).await
+}
+
+// The ones it adopted are among them. Only the uids are kept.
+pub async fn owned_replica_sets(client: &Client, target: &Target) -> ReplicaSets {
+    let mut owned = HashMap::new();
+    if target.kind == Workload::Deployment {
+        let keep = |meta| owned.extend(owned_by(target, std::iter::once(&meta)));
+        let read = for_each_replica_set(client, &target.namespace, LIST_LIMIT, keep).await;
+        read.map_err(|err| not_allowed_or(err, "list", REPLICA_SETS))?;
+    }
+    Ok(owned)
 }
 // --- END FEATURE: pod-owner ---
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::undo::REVISION;
     use k8s_openapi::serde_json::{self, json};
 
     fn owned(api: &str, kind: &str, name: &str) -> ObjectMeta {
@@ -205,6 +310,37 @@ mod tests {
             name: "web-1".into(),
             uid: "u-rs".into(),
         }
+    }
+
+    #[test]
+    fn a_pod_of_the_newest_version_with_one_before_it_can_go_back() {
+        let set = |uid: &str, owner: &str, revision: Option<&str>| {
+            let mut meta = owned("apps/v1", "Deployment", "web");
+            meta.uid = Some(uid.into());
+            meta.owner_references.as_mut().unwrap()[1].uid = owner.into();
+            let revision = revision.map(|n| (REVISION.to_owned(), n.to_owned()));
+            meta.annotations = Some(revision.into_iter().collect());
+            Version::of(meta).unwrap()
+        };
+        let of = |all: &[Version]| standing(&rs(), all).map(|(standing, _)| standing);
+        let newest = |before: Option<i64>| {
+            let before = before.map(|revision| Before {
+                revision,
+                image: None,
+            });
+            let revision = 10;
+            Some(Standing::Newest { revision, before })
+        };
+        let mine = |revision| set("u-rs", "u-1", Some(revision));
+        let old = || set("u-old", "u-1", Some("9"));
+        assert_eq!(of(&[old(), mine("10")]), newest(Some(9)), "by number");
+        assert_eq!(of(&[old(), mine("8")]), Some(Standing::Older));
+        assert_eq!(of(&[mine("10")]), newest(None));
+        let other = set("u-old", "u-2", Some("9"));
+        assert_eq!(of(&[other, mine("10")]), newest(None), "of another owner");
+        let unnumbered = set("u-rs", "u-1", None);
+        assert_eq!(of(&[unnumbered]), Some(Standing::Older));
+        assert_eq!(of(&[old()]), None, "its ReplicaSet is gone");
     }
 
     #[test]

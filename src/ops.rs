@@ -26,12 +26,13 @@ use crate::k8s::{
     slim, slim_pdb, within,
 };
 use crate::owner::{
-    Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, ReplicaSets, not_allowed_or, owner_of,
-    read_owner,
+    Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, REPLICA_SETS, ReplicaSets, not_allowed_or,
+    owner_of, read_owner, read_version, read_versions,
 };
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
 use crate::ui::fit_text;
+use crate::undo::{FailingPod, GoBack, choose, go_back, not_read_yet, ready, revision};
 
 // --- START FEATURE: write-gate ---
 // The only file that may change the cluster (decision 014; clippy.toml bans the calls elsewhere).
@@ -93,6 +94,13 @@ pub enum Op {
         target: Target,
         // What the dialog said it will do; when that is no longer so, it is not sent.
         told: Option<String>,
+    },
+    RolloutUndo {
+        target: Target,
+        // In Problems; it has to be of the newest version, or going back is no help to it.
+        pod: Option<FailingPod>,
+        // What the dialog said; nothing before the check, and nothing else is ever sent.
+        to: Option<GoBack>,
     },
     // `from` is the number the user saw; another one by now is refused, at the dry-run and before the write.
     Scale {
@@ -183,14 +191,18 @@ impl Op {
     // The workload whose pods it replaces or counts.
     pub fn workload(&self) -> Option<&Target> {
         match self {
-            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => Some(target),
+            Self::RolloutRestart { target, .. }
+            | Self::RolloutUndo { target, .. }
+            | Self::Scale { target, .. } => Some(target),
             _ => None,
         }
     }
 
     pub fn object(&self) -> ObjectRef<'_> {
         match self {
-            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => target.object(),
+            Self::RolloutRestart { target, .. }
+            | Self::RolloutUndo { target, .. }
+            | Self::Scale { target, .. } => target.object(),
             Self::DeletePod {
                 namespace,
                 name,
@@ -221,6 +233,7 @@ impl Op {
     pub fn verb(&self) -> &'static str {
         match self {
             Self::RolloutRestart { .. } => "restart",
+            Self::RolloutUndo { .. } => "go back",
             Self::Scale { .. } => "scale",
             Self::DeletePod { .. } => "delete",
             Self::Cordon { cordon: true, .. } => "cordon",
@@ -234,6 +247,7 @@ impl Op {
     pub fn what(&self) -> String {
         match self {
             Self::RolloutRestart { .. } => "restart".into(),
+            Self::RolloutUndo { .. } => "rollback".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
             Self::DeletePod { .. } => "deletion".into(),
             Self::Cordon { .. } | Self::Drain { .. } => self.verb().into(),
@@ -245,6 +259,9 @@ impl Op {
     pub fn accepted(&self) -> String {
         let name = self.object().label();
         match self {
+            Self::RolloutUndo { to: Some(to), .. } => {
+                format!("{name} goes back to revision {}", to.revision)
+            }
             Self::DeletePod { .. } => format!("{name} was deleted"),
             Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
@@ -281,6 +298,14 @@ impl Op {
             Self::RolloutRestart { target, .. } => {
                 (target.kind.restart_command(), ShellCommand::default())
             }
+            Self::RolloutUndo { to, .. } => {
+                let revision = to
+                    .as_ref()
+                    .map(|to| format!("--to-revision={}", to.revision));
+                let flags = ShellCommand::default();
+                let flags = revision.map_or(flags.clone(), |flag| flags.word(&flag));
+                ("kubectl rollout undo deployment", flags)
+            }
             Self::Scale { target, to, .. } => {
                 let number = ShellCommand::default().word(&format!("--replicas={to}"));
                 (target.kind.scale_command(), number)
@@ -312,6 +337,8 @@ pub struct Checked {
     pub consequence: Option<String>,
     // What stands behind the pod that would be deleted.
     pub owner: Option<Owner>,
+    // The version a rollout undo goes back to.
+    pub undo: Option<GoBack>,
     // It cannot be undone, so `Enter` is not enough.
     pub needs_name: bool,
     // What a drain would do, also when it is refused.
@@ -319,10 +346,23 @@ pub struct Checked {
     pub verdict: Verdict,
 }
 
+#[derive(Default)]
 struct Told {
     text: String,
     needs_name: bool,
     owner: Option<Owner>,
+    // With the change that does it.
+    undo: Option<(GoBack, Value)>,
+}
+
+impl Told {
+    fn patch(&self) -> Option<&Value> {
+        self.undo.as_ref().map(|(_, patch)| patch)
+    }
+
+    fn undo(&self) -> Option<&GoBack> {
+        self.undo.as_ref().map(|(to, _)| to)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -361,6 +401,7 @@ pub const NOTHING: &str = "Nothing was changed.";
 const UNCHANGED: &str = "nothing was changed.";
 const CLOSED_ALREADY: &str = "The node is closed already. Each eviction gets its own dry-run.";
 const DISKS_GO_NOW: &str = "Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again.";
+const GONE_ON: &str = "Going back would now do something else than it says above, so it was not sent. Close this and choose it again.";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
 // What `work` gave, or nothing when `stop` came first.
@@ -395,7 +436,11 @@ impl Ops {
             return self.check_drain(op).await;
         }
         let (told, verdict) = match self.consequence(op).await {
-            Ok(told) => (Some(told), self.dry_run(op).await?),
+            Ok(told) => {
+                let op = as_told(op, &told);
+                let verdict = self.try_out(&op, told.patch()).await?;
+                (Some(told), verdict)
+            }
             Err(message) => {
                 self.record(op, &format!("refused: {message}"))?;
                 let allowed = false;
@@ -406,6 +451,7 @@ impl Ops {
             replica_sets: Ok(HashMap::new()),
             needs_name: told.as_ref().is_some_and(|told| told.needs_name),
             owner: told.as_ref().and_then(|told| told.owner.clone()),
+            undo: told.as_ref().and_then(Told::undo).cloned(),
             consequence: told.map(|told| told.text),
             plan: None,
             verdict,
@@ -439,6 +485,7 @@ impl Ops {
             replica_sets: Ok(HashMap::new()),
             consequence: plan.as_ref().map(Plan::consequence),
             owner: None,
+            undo: None,
             needs_name: true,
             plan,
             verdict,
@@ -463,7 +510,7 @@ impl Ops {
                 Ok(Told {
                     text: plan.consequence(),
                     needs_name: true,
-                    owner: None,
+                    ..Told::default()
                 })
             }
             Op::Evict { pod, .. } => {
@@ -474,10 +521,10 @@ impl Ops {
                 let text = consequence(target, &data().await?)?;
                 Ok(Told {
                     text,
-                    needs_name: false,
-                    owner: None,
+                    ..Told::default()
                 })
             }
+            Op::RolloutUndo { target, pod, .. } => self.going_back(target, pod.as_ref()).await,
             Op::Scale {
                 target, from, to, ..
             } => scaling(target, (*from, *to), &data().await?),
@@ -503,12 +550,40 @@ impl Ops {
             text: delete::consequence(&pod, &owner)?,
             needs_name: true,
             owner: Some(owner),
+            ..Told::default()
+        })
+    }
+
+    async fn going_back(&self, target: &Target, pod: Option<&FailingPod>) -> Result<Told, String> {
+        let (chosen, name) = (target.object(), target.label());
+        let deploy: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+        ready(&name, &deploy)?;
+        let all = read_versions(&self.client, &target.namespace).await;
+        let all = all.map_err(|err| unlisted(&chosen, "list", err))?;
+        let version = choose(target, &deploy, &all, pod)?;
+        let rs = read_version(&self.client, &target.namespace, version).await;
+        let rs = rs.map_err(|err| unlisted(&chosen, "get", err))?;
+        // Renumbered or made anew since the list.
+        if rs.metadata.uid.as_ref() != Some(&version.uid)
+            || revision(&rs.metadata) != Some(version.revision)
+        {
+            return Err(not_read_yet(&name));
+        }
+        let undo = go_back(target, &deploy, &rs);
+        Ok(Told {
+            text: undo.0.text.clone(),
+            undo: Some(undo),
+            ..Told::default()
         })
     }
 
     pub async fn dry_run(&self, op: &Op) -> Result<Verdict> {
+        self.try_out(op, None).await
+    }
+
+    async fn try_out(&self, op: &Op, undo: Option<&Value>) -> Result<Verdict> {
         tokio::task::block_in_place(|| self.audit.check())?;
-        let verdict = verdict(op, self.send(op, true).await.map(drop));
+        let verdict = verdict(op, self.send(op, undo, true).await.map(drop));
         self.record(op, &format!("dry-run: {}", verdict.message))?;
         Ok(verdict)
     }
@@ -532,17 +607,18 @@ impl Ops {
             self.cancel(op)?;
             return Ok(None);
         };
-        let changed = match now {
-            Ok(now) => untold(op, &now),
-            Err(why) => Some(why),
+        let changed = match &now {
+            Ok(now) => untold(op, now),
+            Err(why) => Some(why.clone()),
         };
+        let undo = now.as_ref().ok().and_then(Told::patch);
         let (mut outcome, line) = match changed {
             Some(message) => {
                 let line = format!("refused: {message}");
                 (Outcome::refused(message), line)
             }
             None => {
-                let outcome = outcome(op, self.send(op, false).await);
+                let outcome = outcome(op, self.send(op, undo, false).await);
                 let line = outcome.message.clone();
                 (outcome, line)
             }
@@ -566,7 +642,7 @@ impl Ops {
             list(budgets, ListParams::default(), slim_pdb, API_TIMEOUT),
         );
         let node = node?;
-        let pods = pods.map_err(|err| unlisted(&chosen, err))?;
+        let pods = pods.map_err(|err| unlisted(&chosen, "list", err))?;
         let (mut budgets, unread) = match budgets {
             Ok(budgets) => (budgets, None),
             Err(err) => (Vec::new(), Some(not_allowed_or(err, "list", BUDGETS))),
@@ -601,20 +677,27 @@ impl Ops {
         self.record(op, "cancelled")
     }
 
-    async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<Option<u64>> {
+    // Each call has its own limit: the client is the one of the watches, whose limit is minutes long.
+    async fn send(
+        &self,
+        op: &Op,
+        undo: Option<&Value>,
+        dry_run: bool,
+    ) -> kube::Result<Option<u64>> {
         let params = PatchParams {
             dry_run,
             field_manager: Some(FIELD_MANAGER.into()),
             ..PatchParams::default()
         };
         let api = api(&self.client, &op.object());
-        // The client is the one of the watches, whose own limit is minutes long.
         match op {
             Op::RolloutRestart { target, .. } => {
                 let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
-                let call = api.patch(&target.name, &params, &patch);
-                let made = within(API_TIMEOUT, call).await?;
+                let made = within(API_TIMEOUT, api.patch(&target.name, &params, &patch)).await?;
                 Ok(Some(rollout(target.kind, &made).template))
+            }
+            Op::RolloutUndo { target, .. } => {
+                patch_undo(&api, target, undo.cloned(), &params).await
             }
             Op::Scale { target, to, .. } => {
                 let patch = Patch::Merge(scale_patch(&target.uid, *to));
@@ -678,7 +761,7 @@ fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<To
     Ok(Told {
         text,
         needs_name,
-        owner: None,
+        ..Told::default()
     })
 }
 
@@ -687,11 +770,7 @@ fn evicting(pod: &Pod) -> Result<Told, String> {
     if would_be_lost(pod) {
         return Err("nothing would start it again now.".into());
     }
-    Ok(Told {
-        text: String::new(),
-        needs_name: false,
-        owner: None,
-    })
+    Ok(Told::default())
 }
 
 fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
@@ -709,9 +788,17 @@ fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
     };
     Ok(Told {
         text,
-        needs_name: false,
-        owner: None,
+        ..Told::default()
     })
+}
+
+// The version is known only after the read.
+fn as_told(op: &Op, told: &Told) -> Op {
+    let mut op = op.clone();
+    if let Op::RolloutUndo { to, .. } = &mut op {
+        *to = told.undo().cloned();
+    }
+    op
 }
 
 // Why the user has to be asked again: they accepted something else than what would happen now.
@@ -722,6 +809,7 @@ fn untold(op: &Op, now: &Told) -> Option<String> {
              Close this and choose restart again.",
             target.label()
         )),
+        Op::RolloutUndo { to, .. } if to.as_ref() != now.undo() => Some(GONE_ON.to_owned()),
         Op::Scale {
             disks_go: false, ..
         } if now.needs_name => Some(DISKS_GO_NOW.to_owned()),
@@ -771,6 +859,25 @@ fn evict_params(uid: &str, dry_run: bool) -> EvictParams {
             ..PostParams::default()
         },
     }
+}
+
+async fn patch_undo(
+    api: &Api<DynamicObject>,
+    target: &Target,
+    patch: Option<Value>,
+    params: &PatchParams,
+) -> kube::Result<Option<u64>> {
+    // Only a check gives one; without it nothing is changed.
+    let nothing = || json!({ "metadata": { "uid": target.uid } });
+    let mut patch = patch.unwrap_or_else(nothing);
+    // The status changes often while a rollout goes on, and a try overwrites nothing.
+    let meta = patch["metadata"].as_object_mut();
+    if let Some(meta) = meta.filter(|_| params.dry_run) {
+        meta.remove("resourceVersion");
+    }
+    let patch = Patch::Strategic(patch);
+    within(API_TIMEOUT, api.patch(&target.name, params, &patch)).await?;
+    Ok(None)
 }
 
 async fn patch_cordon(
@@ -857,13 +964,18 @@ fn unread(object: &ObjectRef, err: kube::Error) -> String {
     }
 }
 
-fn unlisted(node: &ObjectRef, err: kube::Error) -> String {
+fn unlisted(of: &ObjectRef, verb: &str, err: kube::Error) -> String {
+    let resource = if of.namespace.is_some() {
+        REPLICA_SETS
+    } else {
+        "pods"
+    };
     let failure = Failure::from_error(&err.into());
     match failure.kind {
-        ApiFailure::Denied => may_not("list", "pods", None),
+        ApiFailure::Denied => may_not(verb, resource, of.namespace),
         _ => format!(
-            "The pods of {} could not be read, so {UNCHANGED}\n{}",
-            node.label(),
+            "The {resource} of {} could not be read, so {UNCHANGED}\n{}",
+            of.label(),
             failure.text
         ),
     }
@@ -924,6 +1036,13 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     let missing_right = matches!(&err, kube::Error::Api(status) if status.message.contains(&format!("cannot {} resource", op.right())));
     if names_the_uid(&err) {
         return Refusal::Rejected(made_anew(&op.object()));
+    }
+    let conflict = matches!(&err, kube::Error::Api(status) if status.code == CONFLICT);
+    if conflict && matches!(op, Op::RolloutUndo { .. }) {
+        return Refusal::Rejected(format!(
+            "{} changed at the same moment. Close this and try again.",
+            op.object().label()
+        ));
     }
     if let Some(budget) = held_by(op, &err) {
         return Refusal::Rejected(budget);
@@ -1150,6 +1269,169 @@ pub mod tests {
         assert_eq!(outcome.template, Some(made));
         let outcome = runtime.block_on(ops.apply(&scale(2, 3))).unwrap();
         assert_eq!((outcome.ok, outcome.template), (true, None));
+        clean(&path);
+    }
+
+    const CURRENT: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web",
+        "namespace":"lab","uid":"u-1","resourceVersion":"7","generation":2,
+        "annotations":{"deployment.kubernetes.io/revision":"2"}},
+        "spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},
+        "template":{"spec":{"containers":[{"name":"c","image":"b:no"}]}}},
+        "status":{"observedGeneration":2}}"#;
+    const VERSIONS: &str = r#"{"apiVersion":"apps/v1","kind":"PartialObjectMetadataList","metadata":{},
+        "items":[{"metadata":{"name":"web-1","namespace":"lab","uid":"u-rs",
+        "annotations":{"deployment.kubernetes.io/revision":"1"},"ownerReferences":[
+        {"apiVersion":"apps/v1","kind":"Deployment","name":"web","uid":"u-1","controller":true}]}}]}"#;
+    const VERSION: &str = r#"{"metadata":{"name":"web-1","namespace":"lab","uid":"u-rs",
+        "annotations":{"deployment.kubernetes.io/revision":"1"}},
+        "spec":{"template":{"metadata":{"labels":{"app":"web","pod-template-hash":"5f"}},
+        "spec":{"containers":[{"name":"c","image":"b:1"}]}}}}"#;
+
+    fn undo(to: Option<GoBack>) -> Op {
+        let target = op().workload().unwrap().clone();
+        let pod = None;
+        Op::RolloutUndo { target, pod, to }
+    }
+
+    fn versions(request: &str) -> (u16, &'static str) {
+        match request.contains("/replicasets?") {
+            true => (200, VERSIONS),
+            _ if request.contains("/replicasets/web-1") => (200, VERSION),
+            false => (200, CURRENT),
+        }
+    }
+
+    #[test]
+    fn an_undo_sends_the_version_that_the_check_told_of() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(versions);
+        let path = scratch("undo");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&undo(None))).unwrap();
+        assert!(checked.verdict.allowed, "{checked:?}");
+        let text = checked.consequence.unwrap();
+        assert!(text.starts_with("lab/web goes back to its previous version, revision 1. "));
+        let outcome = runtime.block_on(ops.apply(&undo(checked.undo))).unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        let sent: Vec<String> = requests.try_iter().collect();
+        assert_eq!(sent.len(), 8, "{sent:?}");
+        assert!(sent[1].starts_with("GET /apis/apps/v1/namespaces/lab/replicasets?"));
+        for (at, tried) in [(3, true), (7, false)] {
+            let patch = &sent[at];
+            assert!(patch.starts_with("PATCH /apis/apps/v1/namespaces/lab/deployments/web?"));
+            assert_eq!(patch.contains("dryRun=All"), tried, "{patch}");
+            assert_eq!(
+                patch.contains(r#""resourceVersion":"7""#),
+                !tried,
+                "{patch}"
+            );
+            for part in [
+                r#""$patch":"replace""#,
+                r#""image":"b:1""#,
+                r#""uid":"u-1""#,
+            ] {
+                assert!(patch.contains(part), "{part}: {patch}");
+            }
+            assert!(!patch.contains("pod-template-hash"), "{patch}");
+        }
+        assert_eq!(outcomes(&path).len(), 3);
+        let log = std::fs::read_to_string(&path).unwrap();
+        let command = "\tkubectl rollout undo deployment web --to-revision=1 -n lab\t";
+        assert_eq!(log.matches(command).count(), 3, "{log}");
+        clean(&path);
+    }
+
+    #[test]
+    fn an_undo_that_would_go_somewhere_else_now_is_not_sent() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(versions);
+        let path = scratch("undo-else");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let told = runtime.block_on(ops.check(&undo(None))).unwrap().undo;
+        let mut other_image = told.clone().unwrap();
+        other_image.images[0].old = Some("b:other".into());
+        let mut other_version = told.unwrap();
+        other_version.revision = 3;
+        requests.try_iter().for_each(drop);
+        let mut other_template = other_version.clone();
+        (other_template.revision, other_template.content) = (1, 0);
+        for to in [
+            None,
+            Some(other_image),
+            Some(other_version),
+            Some(other_template),
+        ] {
+            let outcome = runtime.block_on(ops.apply(&undo(to))).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, GONE_ON));
+        }
+        assert!(!requests.try_iter().any(|r| r.starts_with("PATCH ")));
+        clean(&path);
+    }
+
+    #[test]
+    fn a_version_that_became_another_one_since_the_list_is_not_tried() {
+        const ANEW: &str = r#"{"metadata":{"name":"web-1","uid":"u-new",
+            "annotations":{"deployment.kubernetes.io/revision":"1"}},"spec":{}}"#;
+        const RENUMBERED: &str = r#"{"metadata":{"name":"web-1","uid":"u-rs",
+            "annotations":{"deployment.kubernetes.io/revision":"3"}},"spec":{}}"#;
+        let runtime = Runtime::new().unwrap();
+        for body in [ANEW, RENUMBERED] {
+            let (url, requests) =
+                stub_with(
+                    move |request| match request.contains("/replicasets/web-1") {
+                        true => (200, body),
+                        false => versions(request),
+                    },
+                );
+            let path = scratch("undo-anew");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let verdict = runtime.block_on(ops.check(&undo(None))).unwrap().verdict;
+            assert!(!verdict.allowed);
+            let says = "Kubernetes has not finished reading the last change of lab/web yet.";
+            assert!(verdict.message.starts_with(says), "{verdict:?}");
+            assert!(!requests.try_iter().any(|r| r.starts_with("PATCH ")));
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_change_at_the_moment_of_an_undo_is_said_in_plain_words() {
+        let err = || {
+            api_error(
+                409,
+                "the object has been modified; please apply your changes",
+            )
+        };
+        assert_eq!(
+            outcome(&undo(None), Err(err())).message,
+            "Not done.\nlab/web changed at the same moment. Close this and try again."
+        );
+        assert!(
+            outcome(&op(), Err(err()))
+                .message
+                .contains("has been modified")
+        );
+    }
+
+    #[test]
+    fn an_undo_without_the_right_to_the_versions_names_it_and_tries_nothing() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(|request| match request.contains("/replicasets?") {
+            true => (403, r#"{"message":"forbidden","code":403}"#),
+            false => (200, CURRENT),
+        });
+        let path = scratch("undo-denied");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&undo(None))).unwrap();
+        assert_eq!(
+            (checked.verdict.allowed, checked.verdict.message.as_str()),
+            (
+                false,
+                "You may not do this: 403, list replicasets in namespace lab."
+            )
+        );
+        assert!(!requests.try_iter().any(|r| r.starts_with("PATCH ")));
+        assert!(outcomes(&path)[0].starts_with("refused: "));
         clean(&path);
     }
 

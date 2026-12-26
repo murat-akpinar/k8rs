@@ -2301,7 +2301,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A pod that comes between the question and the cordon. Options: (a) it goes too, unless it would be lost; (b) only the pods that were counted go. Taken: (a), as kubectl does.
     - The cluster for the acceptance. Options: (a) a second kind cluster of two nodes, `k8rs-drain`, deleted afterwards; (b) `scripts/cluster.sh down && up`. Taken: (a), an exception to "only `kind-k8rs`" for this box.
 
-- [ ] Rollout undo (Deployments)
+- [x] Rollout undo (Deployments)
   - Uses: `Ops`, `Confirm`; the Deployments view; the owner of a pod; the Problems view
   - Produces:
     - a pure `previous_template(deploy: &Deployment, rss: &[ReplicaSet]) -> Option<PodTemplateSpec>`: the owned ReplicaSet with the highest `deployment.kubernetes.io/revision` below the current one, with the `pod-template-hash` label removed, as kubectl does
@@ -2311,6 +2311,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests on hand-built ReplicaSet lists; with no previous revision, the undo is refused with a sentence
   - Acceptance: unit test: a failing pod of an old revision, or of a StatefulSet or DaemonSet, offers no `u`; `u` pressed through `handle_key` in both views
   - security-reviewer
+  - The version is chosen from the metadata of the ReplicaSets (`previous_version`), and only that one is read whole (`previous_template`), so an undo also needs the right to `get` replicasets. It is read as JSON (`DynamicObject`): a field that this k8s-openapi does not know would be lost on the way back.
+  - `Op::RolloutUndo` holds the `Target`, what the dialog told (`GoBack`, with a hash of the template) and, in Problems, the pod with its ReplicaSet (`FailingPod`): from the reviews, a second `u` in a popup left open would have gone back to the broken version.
+  - The patch is a strategic merge with `$patch: replace` on the template, the uid and the `resourceVersion` (not in the dry-run, because the status changes often): tried on kind v1.37.0, a stale `resourceVersion` gets 409, and labels and containers of the newer version go away.
+  - Decisions (user, 2026-12-27), texts in `docs/screens.md`:
+    - The sentence about the pods. Options: (a) the restart's; (b) the mockup's, with new ones for Recreate and one pod. Taken: (a).
+    - The annotations of the Deployment. Options: (a) only `kubernetes.io/change-cause`; (b) all, as kubectl, which drops the ones added since; (c) none. Taken: (a).
+    - When Problems reads the versions. Options: (a) when the popup opens or `u` is pressed; (b) for every selected row. Taken: (a).
+    - The four refusals that were not drawn: approved.
+
+- [ ] Progress after a rollout undo
+  - Uses: `Goal`, `goal_of`, `is_new` (`src/follow.rs`); `Op::RolloutUndo`; the status line of `App.follow`
+  - Now the status line says only `lab/web goes back to revision 1`. The pods of the version it goes back to can be running already (a stuck rollout keeps them), so "new pod" cannot mean "not there before", as it does for a restart: it means the `pod-template-hash` of that version's ReplicaSet.
+  - Produces: `Goal::Undo` and its wording in `docs/screens.md`, approved by the user first
+  - Acceptance: unit tests for an undo of a stuck rollout (the old pods still run) and of a finished one
+  - Acceptance, with writes enabled: tui-snapshot of both on `lab/web`
 
 - [ ] Terminal hand-over: one way to leave and re-enter the TUI
   - Uses: the `terminal-lifecycle` feature in `src/main.rs`

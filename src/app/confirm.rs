@@ -15,7 +15,10 @@ use crate::evict::{Drained, Plan, Progress};
 use crate::follow::Before;
 use crate::k8s::{KindId, KindLoaded, Mark, bounded, cordoned};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
-use crate::owner::{Owner, PodOwner, ReplicaSetRef, ReplicaSets, owner_of};
+use crate::owner::{
+    Before as Version, Owner, PodOwner, ReplicaSetRef, ReplicaSets, Standing, owner_of,
+};
+use crate::undo::{FailingPod, no_previous, not_newest};
 
 const NAME_CLASH: &str = "Writes are off: two kubeconfig files use the same name (x shows which)";
 const NOT_LOGGED: &str = "Not sent: the audit log cannot be written.";
@@ -127,17 +130,24 @@ pub struct Status {
 pub enum Act {
     Restart,
     Scale,
+    // Back to the version before.
+    Undo,
 }
 
 impl Act {
     fn fits(self, kind: Workload) -> bool {
-        self == Self::Restart || kind.can_scale()
+        match self {
+            Self::Restart => true,
+            Self::Scale => kind.can_scale(),
+            Self::Undo => kind == Workload::Deployment,
+        }
     }
 
     fn verb(self) -> &'static str {
         match self {
             Self::Restart => "restart",
             Self::Scale => "scale",
+            Self::Undo => "undo",
         }
     }
 }
@@ -216,9 +226,63 @@ fn selected_workload(app: &App) -> Option<Target> {
 
 // What the key acts on here; nothing on a pod whose owner does not take it.
 fn selected_goal(app: &App, act: Act) -> Option<Goal> {
+    if act == Act::Undo && app.tab != Tab::Resources {
+        return undo_goal(app);
+    }
     let goal = selected(app)?;
     let fits = !matches!(&goal, Goal::Now(target) if !act.fits(target.kind));
     fits.then_some(goal)
+}
+
+// Of a problem only: a pod of an older version is not what going back would change.
+fn undo_goal(app: &App) -> Option<Goal> {
+    app.overview.as_ref().filter(|_| app.tab == Tab::Problems)?;
+    let (namespace, name) = selected_pod(app)?;
+    let PodOwner::Behind(rs) = owner_of(pod_object(app, &namespace, &name)?) else {
+        return None;
+    };
+    match undo_target(app, &rs, &name) {
+        None => Some(Goal::Behind(rs)),
+        Some(target) => target.ok().map(Goal::Now),
+    }
+}
+
+// Nothing until both its owner and the versions were read; the error says why going back is no help.
+fn undo_target(app: &App, rs: &ReplicaSetRef, pod: &str) -> Option<Result<Target, String>> {
+    let read = app.owner.as_ref().filter(|o| o.replica_set == *rs)?;
+    let (owner, standing) = (read.owner.clone()?, read.standing.clone()?);
+    let target = match taken_by(Act::Undo, pod, owner) {
+        Ok(target) => target,
+        Err(why) => return Some(Err(why)),
+    };
+    let name = target.label();
+    Some(match standing {
+        Ok(Standing::Newest { before, .. }) => match before {
+            Some(_) => Ok(target),
+            None => Err(no_previous(&name)),
+        },
+        Ok(Standing::Older) => Err(not_newest(pod, &name)),
+        Err(why) => Err(format!("{pod}: version unknown: {why}")),
+    })
+}
+
+// What `u` goes back to from the pod whose popup is open.
+pub fn undo_offer(app: &App) -> Option<&Version> {
+    let read = app.owner.as_ref().filter(|_| offers_undo(app))?;
+    match read.standing.as_ref()? {
+        Ok(Standing::Newest { before, .. }) => before.as_ref(),
+        _ => None,
+    }
+}
+
+// What a key says that is not offered: only what was read, never of a kind that has no versions.
+fn why_no_undo(app: &App) -> Option<String> {
+    app.overview.as_ref().filter(|_| app.tab == Tab::Problems)?;
+    let (namespace, name) = selected_pod(app)?;
+    let PodOwner::Behind(rs) = owner_of(pod_object(app, &namespace, &name)?) else {
+        return None;
+    };
+    undo_target(app, &rs, &name)?.err()
 }
 
 fn selected(app: &App) -> Option<Goal> {
@@ -247,6 +311,16 @@ pub fn offers_restart(app: &App) -> bool {
 
 pub fn offers_scale(app: &App) -> bool {
     offers_writes(app) && selected_goal(app, Act::Scale).is_some()
+}
+
+// Only once it is known that it would help.
+pub fn offers_undo(app: &App) -> bool {
+    matches!(selected_goal(app, Act::Undo), Some(Goal::Now(_))) && offers_writes(app)
+}
+
+// Also where the key has to read first.
+pub fn takes_undo(app: &App) -> bool {
+    offers_writes(app) && selected_goal(app, Act::Undo).is_some()
 }
 
 // The owner the write keys act on here, once it is known.
@@ -370,6 +444,10 @@ fn may_write(app: &mut App) -> bool {
 }
 
 pub fn write_key(app: &mut App, act: Act) {
+    let why = why_no_undo(app).filter(|_| act == Act::Undo && offers_writes(app));
+    if let Some(why) = why {
+        return say(app, Mark::Error, &why);
+    }
     let Some(goal) = selected_goal(app, act).filter(|_| may_write(app)) else {
         return;
     };
@@ -391,6 +469,20 @@ pub fn write_key(app: &mut App, act: Act) {
 fn open(app: &mut App, act: Act, target: Target, pod: Option<String>) {
     match act {
         Act::Restart => open_confirm(app, Op::restart(target), pod),
+        Act::Undo => {
+            let failing = app.owner.as_ref().zip(pod.clone());
+            let failing = failing.map(|(read, name)| FailingPod {
+                name,
+                replica_set: read.replica_set.uid.clone(),
+            });
+            let (pod_of, to) = (failing, None);
+            let op = Op::RolloutUndo {
+                target,
+                pod: pod_of,
+                to,
+            };
+            open_confirm(app, op, pod);
+        }
         Act::Scale => open_scale(app, target, pod),
     }
 }
@@ -419,28 +511,42 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
     });
 }
 
-// The owner of `read` is there. A key may wait for another one by now: keys and answers that arrive
-// together are applied before `refresh_owner` sees either.
-pub fn apply_wait(app: &mut App, read: &ReplicaSetRef, owner: Result<Owner, String>) {
-    let wait = app.owner_wait.take_if(|w| w.replica_set == *read);
-    let Some(OwnerWait { act, pod, .. }) = wait else {
-        return;
-    };
-    app.status.take_if(|s| s.mark.is_none());
+// What the key acts on, or the sentence why not.
+fn taken_by(act: Act, pod: &str, owner: Result<Owner, String>) -> Result<Target, String> {
     let verb = act.verb();
     let cannot = |kind: &str, name: &str| {
         format!("{pod} belongs to the {kind} {name}, which k8rs cannot {verb}")
     };
-    let text = match owner {
-        Ok(Owner::Workload(target)) if act.fits(target.kind) => {
-            return open(app, act, target, Some(pod));
-        }
-        Ok(Owner::Workload(target)) => cannot(&target.kind.kind(), &target.name),
-        Ok(Owner::Other { kind, name }) => cannot(&kind, &name),
-        Ok(Owner::None) => format!("{pod} belongs to nothing that k8rs can {verb}"),
-        Err(why) => format!("{pod}: owner unknown: {why}"),
+    match owner {
+        Ok(Owner::Workload(target)) if act.fits(target.kind) => Ok(target),
+        Ok(Owner::Workload(target)) => Err(cannot(&target.kind.kind(), &target.name)),
+        Ok(Owner::Other { kind, name }) => Err(cannot(&kind, &name)),
+        Ok(Owner::None) => Err(format!("{pod} belongs to nothing that k8rs can {verb}")),
+        Err(why) => Err(format!("{pod}: owner unknown: {why}")),
+    }
+}
+
+// Something of `read` is there. A key may wait for another one by now: keys and answers that arrive
+// together are applied before `refresh_owner` sees either.
+pub fn apply_wait(app: &mut App, read: &ReplicaSetRef) {
+    let Some(wait) = app.owner_wait.as_ref().filter(|w| w.replica_set == *read) else {
+        return;
     };
-    say(app, Mark::Error, &text);
+    let (act, pod) = (wait.act, wait.pod.clone());
+    let target = match act {
+        Act::Undo => undo_target(app, read, &pod),
+        Act::Restart | Act::Scale => read_of(app, read).map(|owner| taken_by(act, &pod, owner)),
+    };
+    // The other half is still on its way, or `refresh_owner` asks for it.
+    let Some(target) = target else {
+        return;
+    };
+    app.owner_wait = None;
+    app.status.take_if(|s| s.mark.is_none());
+    match target {
+        Ok(target) => open(app, act, target, Some(pod)),
+        Err(why) => say(app, Mark::Error, &why),
+    }
 }
 
 pub fn confirm_key(app: &mut App, code: KeyCode) {
@@ -538,6 +644,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
             if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
                 match &mut c.op {
                     Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
+                    Op::RolloutUndo { to, .. } => *to = checked.undo,
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
                     Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } => {}
@@ -593,6 +700,10 @@ fn done(app: &mut App, id: u64, outcome: &Outcome) {
         return;
     };
     app.scale = None;
+    // The version that was left. A read would come before Kubernetes has numbered them anew.
+    if let (Op::RolloutUndo { .. }, Some(read)) = (&c.op, &mut app.owner) {
+        read.standing = Some(Ok(Standing::Older));
+    }
     let text = c.op.accepted();
     match outcome.message.split_once('\n') {
         None => say(app, Mark::Ok, &text),
@@ -611,6 +722,7 @@ mod tests {
     };
     use crate::k8s::{KindUpdate, TableRow};
     use crate::marks::Marks;
+    use crate::owner::Standing;
     use crate::theme::{Flavour, theme};
     use k8s_openapi::api::core::v1::Pod;
     use k8s_openapi::serde_json::{from_value, json};
@@ -682,6 +794,7 @@ mod tests {
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             owner: None,
+            undo: None,
             replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
             needs_name: false,
@@ -1197,6 +1310,7 @@ mod tests {
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             plan: None,
+            undo: None,
             owner: Some(Owner::Workload(target(Workload::Deployment, "web"))),
             replica_sets: Ok(HashMap::new()),
             consequence: Some("c".into()),
@@ -1269,6 +1383,208 @@ mod tests {
         let mut a = on_web();
         press(&mut a, KeyCode::Delete);
         assert!(a.confirm.is_none() && !offers_delete(&a), "a Deployment");
+    }
+
+    fn on_problem(pod: Pod) -> App {
+        use crate::rules::{Finding, Kind, Problems, Severity};
+        let name = pod.metadata.name.clone().unwrap();
+        let mut a = on_pod(pod);
+        a.tab = Tab::Problems;
+        a.problems = Problems::default();
+        a.problems.findings = vec![Finding {
+            severity: Severity::Error,
+            kind: Kind::Pod,
+            namespace: Some("lab".into()),
+            name,
+            container: None,
+            status: String::new(),
+            why: String::new(),
+            commands: vec![],
+        }];
+        a
+    }
+
+    fn failing() -> App {
+        on_problem(pod("web-1-x", "apps/v1", "ReplicaSet", "web-1"))
+    }
+
+    fn answer_standing(a: &mut App, owner: Owner, standing: Result<Standing, String>) {
+        refresh_owner(a);
+        let request = a.owner_request.take().expect("a read");
+        assert!(request.wants_standing);
+        crate::app::apply_standing(a, request.id, standing);
+        assert!(a.confirm.is_none(), "the owner is not there yet");
+        apply_owner(a, request.id, Ok(owner));
+    }
+
+    fn newest(older: bool) -> Standing {
+        let before = older.then(|| Version {
+            revision: 1,
+            image: Some("busybox:1".into()),
+        });
+        let revision = 2;
+        Standing::Newest { revision, before }
+    }
+
+    fn undo_of_pod(to: Option<crate::undo::GoBack>) -> Op {
+        let target = target(Workload::Deployment, "web");
+        let pod = Some(FailingPod {
+            name: "web-1-x".into(),
+            replica_set: "u-web-1".into(),
+        });
+        Op::RolloutUndo { target, pod, to }
+    }
+
+    fn undo_of_web() -> Op {
+        let target = target(Workload::Deployment, "web");
+        Op::RolloutUndo {
+            target,
+            pod: None,
+            to: None,
+        }
+    }
+
+    #[test]
+    fn u_goes_back_on_a_deployment_and_on_no_other_kind() {
+        for (kind, opens) in [
+            (KindId::Deployment, true),
+            (KindId::StatefulSet, false),
+            (KindId::DaemonSet, false),
+            (KindId::Service, false),
+        ] {
+            let mut a = on_web();
+            a.resources.kind = kind;
+            assert_eq!(offers_undo(&a), opens, "{kind:?}");
+            press(&mut a, KeyCode::Char('u'));
+            let asked = a.op_requests.first().map(|r| (&r.op, r.step));
+            assert_eq!(asked, opens.then_some((&undo_of_web(), Step::Check)));
+        }
+        let mut a = on_web();
+        a.read_only = true;
+        press(&mut a, KeyCode::Char('u'));
+        assert!(a.confirm.is_none() && !offers_undo(&a));
+    }
+
+    #[test]
+    fn u_in_the_popup_of_a_problem_works_only_on_the_newest_version_with_one_before() {
+        let web = || Owner::Workload(target(Workload::Deployment, "web"));
+        let other = Owner::Other {
+            kind: "Rollout".into(),
+            name: "web".into(),
+        };
+        for (owner, standing, opens) in [
+            (web(), Ok(newest(true)), true),
+            (web(), Ok(Standing::Older), false),
+            (web(), Ok(newest(false)), false),
+            (web(), Err("no".to_owned()), false),
+            (other, Ok(newest(true)), false),
+        ] {
+            let mut a = failing();
+            press(&mut a, KeyCode::Enter);
+            assert!(a.detail && !offers_undo(&a), "not known yet");
+            answer_standing(&mut a, owner.clone(), standing.clone());
+            assert_eq!(offers_undo(&a), opens, "{owner:?} {standing:?}");
+            press(&mut a, KeyCode::Char('u'));
+            assert_eq!(a.confirm.is_some(), opens, "{owner:?} {standing:?}");
+            assert_eq!(a.status.is_some(), !opens, "it says why not");
+            if opens {
+                assert_eq!(a.op_requests[0].op, undo_of_pod(None));
+                assert_eq!(undo_offer(&a).map(|b| b.revision), Some(1));
+                assert_eq!(a.confirm.unwrap().pod.as_deref(), Some("web-1-x"));
+            }
+        }
+    }
+
+    #[test]
+    fn u_on_the_row_of_a_problem_reads_first_and_then_opens_or_says_why_not() {
+        let web = || Owner::Workload(target(Workload::Deployment, "web"));
+        for (standing, says) in [
+            (Ok(newest(true)), None),
+            (
+                Ok(Standing::Older),
+                Some(
+                    "web-1-x is not of the newest version of lab/web, so going back would not \
+                     help it.",
+                ),
+            ),
+            (
+                Ok(newest(false)),
+                Some("lab/web has no previous version to go back to."),
+            ),
+            (
+                Err("you may not list replicasets (403)".to_owned()),
+                Some("web-1-x: version unknown: you may not list replicasets (403)"),
+            ),
+        ] {
+            let mut a = failing();
+            press(&mut a, KeyCode::Char('u'));
+            assert_eq!(
+                status(&a),
+                Some((None, "web-1-x: reading what it belongs to…"))
+            );
+            answer_standing(&mut a, web(), standing);
+            assert_eq!(a.confirm.is_some(), says.is_none());
+            assert_eq!(status(&a), says.map(|text| (Some(Mark::Error), text)));
+            assert!(a.owner_wait.is_none());
+        }
+    }
+
+    #[test]
+    fn u_does_nothing_where_going_back_is_not_offered() {
+        let direct = |kind| on_problem(pod("db-0", "apps/v1", kind, "db"));
+        let mut running = behind();
+        press(&mut running, KeyCode::Enter);
+        refresh_owner(&mut running);
+        assert!(!running.owner_request.as_ref().unwrap().wants_standing);
+        for mut a in [
+            direct("StatefulSet"),
+            direct("DaemonSet"),
+            behind(),
+            running,
+        ] {
+            assert!(!offers_undo(&a));
+            press(&mut a, KeyCode::Char('u'));
+            assert!(a.confirm.is_none() && a.owner_wait.is_none() && a.status.is_none());
+        }
+    }
+
+    #[test]
+    fn an_undo_keeps_what_the_check_told_and_is_said_once_it_is_done() {
+        use crate::undo::GoBack;
+        let mut a = failing();
+        press(&mut a, KeyCode::Enter);
+        let web = Owner::Workload(target(Workload::Deployment, "web"));
+        answer_standing(&mut a, web, Ok(newest(true)));
+        press(&mut a, KeyCode::Char('u'));
+        let to = GoBack {
+            revision: 1,
+            text: "c".into(),
+            images: vec![],
+            content: 0,
+        };
+        let OpAnswer::Checked(Ok(checked)) = passed(true) else {
+            unreachable!()
+        };
+        let undo = Some(to.clone());
+        apply_op(
+            &mut a,
+            1,
+            OpAnswer::Checked(Ok(Checked { undo, ..checked })),
+        );
+        saw_confirm(&mut a, true);
+        steps(&mut a);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.op_requests[0].op, undo_of_pod(Some(to)));
+        apply_op(&mut a, 1, sent(true, "Done."));
+        let says = "lab/web goes back to revision 1";
+        assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
+        refresh_owner(&mut a);
+        assert!(a.owner_request.is_none(), "it may not be renumbered yet");
+        assert!(!offers_undo(&a), "its version is an older one now");
+        assert_eq!(
+            crate::app::owner_text(&a, "lab", "web-1-x"),
+            "Deployment lab/web"
+        );
     }
 
     #[test]

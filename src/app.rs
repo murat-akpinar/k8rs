@@ -36,7 +36,7 @@ use confirm::{Act, clear_status, confirm_key, cordon_key, delete_key, drain_key,
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
     delete_warnings, drain_warnings, offers_cordon, offers_delete, offers_drain, offers_restart,
-    offers_scale, restart_owner, saw_confirm, saw_status,
+    offers_scale, offers_undo, restart_owner, saw_confirm, saw_status, takes_undo, undo_offer,
 };
 use contexts::contexts_key;
 pub use contexts::{
@@ -60,7 +60,7 @@ pub use logs::{
     stale_failure,
 };
 use logs::{close_log, log_key, open_log};
-pub use owner::{OwnerRead, OwnerRequest, apply_owner, owner_text, refresh_owner};
+pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
     certificates_unread, judged_ingresses, no_cert_manager, open_rows, out_of_date,
@@ -601,6 +601,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     match app.tab {
         _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
+        _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
         _ if code == KeyCode::Delete => delete_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
@@ -760,6 +761,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('t') => write_key(app, Act::Restart),
         KeyCode::Char('s') => write_key(app, Act::Scale),
+        KeyCode::Char('u') => write_key(app, Act::Undo),
         KeyCode::Delete => delete_key(app),
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
@@ -2033,6 +2035,8 @@ mod tests {
                 uid: "u-rs".into(),
             },
             owner: None,
+            wants_standing: false,
+            standing: None,
         }
     }
 

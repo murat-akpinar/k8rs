@@ -237,6 +237,7 @@ mod tests {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
             plan: None,
+            undo: None,
             owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             consequence: allowed.then(|| "c".into()),
