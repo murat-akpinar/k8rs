@@ -242,13 +242,15 @@ impl Ops {
     // The line before the call is what a full disk, a crash or Ctrl+C cannot take away (decision 016).
     pub async fn apply(&self, op: &Op) -> Result<Outcome> {
         self.record(op, "sending")?;
-        // The dialog may have been open for long, and "one more pod" is only true of its number.
-        let changed = match op {
-            Op::Scale { disks_go, .. } => match self.consequence(op).await {
-                Ok(now) if now.disks_go && !disks_go => Some(DISKS_GO_NOW.to_owned()),
-                now => now.err(),
-            },
-            Op::RolloutRestart(_) => None,
+        // The dialog may have been open for long: what refuses the check refuses the write too.
+        let changed = match (self.consequence(op).await, op) {
+            (
+                Ok(now),
+                Op::Scale {
+                    disks_go: false, ..
+                },
+            ) if now.disks_go => Some(DISKS_GO_NOW.to_owned()),
+            (now, _) => now.err(),
         };
         let (mut outcome, line) = match changed {
             Some(message) => {
@@ -478,6 +480,13 @@ mod tests {
 
     // A local API server that gives every request the same answer; the receiver gets each request.
     fn stub(code: u16, body: &'static str) -> (String, Receiver<String>) {
+        stub_with(move |_| (code, body))
+    }
+
+    // The answer is chosen by the first line of the request.
+    fn stub_with(
+        mut answer: impl FnMut(&str) -> (u16, &'static str) + Send + 'static,
+    ) -> (String, Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = channel();
@@ -500,6 +509,7 @@ mod tests {
                 reader.read_exact(&mut sent).unwrap();
                 let sent = String::from_utf8(sent).unwrap();
                 tx.send(format!("{}\n{sent}", head[0])).unwrap();
+                let (code, body) = answer(&head[0]);
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\n\
@@ -538,10 +548,13 @@ mod tests {
     const OBJECT: &str =
         r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"}}"#;
 
+    const WEB: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#;
+    const PAUSED: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"paused":true}}"#;
+
     #[test]
     fn a_restart_is_tried_then_sent_and_leaves_a_line_before_and_after_the_call() {
         let runtime = Runtime::new().unwrap();
-        let (url, requests) = stub(200, OBJECT);
+        let (url, requests) = stub(200, WEB);
         let path = scratch("done");
         let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
         assert!(runtime.block_on(ops.dry_run(&op())).unwrap().allowed);
@@ -549,6 +562,7 @@ mod tests {
         assert!(tried.starts_with("PATCH /apis/apps/v1/namespaces/lab/deployments/web?"));
         assert!(tried.contains("dryRun=All"), "{tried}");
         assert!(runtime.block_on(ops.apply(&op())).unwrap().ok);
+        assert!(requests.recv().unwrap().starts_with("GET "));
         let sent = requests.recv().unwrap();
         assert!(!sent.contains("dryRun"), "{sent}");
         assert!(sent.contains(r#""uid":"u-1""#) && sent.contains(RESTARTED_AT));
@@ -613,12 +627,16 @@ mod tests {
                 "No answer. It may have been done; check the list before you try again.\ntimed out",
             ),
         ] {
-            let (url, requests) = stub(code, body);
+            let (url, requests) = stub_with(move |request| match request.starts_with("GET ") {
+                true => (200, WEB),
+                false => (code, body),
+            });
             let path = scratch(&code.to_string());
             let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
             let outcome = runtime.block_on(ops.apply(&op())).unwrap();
             assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
-            assert_eq!(requests.try_iter().count(), 1);
+            let sent = requests.try_iter().filter(|r| r.starts_with("PATCH "));
+            assert_eq!(sent.count(), 1);
             assert_eq!(outcomes(&path), ["sending", &says.replace('\n', " ")]);
             clean(&path);
         }
@@ -688,8 +706,6 @@ mod tests {
     #[test]
     fn a_check_ends_with_the_read_when_a_restart_makes_no_sense() {
         let runtime = Runtime::new().unwrap();
-        let web = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#;
-        let paused = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"paused":true}}"#;
         let anew = r#"{"metadata":{"name":"web","uid":"u-2"},"spec":{}}"#;
         let failed = |code| match code {
             404 => r#"{"message":"not found","code":404}"#,
@@ -697,8 +713,8 @@ mod tests {
             _ => r#"{"message":"boom","code":500}"#,
         };
         for (code, body, says) in [
-            (200, web, "Dry-run passed"),
-            (200, paused, "The rollout of lab/web is paused"),
+            (200, WEB, "Dry-run passed"),
+            (200, PAUSED, "The rollout of lab/web is paused"),
             (200, anew, "lab/web was deleted and made again"),
             (404, failed(404), "lab/web no longer exists."),
             (
@@ -712,7 +728,7 @@ mod tests {
                 "lab/web could not be read, so nothing was changed.\nboom",
             ),
         ] {
-            let passes = body == web;
+            let passes = body == WEB;
             let (url, requests) = stub(code, body);
             let path = scratch("check");
             let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
@@ -893,6 +909,34 @@ mod tests {
         // `sending` first: leaving k8rs during the read must not lose the try.
         let refused = format!("refused: {says}");
         assert_eq!(outcomes(&path), ["sending", refused.as_str()]);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_rollout_paused_under_the_accepted_dialog_is_not_restarted() {
+        let runtime = Runtime::new().unwrap();
+        let mut reads = 0;
+        let (url, requests) = stub_with(move |request| {
+            reads += usize::from(request.starts_with("GET "));
+            match reads {
+                0 | 1 => (200, WEB),
+                _ => (200, PAUSED),
+            }
+        });
+        let path = scratch("paused-late");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        assert!(runtime.block_on(ops.check(&op())).unwrap().verdict.allowed);
+        assert_eq!(requests.try_iter().count(), 2);
+        let outcome = runtime.block_on(ops.apply(&op())).unwrap();
+        let says = "The rollout of lab/web is paused, so a restart would do nothing until it is \
+                    resumed.";
+        assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+        let lines = outcomes(&path);
+        assert_eq!(
+            lines[1..],
+            ["sending".to_owned(), format!("refused: {says}")]
+        );
         clean(&path);
     }
 

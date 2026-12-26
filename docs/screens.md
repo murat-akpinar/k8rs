@@ -3650,7 +3650,7 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, no pod wanted | lab/web has no pods now, so nothing is replaced. |
 | Restart, StatefulSet with a `partition` | Kubernetes replaces 1 of the 3 pods of lab/db, the last one first. Its partition keeps the others as they are. · Its partition keeps every pod of lab/db as it is, so nothing is replaced. |
 | Restart, `OnDelete` strategy | Nothing restarts by itself: lab/db replaces a pod only after you delete it. The new pod then uses the new template. |
-| Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
+| Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (checked before the dry-run and again before the write; refused either way) |
 | Scale up / down | 2 → 3: one more pod is started. · 0 → 1: one pod is started. · 3 → 1: 2 pods are stopped. · 3 → 2: one pod is stopped. |
 | Scale to 0 | 2 → 0: every web pod stops. (a name above 28 characters is cut here) |
 | Scale down, a StatefulSet that deletes the disks (`whenScaled: Delete`) | 3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted too, with the data on them. · one pod: Its disks (PersistentVolumeClaims) are deleted too, with the data on them. (the name has to be typed) |
