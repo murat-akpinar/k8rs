@@ -324,6 +324,11 @@ mod tests {
             ),
             (
                 "FailedMount",
+                "MountVolume.MountDevice failed for volume \"v\" : rpc error: an error (exit status 1) occurred while running ceph-fuse args: [/m -o secret=dummy] stderr: timed out",
+                "the volume v cannot be mounted: rpc error: an error (exit status 1) occurred while running ceph-fuse args: […] stderr: timed out (node worker-2)",
+            ),
+            (
+                "FailedMount",
                 "",
                 "a volume cannot be mounted (node worker-2)",
             ),

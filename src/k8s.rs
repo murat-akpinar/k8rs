@@ -332,9 +332,9 @@ pub(crate) fn bounded(text: &str) -> String {
 // --- END FEATURE: safe-error-text ---
 
 // --- START FEATURE: hide-in-message ---
-// The kubelet repeats the address of a failed probe or hook and the command it could not run; a
-// query or an argument can hold a token (security.md). Run it on the raw text, before any cut; what
-// has no visible end is hidden to the end of the text. One forward pass: messages can be huge.
+// A message repeats the address of a failed probe or hook, the command that could not run or the
+// options of a mount; each can hold a token or password (security.md). Run it on the raw text,
+// before any cut; what has no visible end is hidden to the end. One forward pass: it can be huge.
 struct Opening {
     start: &'static str,
     // None: Go quotes the text, so its closing quote ends it.
@@ -350,7 +350,7 @@ const fn opening(start: &'static str, end: Option<&'static str>, is_command: boo
     }
 }
 
-const OPENINGS: [Opening; 10] = [
+const OPENINGS: [Opening; 15] = [
     // The kubelet quotes the container's name, so the ends hold its first quote.
     opening("HTTP lifecycle hook (", Some(") for Container \""), false),
     // A redirect address Go could not parse: written twice, both times without a scheme.
@@ -365,6 +365,14 @@ const OPENINGS: [Opening; 10] = [
     opening("error finding executable ", None, true),
     // crun's text; runc writes the one above.
     opening("executable file `", Some("` not found"), true),
+    // The mount options of a volume, from mount-utils and ceph-csi. Both mask only the secrets they
+    // know of, not a password in the volume's own options.
+    opening("Mounting arguments: ", Some("\nOutput: "), true),
+    // An IPv6 address has a `]` too, so only what ceph-csi writes after the arguments ends them.
+    opening("rbd args: [", Some("], rbd error output: "), true),
+    opening("rbd-nbd args: [", Some("], rbd error output: "), true),
+    opening("cryptsetup args: [", Some("]: "), true),
+    opening("args: [", Some("] stderr: "), true),
 ];
 
 pub(crate) fn hide_in_message(text: &str, with: &str) -> String {
@@ -415,7 +423,9 @@ fn query_start(address: &str) -> Option<usize> {
 
 // Where the next address or command starts and ends, and whether it is a command.
 fn next_span(text: &str) -> Option<(usize, usize, bool)> {
-    let mut starts = text.match_indices(['h', 'H', 'l', 'L', 'p', 'P', 'e', 'E', 'c', 'C']);
+    let mut starts = text.match_indices([
+        'h', 'H', 'l', 'L', 'p', 'P', 'e', 'E', 'c', 'C', 'm', 'M', 'a', 'A', 'r', 'R',
+    ]);
     let (start, mark) = starts.find_map(|(i, _)| {
         let (len, mark) = span_start(&text[i..])?;
         Some((i + len, mark))
@@ -1414,6 +1424,52 @@ mod tests {
         }
     }
 
+    // As mount-utils, csi-driver-nfs and ceph-csi write them; they mask only what they know.
+    #[test]
+    fn hide_in_message_hides_the_mount_options_a_storage_driver_repeats() {
+        for (raw, shown) in [
+            (
+                "mount failed: exit status 32\nMounting command: mount\nMounting arguments: -t cifs -o password=S,<masked> //a/b /c\nOutput: mount error(13): Permission denied",
+                "mount failed: exit status 32\nMounting command: mount\nMounting arguments: …\nOutput: mount error(13): Permission denied",
+            ),
+            (
+                "mount failed to start: x\nMounting command: mount\nMounting arguments: -t nfs -o a=S b:/ /c",
+                "mount failed to start: x\nMounting command: mount\nMounting arguments: …",
+            ),
+            (
+                "an error (exit status 1) occurred while running ceph-fuse args: [/m -m [::1]:6789 --keyfile=***stripped*** -o secret=S] stderr: mount failed",
+                "an error (exit status 1) occurred while running ceph-fuse args: […] stderr: mount failed",
+            ),
+            (
+                "an error (exit status 32) and stderror (bad) occurred while running mount args: [-o a=S]",
+                "an error (exit status 32) and stderror (bad) occurred while running mount args: […",
+            ),
+            (
+                "running ceph-fuse args: [/m -m [::1]:6789 -o secret=S",
+                "running ceph-fuse args: […",
+            ),
+            (
+                "running ceph-fuse args: [/m -o a=S] stderr: ceph-fuse[12]: mount failed",
+                "running ceph-fuse args: […] stderr: ceph-fuse[12]: mount failed",
+            ),
+            (
+                "running rbd args: [map -m [::1]:6789 -o a=S], rbd error output: rbd[1]: no such image",
+                "running rbd args: […], rbd error output: rbd[1]: no such image",
+            ),
+            (
+                "running rbd-nbd args: [map --a=S], rbd error output: timed out",
+                "running rbd-nbd args: […], rbd error output: timed out",
+            ),
+            (
+                "error running cryptsetup args: [open /dev/a S]: exit status 1; stderr: no key",
+                "error running cryptsetup args: […]: exit status 1; stderr: no key",
+            ),
+        ] {
+            assert_eq!(hide_in_message(raw, "…"), shown);
+            assert_eq!(hide_in_message(shown, "…"), shown, "run twice");
+        }
+    }
+
     #[test]
     fn hide_in_message_leaves_a_message_without_a_command_or_a_query() {
         for text in [
@@ -1451,7 +1507,15 @@ mod tests {
     fn hide_in_message_reads_a_huge_message_once() {
         let stat = "exec: \"…\": stat …: ";
         let hook = "HTTP lifecycle hook (/a) for Container \"x\", ";
-        for part in ["http:// ", "h", "\"http://a\" \\", "exec: ", stat, hook] {
+        for part in [
+            "http:// ",
+            "h",
+            "\"http://a\" \\",
+            "exec: ",
+            stat,
+            hook,
+            "mounting ",
+        ] {
             let build = |size| part.repeat(size * 25 / part.len());
             assert_linear(build, |text| assert_eq!(&hide_in_message(text, "…"), text));
         }

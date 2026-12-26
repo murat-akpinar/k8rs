@@ -2212,11 +2212,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test with a log that fails once, two cancels and no draw; `leave_ops` names the missing line. With a draw between them it says nothing. A second test with lines slower than the limit: the message counts every cancel without a line.
   - Text (user, 2026-12-26): counted by reason, `the audit log has no line for 2 cancels: <reason>` and `the audit log may have no line for 2 cancels`; one cancel keeps `the cancel`.
 
-- [ ] Mount options in event messages
+- [x] Mount options in event messages
   - Found at the security review of the volume findings: a storage driver may repeat its mount arguments in one line of a `FailedMount` message (`mount args: […]`), and those can hold a password. Problems, describe and the Events list show the message. Not seen; from memory of ceph-csi.
   - Check first in the sources of ceph-csi, csi-driver-smb and csi-driver-nfs which messages they write and what they mask themselves; also the lines `Mounting arguments:` that the Events popup shows.
   - If one can hold a secret: an entry in `OPENINGS` (`src/k8s.rs`), so that every screen hides it
   - Acceptance: a unit test per message form found, or a note here that none holds a secret
+  - Found (sources of 2026-12-26: ceph-csi 5a5f09b, csi-driver-smb c0269ba, csi-driver-nfs ca2c14a, mount-utils 9e793d0): both forms can hold one, so both are hidden.
+    - `Mounting arguments: … \nOutput: ` (mount-utils, used by SMB, NFS and the kubelet): only what the driver passes as sensitive is `<masked>`; a password in the volume's `mountOptions` is written out. NFS has a form without `Output:`.
+    - `running <program> args: […]` (ceph-csi): `stripsecrets.InArgs` masks one key only, so with `--keyfile` (ceph-fuse) a `secret=` in the mount options stays. The text after the arguments is kept where ceph-csi's own words mark it; any other form, for example rbd run through `nsenter`, is hidden to its end.
+    - Not hidden: `format of disk … options:("…")` of mount-utils: options of a local disk's filesystem, which take no password. Nor the `options ("…")` texts of mount-utils on Windows: csi-driver-smb has its own mounter there and ceph-csi and csi-driver-nfs mount on Linux; whether the Windows kubelet can write one was not checked.
 
 - [ ] Follow-up after a restart or a scale (user, 2026-12-25)
   - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules
