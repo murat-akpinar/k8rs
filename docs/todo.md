@@ -2183,10 +2183,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test that pauses between the dry-run and the write: nothing is sent, the dialog says why, the audit log has the line
   - Tried on kind (v1.37.0): paused under the open dialog, then `Enter`: the generation stays the same and the dialog says why.
 
-- [ ] Fix: a restart is sent although its sentence is no longer true
+- [x] Fix: a restart is sent although its sentence is no longer true
   - Found at the review of the box above: `Ops::apply` (`src/ops.rs`) refuses a restart only for what makes `consequence` an error. When the strategy, `maxUnavailable` or the number of pods changes under the open dialog, "a few at a time" was said and every pod may stop at once.
   - Decided by the user, 2026-12-26: it is not sent, and the dialog says why. Ask for the wording first and put it into `docs/screens.md`.
   - Acceptance: a test that changes the strategy to `Recreate` between the dry-run and the write: nothing is sent, the dialog says why, the audit log has the line; an unchanged object is still restarted
+  - Tried on kind (v1.37.0): the strategy set to `Recreate` under the open dialog, then `Enter`: the generation stays the same and the dialog says why; asked again, the new sentence is there and the restart goes out.
 
 - [ ] Fix: the number of pods a restart replaces with `ordinals.start` and a `partition`
   - `statefulset` (`src/restart.rs`) takes the partition as an ordinal. Tried on kind in the review: Kubernetes does not behave so. Repeat it and write the numbers here before the code is changed.

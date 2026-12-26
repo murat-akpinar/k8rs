@@ -187,6 +187,7 @@
 - Warn before a scale deletes disks and ask for the name
 - Show a long name whole in the write dialogs
 - Do not restart a rollout paused under the open dialog
+- Do not restart when the dialog's sentence is no longer true
 
 ### Maintenance
 

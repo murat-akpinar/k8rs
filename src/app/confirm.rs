@@ -226,7 +226,7 @@ pub fn write_key(app: &mut App, act: Act) {
 
 fn open(app: &mut App, act: Act, target: Target, pod: Option<String>) {
     match act {
-        Act::Restart => open_confirm(app, Op::RolloutRestart(target), pod),
+        Act::Restart => open_confirm(app, Op::restart(target), pod),
         Act::Scale => open_scale(app, target, pod),
     }
 }
@@ -340,11 +340,12 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
     match answer {
         OpAnswer::Checked(Ok(checked)) => {
             if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+                match &mut c.op {
+                    Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
+                    Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
+                }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
-                if let Op::Scale { disks_go, .. } = &mut c.op {
-                    *disks_go = checked.needs_name;
-                }
                 c.stage = Stage::Answered(checked.verdict);
             }
         }
@@ -502,6 +503,18 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_is_sent_with_the_sentence_that_was_on_the_screen() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        let told = Some("c".to_owned());
+        assert!(
+            matches!(&a.op_requests[0].op, Op::RolloutRestart { told: t, .. } if *t == told),
+            "{:?}",
+            a.op_requests
+        );
+    }
+
+    #[test]
     fn enter_works_only_on_a_dialog_that_was_on_the_screen() {
         let mut a = on_web();
         press(&mut a, KeyCode::Char('t'));
@@ -560,7 +573,7 @@ mod tests {
             a.resources.kind = kind;
             assert!(offers_restart(&a));
             press(&mut a, KeyCode::Char('t'));
-            let op = Op::RolloutRestart(target(workload, "web"));
+            let op = Op::restart(target(workload, "web"));
             let step = Step::Check;
             assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
             assert!(a.confirm.as_ref().is_some_and(|c| c.pod.is_none()));

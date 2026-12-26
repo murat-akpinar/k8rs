@@ -20,6 +20,8 @@ const GOING_ON: &str = "◌";
 // The mark and the space after it.
 const MARK_WIDTH: usize = 2;
 const SENTENCE_ROOM: usize = TEXT_ROOM - 1;
+// Room for the longest sentence with a name of `LABEL_MAX` in it.
+const SENTENCE_ROWS: usize = 4;
 const REASON_ROWS: usize = 3;
 const CONTEXT_ROWS: usize = 2;
 const POD_NAME_MAX: usize = 60;
@@ -48,7 +50,7 @@ pub fn goes_back(c: &Confirm) -> bool {
 
 fn enter(c: &Confirm) -> &'static str {
     match c.op {
-        Op::RolloutRestart(_) => RESTART,
+        Op::RolloutRestart { .. } => RESTART,
         Op::Scale { .. } => SCALE,
     }
 }
@@ -100,7 +102,8 @@ fn answer(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
 pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<Line<'static>> {
     let width = TEXT_ROOM - MARK_WIDTH;
     let rows = message.lines().enumerate().flat_map(|(i, line)| {
-        let rows = cut_rows(line, width, REASON_ROWS);
+        let most = if i == 0 { SENTENCE_ROWS } else { REASON_ROWS };
+        let rows = cut_rows(line, width, most);
         rows.into_iter()
             .enumerate()
             .map(move |(j, row)| (i, j, row))
@@ -182,7 +185,7 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
 
 fn verb(c: &Confirm) -> &'static str {
     match c.op {
-        Op::RolloutRestart(_) => "Restart",
+        Op::RolloutRestart { .. } => "Restart",
         Op::Scale { .. } => "Scale",
     }
 }
@@ -316,7 +319,7 @@ pub(super) mod tests {
         let mut a = on_web();
         a.confirm = Some(Confirm {
             id: 1,
-            op: Op::RolloutRestart(Target {
+            op: Op::restart(Target {
                 kind: Workload::Deployment,
                 namespace: "lab".into(),
                 name: "web".into(),
@@ -416,7 +419,7 @@ pub(super) mod tests {
         c.pod = Some("p".repeat(253));
         let mut target = c.op.target().clone();
         target.name = "w".repeat(253);
-        c.op = Op::RolloutRestart(target);
+        c.op = Op::restart(target);
         let all = screen(80, 24, &a).join("\n");
         assert_eq!(
             all.matches("exceeded quota").count(),
@@ -434,6 +437,38 @@ pub(super) mod tests {
             "esc close ─╯",
         ] {
             assert!(all.contains(part), "{part}: {all}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_last_sentence_with_the_longest_name() {
+        let label = format!("lab/{}…", "w".repeat(55));
+        let message = format!(
+            "A restart of {label} would now do something else than it says above, so it was not \
+             sent. Close this and choose restart again."
+        );
+        for context in ["kind-k8rs".to_owned(), "c".repeat(253)] {
+            let mut a = dialog(answered(false, &message));
+            a.raw_context = context;
+            let c = a.confirm.as_mut().unwrap();
+            let mut target = c.op.target().clone();
+            target.name = "w".repeat(253);
+            c.op = Op::restart(target);
+            c.consequence = Some(format!(
+                "Kubernetes replaces the 2 pods of {label} with new ones, a few at a time. \
+                 Nothing else about {label} changes."
+            ));
+            let rows = screen(80, 24, &a);
+            let inside = |r: &String| r.chars().skip(5).take(70).collect::<String>();
+            let inside = rows.iter().map(inside).collect::<Vec<_>>().join(" ");
+            let words: Vec<&str> = inside.split_whitespace().collect();
+            let all = words.join(" ");
+            assert!(
+                all.contains("so it was not sent. Close this and choose restart again."),
+                "{}",
+                rows.join("\n")
+            );
+            assert!(all.contains("esc close"), "{}", rows.join("\n"));
         }
     }
 
@@ -509,7 +544,7 @@ pub(super) mod tests {
                 let c = a.confirm.as_mut().unwrap();
                 c.pod = Some("p".repeat(253));
                 c.consequence = Some(crate::restart::consequence(&target, &object).unwrap());
-                c.op = Op::RolloutRestart(target);
+                c.op = Op::restart(target);
                 // Its notice takes the first row of the body.
                 a.tab = Tab::Pods;
                 a.pods_error = Some(crate::k8s::Failure {
@@ -535,7 +570,7 @@ pub(super) mod tests {
             let c = a.confirm.as_mut().unwrap();
             let mut target = c.op.target().clone();
             target.name = name.clone();
-            c.op = Op::RolloutRestart(target);
+            c.op = Op::restart(target);
             let rows = screen(80, 24, &a);
             let expected = if shown {
                 format!("lab/{name}")
@@ -557,7 +592,7 @@ pub(super) mod tests {
         let mut target = c.op.target().clone();
         target.namespace = "n".repeat(63);
         target.name = format!("{}end", "w".repeat(250));
-        c.op = Op::RolloutRestart(target);
+        c.op = Op::restart(target);
         let rows = screen(80, 24, &a);
         let all = rows.join("\n");
         let object = text_of("Object", &rows);

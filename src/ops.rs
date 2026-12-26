@@ -69,7 +69,11 @@ impl Workload {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    RolloutRestart(Target),
+    RolloutRestart {
+        target: Target,
+        // What the dialog said it will do; when that is no longer so, it is not sent.
+        told: Option<String>,
+    },
     // `from` is the number the user saw; another one by now is refused, at the dry-run and before the write.
     Scale {
         target: Target,
@@ -92,16 +96,22 @@ impl Target {
 }
 
 impl Op {
+    // Nothing was told yet: the check brings the sentence.
+    pub fn restart(target: Target) -> Self {
+        let told = None;
+        Self::RolloutRestart { target, told }
+    }
+
     pub fn target(&self) -> &Target {
         match self {
-            Self::RolloutRestart(target) | Self::Scale { target, .. } => target,
+            Self::RolloutRestart { target, .. } | Self::Scale { target, .. } => target,
         }
     }
 
     // For the keys and the title.
     pub fn verb(&self) -> &'static str {
         match self {
-            Self::RolloutRestart(_) => "restart",
+            Self::RolloutRestart { .. } => "restart",
             Self::Scale { .. } => "scale",
         }
     }
@@ -109,7 +119,7 @@ impl Op {
     // As in "the restart of lab/web".
     pub fn what(&self) -> String {
         match self {
-            Self::RolloutRestart(_) => "restart".into(),
+            Self::RolloutRestart { .. } => "restart".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
         }
     }
@@ -118,7 +128,7 @@ impl Op {
     fn resource(&self) -> String {
         let resource = self.target().kind.resource().plural;
         match self {
-            Self::RolloutRestart(_) => resource,
+            Self::RolloutRestart { .. } => resource,
             Self::Scale { .. } => format!("{resource}/scale"),
         }
     }
@@ -126,7 +136,7 @@ impl Op {
     pub fn kubectl(&self) -> ShellCommand {
         let target = self.target();
         let (command, flags) = match self {
-            Self::RolloutRestart(_) => (target.kind.restart_command(), ShellCommand::default()),
+            Self::RolloutRestart { .. } => (target.kind.restart_command(), ShellCommand::default()),
             Self::Scale { to, .. } => {
                 let number = ShellCommand::default().word(&format!("--replicas={to}"));
                 (target.kind.scale_command(), number)
@@ -210,7 +220,7 @@ impl Ops {
         let target = op.target();
         let object = read(&self.client, target).await?;
         match op {
-            Op::RolloutRestart(_) => consequence(target, &object.data).map(|text| Told {
+            Op::RolloutRestart { .. } => consequence(target, &object.data).map(|text| Told {
                 text,
                 disks_go: false,
             }),
@@ -243,14 +253,9 @@ impl Ops {
     pub async fn apply(&self, op: &Op) -> Result<Outcome> {
         self.record(op, "sending")?;
         // The dialog may have been open for long: what refuses the check refuses the write too.
-        let changed = match (self.consequence(op).await, op) {
-            (
-                Ok(now),
-                Op::Scale {
-                    disks_go: false, ..
-                },
-            ) if now.disks_go => Some(DISKS_GO_NOW.to_owned()),
-            (now, _) => now.err(),
+        let changed = match self.consequence(op).await {
+            Ok(now) => untold(op, &now),
+            Err(why) => Some(why),
         };
         let (mut outcome, line) = match changed {
             Some(message) => {
@@ -291,7 +296,7 @@ impl Ops {
         // The client is the one of the watches, whose own limit is minutes long.
         let call = api(&self.client, target);
         match op {
-            Op::RolloutRestart(_) => {
+            Op::RolloutRestart { .. } => {
                 let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
                 let call = call.patch(&target.name, &params, &patch);
                 within(API_TIMEOUT, call).await.map(drop)
@@ -317,6 +322,21 @@ impl Ops {
         };
         // The disk may be slow; the other tasks of this thread go on meanwhile.
         tokio::task::block_in_place(|| self.audit.append(&entry))
+    }
+}
+
+// Why the user has to be asked again: they accepted something else than what would happen now.
+fn untold(op: &Op, now: &Told) -> Option<String> {
+    match op {
+        Op::RolloutRestart { target, told } if told.as_ref() != Some(&now.text) => Some(format!(
+            "A restart of {} would now do something else than it says above, so it was not sent. \
+             Close this and choose restart again.",
+            target.label()
+        )),
+        Op::Scale {
+            disks_go: false, ..
+        } if now.disks_go => Some(DISKS_GO_NOW.to_owned()),
+        _ => None,
     }
 }
 
@@ -469,13 +489,20 @@ mod tests {
     use std::time::Duration;
     use tokio::runtime::Runtime;
 
+    const TOLD: &str = "Kubernetes replaces the 2 pods of lab/web with new ones, a few at a time. \
+                        Nothing else about lab/web changes.";
+
+    // As it is after the check of `WEB`.
     fn op() -> Op {
-        Op::RolloutRestart(Target {
-            kind: Workload::Deployment,
-            namespace: "lab".into(),
-            name: "web".into(),
-            uid: "u-1".into(),
-        })
+        Op::RolloutRestart {
+            target: Target {
+                kind: Workload::Deployment,
+                namespace: "lab".into(),
+                name: "web".into(),
+                uid: "u-1".into(),
+            },
+            told: Some(TOLD.into()),
+        }
     }
 
     // A local API server that gives every request the same answer; the receiver gets each request.
@@ -937,6 +964,58 @@ mod tests {
             lines[1..],
             ["sending".to_owned(), format!("refused: {says}")]
         );
+        clean(&path);
+    }
+
+    #[test]
+    fn a_restart_that_would_do_something_else_than_was_said_is_not_sent() {
+        let runtime = Runtime::new().unwrap();
+        const RECREATE: &str = r#"{"metadata":{"name":"web","uid":"u-1"},
+            "spec":{"replicas":2,"strategy":{"type":"Recreate"}}}"#;
+        const MORE: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":3}}"#;
+        const ALL: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2,
+            "strategy":{"rollingUpdate":{"maxUnavailable":"100%"}}}}"#;
+        let says = "A restart of lab/web would now do something else than it says above, so it \
+                    was not sent. Close this and choose restart again.";
+        for (later, ok, message) in [
+            (RECREATE, false, says),
+            (MORE, false, says),
+            (ALL, false, says),
+            (WEB, true, "Done."),
+        ] {
+            let mut reads = 0;
+            let (url, requests) = stub_with(move |request| {
+                reads += usize::from(request.starts_with("GET "));
+                (200, if reads < 2 { WEB } else { later })
+            });
+            let path = scratch("said");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&op())).unwrap();
+            assert_eq!(checked.consequence.as_deref(), Some(TOLD));
+            assert_eq!(requests.try_iter().count(), 2);
+            let outcome = runtime.block_on(ops.apply(&op())).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (ok, message));
+            let sent = requests.try_iter().filter(|r| r.starts_with("PATCH "));
+            assert_eq!(sent.count(), usize::from(ok));
+            let line = if ok {
+                "Done.".into()
+            } else {
+                format!("refused: {says}")
+            };
+            assert_eq!(outcomes(&path)[1..], ["sending".to_owned(), line]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_restart_whose_sentence_was_never_shown_is_not_sent() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub(200, WEB);
+        let path = scratch("unsaid");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let unsaid = Op::restart(op().target().clone());
+        assert!(!runtime.block_on(ops.apply(&unsaid)).unwrap().ok);
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
         clean(&path);
     }
 

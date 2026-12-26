@@ -2130,7 +2130,7 @@ mod tests {
     }
 
     fn restart_web(id: u64, step: Step) -> OpRequest {
-        let op = Op::RolloutRestart(ops::Target {
+        let op = Op::restart(ops::Target {
             kind: ops::Workload::Deployment,
             namespace: "lab".into(),
             name: "web".into(),
@@ -2320,7 +2320,7 @@ mod tests {
         let ops = ops::Ops::new(context, cluster.watch_client.clone(), audit);
         let state = || runtime.block_on(web_state(&cluster.client));
         let restart = |uid: &str| {
-            ops::Op::RolloutRestart(ops::Target {
+            ops::Op::restart(ops::Target {
                 kind: ops::Workload::Deployment,
                 namespace: "lab".into(),
                 name: "web".into(),
@@ -2332,8 +2332,10 @@ mod tests {
         assert!(!runtime.block_on(ops.dry_run(&other)).unwrap().allowed);
         assert!(!runtime.block_on(ops.apply(&other)).unwrap().ok);
         let web = restart(&before.2);
-        let verdict = runtime.block_on(ops.dry_run(&web)).unwrap();
-        assert!(verdict.allowed, "{}", verdict.message);
+        let checked = runtime.block_on(ops.check(&web)).unwrap();
+        assert!(checked.verdict.allowed, "{}", checked.verdict.message);
+        let (target, told) = (web.target().clone(), checked.consequence);
+        let web = ops::Op::RolloutRestart { target, told };
         assert_eq!(state(), before, "a dry-run changes nothing");
         let outcome = runtime.block_on(ops.apply(&web)).unwrap();
         assert!(outcome.ok, "{}", outcome.message);
