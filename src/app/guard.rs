@@ -129,24 +129,31 @@ pub fn has_ops(app: &App) -> bool {
     app.ops.is_some()
 }
 
+// A name is typed by hand, in every prompt that asks for one.
+pub fn type_name(typed: &mut String, code: KeyCode) {
+    match code {
+        KeyCode::Backspace => {
+            typed.pop();
+        }
+        KeyCode::Char(c) if !c.is_control() && typed.chars().count() < MAX_ERROR_CHARS => {
+            typed.push(c);
+        }
+        _ => {}
+    }
+}
+
 pub fn prompt_key(app: &mut App, code: KeyCode) {
     let Some(p) = app.name_prompt.as_mut() else {
         return;
     };
     match code {
         KeyCode::Esc => app.name_prompt = None,
-        KeyCode::Backspace => {
-            p.typed.pop();
-        }
-        KeyCode::Char(c) if !c.is_control() && p.typed.chars().count() < MAX_ERROR_CHARS => {
-            p.typed.push(c);
-        }
         KeyCode::Enter if p.matches() => {
             if let Some(p) = app.name_prompt.take() {
                 confirmed(app, p);
             }
         }
-        _ => {}
+        code => type_name(&mut p.typed, code),
     }
 }
 

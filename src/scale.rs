@@ -1,4 +1,5 @@
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
+use k8s_openapi::serde_json::Value;
 
 use crate::ops::{Target, object_label};
 
@@ -25,6 +26,27 @@ pub fn scale_consequence(name: &str, from: i32, to: i32) -> String {
         stopped => format!("{} pods are stopped", stopped.unsigned_abs()),
     };
     format!("{from} → {to}: {text}.")
+}
+
+// Whether Kubernetes also deletes the claims of the pods that a scale stops. Only a StatefulSet has
+// these fields.
+pub fn deletes_disks(object: &Value, from: i32, to: i32) -> bool {
+    let policy = "/spec/persistentVolumeClaimRetentionPolicy/whenScaled";
+    let templates = object.pointer("/spec/volumeClaimTemplates");
+    to < from
+        && object.pointer(policy).and_then(Value::as_str) == Some("Delete")
+        && templates
+            .and_then(Value::as_array)
+            .is_some_and(|t| !t.is_empty())
+}
+
+// What `deletes_disks` means for the user, after the sentence of the scale.
+pub fn disks_consequence(from: i32, to: i32) -> &'static str {
+    if to > 0 && from - to == 1 {
+        "Its disks (PersistentVolumeClaims) are deleted too, with the data on them."
+    } else {
+        "Their disks (PersistentVolumeClaims) are deleted too, with the data on them."
+    }
 }
 
 // An HPA does nothing while its object has no pods, unless it may go down to 0 itself.
@@ -103,6 +125,39 @@ mod tests {
             (2, 2, "2 → 2: nothing changes."),
         ] {
             assert_eq!(scale_consequence("web", from, to), says);
+        }
+    }
+
+    #[test]
+    fn disks_go_only_when_the_number_goes_down_and_the_policy_says_delete() {
+        let sts = |policy: Value, templates: Value| {
+            json!({"spec": {"persistentVolumeClaimRetentionPolicy": policy,
+                "volumeClaimTemplates": templates}})
+        };
+        let data = json!([{"metadata": {"name": "data"}}]);
+        let delete = json!({"whenScaled": "Delete", "whenDeleted": "Retain"});
+        let deleting = sts(delete.clone(), data.clone());
+        for (from, to, goes) in [(3, 1, true), (3, 0, true), (1, 3, false), (2, 2, false)] {
+            assert_eq!(deletes_disks(&deleting, from, to), goes, "{from} → {to}");
+        }
+        let kept = json!({"whenScaled": "Retain", "whenDeleted": "Delete"});
+        for object in [
+            sts(kept, data.clone()),
+            sts(Value::Null, data),
+            sts(delete.clone(), json!([])),
+            sts(delete, Value::Null),
+            json!({"spec": {"replicas": 3}}),
+        ] {
+            assert!(!deletes_disks(&object, 3, 1), "{object}");
+        }
+    }
+
+    #[test]
+    fn the_sentence_about_the_disks_fits_one_pod_and_many() {
+        let many = "Their disks (PersistentVolumeClaims) are deleted too, with the data on them.";
+        let one = "Its disks (PersistentVolumeClaims) are deleted too, with the data on them.";
+        for (from, to, says) in [(3, 1, many), (3, 2, one), (1, 0, many), (3, 0, many)] {
+            assert_eq!(disks_consequence(from, to), says, "{from} → {to}");
         }
     }
 

@@ -2161,14 +2161,18 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Found in the review of 2026-12-26: a newer failure with a cause of its own beats a Multi-Attach, a bare time-out does not; a pod held up by a sidecar that has not started is not said to download an image.
     - Kept, found there again: a mount failure that was solved stays up to 10 minutes while the pod waits for its network, or for its image on a cluster without `PodReadyToStartContainers`. A shorter time would hide one the kubelet reports only every fifth minute.
 
-- [ ] Fix: scaling a StatefulSet down can delete its disks, and the dialog does not say so
+- [x] Fix: scaling a StatefulSet down can delete its disks, and the dialog does not say so
   - Found by the review of the write dialogs on 2026-12-26, as are the five boxes below. With `persistentVolumeClaimRetentionPolicy.whenScaled: Delete` Kubernetes deletes the claims of the pods that go. `scale_consequence` (`src/scale.rs`) sees two numbers only.
   - Ask the user first: the sentence, and whether such a scale needs the typed name. `docs/screens.md` is changed before the code.
   - The object is read in `Ops::consequence` (`src/ops.rs`) already.
   - Acceptance: unit tests for `Delete` down, `Delete` up, `Retain`, the field missing, and a Deployment; tui-snapshot against kind
+  - Measured on kind (v1.37.0): 3 → 1 with `whenScaled: Delete` deleted `data-db-1` and `data-db-2`, and their volumes were released with the reclaim policy `Delete`.
+  - Decided by the user, 2026-12-26: the sentence of `docs/screens.md`, and the name has to be typed, only when the number goes down, the policy is `Delete` and the StatefulSet has claim templates.
+  - Taken without asking: a policy that changed under the accepted dialog stops the scale, because the user was not told of the disks (`disks_go` in `Op::Scale`).
 
 - [ ] Fix: two long names can look the same in a write dialog
   - The title and the sentences cut the end of a long name (`draw_dialog` in `src/ui/confirm.rs`, `bounded`), so two workloads that differ at the end cannot be told apart.
+  - The dialog that asks for the name of a StatefulSet (`name_input`) must show it whole: today a long one cannot be read there, so it cannot be typed (found in the review of the disks box).
   - Ask the user first: how the whole name is shown (the context name wraps, `context_rows`).
   - Acceptance: a test with two names of 253 characters that differ in the last one, for the restart, the number input and the scale, at 80 columns; the screens differ
 

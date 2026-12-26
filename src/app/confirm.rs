@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::KeyCode;
 
-use super::guard::{ask_for_writes, offers_writes, write_ops};
+use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
 use super::scale::open_scale;
@@ -39,7 +39,16 @@ pub struct Confirm {
 
 impl Confirm {
     pub fn can_confirm(&self) -> bool {
-        self.is_allowed() && (!self.needs_name || self.typed == self.op.target().name)
+        self.is_allowed() && (!self.needs_name || self.name_matches())
+    }
+
+    pub fn name_matches(&self) -> bool {
+        self.typed == self.op.target().name
+    }
+
+    // Letters are text then, `q` and `?` too.
+    pub fn has_input(&self) -> bool {
+        self.needs_name && self.is_allowed()
     }
 
     fn is_allowed(&self) -> bool {
@@ -271,6 +280,12 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
         return;
     };
     match code {
+        // Before the dialog was drawn a letter is dropped: `q` of a name typed early must not quit.
+        KeyCode::Char(_) | KeyCode::Backspace if c.has_input() => {
+            if c.seen {
+                type_name(&mut c.typed, code);
+            }
+        }
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         // A failure is not closed unread; `Esc` on anything else only stops what was asked.
@@ -326,6 +341,10 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
         OpAnswer::Checked(Ok(checked)) => {
             if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
                 c.consequence = checked.consequence;
+                c.needs_name = checked.needs_name;
+                if let Op::Scale { disks_go, .. } = &mut c.op {
+                    *disks_go = checked.needs_name;
+                }
                 c.stage = Stage::Answered(checked.verdict);
             }
         }
@@ -441,6 +460,7 @@ mod tests {
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             consequence: Some("c".into()),
+            needs_name: false,
             verdict: Verdict {
                 allowed,
                 message: "m".into(),

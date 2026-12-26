@@ -184,6 +184,7 @@
 - Quote the / filter in the grep command on the $ line
 - Refuse a server address that a badly written password may have cut
 - Name the missing permission when a describe view may not read events
+- Warn before a scale deletes disks and ask for the name
 
 ### Maintenance
 

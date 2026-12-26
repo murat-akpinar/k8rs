@@ -276,6 +276,7 @@ mod tests {
                 },
                 from: 2,
                 to: 3,
+                disks_go: false,
             },
             pod: None,
             consequence: Some("2 → 3: one more pod is started.".into()),
@@ -309,6 +310,92 @@ mod tests {
         let all = screen(120, 36, &a).join("\n");
         assert!(all.contains("Enter             scale "), "{all}");
         assert!(all.contains("Esc               back "), "{all}");
+    }
+
+    fn disks_dialog(typed: &str) -> App {
+        let mut a = asked("1");
+        a.confirm = Some(Confirm {
+            id: 9,
+            op: Op::Scale {
+                target: Target {
+                    kind: Workload::StatefulSet,
+                    namespace: "lab".into(),
+                    name: "db".into(),
+                    uid: "u".into(),
+                },
+                from: 3,
+                to: 1,
+                disks_go: true,
+            },
+            pod: None,
+            consequence: Some(
+                "3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted \
+                 too, with the data on them."
+                    .into(),
+            ),
+            stage: Stage::Answered(Verdict {
+                allowed: true,
+                message: "Dry-run passed: Kubernetes would accept this.".into(),
+            }),
+            seen: true,
+            needs_name: true,
+            typed: typed.into(),
+        });
+        a
+    }
+
+    #[test]
+    fn a_scale_that_deletes_disks_asks_for_the_name() {
+        let rows = screen(80, 24, &disks_dialog("d"));
+        assert_eq!(
+            dialog_rows(&rows),
+            [
+                "╭─ Scale · StatefulSet · lab/db ───────────────────────────────────────╮",
+                "│                                                                      │",
+                "│  3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims)     │",
+                "│  are deleted too, with the data on them.                             │",
+                "│                                                                      │",
+                "│  Context  kind-k8rs                                                  │",
+                "│                                                                      │",
+                "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+                "│                                                                      │",
+                "│  Name     d▏                                                         │",
+                "│           Type the StatefulSet's name to scale it.                   │",
+                "│                                                                      │",
+                "╰─────────────────────────────────────────────────────────── esc back ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+        assert_eq!(rows[23].trim_end(), "  esc back", "? and q are text");
+        let rows = screen(80, 24, &disks_dialog("db"));
+        let all = rows.join("\n");
+        assert!(all.contains("⏎ scale   esc back ─╯"), "{all}");
+        assert!(
+            all.contains("Name     db▏") && !all.contains("Type the"),
+            "{all}"
+        );
+        assert_eq!(rows[23].trim_end(), "  ⏎ scale  esc back");
+    }
+
+    #[test]
+    fn a_long_typed_name_keeps_its_end_and_every_part_at_80x24() {
+        let mut a = disks_dialog(&format!("{}end", "d".repeat(250)));
+        a.raw_context = "c".repeat(253);
+        a.confirm.as_mut().unwrap().pod = Some("p".repeat(253));
+        let all = screen(80, 24, &a).join("\n");
+        for part in [
+            "╭─ Scale",
+            "belongs to",
+            "with the data on them.",
+            "Context",
+            "✓ Dry-run",
+            "dend▏",
+            "Type the StatefulSet's name",
+            "esc back ─╯",
+        ] {
+            assert!(all.contains(part), "{part}: {all}");
+        }
     }
 
     #[test]

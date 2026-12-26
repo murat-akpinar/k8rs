@@ -3634,6 +3634,8 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
 | Scale up / down | 2 → 3: one more pod is started. · 0 → 1: one pod is started. · 3 → 1: 2 pods are stopped. · 3 → 2: one pod is stopped. |
 | Scale to 0 | 2 → 0: every web pod stops. |
+| Scale down, a StatefulSet that deletes the disks (`whenScaled: Delete`) | 3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted too, with the data on them. · one pod: Its disks (PersistentVolumeClaims) are deleted too, with the data on them. (the name has to be typed) |
+| Scale, the disks would go only since the dialog was accepted | `×` Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again. (nothing is sent) |
 | Scale, the number changed since it was read | `×` lab/web has 4 pods set now, not 3. Close this and choose the number again. (checked before the dry-run and again before the write; refused either way) |
 | Cordon | No new pods are placed on worker-2. The pods that run there stay. |
 | Uncordon | worker-2 takes new pods again. Pods that left it do not come back by themselves. |
@@ -3657,6 +3659,24 @@ When a dialog was opened on a pod, its first row says whose pod it is: `web-55ff
 │    back.                                                             │
 │                                                                      │
 ╰─────────────────────────────────────────────── ⏎ check   esc cancel ─╯
+```
+
+A scale that deletes disks needs the name too (approved by the user 2026-12-26). `Enter` appears only when it matches exactly; the row under it goes away then:
+
+```text
+╭─ Scale · StatefulSet · lab/db ───────────────────────────────────────╮
+│                                                                      │
+│  3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims)     │
+│  are deleted too, with the data on them.                             │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+│  Name     d▏                                                         │
+│           Type the StatefulSet's name to scale it.                   │
+│                                                                      │
+╰─────────────────────────────────────────────────────────── esc back ─╯
 ```
 
 A refused value stays as typed, and `Enter` does nothing. A current number above 100 looks the same when the input opens:

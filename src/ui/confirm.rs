@@ -4,7 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled};
+use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
 use super::{fit_text, height, popup_block};
@@ -65,7 +65,8 @@ pub fn hints(c: &Confirm) -> Vec<&'static str> {
     if c.stage == Stage::Sending {
         return vec!["Ctrl+C quit"];
     }
-    border_hints(c).chain(["? help", "q quit"]).collect()
+    let more = ["? help", "q quit"].into_iter().filter(|_| !c.has_input());
+    border_hints(c).chain(more).collect()
 }
 
 fn cut_rows(text: &str, width: usize, most: usize) -> Vec<String> {
@@ -134,6 +135,16 @@ pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
+    let mut rows = typed_name(&c.typed, t);
+    if !c.name_matches() {
+        let kind = c.op.target().kind.kind();
+        let how = format!("Type the {kind}'s name to {} it.", c.op.verb());
+        rows.extend(labelled("", &[how.as_str()], t));
+    }
+    rows
+}
+
 fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
     let t = &app.theme;
     let pod = pod_text(c.pod.as_deref(), c.op.target());
@@ -149,6 +160,10 @@ fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
     lines.push(Line::default());
     lines.extend(answer(c, t));
     lines.push(Line::default());
+    if c.has_input() {
+        lines.extend(name_input(c, t));
+        lines.push(Line::default());
+    }
     lines
 }
 

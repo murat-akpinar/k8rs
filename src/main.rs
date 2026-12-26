@@ -2199,7 +2199,13 @@ mod tests {
         let OpRequest { op, .. } = restart_web(1, Step::Send);
         let target = op.target().clone();
         let (from, to) = (2, 3);
-        let scale = Op::Scale { target, from, to };
+        let disks_go = false;
+        let scale = Op::Scale {
+            target,
+            from,
+            to,
+            disks_go,
+        };
         let message = "Done.".into();
         let done = OpAnswer::Sent(Ok(ops::Outcome { ok: true, message }));
         let says = "the scaling to 3 of lab/web: Done.";

@@ -55,7 +55,12 @@ impl ScaleInput {
     pub fn op(&self) -> Option<Op> {
         let (from, to) = (self.current()?, self.wanted()?);
         let target = self.target.clone();
-        (from != to).then_some(Op::Scale { target, from, to })
+        (from != to).then_some(Op::Scale {
+            target,
+            from,
+            to,
+            disks_go: false,
+        })
     }
 }
 
@@ -214,20 +219,95 @@ mod tests {
 
     fn to(from: i32, to: i32) -> Op {
         let target = web();
-        Op::Scale { target, from, to }
+        Op::Scale {
+            target,
+            from,
+            to,
+            disks_go: false,
+        }
     }
 
     fn answer(a: &mut App, allowed: bool) {
+        answer_with(a, allowed, false);
+        saw_confirm(a, true);
+    }
+
+    // Not drawn yet.
+    fn answer_with(a: &mut App, allowed: bool, needs_name: bool) {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
             consequence: allowed.then(|| "c".into()),
+            needs_name,
             verdict: Verdict {
                 allowed,
                 message: "m".into(),
             },
         };
         apply_op(a, id, OpAnswer::Checked(Ok(checked)));
-        saw_confirm(a, true);
+    }
+
+    // The confirmation of 3 → 1 on lab/web, which deletes disks; not drawn yet.
+    fn asked_for_the_name() -> App {
+        let mut a = asked(3);
+        type_in(&mut a, "1");
+        press(&mut a, KeyCode::Enter);
+        steps(&mut a);
+        answer_with(&mut a, true, true);
+        a
+    }
+
+    fn name(a: &App) -> &str {
+        &a.confirm.as_ref().expect("the dialog is open").typed
+    }
+
+    #[test]
+    fn disks_go_only_after_the_exact_name_was_typed() {
+        let mut a = asked_for_the_name();
+        type_in(&mut a, "web?q");
+        assert_eq!(name(&a), "", "typed before the dialog was drawn");
+        assert!(!a.help && !a.quit, "a letter of a name typed early");
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Enter);
+        crate::app::handle_paste(&mut a, "web");
+        assert_eq!(name(&a), "", "a paste types nothing");
+        type_in(&mut a, "wex");
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), []);
+        press(&mut a, KeyCode::Backspace);
+        type_in(&mut a, "b?q");
+        assert!(!a.help && !a.quit);
+        assert_eq!(name(&a), "web?q", "? and q are text");
+        press(&mut a, KeyCode::Backspace);
+        press(&mut a, KeyCode::Backspace);
+        press(&mut a, KeyCode::Enter);
+        let told = Op::Scale {
+            target: web(),
+            from: 3,
+            to: 1,
+            disks_go: true,
+        };
+        assert_eq!(steps(&mut a), [(Step::Send, told)]);
+    }
+
+    #[test]
+    fn the_typed_name_is_gone_after_esc_and_the_next_scale_may_not_need_one() {
+        let mut a = asked_for_the_name();
+        saw_confirm(&mut a, true);
+        type_in(&mut a, "web");
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_none() && typed(&a) == "1");
+        press(&mut a, KeyCode::Enter);
+        answer_with(&mut a, true, true);
+        saw_confirm(&mut a, true);
+        assert_eq!(name(&a), "");
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Backspace);
+        type_in(&mut a, "4");
+        press(&mut a, KeyCode::Enter);
+        steps(&mut a);
+        answer(&mut a, true);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [(Step::Send, to(3, 4))]);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use kube::{Api, Client};
 use crate::audit::{AuditEntry, AuditLog};
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
 use crate::restart::{consequence, pods};
-use crate::scale::scale_consequence;
+use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
 use crate::ui::fit_text;
 
 // --- START FEATURE: write-gate ---
@@ -71,7 +71,13 @@ impl Workload {
 pub enum Op {
     RolloutRestart(Target),
     // `from` is the number the user saw; another one by now is refused, at the dry-run and before the write.
-    Scale { target: Target, from: i32, to: i32 },
+    Scale {
+        target: Target,
+        from: i32,
+        to: i32,
+        // The user was told that disks are deleted, and typed the name.
+        disks_go: bool,
+    },
 }
 
 // An object's name for a sentence on the screen, never for a call: it is cleaned and cut.
@@ -144,7 +150,14 @@ pub struct Verdict {
 #[derive(Debug, PartialEq)]
 pub struct Checked {
     pub consequence: Option<String>,
+    // Data goes with it, so `Enter` is not enough.
+    pub needs_name: bool,
     pub verdict: Verdict,
+}
+
+struct Told {
+    text: String,
+    disks_go: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -163,6 +176,7 @@ const LABEL_MAX: usize = 60;
 const FIELD_MANAGER: &str = "k8rs";
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 const CONFLICT: u16 = 409;
+const DISKS_GO_NOW: &str = "Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again.";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
 impl Ops {
@@ -177,8 +191,8 @@ impl Ops {
 
     // The dry-run, after a read that says what the change will do or why it would be pointless.
     pub async fn check(&self, op: &Op) -> Result<Checked> {
-        let (consequence, verdict) = match self.consequence(op).await {
-            Ok(text) => (Some(text), self.dry_run(op).await?),
+        let (told, verdict) = match self.consequence(op).await {
+            Ok(told) => (Some(told), self.dry_run(op).await?),
             Err(message) => {
                 self.record(op, &format!("refused: {message}"))?;
                 let allowed = false;
@@ -186,20 +200,29 @@ impl Ops {
             }
         };
         Ok(Checked {
-            consequence,
+            needs_name: told.as_ref().is_some_and(|told| told.disks_go),
+            consequence: told.map(|told| told.text),
             verdict,
         })
     }
 
-    async fn consequence(&self, op: &Op) -> Result<String, String> {
+    async fn consequence(&self, op: &Op) -> Result<Told, String> {
         let target = op.target();
         let object = read(&self.client, target).await?;
         match op {
-            Op::RolloutRestart(_) => consequence(target, &object.data),
+            Op::RolloutRestart(_) => consequence(target, &object.data).map(|text| Told {
+                text,
+                disks_go: false,
+            }),
             Op::Scale { from, to, .. } => match pods(&object.data) {
                 now if now == i64::from(*from) => {
                     let name = fit_text(&bounded(&target.name), LABEL_MAX);
-                    Ok(scale_consequence(&name, *from, *to))
+                    let mut text = scale_consequence(&name, *from, *to);
+                    let disks_go = deletes_disks(&object.data, *from, *to);
+                    if disks_go {
+                        text = format!("{text} {}", disks_consequence(*from, *to));
+                    }
+                    Ok(Told { text, disks_go })
                 }
                 now => Err(format!(
                     "{} has {now} pods set now, not {from}. \
@@ -222,7 +245,10 @@ impl Ops {
         self.record(op, "sending")?;
         // The dialog may have been open for long, and "one more pod" is only true of its number.
         let changed = match op {
-            Op::Scale { .. } => self.consequence(op).await.err(),
+            Op::Scale { disks_go, .. } => match self.consequence(op).await {
+                Ok(now) if now.disks_go && !disks_go => Some(DISKS_GO_NOW.to_owned()),
+                now => now.err(),
+            },
             Op::RolloutRestart(_) => None,
         };
         let (mut outcome, line) = match changed {
@@ -729,7 +755,74 @@ mod tests {
 
     fn scale(from: i32, to: i32) -> Op {
         let target = op().target().clone();
-        Op::Scale { target, from, to }
+        Op::Scale {
+            target,
+            from,
+            to,
+            disks_go: false,
+        }
+    }
+
+    const DB: &str = r#"{"metadata":{"name":"db","uid":"u-1"},"spec":{"replicas":3,
+        "persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"},
+        "volumeClaimTemplates":[{"metadata":{"name":"data"}}]}}"#;
+
+    fn scale_db(to: i32, disks_go: bool) -> Op {
+        let target = Target {
+            kind: Workload::StatefulSet,
+            name: "db".into(),
+            ..op().target().clone()
+        };
+        let from = 3;
+        Op::Scale {
+            target,
+            from,
+            to,
+            disks_go,
+        }
+    }
+
+    #[test]
+    fn a_scale_that_deletes_disks_says_so_and_needs_the_name() {
+        let runtime = Runtime::new().unwrap();
+        for (to, says, needs_name) in [
+            (
+                1,
+                "3 → 1: 2 pods are stopped. Their disks (PersistentVolumeClaims) are deleted \
+                 too, with the data on them.",
+                true,
+            ),
+            (4, "3 → 4: one more pod is started.", false),
+        ] {
+            let (url, _requests) = stub(200, DB);
+            let path = scratch(&format!("disks-{to}"));
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&scale_db(to, false))).unwrap();
+            assert_eq!(checked.consequence.as_deref(), Some(says));
+            assert_eq!(checked.needs_name, needs_name);
+            assert!(checked.verdict.allowed);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn disks_that_would_go_since_the_dialog_was_accepted_stop_the_scale() {
+        let runtime = Runtime::new().unwrap();
+        let says = "Kubernetes would now delete the disks of the pods that stop; that was not \
+                    so when you were asked. Close this and choose the number again.";
+        for (told, message) in [(false, says), (true, "Done.")] {
+            let (url, requests) = stub(200, DB);
+            let path = scratch(&format!("disks-late-{told}"));
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let outcome = runtime.block_on(ops.apply(&scale_db(1, told))).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (told, message));
+            let sent = requests
+                .try_iter()
+                .filter(|r| r.starts_with("PATCH "))
+                .count();
+            assert_eq!(sent, usize::from(told));
+            clean(&path);
+        }
     }
 
     #[test]
