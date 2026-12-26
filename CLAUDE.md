@@ -37,7 +37,7 @@ A file or module is created only when the project needs it, not up front.
 
 ## Code style
 - Write functionally: small, pure functions. Side effects (terminal, API calls, files) are gathered at the edges.
-- No duplication. Before writing something new, check the **Shared helpers** section of `docs/MAP.md`; if something already does the job, use it.
+- Reuse before writing: check the **Shared helpers** section of `docs/MAP.md`; if something already does the job, use it. A block needed a third time becomes a shared helper.
 - Few comments. Write one only when **why** the code is the way it is isn't obvious. No comments that restate the code, no section banners, no docstrings that repeat the signature.
 - Feature blocks are marked; the name is English and kebab-case, spelled exactly as in `docs/MAP.md`. For an important block (credentials, cluster writes, a non-obvious algorithm), up to 3 lines under the START marker say why it exists and what must not break:
   ```
@@ -54,7 +54,7 @@ A file or module is created only when the project needs it, not up front.
 - `run`: launch the app to see a change working.
 - `mattpocock-skills:prototype`: throwaway layouts while designing `docs/screens.md`.
 - `mattpocock-skills:tdd`: test-first for the pure functions (summaries, row conversion, certificate math).
-- `code-review` / `simplify`: over the box's diff before the commit.
+- `code-review` / `simplify`: over the box's diff before the commit. `code-review` always means the built-in skill, not `mattpocock-skills:code-review`, which reviews only committed changes and spawns agents.
 - `superpowers` and `ponytail` plugins: these rules win where they disagree (tests follow `testing.md`). From `superpowers` use only `verification-before-completion`, `systematic-debugging` and `receiving-code-review`; nothing else from it (planning is `docs/todo.md` + `architect`, tests are `mattpocock-skills:tdd`, work stays on `main`, implementation is never delegated).
 
 ## Facts, not guesses
@@ -78,7 +78,7 @@ Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol,
 
 ## Workflow (for every box)
 1. Take one box and do only that. A box that changes behaviour starts with a failing test (`.claude/rules/testing.md`). Before calling it done, sort every suggestion and every unverified item into one of three: quality of this box's own diff, needing no decision (fix it now, re-run the checks); needing my decision, such as screen text or behaviour (ask me before the commit); another box's work (write it into `docs/todo.md` as a box). Nothing is left as a loose list. An unverified item that can be tried (live, with `limited-kubeconfig`, etc.) is tried first.
-2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. Run `code-review` over the box's diff, then compare the diff with the box's text and Acceptance lines yourself: something missing, or added without being asked for, is a finding too. Reproduce each finding with a test before changing code, fix the real ones, then run `touch .claude/.reviewed` as its own Bash call, never in the same command as the commit (the `check-review.sh` hook runs before the command and blocks a `feat`/`fix`/`refactor`/`perf` commit with newer sources). A lint config change or a new suppression (`#[allow(`) needs my approval, which `guard-checks.sh` asks for; fix the code instead. If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me. Changing what a test from an earlier box expects, or deleting one, always needs my approval before the commit, also when this box changes that behaviour on purpose: show the old and new expectation and why.
+2. Verify: build works, acceptance criteria met, `test-runner` reports exit 0 for tests, format and lint. Run the built-in `code-review` over the box's diff, then compare the diff with the box's text and Acceptance lines yourself: something missing, or added without being asked for, is a finding too. Reproduce each finding with a test before changing code, fix the real ones, then run `touch .claude/.reviewed` as its own Bash call, never in the same command as the commit (the `check-review.sh` hook runs before the command and blocks a `feat`/`fix`/`refactor`/`perf` commit with newer sources). A lint config change or a new suppression (`#[allow(`) needs my approval, which `guard-checks.sh` asks for; fix the code instead. If any one fails, no commit. Never weaken, skip or delete a test to make it pass; if the test itself is wrong, say why and ask me. Changing what a test from an earlier box expects, or deleting one, always needs my approval before the commit, also when this box changes that behaviour on purpose: show the old and new expectation and why.
 3. Mark the box `[x]`, update `docs/MAP.md`. Check:
    `grep -rn "START FEATURE:" --exclude-dir=.git --exclude-dir=.claude --exclude-dir=tmp --exclude-dir=target --exclude-dir=docs --exclude=CLAUDE.md --exclude=CHANGELOG.md .`
    every name in the output must appear in MAP.
@@ -111,7 +111,7 @@ The last box of every phase is the security and test closure; it cannot be skipp
 The closure commit title is `chore: close phase N`; the next closure's scans start at the latest `close phase` commit (the Phase 1 closure box has the commands). Earlier closures used `docs: close phase N`, which the same search matches.
 
 The closure also re-checks the phase's work, not only the gates:
-- `code-review` over the phase diff (`git diff <last closure commit>..HEAD -- src`); real findings are fixed or turned into boxes before the closure commit.
+- The built-in `code-review` over the phase diff (`git diff <last closure commit>..HEAD -- src`); real findings are fixed or turned into boxes before the closure commit.
 - Every screen the phase drew is compared with `docs/screens.md` on the running app (`tui-snapshot`); each difference is either a bug (fix it) or a stale mockup (update `docs/screens.md` in the same commit). None is left unexplained.
 - Recurring kinds: group the phase's findings and `fix` commits (`git log <last closure commit>..HEAD --grep='^fix' --format='%s%n%b'`) by kind. A kind seen twice gets a mechanism proposal, not another rule line: a lint setting, a type that makes the wrong value unrepresentable, a shared test helper or a hook. I decide; don't add it yourself.
 - The summary lists what was checked this way and what was not.
