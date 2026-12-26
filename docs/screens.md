@@ -3491,7 +3491,7 @@ A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at
 ### Rules for every dialog
 
 - **One order from top to bottom:** what will happen, warnings (`◷`), the context it happens in, the API server's verdict, the input if there is one. The keys that work are in the bottom border and on the key line.
-- **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`.
+- **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`. A confirmation that came from a number says `esc back`: `Esc` goes back to the number.
 - **`Enter` counts only once the accepted dialog has been drawn:** a key typed ahead of the answer, or in a window that is too small to show the dialog, confirms nothing.
 - **The target is fixed when the dialog opens.** A change in the list behind it does not change it. A context switch closes it.
 - **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
@@ -3510,7 +3510,7 @@ The verdict row:
 | asking | `◌ Asking Kubernetes whether it would accept this (dry-run)…` |
 | accepted | `✓ Dry-run passed: Kubernetes would accept this.` |
 | rejected | `× Dry-run rejected, so nothing was changed.` and the server's reason under it |
-| 403 | `× You may not do this: 403, patch deployments in namespace lab.` |
+| 403 | `× You may not do this: 403, patch deployments in namespace lab.` · a scale: `patch deployments/scale` |
 | not answered | `× Kubernetes did not answer the dry-run, so nothing was changed.` and the reason |
 | sending | `◌ Sending…` |
 | failed after an accepted dry-run | `× Not done.` and the reason |
@@ -3624,8 +3624,9 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, StatefulSet with a `partition` | Kubernetes replaces 1 of the 3 pods of lab/db, the last one first. Its partition keeps the others as they are. · Its partition keeps every pod of lab/db as it is, so nothing is replaced. |
 | Restart, `OnDelete` strategy | Nothing restarts by itself: lab/db replaces a pod only after you delete it. The new pod then uses the new template. |
 | Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
-| Scale up / down | 2 → 3: one more pod is started. · 3 → 1: 2 pods are stopped. |
+| Scale up / down | 2 → 3: one more pod is started. · 0 → 1: one pod is started. · 3 → 1: 2 pods are stopped. · 3 → 2: one pod is stopped. |
 | Scale to 0 | 2 → 0: every web pod stops. |
+| Scale, the number changed since it was read | `×` lab/web has 4 pods set now, not 3. Close this and choose the number again. (checked before the dry-run and again before the write; refused either way) |
 | Cordon | No new pods are placed on worker-2. The pods that run there stay. |
 | Uncordon | worker-2 takes new pods again. Pods that left it do not come back by themselves. |
 
@@ -3635,7 +3636,7 @@ When a dialog was opened on a pod, its first row says whose pod it is: `web-55ff
 
 ### Scale: the number
 
-`s` first asks for the number. It opens with the current one, marked: the first digit replaces it, `Backspace` edits it. `Enter` runs the dry-run and shows the confirmation above; `Esc` there comes back to the number.
+`s` first asks for the number. It opens with the current one, marked: the first digit replaces it, `Backspace` edits it. `Enter` runs the dry-run and shows the confirmation above; `Esc` there comes back to the number, but closes a refusal or a failure. `Enter` works, and is named, only for a number from 0 to 100 that is not the one that is set. Closing the number leaves no line in the audit log: nothing was asked for yet.
 
 ```text
 ╭─ Scale · Deployment · lab/web ───────────────────────────────────────╮
@@ -3650,7 +3651,7 @@ When a dialog was opened on a pod, its first row says whose pod it is: `web-55ff
 ╰─────────────────────────────────────────────── ⏎ check   esc cancel ─╯
 ```
 
-A refused value stays as typed, and `Enter` does nothing:
+A refused value stays as typed, and `Enter` does nothing. A current number above 100 looks the same when the input opens:
 
 ```text
 ╭─ Scale · Deployment · lab/web ───────────────────────────────────────╮
@@ -3663,6 +3664,19 @@ A refused value stays as typed, and `Enter` does nothing:
 │                                                                      │
 ╰───────────────────────────────────────────────────────── esc cancel ─╯
 ```
+
+The row under the number:
+
+| State | Text |
+|---|---|
+| the number is being read | `◌ Reading how many are set now…`; digits typed meanwhile are kept |
+| it cannot be read | `×` and the reason, as in the verdict row; there is no input then, `Esc` closes, `?` and `q` work |
+| not a number from 0 to 100 | `× Only a number from 0 to 100.` |
+| an HPA sets it too | `◷ The HPA lab/web also sets this number (1 to 10) and may change it back.` · for 0, unless its own minimum is 0: `◷ The HPA lab/web also sets this number, but does nothing while it is 0.` |
+| the HPAs of this namespace are not readable | `◷ k8rs cannot read the HPAs here. If one sets this number, it may change it back.` |
+| the HPAs are not listed yet | `◷ k8rs is still reading the HPAs. If one sets this number, it may change it back.` |
+
+The `$` line shows `kubectl scale deployment web --replicas=3 -n lab` once the number can be checked, and the command of the tab until then.
 
 ### Delete a pod: type its name
 
@@ -4115,8 +4129,9 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | stuck | `× lab/web: 0 of 1 new pods ready · ImagePullBackOff: the image busybox:doesnotexist could not be pulled…` (the sentence of Problems) |
 | done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` |
 | a restart was accepted | `✓ lab/web: restart accepted`; `◷ lab/web: restart accepted. The audit log has no line for this result: <reason>` |
-| `t` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog opens; any key stops the waiting |
-| that read finds nothing to restart, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` · `× web-1-x: owner unknown: you may not get replicasets (403)` |
+| a scale was accepted | `✓ lab/web: scaling to 3 accepted`, with the same ending when the audit log has no line |
+| `t` or `s` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog opens; any key stops the waiting |
+| that read finds nothing to restart or scale, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` (or `scale`) · `× web-1-x: owner unknown: you may not get replicasets (403)` |
 | a write key on a context with a name clash | `× Writes are off: two kubeconfig files use the same name (x shows which)` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
@@ -4335,7 +4350,7 @@ The other write keys, each in its own group: Problems `u` go back to the previou
 | protected, writes off | `Writes are off: this context is protected.` · `Any write key asks for its name to turn them on.` |
 | name clash | `Writes are off: two files use the same name.` · `x shows which. Rename it, or start with one file.` (without any write key) |
 
-Until k8rs is connected the lines are those of `--read-only`. Over a dialog the help lists its keys under `In a dialog`: `Enter` confirm (only once it works) · `Esc` cancel, or close.
+Until k8rs is connected the lines are those of `--read-only`. Over a dialog the help lists its keys under `In a dialog`: `Enter` confirm (only once it works) · `Esc` cancel, back to the number, or close.
 
 ### Header: read-only, protected, forwards
 

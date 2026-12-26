@@ -11,6 +11,7 @@ mod ops;
 mod owner;
 mod restart;
 mod rules;
+mod scale;
 mod theme;
 mod ui;
 mod versions;
@@ -56,13 +57,13 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::app::MarkRequest;
 use crate::app::{
     App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, OpAnswer,
-    OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, Step, Subject, YamlRequest,
-    apply_describe, apply_events, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
-    apply_loaded, apply_log, apply_mark_change, apply_marks, apply_nodes, apply_op, apply_owner,
-    apply_pods, apply_reports, apply_version, apply_yaml, cancel_confirm, connect_ops, handle_key,
-    handle_paste, open_contexts, ops_for, refresh_owner, refresh_problems, refresh_reports,
-    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, wake_in, wants_retry,
-    wants_version_retry,
+    OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
+    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_hpas, apply_jobs,
+    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change, apply_marks,
+    apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
+    cancel_confirm, connect_ops, handle_key, handle_paste, open_contexts, ops_for, refresh_owner,
+    refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind, retry_version,
+    saw_confirm, wake_in, wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -168,6 +169,7 @@ enum Msg {
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Owner(u64, Result<Owner, String>),
+    CurrentPods(u64, Result<i32, String>),
     Op(u64, OpAnswer),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
@@ -216,6 +218,7 @@ struct Session {
 struct OpTask {
     id: u64,
     step: Step,
+    what: String,
     label: String,
     handle: JoinHandle<Option<String>>,
     answered: bool,
@@ -577,6 +580,16 @@ fn begin_owner(session: &Session, request: OwnerRequest) {
     });
 }
 
+// As `begin_owner`: a late answer is dropped by its id.
+fn begin_current_pods(session: &Session, request: ScaleRequest) {
+    let (cluster, tx) = (session.cluster(), session.tx.clone());
+    session.runtime.spawn(async move {
+        let now = ops::current_pods(&cluster.client, &request.target).await;
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::CurrentPods(request.id, now));
+    });
+}
+
 // --- START FEATURE: write-task ---
 // One step of a write at a time, off the event loop. Only a dry-run is ever cut short, by the
 // cancel that follows it; what was sent runs to its end and to its audit line.
@@ -592,7 +605,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     {
         task.handle.abort();
     }
-    let (tx, label) = (session.tx.clone(), op.target().label());
+    let (tx, what, label) = (session.tx.clone(), op.what(), op.target().label());
     let handle = session.runtime.spawn(async move {
         if let Some(task) = before {
             // An aborted one ends here too; its answer is of no use any more.
@@ -607,6 +620,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     *session.op_task.borrow_mut() = Some(OpTask {
         id,
         step,
+        what,
         label,
         handle,
         answered: false,
@@ -632,10 +646,11 @@ fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
         }
         OpAnswer::Sent(Ok(outcome)) => {
             let message = outcome.message.replace('\n', " ");
-            Some(format!("the restart of {name}: {message}"))
+            Some(format!("the {} of {name}: {message}", op.what()))
         }
         OpAnswer::Sent(Err(why)) => Some(format!(
-            "the restart of {name} was not sent: the audit log cannot be written: {why}"
+            "the {} of {name} was not sent: the audit log cannot be written: {why}",
+            op.what()
         )),
     }
 }
@@ -680,8 +695,8 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
         Err(_) => match task.step {
             Step::Check | Step::Refuse => None,
             Step::Send => Some(format!(
-                "no answer yet about the restart of {}. It may have been done; check it before you try again",
-                task.label
+                "no answer yet about the {} of {}. It may have been done; check it before you try again",
+                task.what, task.label
             )),
             Step::Cancel => Some("the audit log may have no line for the cancel".into()),
         },
@@ -1025,6 +1040,7 @@ fn drop_requests_until_connected(app: &mut App, session: &Session) {
         app.describe_request = None;
         app.yaml_request = None;
         app.owner_request = None;
+        app.scale_request = None;
     }
 }
 
@@ -1386,6 +1402,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
+        Msg::CurrentPods(id, now) => apply_current_pods(app, id, now),
         Msg::Op(id, answer) => on_op(app, session, id, answer),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
@@ -1486,6 +1503,9 @@ fn start_requests(app: &mut App, session: &Session) {
     sync_yaml(app, session);
     if let Some(request) = app.owner_request.take() {
         begin_owner(session, request);
+    }
+    if let Some(request) = app.scale_request.take() {
+        begin_current_pods(session, request);
     }
     start_ops(app, session);
     if let Some(request) = app.kind_request.take() {
@@ -2128,6 +2148,7 @@ mod tests {
         *session.op_task.borrow_mut() = Some(OpTask {
             id: 1,
             step,
+            what: "restart".into(),
             label: "lab/web".into(),
             handle,
             answered: false,
@@ -2171,6 +2192,33 @@ mod tests {
         );
         running(&session, Step::Check, std::future::pending());
         assert_eq!(finish_op(&session, limit), None);
+    }
+
+    #[test]
+    fn a_scale_is_told_by_its_own_name_and_number_on_leaving() {
+        let OpRequest { op, .. } = restart_web(1, Step::Send);
+        let target = op.target().clone();
+        let (from, to) = (2, 3);
+        let scale = Op::Scale { target, from, to };
+        let message = "Done.".into();
+        let done = OpAnswer::Sent(Ok(ops::Outcome { ok: true, message }));
+        let says = "the scaling to 3 of lab/web: Done.";
+        assert_eq!(unseen(&done, &scale).as_deref(), Some(says));
+        let says = "the restart of lab/web: Done.";
+        assert_eq!(unseen(&done, &op).as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_number_is_not_read_through_the_connection_that_was_left() {
+        let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
+        let target = restart_web(1, Step::Send).op.target().clone();
+        app.scale_request = Some(ScaleRequest { id: 1, target });
+        session.connected.set(true);
+        drop_requests_until_connected(&mut app, &session);
+        assert!(app.scale_request.is_some());
+        session.connected.set(false);
+        drop_requests_until_connected(&mut app, &session);
+        assert!(app.scale_request.is_none());
     }
 
     #[test]

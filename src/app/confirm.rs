@@ -3,6 +3,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::guard::{ask_for_writes, offers_writes, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
+use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, visible_rows};
 use crate::k8s::{KindId, KindLoaded, Mark, bounded};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
@@ -83,13 +84,34 @@ pub struct Status {
     pub text: String,
 }
 
-// `t` on a pod whose ReplicaSet is not read yet: the dialog opens with the answer.
+// The writes that a workload takes, or a pod for its owner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Restart,
+    Scale,
+}
+
+impl Act {
+    fn fits(self, kind: Workload) -> bool {
+        self == Self::Restart || kind.can_scale()
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Scale => "scale",
+        }
+    }
+}
+
+// The key was pressed on a pod whose ReplicaSet is not read yet: the dialog opens with the answer.
 pub struct OwnerWait {
+    pub act: Act,
     pub pod: String,
     pub replica_set: ReplicaSetRef,
 }
 
-enum Restart {
+enum Goal {
     Now(Target),
     Behind(ReplicaSetRef),
 }
@@ -125,41 +147,51 @@ fn selected_workload(app: &App) -> Option<Target> {
     })
 }
 
-// What `t` acts on here; nothing on a pod whose owner k8rs cannot restart.
-fn selected_restart(app: &App) -> Option<Restart> {
+// What the key acts on here; nothing on a pod whose owner does not take it.
+fn selected_goal(app: &App, act: Act) -> Option<Goal> {
+    let goal = selected(app)?;
+    let fits = !matches!(&goal, Goal::Now(target) if !act.fits(target.kind));
+    fits.then_some(goal)
+}
+
+fn selected(app: &App) -> Option<Goal> {
     // Until the first load no row is on the screen, although a watch may have delivered some.
     app.overview.as_ref()?;
     if app.tab == Tab::Resources {
-        return selected_workload(app).map(Restart::Now);
+        return selected_workload(app).map(Goal::Now);
     }
     let (namespace, name) = selected_pod(app)?;
     let owner = match owner_of(pod_object(app, &namespace, &name)?) {
         PodOwner::Known(owner) => owner,
         PodOwner::Behind(rs) => match read_of(app, &rs) {
-            None => return Some(Restart::Behind(rs)),
+            None => return Some(Goal::Behind(rs)),
             Some(read) => read.ok()?,
         },
     };
     match owner {
-        Owner::Workload(target) => Some(Restart::Now(target)),
+        Owner::Workload(target) => Some(Goal::Now(target)),
         Owner::None | Owner::Other { .. } => None,
     }
 }
 
 pub fn offers_restart(app: &App) -> bool {
-    offers_writes(app) && selected_restart(app).is_some()
+    offers_writes(app) && selected_goal(app, Act::Restart).is_some()
 }
 
-// The owner `t` acts on here, once it is known.
+pub fn offers_scale(app: &App) -> bool {
+    offers_writes(app) && selected_goal(app, Act::Scale).is_some()
+}
+
+// The owner the write keys act on here, once it is known.
 pub fn restart_owner(app: &App) -> Option<Target> {
-    match selected_restart(app).filter(|_| offers_writes(app))? {
-        Restart::Now(target) => Some(target),
-        Restart::Behind(_) => None,
+    match selected_goal(app, Act::Restart).filter(|_| offers_writes(app))? {
+        Goal::Now(target) => Some(target),
+        Goal::Behind(_) => None,
     }
 }
 
-pub fn restart_key(app: &mut App) {
-    let Some(restart) = selected_restart(app).filter(|_| !app.read_only) else {
+pub fn write_key(app: &mut App, act: Act) {
+    let Some(goal) = selected_goal(app, act).filter(|_| !app.read_only) else {
         return;
     };
     if app.name_clash {
@@ -169,19 +201,30 @@ pub fn restart_key(app: &mut App) {
         return ask_for_writes(app);
     }
     let pod = selected_pod(app).map(|(_, name)| name);
-    match (restart, pod) {
-        (Restart::Now(target), pod) => open_confirm(app, target, pod),
-        (Restart::Behind(replica_set), Some(pod)) => {
+    match (goal, pod) {
+        (Goal::Now(target), pod) => open(app, act, target, pod),
+        (Goal::Behind(replica_set), Some(pod)) => {
             say(app, None, &format!("{pod}: reading what it belongs to…"));
-            app.owner_wait = Some(OwnerWait { pod, replica_set });
+            app.owner_wait = Some(OwnerWait {
+                act,
+                pod,
+                replica_set,
+            });
         }
-        (Restart::Behind(_), None) => {}
+        (Goal::Behind(_), None) => {}
     }
 }
 
-fn open_confirm(app: &mut App, target: Target, pod: Option<String>) {
+fn open(app: &mut App, act: Act, target: Target, pod: Option<String>) {
+    match act {
+        Act::Restart => open_confirm(app, Op::RolloutRestart(target), pod),
+        Act::Scale => open_scale(app, target, pod),
+    }
+}
+
+pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
     app.confirm_ids += 1;
-    let (id, op) = (app.confirm_ids, Op::RolloutRestart(target));
+    let id = app.confirm_ids;
     app.op_requests.push(OpRequest {
         id,
         op: op.clone(),
@@ -199,20 +242,25 @@ fn open_confirm(app: &mut App, target: Target, pod: Option<String>) {
     });
 }
 
-// The owner of `read` is there. `t` may wait for another one by now: keys and answers that arrive
+// The owner of `read` is there. A key may wait for another one by now: keys and answers that arrive
 // together are applied before `refresh_owner` sees either.
 pub fn apply_wait(app: &mut App, read: &ReplicaSetRef, owner: Result<Owner, String>) {
     let wait = app.owner_wait.take_if(|w| w.replica_set == *read);
-    let Some(OwnerWait { pod, .. }) = wait else {
+    let Some(OwnerWait { act, pod, .. }) = wait else {
         return;
     };
     app.status = None;
+    let verb = act.verb();
+    let cannot = |kind: &str, name: &str| {
+        format!("{pod} belongs to the {kind} {name}, which k8rs cannot {verb}")
+    };
     let text = match owner {
-        Ok(Owner::Workload(target)) => return open_confirm(app, target, Some(pod)),
-        Ok(Owner::Other { kind, name }) => {
-            format!("{pod} belongs to the {kind} {name}, which k8rs cannot restart")
+        Ok(Owner::Workload(target)) if act.fits(target.kind) => {
+            return open(app, act, target, Some(pod));
         }
-        Ok(Owner::None) => format!("{pod} belongs to nothing that k8rs can restart"),
+        Ok(Owner::Workload(target)) => cannot(&target.kind.kind(), &target.name),
+        Ok(Owner::Other { kind, name }) => cannot(&kind, &name),
+        Ok(Owner::None) => format!("{pod} belongs to nothing that k8rs can {verb}"),
         Err(why) => format!("{pod}: owner unknown: {why}"),
     };
     say(app, Mark::Error, &text);
@@ -226,7 +274,11 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         // A failure is not closed unread; `Esc` on anything else only stops what was asked.
-        KeyCode::Esc if c.can_cancel() || c.seen => cancel_confirm(app),
+        KeyCode::Esc if c.can_cancel() || c.seen => {
+            // Back to the number, unless there is no way on from here.
+            app.scale.take_if(|_| !c.can_cancel());
+            cancel_confirm(app);
+        }
         KeyCode::Enter if c.can_confirm() && c.seen => {
             c.stage = Stage::Sending;
             app.op_requests.push(OpRequest {
@@ -300,7 +352,8 @@ fn done(app: &mut App, id: u64, message: &str) {
     let Some(c) = app.confirm.take_if(|c| c.id == id) else {
         return;
     };
-    let text = format!("{}: restart accepted", c.op.target().label());
+    app.scale = None;
+    let text = format!("{}: {} accepted", c.op.target().label(), c.op.what());
     match message.split_once('\n') {
         None => say(app, Mark::Ok, &text),
         Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),

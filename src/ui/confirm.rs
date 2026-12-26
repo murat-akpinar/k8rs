@@ -10,9 +10,11 @@ use super::resources::{mark_style, mark_symbol};
 use super::{fit_text, height, popup_block};
 use crate::app::{App, Confirm, Stage, Status, hard_wrap, shown_name};
 use crate::k8s::{Mark, bounded};
+use crate::ops::{Op, Target};
 use crate::theme::Theme;
 
 pub const RESTART: &str = "⏎ restart";
+const SCALE: &str = "⏎ scale";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
@@ -33,9 +35,22 @@ fn style(mark: Option<Mark>, t: &Theme) -> Style {
     mark.map_or(t.accent, |mark| mark_style(t, mark))
 }
 
+// To the number, which is still there to be changed.
+pub fn goes_back(c: &Confirm) -> bool {
+    matches!(c.op, Op::Scale { .. })
+}
+
+fn enter(c: &Confirm) -> &'static str {
+    match c.op {
+        Op::RolloutRestart(_) => RESTART,
+        Op::Scale { .. } => SCALE,
+    }
+}
+
 fn esc(c: &Confirm) -> Option<&'static str> {
     match c.stage {
         Stage::Sending => None,
+        _ if c.can_cancel() && goes_back(c) => Some("esc back"),
         _ if c.can_cancel() => Some("esc cancel"),
         _ => Some("esc close"),
     }
@@ -43,7 +58,7 @@ fn esc(c: &Confirm) -> Option<&'static str> {
 
 // `Enter` is named only once it works.
 fn border_hints(c: &Confirm) -> impl Iterator<Item = &'static str> {
-    c.can_confirm().then_some(RESTART).into_iter().chain(esc(c))
+    c.can_confirm().then(|| enter(c)).into_iter().chain(esc(c))
 }
 
 pub fn hints(c: &Confirm) -> Vec<&'static str> {
@@ -64,7 +79,6 @@ fn cut_rows(text: &str, width: usize, most: usize) -> Vec<String> {
     rows
 }
 
-// The first line of a message is the sentence of docs/screens.md, the others are reasons.
 fn answer(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
     let (mark, message) = match &c.stage {
         Stage::Asking => (None, ASKING),
@@ -72,6 +86,11 @@ fn answer(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
         Stage::Answered(v) if v.allowed => (Some(Mark::Ok), v.message.as_str()),
         Stage::Answered(v) => (Some(Mark::Error), v.message.as_str()),
     };
+    marked_text(mark, message, t)
+}
+
+// The first line of a message is the sentence of docs/screens.md, the others are reasons.
+pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<Line<'static>> {
     let width = TEXT_ROOM - MARK_WIDTH;
     let rows = message.lines().enumerate().flat_map(|(i, line)| {
         let rows = cut_rows(line, width, REASON_ROWS);
@@ -102,19 +121,25 @@ fn context_rows(name: &str) -> Vec<String> {
     kept
 }
 
+// Whose pod it is, when the dialog was opened on one.
+pub(super) fn pod_text(pod: Option<&str>, target: &Target) -> Option<String> {
+    let pod = fit_text(&bounded(pod?), POD_NAME_MAX);
+    let kind = target.kind.kind();
+    Some(format!("{pod} belongs to the {kind} {}.", target.label()))
+}
+
+pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
+    let rows = wrap(text, SENTENCE_ROOM).into_iter();
+    rows.map(|row| Line::styled(format!("  {row}"), t.text))
+        .collect()
+}
+
 fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let target = c.op.target();
-    let pod = c.pod.as_ref().map(|pod| {
-        let (pod, kind) = (fit_text(&bounded(pod), POD_NAME_MAX), target.kind.kind());
-        format!("{pod} belongs to the {kind} {}.", target.label())
-    });
+    let pod = pod_text(c.pod.as_deref(), c.op.target());
     let mut lines = vec![Line::default()];
     let told = pod.iter().chain(&c.consequence);
-    lines.extend(
-        told.flat_map(|text| wrap(text, SENTENCE_ROOM))
-            .map(|row| Line::styled(format!("  {row}"), t.text)),
-    );
+    lines.extend(told.flat_map(|text| sentence(text, t)));
     if lines.len() > 1 {
         lines.push(Line::default());
     }
@@ -128,23 +153,41 @@ fn lines(app: &App, c: &Confirm) -> Vec<Line<'static>> {
 }
 
 pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
-    let mut lines = lines(app, c);
+    let keys: Vec<&str> = border_hints(c).collect();
+    let verb = match c.op {
+        Op::RolloutRestart(_) => "Restart",
+        Op::Scale { .. } => "Scale",
+    };
+    draw_dialog(
+        frame,
+        body,
+        (verb, c.op.target(), &keys),
+        lines(app, c),
+        &app.theme,
+    );
+}
+
+pub(super) fn draw_dialog(
+    frame: &mut Frame,
+    body: Rect,
+    (verb, target, keys): (&str, &Target, &[&str]),
+    mut lines: Vec<Line>,
+    t: &Theme,
+) {
     let high = |lines: &[Line]| height(lines).saturating_add(BORDERS);
     if high(&lines) > body.height {
         lines.retain(|line| line.width() > 0);
     }
-    let target = c.op.target();
-    let title = format!("Restart · {} · {}", target.kind.kind(), target.label());
+    let title = format!("{verb} · {} · {}", target.kind.kind(), target.label());
     let title = fit_text(&title, TEXT_ROOM);
-    let keys: Vec<&str> = border_hints(c).collect();
-    let keys = match keys.as_slice() {
+    let keys = match keys {
         [] => String::new(),
         keys => format!(" {} ", keys.join("   ")),
     };
     let area = body.centered(Constraint::Length(WIDTH), Constraint::Length(high(&lines)));
     frame.render_widget(Clear, area);
-    let block = popup_block(title, &keys, &app.theme);
-    let text = Paragraph::new(lines).style(app.theme.popup).block(block);
+    let block = popup_block(title, &keys, t);
+    let text = Paragraph::new(lines).style(t.popup).block(block);
     frame.render_widget(text, area);
 }
 
@@ -172,7 +215,7 @@ mod tests {
     use crate::app::{Stage, Status, offers_restart};
     use crate::app::{Tab, give_ops, handle_key};
     use crate::k8s::{Mark, TableRow};
-    use crate::ops::{Op, Target, Verdict, Workload};
+    use crate::ops::{Verdict, Workload};
     use crate::theme::{Flavour, theme};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
@@ -303,8 +346,9 @@ mod tests {
         a.raw_context = "c".repeat(253);
         let c = a.confirm.as_mut().unwrap();
         c.pod = Some("p".repeat(253));
-        let Op::RolloutRestart(target) = &mut c.op;
+        let mut target = c.op.target().clone();
         target.name = "w".repeat(253);
+        c.op = Op::RolloutRestart(target);
         let all = screen(80, 24, &a).join("\n");
         assert_eq!(
             all.matches("exceeded quota").count(),
@@ -398,14 +442,14 @@ mod tests {
         assert!(offers_restart(&a));
         let line = |a: &App| screen(120, 36, a)[35].trim_end().to_owned();
         assert!(
-            line(&a).contains("y YAML   t restart   / filter"),
+            line(&a).contains("y YAML   t restart   s scale   / filter"),
             "{}",
             line(&a)
         );
         press(&mut a, '?');
         let all = screen(120, 36, &a).join("\n");
         for part in [
-            "t                 restart ",
+            "t · s             restart · scale ",
             "k8rs changes the cluster only after you confirm.",
             "Every try is written to the audit log.",
         ] {
@@ -489,7 +533,7 @@ mod tests {
             a.detail = true;
             let all = screen(w, h, &a).join("\n");
             assert!(
-                all.contains("│  t restart  on the StatefulSet lab/db "),
+                all.contains("│  t restart  s scale  on the StatefulSet lab/db "),
                 "{all}"
             );
             assert!(all.contains("│  l logs     d describe   y YAML "), "{all}");

@@ -14,8 +14,7 @@ use super::{
     selectable_table, tab_row, titled_block,
 };
 use crate::app::{
-    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, offers_restart, pods_behind,
-    visible_rows,
+    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
 };
 use crate::k8s::{
     Fact, KindEntry, KindId, KindLoaded, Mark, ShellCommand, TableRow, columns, filtered_command,
@@ -231,8 +230,8 @@ fn row_keys(app: &App) -> Vec<&'static str> {
     }
     let describe = has_describe(r.kind).then_some("d describe");
     let yaml = has_yaml(r.kind).then_some("y YAML");
-    let restart = offers_restart(app).then_some(super::RESTART_HINT);
-    describe.into_iter().chain(yaml).chain(restart).collect()
+    let read = describe.into_iter().chain(yaml);
+    read.chain(super::write_hints(app)).collect()
 }
 
 // The key line of the Resources tab for the state; only keys that work are named.

@@ -9,7 +9,8 @@ use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
-use crate::restart::consequence;
+use crate::restart::{consequence, pods};
+use crate::scale::scale_consequence;
 use crate::ui::fit_text;
 
 // --- START FEATURE: write-gate ---
@@ -33,8 +34,6 @@ pub struct Target {
 
 impl Workload {
     // A DaemonSet runs one pod per node, so it has no number to set.
-    // TODO: the box "Scale" (docs/todo.md, Phase 6) uses it outside the tests.
-    #[cfg(test)]
     pub fn can_scale(self) -> bool {
         self != Self::DaemonSet
     }
@@ -58,31 +57,77 @@ impl Workload {
             Self::DaemonSet => "kubectl rollout restart daemonset",
         }
     }
+
+    fn scale_command(self) -> &'static str {
+        match self {
+            Self::Deployment => "kubectl scale deployment",
+            Self::StatefulSet => "kubectl scale statefulset",
+            Self::DaemonSet => "kubectl scale daemonset",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
     RolloutRestart(Target),
+    // `from` is the number the user saw; another one by now is refused, at the dry-run and before the write.
+    Scale { target: Target, from: i32, to: i32 },
+}
+
+// An object's name for a sentence on the screen, never for a call: it is cleaned and cut.
+pub fn object_label(namespace: &str, name: &str) -> String {
+    fit_text(&bounded(&format!("{namespace}/{name}")), LABEL_MAX)
 }
 
 impl Target {
-    // For a sentence on the screen, never for a call: it is cleaned and cut.
     pub fn label(&self) -> String {
-        let name = bounded(&format!("{}/{}", self.namespace, self.name));
-        fit_text(&name, LABEL_MAX)
+        object_label(&self.namespace, &self.name)
     }
 }
 
 impl Op {
     pub fn target(&self) -> &Target {
-        let Self::RolloutRestart(target) = self;
-        target
+        match self {
+            Self::RolloutRestart(target) | Self::Scale { target, .. } => target,
+        }
+    }
+
+    // For the keys and the title.
+    pub fn verb(&self) -> &'static str {
+        match self {
+            Self::RolloutRestart(_) => "restart",
+            Self::Scale { .. } => "scale",
+        }
+    }
+
+    // As in "the restart of lab/web".
+    pub fn what(&self) -> String {
+        match self {
+            Self::RolloutRestart(_) => "restart".into(),
+            Self::Scale { to, .. } => format!("scaling to {to}"),
+        }
+    }
+
+    // What a role has to name for the right to patch it.
+    fn resource(&self) -> String {
+        let resource = self.target().kind.resource().plural;
+        match self {
+            Self::RolloutRestart(_) => resource,
+            Self::Scale { .. } => format!("{resource}/scale"),
+        }
     }
 
     pub fn kubectl(&self) -> ShellCommand {
         let target = self.target();
-        let flags = ShellCommand::default().namespace(Some(&target.namespace));
-        named_command(target.kind.restart_command(), &[&target.name], flags)
+        let (command, flags) = match self {
+            Self::RolloutRestart(_) => (target.kind.restart_command(), ShellCommand::default()),
+            Self::Scale { to, .. } => {
+                let number = ShellCommand::default().word(&format!("--replicas={to}"));
+                (target.kind.scale_command(), number)
+            }
+        };
+        let flags = flags.namespace(Some(&target.namespace));
+        named_command(command, &[&target.name], flags)
     }
 }
 
@@ -117,6 +162,7 @@ pub struct Ops {
 const LABEL_MAX: usize = 60;
 const FIELD_MANAGER: &str = "k8rs";
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
+const CONFLICT: u16 = 409;
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
 impl Ops {
@@ -131,7 +177,7 @@ impl Ops {
 
     // The dry-run, after a read that says what the change will do or why it would be pointless.
     pub async fn check(&self, op: &Op) -> Result<Checked> {
-        let (consequence, verdict) = match self.consequence(op.target()).await {
+        let (consequence, verdict) = match self.consequence(op).await {
             Ok(text) => (Some(text), self.dry_run(op).await?),
             Err(message) => {
                 self.record(op, &format!("refused: {message}"))?;
@@ -145,18 +191,23 @@ impl Ops {
         })
     }
 
-    async fn consequence(&self, target: &Target) -> Result<String, String> {
-        let read = within(API_TIMEOUT, self.api(target).get(&target.name)).await;
-        let object = read.map_err(|err| unread(target, err))?;
-        if object.metadata.uid.as_deref() != Some(&target.uid) {
-            return Err(made_anew(target));
+    async fn consequence(&self, op: &Op) -> Result<String, String> {
+        let target = op.target();
+        let object = read(&self.client, target).await?;
+        match op {
+            Op::RolloutRestart(_) => consequence(target, &object.data),
+            Op::Scale { from, to, .. } => match pods(&object.data) {
+                now if now == i64::from(*from) => {
+                    let name = fit_text(&bounded(&target.name), LABEL_MAX);
+                    Ok(scale_consequence(&name, *from, *to))
+                }
+                now => Err(format!(
+                    "{} has {now} pods set now, not {from}. \
+                     Close this and choose the number again.",
+                    target.label()
+                )),
+            },
         }
-        consequence(target, &object.data)
-    }
-
-    fn api(&self, target: &Target) -> Api<DynamicObject> {
-        let resource = target.kind.resource();
-        Api::namespaced_with(self.client.clone(), &target.namespace, &resource)
     }
 
     pub async fn dry_run(&self, op: &Op) -> Result<Verdict> {
@@ -169,8 +220,23 @@ impl Ops {
     // The line before the call is what a full disk, a crash or Ctrl+C cannot take away (decision 016).
     pub async fn apply(&self, op: &Op) -> Result<Outcome> {
         self.record(op, "sending")?;
-        let mut outcome = outcome(op, self.send(op, false).await);
-        if let Err(err) = self.record(op, &outcome.message) {
+        // The dialog may have been open for long, and "one more pod" is only true of its number.
+        let changed = match op {
+            Op::Scale { .. } => self.consequence(op).await.err(),
+            Op::RolloutRestart(_) => None,
+        };
+        let (mut outcome, line) = match changed {
+            Some(message) => {
+                let line = format!("refused: {message}");
+                (Outcome { ok: false, message }, line)
+            }
+            None => {
+                let outcome = outcome(op, self.send(op, false).await);
+                let line = outcome.message.clone();
+                (outcome, line)
+            }
+        };
+        if let Err(err) = self.record(op, &line) {
             let reason = bounded(&format!("{err:#}"));
             outcome.message = format!(
                 "{}\nThe audit log has no line for this result: {reason}",
@@ -188,17 +254,27 @@ impl Ops {
         self.record(op, "cancelled")
     }
 
-    async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<DynamicObject> {
+    async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<()> {
         let target = op.target();
         let params = PatchParams {
             dry_run,
             field_manager: Some(FIELD_MANAGER.into()),
             ..PatchParams::default()
         };
-        let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
         // The client is the one of the watches, whose own limit is minutes long.
-        let call = self.api(target);
-        within(API_TIMEOUT, call.patch(&target.name, &params, &patch)).await
+        let call = api(&self.client, target);
+        match op {
+            Op::RolloutRestart(_) => {
+                let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
+                let call = call.patch(&target.name, &params, &patch);
+                within(API_TIMEOUT, call).await.map(drop)
+            }
+            Op::Scale { to, .. } => {
+                let patch = Patch::Merge(scale_patch(&target.uid, *to));
+                let call = call.patch_scale(&target.name, &params, &patch);
+                within(API_TIMEOUT, call).await.map(drop)
+            }
+        }
     }
 
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
@@ -225,14 +301,38 @@ fn restart_patch(uid: &str, now: Timestamp) -> Value {
     })
 }
 
+// Only the scale subresource, so the right to `kubectl scale` is enough. A uid in it is checked too.
+fn scale_patch(uid: &str, to: i32) -> Value {
+    json!({ "metadata": { "uid": uid }, "spec": { "replicas": to } })
+}
+
+fn api(client: &Client, target: &Target) -> Api<DynamicObject> {
+    let resource = target.kind.resource();
+    Api::namespaced_with(client.clone(), &target.namespace, &resource)
+}
+
+// The object, if it is still the one that was chosen.
+async fn read(client: &Client, target: &Target) -> Result<DynamicObject, String> {
+    let read = within(API_TIMEOUT, api(client, target).get(&target.name)).await;
+    let object = read.map_err(|err| unread(target, err))?;
+    if object.metadata.uid.as_deref() != Some(&target.uid) {
+        return Err(made_anew(target));
+    }
+    Ok(object)
+}
+
+// The number a scale starts from.
+pub async fn current_pods(client: &Client, target: &Target) -> Result<i32, String> {
+    let object = read(client, target).await?;
+    Ok(i32::try_from(pods(&object.data)).unwrap_or(i32::MAX))
+}
+
 fn made_anew(target: &Target) -> String {
     let name = target.label();
     format!("{name} was deleted and made again since you chose it. Close this and choose it again.")
 }
 
-fn may_not(verb: &str, target: &Target) -> String {
-    let resource = target.kind.resource().plural;
-    let namespace = &target.namespace;
+fn may_not(verb: &str, resource: &str, namespace: &str) -> String {
     bounded(&format!(
         "You may not do this: 403, {verb} {resource} in namespace {namespace}."
     ))
@@ -241,7 +341,7 @@ fn may_not(verb: &str, target: &Target) -> String {
 fn unread(target: &Target, err: kube::Error) -> String {
     let (name, failure) = (target.label(), Failure::from_error(&err.into()));
     match failure.kind {
-        ApiFailure::Denied => may_not("get", target),
+        ApiFailure::Denied => may_not("get", &target.kind.resource().plural, &target.namespace),
         ApiFailure::NotFound => format!("{name} no longer exists."),
         _ => format!(
             "{name} could not be read, so nothing was changed.\n{}",
@@ -250,11 +350,15 @@ fn unread(target: &Target, err: kube::Error) -> String {
     }
 }
 
-// The server only says "field is immutable" of a uid that is no longer the object's.
+// The server only says "field is immutable" of a uid that is no longer the object's, and for its
+// scale "Precondition failed", with no cause to go by.
 fn names_the_uid(err: &kube::Error) -> bool {
     let kube::Error::Api(status) = err else {
         return false;
     };
+    if status.code == CONFLICT && status.message.contains("UID in precondition") {
+        return true;
+    }
     let mut causes = status.details.iter().flat_map(|d| &d.causes);
     causes.any(|c| c.field == "metadata.uid")
 }
@@ -278,7 +382,9 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     }
     let failure = Failure::from_error(&err.into());
     match failure.kind {
-        ApiFailure::Denied if missing_right => Refusal::NotAllowed(may_not("patch", op.target())),
+        ApiFailure::Denied if missing_right => {
+            Refusal::NotAllowed(may_not("patch", &op.resource(), &op.target().namespace))
+        }
         ApiFailure::LoginExpired => Refusal::Rejected(failure.text),
         _ if answered => Refusal::Rejected(failure.text),
         _ if failed => Refusal::Failed(failure.text),
@@ -286,7 +392,7 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     }
 }
 
-fn verdict(op: &Op, result: kube::Result<DynamicObject>) -> Verdict {
+fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
     let message = match result.map_err(|err| refusal(op, err)) {
         Ok(_) => {
             return Verdict {
@@ -308,7 +414,7 @@ fn verdict(op: &Op, result: kube::Result<DynamicObject>) -> Verdict {
     }
 }
 
-fn outcome(op: &Op, result: kube::Result<DynamicObject>) -> Outcome {
+fn outcome(op: &Op, result: kube::Result<()>) -> Outcome {
     let message = match result.map_err(|err| refusal(op, err)) {
         Ok(_) => {
             return Outcome {
@@ -619,6 +725,136 @@ mod tests {
     fn a_daemonset_cannot_be_scaled() {
         assert!(Workload::Deployment.can_scale() && Workload::StatefulSet.can_scale());
         assert!(!Workload::DaemonSet.can_scale());
+    }
+
+    fn scale(from: i32, to: i32) -> Op {
+        let target = op().target().clone();
+        Op::Scale { target, from, to }
+    }
+
+    #[test]
+    fn a_scale_is_one_patch_of_the_scale_subresource_with_the_uid_and_the_number() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub(
+            200,
+            r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#,
+        );
+        let path = scratch("scale");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        assert!(runtime.block_on(ops.dry_run(&scale(2, 3))).unwrap().allowed);
+        assert!(runtime.block_on(ops.apply(&scale(2, 3))).unwrap().ok);
+        let sent: Vec<String> = requests.try_iter().collect();
+        let read = |r: &String| r.starts_with("GET /apis/apps/v1/namespaces/lab/deployments/web");
+        let (_, sent): (Vec<String>, Vec<String>) = sent.into_iter().partition(read);
+        assert_eq!(sent.len(), 2);
+        for (request, dry) in sent.iter().zip([true, false]) {
+            let start = "PATCH /apis/apps/v1/namespaces/lab/deployments/web/scale?";
+            assert!(request.starts_with(start), "{request}");
+            assert_eq!(request.contains("dryRun=All"), dry);
+            let body = request.split_once('\n').unwrap().1;
+            let body: Value = k8s_openapi::serde_json::from_str(body).unwrap();
+            let wanted = json!({"metadata": {"uid": "u-1"}, "spec": {"replicas": 3}});
+            assert_eq!(body, wanted);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let command = "\tkubectl scale deployment web --replicas=3 -n lab\t";
+        assert_eq!(text.matches(command).count(), 3, "{text}");
+        clean(&path);
+    }
+
+    #[test]
+    fn a_number_that_changed_since_it_was_read_is_refused_without_a_dry_run() {
+        let runtime = Runtime::new().unwrap();
+        let web = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#;
+        for (from, says) in [
+            (2, "Dry-run passed"),
+            (
+                5,
+                "lab/web has 2 pods set now, not 5. Close this and choose the number again.",
+            ),
+        ] {
+            let (url, requests) = stub(200, web);
+            let path = scratch("moved");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&scale(from, 0))).unwrap();
+            assert!(checked.verdict.message.starts_with(says), "{checked:?}");
+            let passes = from == 2;
+            assert_eq!(checked.verdict.allowed, passes);
+            let consequence = passes.then_some("2 → 0: every web pod stops.");
+            assert_eq!(checked.consequence.as_deref(), consequence);
+            assert_eq!(requests.try_iter().count(), if passes { 2 } else { 1 });
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_number_that_changed_under_the_accepted_dialog_is_not_sent() {
+        let runtime = Runtime::new().unwrap();
+        let web = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":8}}"#;
+        let (url, requests) = stub(200, web);
+        let path = scratch("late");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let outcome = runtime.block_on(ops.apply(&scale(2, 3))).unwrap();
+        let says = "lab/web has 8 pods set now, not 2. Close this and choose the number again.";
+        assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+        // `sending` first: leaving k8rs during the read must not lose the try.
+        let refused = format!("refused: {says}");
+        assert_eq!(outcomes(&path), ["sending", refused.as_str()]);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_refused_scale_names_the_scale_right_and_an_object_made_anew() {
+        let denied = r#"deployments.apps "web" is forbidden: User "u" cannot patch resource "deployments/scale" in API group "apps""#;
+        assert_eq!(
+            verdict(&scale(2, 3), Err(api_error(403, denied))).message,
+            "You may not do this: 403, patch deployments/scale in namespace lab."
+        );
+        // The answer of a v1.37.0 server.
+        let anew = r#"Operation cannot be fulfilled on deployments/scale.apps "web": Precondition failed: UID in precondition: u-1, UID in object meta: u-2"#;
+        assert_eq!(
+            outcome(&scale(2, 3), Err(api_error(409, anew))).message,
+            "Not done.\nlab/web was deleted and made again since you chose it. \
+             Close this and choose it again."
+        );
+    }
+
+    #[test]
+    fn the_current_number_is_read_from_the_object_that_was_chosen() {
+        let runtime = Runtime::new().unwrap();
+        for (body, says) in [
+            (
+                r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":250}}"#,
+                Ok(250),
+            ),
+            (
+                r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{}}"#,
+                Ok(1),
+            ),
+            (
+                r#"{"metadata":{"name":"web","uid":"u-2"},"spec":{"replicas":2}}"#,
+                Err("lab/web was deleted and made again since you chose it. \
+                     Close this and choose it again."),
+            ),
+        ] {
+            let (url, requests) = stub(200, body);
+            let config = kube::Config::new(url.parse().unwrap());
+            let read = runtime.block_on(async {
+                let client = Client::try_from(config).unwrap();
+                current_pods(&client, op().target()).await
+            });
+            assert_eq!(read, says.map_err(str::to_owned));
+            let request = requests.recv().unwrap();
+            assert!(request.starts_with("GET /apis/apps/v1/namespaces/lab/deployments/web"));
+            assert!(!request.contains("/scale"), "{request}");
+        }
+    }
+
+    #[test]
+    fn an_operation_is_named_for_the_status_line() {
+        assert_eq!(op().what(), "restart");
+        assert_eq!(scale(2, 3).what(), "scaling to 3");
     }
 
     #[test]

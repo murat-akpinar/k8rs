@@ -4,7 +4,7 @@ use super::{App, pod_object};
 use crate::k8s::bounded;
 use crate::owner::{Owner, PodOwner, ReplicaSetRef, owner_of};
 
-// The ReplicaSet of the pod whose popup is open, or that `t` waits for, and what the read of it said.
+// The ReplicaSet of the pod whose popup is open, or that a write key waits for, and what the read of it said.
 pub struct OwnerRead {
     pub id: u64,
     pub replica_set: ReplicaSetRef,

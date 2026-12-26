@@ -123,6 +123,7 @@
 - Name the owner behind a pod in its popup
 - Keep pasted text from pressing keys
 - Restart a workload from the UI behind a confirmation
+- Scale a workload from the UI after typing the number
 
 ### Fixes
 

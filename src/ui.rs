@@ -11,6 +11,7 @@ mod overview;
 mod pods;
 mod problems;
 mod resources;
+mod scale;
 mod yaml;
 
 use std::borrow::Cow;
@@ -26,7 +27,7 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_restart,
-    restart_owner, selected_subject,
+    offers_scale, restart_owner, selected_subject,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -44,6 +45,7 @@ use overview::draw_overview;
 use pods::draw_pods;
 use problems::draw_problems;
 use resources::draw_resources;
+use scale::draw_scale;
 use yaml::draw_yaml;
 
 const MIN_WIDTH: u16 = 80;
@@ -72,6 +74,9 @@ fn title(tab: Tab) -> &'static str {
 fn command(app: &App) -> ShellCommand {
     if let Some(c) = &app.confirm {
         return c.op.kubectl();
+    }
+    if let Some(op) = app.scale.as_ref().and_then(|input| input.op()) {
+        return op.kubectl();
     }
     match app.tab {
         _ if app.contexts.is_some() => contexts::COMMAND.into(),
@@ -145,6 +150,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let Some(c) = &app.confirm {
         draw_confirm(frame, body, app, c);
+    } else if let Some(input) = &app.scale {
+        draw_scale(frame, body, app, input);
     }
     if let Some(p) = &app.name_prompt {
         draw_name_prompt(frame, body, app, p);
@@ -473,8 +480,10 @@ fn popup_keys(app: &App) -> Vec<String> {
         Some(Subject::Node { .. }) => "  d describe   y YAML",
         Some(Subject::Kind { .. }) | None => return Vec::new(),
     };
-    let owner =
-        restart_owner(app).map(|t| format!("  t restart  on the {} {}", t.kind.kind(), t.label()));
+    let owner = restart_owner(app).map(|t| {
+        let scale = if t.kind.can_scale() { "  s scale" } else { "" };
+        format!("  t restart{scale}  on the {} {}", t.kind.kind(), t.label())
+    });
     std::iter::once(read.to_owned()).chain(owner).collect()
 }
 
@@ -600,11 +609,23 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
 }
 
 const RESTART_HINT: &str = "t restart";
+const SCALE_HINT: &str = "s scale";
 const DETAIL_HINT: &str = "⏎ detail";
+
+// The write keys of the row, after its read keys.
+fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
+    let restart = offers_restart(app).then_some(RESTART_HINT);
+    restart
+        .into_iter()
+        .chain(offers_scale(app).then_some(SCALE_HINT))
+}
 
 fn hints(app: &App) -> Vec<&'static str> {
     if let Some(c) = app.confirm.as_ref().filter(|_| !app.help) {
         return confirm::hints(c);
+    }
+    if let Some(input) = app.scale.as_ref().filter(|_| !app.help) {
+        return scale::hints(input);
     }
     match (&app.name_prompt, &app.contexts) {
         (Some(p), _) => return guard::hints(p),
@@ -619,10 +640,8 @@ fn hints(app: &App) -> Vec<&'static str> {
     } else {
         tab_hints(app).to_vec()
     };
-    // A write key comes after the read keys of the row.
-    let row_keys_end = hints.iter().position(|h| *h == DETAIL_HINT);
-    if let Some(at) = row_keys_end.filter(|_| offers_restart(app)) {
-        hints.insert(at + 1, RESTART_HINT);
+    if let Some(at) = hints.iter().position(|h| *h == DETAIL_HINT) {
+        hints.splice(at + 1..at + 1, write_hints(app));
     }
     // First, so a narrow line does not drop it.
     if has_unreadable(app) && on_table(app) && !hints.contains(&RETRY_HINT) {

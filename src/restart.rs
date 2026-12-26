@@ -33,7 +33,8 @@ fn number(object: &Value, path: &str, unset: i64) -> i64 {
     value.unwrap_or(unset)
 }
 
-fn pods(object: &Value) -> i64 {
+// The number that is set, not how many run.
+pub fn pods(object: &Value) -> i64 {
     number(object, "/spec/replicas", 1)
 }
 

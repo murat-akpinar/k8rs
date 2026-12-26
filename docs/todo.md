@@ -2106,7 +2106,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `Workload::can_scale` is used by its test only, and the suppression on `mod ops` that hid this goes away here. Options: (a) compiled for tests only until "Scale"; (b) a suppression of its own; (c) delete it with its test. Taken: (a): (b) and (c) need the user.
     - The READMEs and `--help` said "read-only", which is no longer true. Taken: they say that k8rs changes the cluster only after a confirmation, and never with `--read-only`.
 
-- [ ] Scale
+- [x] Scale
   - `Workload::can_scale` (`src/ops.rs`) is compiled for tests only until this box: drop its `#[cfg(test)]`.
   - Uses: `Ops`, `Confirm`, the workload views; the owner of a pod (`s` on a pod scales its owner)
   - Produces:
@@ -2117,6 +2117,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with the audit lines of decision 016 per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
   - Acceptance: unit tests for the input parsing, a current number above `SCALE_MAX`, a paste into the input (as decided in the paste box), and `scale_consequence`
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - `Op::Scale` holds the `Target`. Options: (a) `Scale { target, from, to }`; (b) the four fields of the box text. Taken: (a), as "Rollout restart from the UI" did.
+    - Where the current number comes from. Options: (a) a read of the object when `s` is pressed; (b) the READY cell of the row; (c) a read of the scale subresource. Taken: (a): a pod has no such cell, and (c) needs a right of its own. `kubectl scale` makes the same two calls (tried on kind: GET of the Deployment, PATCH of `deployments/scale`).
+    - The number was changed by someone else meanwhile. Options: (a) refused, "lab/web has 4 pods set now, not 3. Close this and choose the number again."; (b) sent anyway. Taken: (a), before the dry-run and once more before the write (found in the review): "one more pod is started" must stay true. The second read comes after the `sending` line, so leaving k8rs during it loses no try. A JSON patch with a `test` would close the last milliseconds, but needs another feature of kube with a new package.
+    - `Esc` in the confirmation. The mockups say `esc cancel` and that it comes back to the number. Options: (a) name it `esc back`; (b) keep `esc cancel`. Taken: (a): it says what happens. It still writes the `cancelled` line. After a refusal or a failure `Esc` closes both, as the mockup shows.
+    - A number that is the one already set. Options: (a) `Enter` is not offered; (b) a dialog that says nothing changes. Taken: (a).
+    - Keys while the number is still being read. Options: (a) digits are kept, `Enter` waits; (b) dropped. Taken: (a): with (b) a quick `10` could become `0`.
+    - A letter in the input. Options: (a) stays as typed and is refused; (b) ignored. Taken: (a), as the box says. `q` and `?` are text there too, unless the number could not be read and there is no input.
+    - Closing the number input writes no audit line. Options: (a) none; (b) `cancelled`. Taken: (a): no operation existed yet.
+    - The HPA warning for 0. Options: (a) "but does nothing while it is 0"; (b) the approved "may change it back". Taken: (a), except when the HPA's own minimum is 0: at 0 Kubernetes switches the others off.
+    - HPAs that cannot be read, or are not listed yet. Options: (a) a warning that says so; (b) nothing. Taken: (a): silence would read as "no HPA".
+    - Where the warning stands. Options: (a) at the number only, as in the mockups; (b) in the confirmation too. Taken: (a).
+    - The status line. Taken: `✓ lab/web: scaling to 3 accepted`, like the restart's; "Follow-up after a restart or a scale" replaces it with the progress.
+    - The `$` line at the input. Options: (a) the scale command once the number can be checked, the tab's command until then; (b) always the tab's. Taken: (a).
+    - Tests of earlier boxes that expected the screen without `s`, changed to the approved mockups: the key line `t restart   / filter` → `t restart   s scale   / filter`; the help `t  restart` → `t · s  restart · scale`; the popup `t restart  on the StatefulSet lab/db` → `t restart  s scale  on the StatefulSet lab/db`. `slim_hpa` keeps the target and the range for the warning, so its test expects `maxReplicas` 3 instead of 0, and now checks that the metrics are dropped and the target's texts are bounded. Not approved by the user beforehand.
 
 - [ ] Problems: a volume that does not attach or mount (user, 2026-12-25)
   - Why: Problems shows nothing for it. `waiting_diagnosis` (`src/rules.rs`) skips `ContainerCreating` with no time limit, and the event watch asks for `reason=Unhealthy` only (`PROBE_EVENTS`). A restart, delete or drain can cause it, and "Follow-up after a restart or a scale" shows the reason Problems gives.

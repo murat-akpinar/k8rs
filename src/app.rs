@@ -29,12 +29,13 @@ mod logs;
 mod owner;
 mod reports;
 mod resources;
+mod scale;
 mod yaml;
+use confirm::{Act, confirm_key, write_key};
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
-    offers_restart, restart_owner, saw_confirm,
+    offers_restart, offers_scale, restart_owner, saw_confirm,
 };
-use confirm::{confirm_key, restart_key};
 use contexts::contexts_key;
 pub use contexts::{
     ContextName, ContextPicker, open_contexts, reset_for_context, resume_view, shown_name,
@@ -71,6 +72,8 @@ pub use resources::{
     pods_known, retry_kind, visible_rows,
 };
 use resources::{request_kind, resources_key};
+use scale::scale_key;
+pub use scale::{ScaleInput, ScaleRequest, apply_current_pods, scale_warning};
 pub use yaml::{
     CONTINUED, YamlRequest, YamlView, apply_yaml, hard_wrap, row_count, yaml_indent, yaml_max_top,
     yaml_rows, yaml_top, yaml_width,
@@ -141,6 +144,9 @@ pub struct App {
     pub confirm: Option<Confirm>,
     // Set by a key; the event loop starts them in order and clears them.
     pub op_requests: Vec<OpRequest>,
+    // The number input of a scale; it stays behind the dialog that `Enter` opens.
+    pub scale: Option<ScaleInput>,
+    pub scale_request: Option<ScaleRequest>,
     pub confirm_ids: u64,
     pub status: Option<Status>,
     pub owner_wait: Option<OwnerWait>,
@@ -165,6 +171,7 @@ pub struct App {
     pub hpa_objs: Vec<HorizontalPodAutoscaler>,
     pub pods_listed: bool,
     pub nodes_listed: bool,
+    pub hpas_listed: bool,
     pub problems: Problems,
     pub loading: bool,
     pub failure: Option<Failure>,
@@ -225,7 +232,7 @@ pub struct App {
     // Set by a key; the event loop starts the object watch and clears it.
     pub yaml_request: Option<YamlRequest>,
     pub yaml_ids: u64,
-    // Follows the open popup, or the pod `t` waits for: `refresh_owner` sets and drops it.
+    // Follows the open popup, or the pod a write key waits for: `refresh_owner` sets and drops it.
     pub owner: Option<OwnerRead>,
     // Set by `refresh_owner`; the event loop starts the read and clears it.
     pub owner_request: Option<OwnerRequest>,
@@ -351,6 +358,7 @@ pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
 }
 
 pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
+    app.hpas_listed |= matches!(update, KindUpdate::Listed(_));
     apply_watched(&mut app.hpa_objs, &mut app.hpas_error, update, by_key);
 }
 
@@ -516,7 +524,7 @@ fn clamp_selection(app: &mut App) {
 }
 
 // --- START FEATURE: key-map ---
-// The keys of docs/screens.md. Inside the name and filter prompts every key but Ctrl+C is the prompt's;
+// The keys of docs/screens.md. Inside the name, number and filter prompts every key but Ctrl+C is the prompt's;
 // while a popup is open only the popup's own keys, ? and q work.
 // While the context names load only Esc (cancel), q and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -528,6 +536,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         code if app.name_prompt.is_some() => prompt_key(app, code),
         code if app.confirm.is_some() && !app.help => confirm_key(app, code),
+        code if app.scale.is_some() && !app.help => scale_key(app, code),
         code if app.typing => filter_key(app, code),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => close(app),
@@ -568,7 +577,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
 }
 
-// Text for the filter, or nothing: the name prompt is there to be typed by hand, and no paste is a key.
+// Text for the filter, or nothing: a name or a number is typed by hand, and no paste is a key.
 pub fn handle_paste(app: &mut App, text: &str) {
     if app.name_prompt.is_some() || !app.typing {
         return;
@@ -584,7 +593,8 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     let code = key.code;
     app.relist |= code == KeyCode::Char('r') && app.drain.open.is_none() && has_unreadable(app);
     match app.tab {
-        _ if code == KeyCode::Char('t') => restart_key(app),
+        _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
+        _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),
@@ -739,7 +749,8 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('l') => open_log(app),
         KeyCode::Char('d') => open_describe(app),
         KeyCode::Char('y') => open_yaml(app),
-        KeyCode::Char('t') => restart_key(app),
+        KeyCode::Char('t') => write_key(app, Act::Restart),
+        KeyCode::Char('s') => write_key(app, Act::Scale),
         _ => {}
     }
 }
@@ -1172,7 +1183,7 @@ mod tests {
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty());
-        assert!(!a.pods_listed && !a.nodes_listed);
+        assert!(!a.pods_listed && !a.nodes_listed && !a.hpas_listed);
         assert!(a.job_objs.is_empty() && a.jobs_error.is_none());
         assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
@@ -1763,6 +1774,7 @@ mod tests {
         a.hpas_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.pods_listed = true;
         a.nodes_listed = true;
+        a.hpas_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
         a.picker = Some(Picker { at: 0, name: None });

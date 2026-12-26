@@ -13,7 +13,7 @@ pub(super) const BORDERS: u16 = 2;
 // The borders, two columns of indent and one after the text.
 pub(super) const TEXT_ROOM: usize = 67;
 pub(super) const LABEL: usize = 9;
-const CURSOR: &str = "▏";
+pub(super) const CURSOR: &str = "▏";
 // A longer name keeps its end: that is where the typing goes on.
 const TYPED_ROWS: usize = 3;
 const NAME_ROWS: usize = 8;

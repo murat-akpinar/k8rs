@@ -1,6 +1,7 @@
 use k8s_openapi::api::autoscaling::v2::{
-    HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition, HorizontalPodAutoscalerSpec,
-    HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricTarget, MetricValueStatus,
+    CrossVersionObjectReference, HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition,
+    HorizontalPodAutoscalerSpec, HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus,
+    MetricTarget, MetricValueStatus,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -197,9 +198,11 @@ impl KindRow for HpaRow {
 }
 // --- END FEATURE: hpa-row ---
 
-// The Problems rule reads the identity and the conditions; the spec and the metrics stay behind.
+// The Problems rule reads the identity and the conditions, a scale the target and the range; the
+// metrics stay behind.
 pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
     let meta = &hpa.metadata;
+    let of = &hpa.spec.scale_target_ref;
     let conditions = hpa.status.as_ref().and_then(|s| s.conditions.clone());
     let cut = |c: HorizontalPodAutoscalerCondition| HorizontalPodAutoscalerCondition {
         message: c.message.as_deref().map(|m| bounded_message(Some(m))),
@@ -212,7 +215,16 @@ pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
             namespace: meta.namespace.clone(),
             ..ObjectMeta::default()
         },
-        spec: HorizontalPodAutoscalerSpec::default(),
+        spec: HorizontalPodAutoscalerSpec {
+            scale_target_ref: CrossVersionObjectReference {
+                api_version: of.api_version.as_deref().map(bounded),
+                kind: bounded(&of.kind),
+                name: bounded(&of.name),
+            },
+            min_replicas: hpa.spec.min_replicas,
+            max_replicas: hpa.spec.max_replicas,
+            ..HorizontalPodAutoscalerSpec::default()
+        },
         status: Some(HorizontalPodAutoscalerStatus {
             conditions: conditions.map(|c| c.into_iter().map(cut).collect()),
             ..HorizontalPodAutoscalerStatus::default()
@@ -234,13 +246,24 @@ mod tests {
     fn slim_hpa_keeps_identity_and_bounds_the_condition_text() {
         let h = hpa(
             json!({"metadata": {"name": "h", "namespace": "n", "labels": {"a": "b"}},
-            "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "d"}, "maxReplicas": 3},
+            "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "d"}, "maxReplicas": 3,
+                "metrics": [{"type": "Resource"}]},
             "status": {"conditions": [{"type": "ScalingActive", "status": "False",
                 "reason": "R".repeat(100_000), "message": "m".repeat(100_000)}]}}),
         );
         let slim = slim_hpa(&h);
         assert_eq!(slim.metadata.name.as_deref(), Some("h"));
-        assert!(slim.metadata.labels.is_none() && slim.spec.max_replicas == 0);
+        assert!(slim.metadata.labels.is_none() && slim.spec.metrics.is_none());
+        let spec = (slim.spec.min_replicas, slim.spec.max_replicas);
+        assert_eq!(spec, (None, 3), "what a scale warns of");
+        assert_eq!(slim.spec.scale_target_ref.name, "d");
+        let mut long = h.clone();
+        let of = &mut long.spec.scale_target_ref;
+        (of.kind, of.name) = ("k".repeat(100_000), "n".repeat(100_000));
+        of.api_version = Some("v".repeat(100_000));
+        let of = slim_hpa(&long).spec.scale_target_ref;
+        let api = of.api_version.unwrap();
+        assert!([of.kind, of.name, api].iter().all(|text| text.len() < 1000));
         let c = &slim.status.unwrap().conditions.unwrap()[0];
         assert!(c.reason.as_deref().unwrap().len() < 1000);
         assert!(c.message.as_deref().unwrap().len() < 1000);

@@ -3,10 +3,11 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Clear, Paragraph};
 
+use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_restart,
-    offers_writes, selected_subject, table_len,
+    offers_scale, offers_writes, selected_subject, table_len,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -61,6 +62,8 @@ const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
 const LOGS: (&str, &str) = ("l", "logs of the selected pod");
 const RESTART: (&str, &str) = ("t", "restart");
 const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
+const WRITES_KEYS: (&str, &str) = ("t · s", "restart · scale");
+const WRITES_OWNER: (&str, &str) = ("t · s", "restart · scale its owner");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -80,10 +83,16 @@ fn over(everywhere: Keys, title: &str, own: Keys) -> Help {
 // The keys of what is open under the popup, in the order `handle_key` gives them out.
 fn help(app: &App) -> Help {
     if let Some(c) = &app.confirm {
-        let enter = c.can_confirm().then_some(("Enter", "restart"));
-        let esc = if c.can_cancel() { "cancel" } else { "close" };
+        let enter = c.can_confirm().then_some(("Enter", c.op.verb()));
+        let esc = match c.can_cancel() {
+            true if goes_back(c) => "back",
+            true => "cancel",
+            false => "close",
+        };
         let own = enter.into_iter().chain([("Esc", esc)]).collect();
         over(vec![HELP], "In a dialog", own)
+    } else if app.scale.is_some() {
+        over(vec![HELP], "In a dialog", vec![("Esc", "close")])
     } else if app.describe.is_some() {
         over(vec![SCROLL, HELP], "In a describe view", vec![CLOSE_VIEW])
     } else if let Some(view) = &app.yaml {
@@ -117,11 +126,21 @@ fn help(app: &App) -> Help {
     }
 }
 
+// A DaemonSet has no number to set.
+fn write_keys(
+    app: &App,
+    restart: (&'static str, &'static str),
+    both: (&'static str, &'static str),
+) -> Option<(&'static str, &'static str)> {
+    let keys = if offers_scale(app) { both } else { restart };
+    offers_restart(app).then_some(keys)
+}
+
 fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
             let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
-            keys.extend(offers_restart(app).then_some(RESTART_OWNER));
+            keys.extend(write_keys(app, RESTART_OWNER, WRITES_OWNER));
             keys
         }
         Some(Subject::Node { .. }) => vec![CLOSE_POPUP, DESCRIBE_YAML],
@@ -153,7 +172,7 @@ fn tab_keys(app: &App) -> Keys {
         Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
-            keys.extend(offers_writes(app).then_some(RESTART_OWNER));
+            keys.extend(offers_writes(app).then_some(WRITES_OWNER));
             keys
         }
         Tab::Analysis => {
@@ -172,13 +191,13 @@ fn tab_keys(app: &App) -> Keys {
                 LOGS,
                 DESCRIBE_YAML,
             ];
-            keys.extend((rows && offers_writes(app)).then_some(RESTART_OWNER));
+            keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
             keys
         }
         Tab::Resources => {
             let mut keys = resource_keys(app.resources.kind, rows);
-            keys.extend(offers_restart(app).then_some(RESTART));
+            keys.extend(write_keys(app, RESTART, WRITES_KEYS));
             keys
         }
     }
