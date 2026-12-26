@@ -300,6 +300,7 @@ mod tests {
             seen: true,
             needs_name: false,
             typed: String::new(),
+            before: Default::default(),
         });
         let rows = screen(80, 24, &a);
         assert_eq!(
@@ -353,6 +354,7 @@ mod tests {
             seen: true,
             needs_name: true,
             typed: typed.into(),
+            before: Default::default(),
         });
         a
     }

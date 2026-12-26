@@ -27,7 +27,7 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_restart,
-    offers_scale, restart_owner, selected_subject,
+    offers_scale, restart_owner, selected_subject, shown_status,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -140,7 +140,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
-    if let Some(status) = &app.status {
+    if let Some(status) = shown_status(app) {
         draw_status(frame, bottom_rule, status, t);
     }
     let whole_body = body;

@@ -24,6 +24,7 @@ use crate::waste::WasteRow;
 mod confirm;
 mod contexts;
 mod describe;
+mod follow;
 mod guard;
 mod logs;
 mod owner;
@@ -45,6 +46,7 @@ pub use describe::{
     describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
+pub use follow::{Follow, apply_followed, refresh_follow, shown_status};
 use guard::prompt_key;
 pub use guard::{
     Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, connect_ops, is_protected,
@@ -149,6 +151,8 @@ pub struct App {
     pub scale_request: Option<ScaleRequest>,
     pub confirm_ids: u64,
     pub status: Option<Status>,
+    // What the last restart or scale has done so far; `shown_status` says which line is drawn.
+    pub follow: Option<Follow>,
     pub owner_wait: Option<OwnerWait>,
     pub name_prompt: Option<NamePrompt>,
     // Set by a key; the event loop has the marks file written and clears it.

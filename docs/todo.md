@@ -2222,11 +2222,23 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `running <program> args: […]` (ceph-csi): `stripsecrets.InArgs` masks one key only, so with `--keyfile` (ceph-fuse) a `secret=` in the mount options stays. The text after the arguments is kept where ceph-csi's own words mark it; any other form, for example rbd run through `nsenter`, is hidden to its end.
     - Not hidden: `format of disk … options:("…")` of mount-utils: options of a local disk's filesystem, which take no password. Nor the `options ("…")` texts of mount-utils on Windows: csi-driver-smb has its own mounter there and ceph-csi and csi-driver-nfs mount on Linux; whether the Windows kubelet can write one was not checked.
 
-- [ ] Follow-up after a restart or a scale (user, 2026-12-25)
+- [x] Follow-up after a restart or a scale (user, 2026-12-25)
   - Uses: `Outcome`; the workload and pod watches; the `why` sentences of the rules
   - Produces: progress in the status line of "Rollout restart from the UI", worded as in `docs/screens.md`, for example "lab/web: 1 of 2 new pods ready". It does not block the screen. When a new pod is stuck it shows the reason Problems gives; it goes away when the rollout is done, and on a context switch.
   - Acceptance: unit tests for progress, stuck, done, scale to 0, an object deleted meanwhile, and the line being cleared
   - Acceptance, with writes enabled: tui-snapshot of a restart of `lab/web`, and of a rollout stuck on an image that does not exist. Re-run `scripts/cluster.sh seed-extra` afterwards.
+  - Decided on the way:
+    - Which pods are new. Options: (a) by the hash of their template after a restart, by uid after a scale; (b) by uid always; (c) the numbers in the workload's status. Taken: (a): with (b) an old pod that is made again during a stuck restart would read as done (found in the review); (c) cannot say which pod is stuck.
+    - A pod that is slow to stop has no reason in the line: at the end of every normal grace period Problems has a row for a moment, so the line would flash `×` (seen on kind).
+    - Not said: a pod that Kubernetes cannot create at all (a quota, a webhook) stays `◌ 0 of 2 new pods ready`, because no pod exists that Problems could speak of.
+
+- [ ] Follow-up after a restart or a scale: rare cases (found in the review, 2026-12-26)
+  - Uses: `Rollout`, `progress`, `belongs_to` (`src/follow.rs`); `Ops::send`, `Outcome` (`src/ops.rs`)
+  - Cases:
+    - A restart that is undone before the first LIST of the follow watch: the line stays at `0 of 2 new pods ready`. The answer to the patch has the template to compare with.
+    - `minReadySeconds`: `✓` comes when the pods are ready, before Kubernetes counts them as available.
+    - A Deployment that adopted a ReplicaSet with a name of its own: its pods are not counted. Check on kind which labels they carry.
+  - Acceptance: a unit test for each case
 
 - [ ] Delete pod (type the name)
   - Uses: `Ops`, `Confirm` (with `needs_name: true`); the owner of a pod; the Pods and Problems views and the pod popup

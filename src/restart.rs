@@ -9,12 +9,12 @@ const DEFAULT_SHARE: &str = "25%";
 // would do nothing. `object` is the workload without its metadata.
 pub fn consequence(target: &Target, object: &Value) -> Result<String, String> {
     let name = target.label();
-    if object.pointer("/spec/paused") == Some(&Value::Bool(true)) {
+    if paused(object) {
         return Err(format!(
             "The rollout of {name} is paused, so a restart would do nothing until it is resumed."
         ));
     }
-    if object.pointer("/spec/updateStrategy/type") == Some(&Value::from("OnDelete")) {
+    if on_delete(object) {
         return Ok(format!(
             "Nothing restarts by itself: {name} replaces a pod only after you delete it. \
              The new pod then uses the new template."
@@ -26,6 +26,40 @@ pub fn consequence(target: &Target, object: &Value) -> Result<String, String> {
         Workload::Deployment => deployment(&name, object),
         Workload::StatefulSet => statefulset(&name, object),
     })
+}
+
+fn paused(object: &Value) -> bool {
+    object.pointer("/spec/paused") == Some(&Value::Bool(true))
+}
+
+fn on_delete(object: &Value) -> bool {
+    object.pointer("/spec/updateStrategy/type") == Some(&Value::from("OnDelete"))
+}
+
+fn on_nodes(object: &Value) -> i64 {
+    number(object, "/status/desiredNumberScheduled", 0)
+}
+
+// How many pods a restart replaces by itself.
+pub fn replaced(kind: Workload, object: &Value) -> i64 {
+    match kind {
+        _ if paused(object) || on_delete(object) => 0,
+        Workload::Deployment => pods(object),
+        Workload::StatefulSet => pods(object) - kept(object),
+        Workload::DaemonSet => on_nodes(object),
+    }
+}
+
+// How many pods a Deployment may have above its number while a rollout goes on.
+pub fn surge(kind: Workload, object: &Value) -> i64 {
+    let recreate = object.pointer("/spec/strategy/type") == Some(&Value::from("Recreate"));
+    if kind != Workload::Deployment || recreate {
+        return 0;
+    }
+    let share = Value::from(DEFAULT_SHARE);
+    let limit = object.pointer("/spec/strategy/rollingUpdate/maxSurge");
+    // Kubernetes rounds this one up.
+    hundredths(limit.unwrap_or(&share), pods(object)).saturating_add(99) / 100
 }
 
 fn number(object: &Value, path: &str, unset: i64) -> i64 {
@@ -74,12 +108,18 @@ fn deployment(name: &str, object: &Value) -> String {
     }
 }
 
-fn statefulset(name: &str, object: &Value) -> String {
-    const ROLLING: &str = "/spec/updateStrategy/rollingUpdate";
-    let pods = pods(object);
+const ROLLING: &str = "/spec/updateStrategy/rollingUpdate";
+
+// The pods that the partition of a StatefulSet leaves as they are.
+fn kept(object: &Value) -> i64 {
     let partition = number(object, &format!("{ROLLING}/partition"), 0);
     // A count from the first pod, whatever `ordinals.start` is: measured on kind v1.37.0.
-    let kept = partition.clamp(0, pods);
+    partition.clamp(0, pods(object).max(0))
+}
+
+fn statefulset(name: &str, object: &Value) -> String {
+    let pods = pods(object);
+    let kept = kept(object);
     let replaced = pods - kept;
     let limit = object.pointer(&format!("{ROLLING}/maxUnavailable"));
     let at_once = limit.map_or(1, |value| hundredths(value, pods) / 100);
@@ -112,7 +152,7 @@ fn statefulset(name: &str, object: &Value) -> String {
 }
 
 fn daemonset(name: &str, object: &Value) -> String {
-    let nodes = number(object, "/status/desiredNumberScheduled", 0);
+    let nodes = on_nodes(object);
     let limit = object.pointer("/spec/updateStrategy/rollingUpdate/maxUnavailable");
     // Rounded up: more than all but one node is all of them.
     let all = limit.is_some_and(|value| hundredths(value, nodes) > (nodes - 1) * 100);

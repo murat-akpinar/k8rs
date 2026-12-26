@@ -335,6 +335,7 @@ pub(super) mod tests {
             seen: false,
             needs_name: false,
             typed: String::new(),
+            before: Default::default(),
         });
         a
     }

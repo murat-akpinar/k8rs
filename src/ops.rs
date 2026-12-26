@@ -42,7 +42,7 @@ impl Workload {
         self.resource().kind
     }
 
-    fn resource(self) -> ApiResource {
+    pub fn resource(self) -> ApiResource {
         match self {
             Self::Deployment => ApiResource::erase::<Deployment>(&()),
             Self::StatefulSet => ApiResource::erase::<StatefulSet>(&()),
@@ -353,7 +353,7 @@ fn scale_patch(uid: &str, to: i32) -> Value {
     json!({ "metadata": { "uid": uid }, "spec": { "replicas": to } })
 }
 
-fn api(client: &Client, target: &Target) -> Api<DynamicObject> {
+pub fn api(client: &Client, target: &Target) -> Api<DynamicObject> {
     let resource = target.kind.resource();
     Api::namespaced_with(client.clone(), &target.namespace, &resource)
 }

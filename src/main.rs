@@ -5,6 +5,7 @@ mod cert_report;
 mod certs;
 mod describe;
 mod drain;
+mod follow;
 mod k8s;
 mod marks;
 mod ops;
@@ -57,16 +58,18 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::MarkRequest;
 use crate::app::{
-    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, OpAnswer,
-    OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
-    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_hpas, apply_jobs,
-    apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change, apply_marks,
-    apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
-    cancel_confirm, connect_ops, handle_key, handle_paste, open_contexts, ops_for, refresh_owner,
-    refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind, retry_version,
-    saw_confirm, saw_status, wake_in, wants_retry, wants_version_retry,
+    App, DescribeEvent, DescribeRequest, Follow, KindRequest, LogEvent, LogRequest, Object,
+    OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
+    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_followed, apply_hpas,
+    apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
+    apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_version,
+    apply_yaml, cancel_confirm, connect_ops, handle_key, handle_paste, open_contexts, ops_for,
+    refresh_follow, refresh_owner, refresh_problems, refresh_reports, reset_for_context,
+    resume_view, retry_kind, retry_version, saw_confirm, saw_status, wake_in, wants_retry,
+    wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
+use crate::follow::{Rollout, rollout};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
@@ -171,6 +174,7 @@ enum Msg {
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Owner(u64, Result<Owner, String>),
     CurrentPods(u64, Result<i32, String>),
+    Follow(u64, Box<KindUpdate<Rollout>>),
     Op(u64, OpAnswer),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
@@ -210,6 +214,7 @@ struct Session {
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
     version_task: RefCell<Option<JoinHandle<()>>>,
+    follow_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
     // them alone: their audit lines have to be written.
     op_tasks: RefCell<Vec<OpTask>>,
@@ -834,6 +839,35 @@ fn begin_kind(session: &Session, request: KindRequest) {
     *session.kind_task.borrow_mut() = Some((id, handle));
 }
 
+// The one object whose restart or scale is followed, until that is over.
+fn sync_follow(app: &App, session: &Session) {
+    let wanted = app.follow.as_ref().filter(|f| !f.over);
+    let running = session.follow_task.borrow().as_ref().map(|t| t.0);
+    if running == wanted.map(|f| f.id) {
+        return;
+    }
+    stop_follow(session);
+    let Some(Follow { id, target, .. }) = wanted else {
+        return;
+    };
+    let (id, kind) = (*id, target.kind);
+    let _guard = session.runtime.enter();
+    let api = ops::api(&session.cluster().watch_client, target);
+    let config = watcher::Config::default().fields(&format!("metadata.name={}", target.name));
+    let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
+    let handle = watch_kind(api, config, move |o| rollout(kind, o), tx);
+    forward(&session.runtime, rx, session.tx.clone(), move |u| {
+        Msg::Follow(id, Box::new(u))
+    });
+    *session.follow_task.borrow_mut() = Some((id, handle));
+}
+
+fn stop_follow(session: &Session) {
+    if let Some((_, handle)) = session.follow_task.borrow_mut().take() {
+        handle.abort();
+    }
+}
+
 fn stop_kind(session: &Session) {
     if let Some((_, handle)) = session.kind_task.borrow_mut().take() {
         handle.abort();
@@ -1026,6 +1060,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_describe(session);
     stop_yaml(session);
     stop_kind(session);
+    stop_follow(session);
     stop_reports(session);
     stop_version(session);
     stop_watchers(session);
@@ -1210,6 +1245,7 @@ fn start(options: Options) -> Result<(), String> {
         kind_task: RefCell::new(None),
         report_task: RefCell::new(None),
         version_task: RefCell::new(None),
+        follow_task: RefCell::new(None),
         op_tasks: RefCell::new(Vec::new()),
     };
     stop_on_signal(&session)?;
@@ -1443,6 +1479,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
         Msg::CurrentPods(id, now) => apply_current_pods(app, id, now),
+        Msg::Follow(id, update) => apply_followed(app, id, *update),
         Msg::Op(id, answer) => on_op(app, session, id, answer),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
@@ -1502,6 +1539,7 @@ fn run(
         if problems_stale {
             refresh_problems(app, Timestamp::now());
         }
+        refresh_follow(app);
         refresh_reports(app);
         if let Some(name) = app.switch_request.take() {
             switch_context(app, session, name);
@@ -1549,6 +1587,7 @@ fn start_requests(app: &mut App, session: &Session) {
         begin_current_pods(session, request);
     }
     start_ops(app, session);
+    sync_follow(app, session);
     if let Some(request) = app.kind_request.take() {
         begin_kind(session, request);
     }
@@ -1615,6 +1654,7 @@ mod tests {
             kind_task: RefCell::new(None),
             report_task: RefCell::new(None),
             version_task: RefCell::new(None),
+            follow_task: RefCell::new(None),
             op_tasks: RefCell::new(Vec::new()),
         }
     }
@@ -2509,6 +2549,7 @@ mod tests {
         *session.kind_task.borrow_mut() = Some((1, pending()));
         *session.yaml_task.borrow_mut() = Some((1, pending()));
         *session.version_task.borrow_mut() = Some(pending());
+        *session.follow_task.borrow_mut() = Some((1, pending()));
         *session.report_task.borrow_mut() = Some((1, std::array::from_fn(|_| pending())));
         *session.describe_task.borrow_mut() = Some(DescribeTask {
             id: 1,
@@ -2521,6 +2562,7 @@ mod tests {
         assert!(session.report_task.borrow().is_none());
         assert!(session.describe_task.borrow().is_none());
         assert!(session.version_task.borrow().is_none());
+        assert!(session.follow_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
         assert_eq!(app.context, "dead[2J");
         assert_eq!(retry_target(&session), "dead\x1b[2J");
@@ -2546,6 +2588,16 @@ mod tests {
         );
         apply_msg(&mut app, &session, failed);
         assert!(app.failure.is_some());
+    }
+
+    #[test]
+    fn a_write_that_is_not_followed_any_more_has_no_watch() {
+        let session = session();
+        let app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let watch = session.runtime.spawn(std::future::pending::<()>());
+        *session.follow_task.borrow_mut() = Some((1, watch));
+        sync_follow(&app, &session);
+        assert!(session.follow_task.borrow().is_none());
     }
 
     #[test]

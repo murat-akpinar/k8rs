@@ -1,10 +1,12 @@
 use ratatui::crossterm::event::KeyCode;
 
+use super::follow::{clear_followed, follow, pods_before, saw_followed};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
 use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, visible_rows};
+use crate::follow::Before;
 use crate::k8s::{KindId, KindLoaded, Mark, bounded};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
 use crate::owner::{Owner, PodOwner, ReplicaSetRef, owner_of};
@@ -35,6 +37,8 @@ pub struct Confirm {
     pub seen: bool,
     pub needs_name: bool,
     pub typed: String,
+    // The pods that were there when it was sent, if they were known.
+    pub before: Option<Before>,
 }
 
 impl Confirm {
@@ -147,13 +151,18 @@ fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
 
 // By a key. What is over must be read first: a key that came with it does not clear it.
 pub fn clear_status(app: &mut App) {
+    if app.status.is_none() {
+        return clear_followed(app);
+    }
     app.status.take_if(|s| s.seen || s.mark.is_none());
 }
 
 // After every draw, like `saw_confirm`.
 pub fn saw_status(app: &mut App, drawn: bool) {
-    if let Some(status) = &mut app.status {
-        status.seen |= drawn;
+    match &mut app.status {
+        Some(status) => status.seen |= drawn,
+        None if drawn => saw_followed(app),
+        None => {}
     }
 }
 
@@ -273,6 +282,7 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
         seen: false,
         needs_name: false,
         typed: String::new(),
+        before: None,
     });
 }
 
@@ -301,6 +311,9 @@ pub fn apply_wait(app: &mut App, read: &ReplicaSetRef, owner: Result<Owner, Stri
 }
 
 pub fn confirm_key(app: &mut App, code: KeyCode) {
+    if code == KeyCode::Enter {
+        return send(app);
+    }
     let Some(c) = app.confirm.as_mut().filter(|c| c.stage != Stage::Sending) else {
         return;
     };
@@ -319,15 +332,21 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
             app.scale.take_if(|_| !c.can_cancel());
             cancel_confirm(app);
         }
-        KeyCode::Enter if c.can_confirm() && c.seen => {
-            c.stage = Stage::Sending;
-            app.op_requests.push(OpRequest {
-                id: c.id,
-                op: c.op.clone(),
-                step: Step::Send,
-            });
-        }
         _ => {}
+    }
+}
+
+fn send(app: &mut App) {
+    let ready = app.confirm.as_ref().filter(|c| c.can_confirm() && c.seen);
+    let before = ready.map(|c| pods_before(app, &c.op));
+    if let (Some(c), Some(before)) = (&mut app.confirm, before) {
+        c.before = before;
+        c.stage = Stage::Sending;
+        app.op_requests.push(OpRequest {
+            id: c.id,
+            op: c.op.clone(),
+            step: Step::Send,
+        });
     }
 }
 
@@ -403,6 +422,7 @@ fn done(app: &mut App, id: u64, message: &str) {
         None => say(app, Mark::Ok, &text),
         Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),
     }
+    follow(app, id, &c.op, c.before, text);
 }
 // --- END FEATURE: confirm-write ---
 
