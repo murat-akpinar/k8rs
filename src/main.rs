@@ -44,7 +44,7 @@ use kube::Api;
 use kube::core::{DynamicObject, NamespaceResourceScope};
 use kube::runtime::watcher;
 use tokio::runtime::Runtime;
-use tokio::sync::{mpsc as async_mpsc, watch};
+use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
@@ -210,9 +210,9 @@ struct Session {
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
     version_task: RefCell<Option<JoinHandle<()>>>,
-    // The last step of a write, until its answer is drawn. A context switch leaves it alone: its
-    // audit line has to be written.
-    op_task: RefCell<Option<OpTask>>,
+    // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
+    // them alone: their audit lines have to be written.
+    op_tasks: RefCell<Vec<OpTask>>,
 }
 
 // The handle gives what to say when k8rs is left before the answer was seen.
@@ -222,6 +222,8 @@ struct OpTask {
     what: String,
     label: String,
     handle: JoinHandle<Option<String>>,
+    // Closes when this step is over; the next one waits for it.
+    over: Option<oneshot::Receiver<()>>,
     // Ends this step but not its wait for the one before it, whose audit line would be lost.
     cut: AbortHandle,
     answered: bool,
@@ -602,11 +604,12 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let Some((ops, step)) = ops_for(app, step) else {
         return;
     };
-    let before = session.op_task.borrow_mut().take();
-    if let Some(task) = before.as_ref().filter(|t| t.step == Step::Check)
-        && step == Step::Cancel
+    let mut tasks = session.op_tasks.borrow_mut();
+    let before = tasks.last_mut().and_then(|t| t.over.take());
+    if step == Step::Cancel
+        && let Some(check) = tasks.pop_if(|t| t.step == Step::Check)
     {
-        task.cut.abort();
+        check.cut.abort();
     }
     let (tx, what, label) = (session.tx.clone(), op.what(), op.target().label());
     let (run, cut) = abortable(async move {
@@ -616,18 +619,21 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         let _ = tx.send(Msg::Op(id, answer));
         text
     });
+    let (running, over) = oneshot::channel::<()>();
     let handle = session.runtime.spawn(async move {
-        if let Some(task) = before {
-            let _ = task.handle.await;
+        let _running = running;
+        if let Some(before) = before {
+            let _ = before.await;
         }
         run.await.ok().flatten()
     });
-    *session.op_task.borrow_mut() = Some(OpTask {
+    tasks.push(OpTask {
         id,
         step,
         what,
         label,
         handle,
+        over: Some(over),
         cut,
         answered: false,
     });
@@ -643,13 +649,12 @@ async fn run_step(ops: &Ops, op: &Op, step: Step) -> OpAnswer {
     }
 }
 
+// Of a cancel only the reason: `finish_op` counts them.
 fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
     let name = op.target().label();
     match answer {
         OpAnswer::Checked(_) | OpAnswer::Cancelled(Ok(())) | OpAnswer::Refused(_) => None,
-        OpAnswer::Cancelled(Err(why)) => {
-            Some(format!("the audit log has no line for the cancel: {why}"))
-        }
+        OpAnswer::Cancelled(Err(why)) => Some(why.clone()),
         OpAnswer::Sent(Ok(outcome)) => {
             let message = outcome.message.replace('\n', " ");
             Some(format!("the {} of {name}: {message}", op.what()))
@@ -668,7 +673,7 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
         OpAnswer::Cancelled(_) => Step::Cancel,
         OpAnswer::Refused(_) => Step::Refuse,
     };
-    if let Some(task) = session.op_task.borrow_mut().as_mut() {
+    for task in session.op_tasks.borrow_mut().iter_mut() {
         task.answered |= (task.id, task.step) == (id, step);
     }
     apply_op(app, id, answer);
@@ -676,7 +681,7 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
 
 // After every draw: what the screen has said is not said again on leaving.
 fn forget_shown_op(session: &Session) {
-    session.op_task.borrow_mut().take_if(|t| t.answered);
+    session.op_tasks.borrow_mut().retain(|t| !t.answered);
 }
 
 fn start_ops(app: &mut App, session: &Session) {
@@ -694,18 +699,45 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
 
 // Leaving must neither lose the line of a cancel nor hang on a server that does not answer.
 fn finish_op(session: &Session, limit: Duration) -> Option<String> {
-    let task = session.op_task.borrow_mut().take()?;
-    let wait = async { tokio::time::timeout(limit, task.handle).await };
-    match session.runtime.block_on(wait) {
-        Ok(done) => done.ok().flatten(),
-        Err(_) => match task.step {
-            Step::Check | Step::Refuse => None,
-            Step::Send => Some(format!(
-                "no answer yet about the {} of {}. It may have been done; check it before you try again",
-                task.what, task.label
-            )),
-            Step::Cancel => Some("the audit log may have no line for the cancel".into()),
-        },
+    let tasks = session.op_tasks.take();
+    let mut told = Vec::new();
+    // The cancels without a line, by the reason; one that is not over yet has none.
+    let mut lost: Vec<(Option<String>, usize)> = Vec::new();
+    session.runtime.block_on(async {
+        let end = tokio::time::Instant::now() + limit;
+        for task in tasks {
+            let done = tokio::time::timeout_at(end, task.handle).await;
+            let text = done.map(|done| done.ok().flatten());
+            match (task.step, text) {
+                (Step::Cancel, Ok(None)) | (Step::Check | Step::Refuse, Err(_)) => {}
+                (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
+                (_, Ok(text)) => told.extend(text),
+                (Step::Send, Err(_)) => told.push(format!(
+                    "no answer yet about the {} of {}. It may have been done; check it before you try again",
+                    task.what, task.label
+                )),
+            }
+        }
+    });
+    told.extend(lost.into_iter().map(|(why, n)| lost_cancels(why, n)));
+    (!told.is_empty()).then(|| told.join("\n"))
+}
+
+fn count(lost: &mut Vec<(Option<String>, usize)>, why: Option<String>) {
+    match lost.iter_mut().find(|(known, _)| *known == why) {
+        Some((_, n)) => *n += 1,
+        None => lost.push((why, 1)),
+    }
+}
+
+fn lost_cancels(why: Option<String>, n: usize) -> String {
+    let cancels = match n {
+        1 => "the cancel".into(),
+        n => format!("{n} cancels"),
+    };
+    match why {
+        Some(why) => format!("the audit log has no line for {cancels}: {why}"),
+        None => format!("the audit log may have no line for {cancels}"),
     }
 }
 // --- END FEATURE: write-task ---
@@ -1178,7 +1210,7 @@ fn start(options: Options) -> Result<(), String> {
         kind_task: RefCell::new(None),
         report_task: RefCell::new(None),
         version_task: RefCell::new(None),
-        op_task: RefCell::new(None),
+        op_tasks: RefCell::new(Vec::new()),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -1239,7 +1271,9 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
                 .map_err(|err| format!("terminal error: {err}"));
             leave_terminal(terminal);
             if let Some(text) = leave_ops(&mut app, &session, OP_EXIT_LIMIT) {
-                let _ = writeln!(std::io::stderr(), "k8rs: {text}");
+                for line in text.lines() {
+                    let _ = writeln!(std::io::stderr(), "k8rs: {line}");
+                }
             }
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
                 // Not eprintln: it panics when the terminal is gone.
@@ -1581,7 +1615,7 @@ mod tests {
             kind_task: RefCell::new(None),
             report_task: RefCell::new(None),
             version_task: RefCell::new(None),
-            op_task: RefCell::new(None),
+            op_tasks: RefCell::new(Vec::new()),
         }
     }
 
@@ -2155,12 +2189,13 @@ mod tests {
         let handle = session
             .runtime
             .spawn(async move { run.await.ok().flatten() });
-        *session.op_task.borrow_mut() = Some(OpTask {
+        session.op_tasks.borrow_mut().push(OpTask {
             id: 1,
             step,
             what: "restart".into(),
             label: "lab/web".into(),
             handle,
+            over: None,
             cut,
             answered: false,
         });
@@ -2172,7 +2207,7 @@ mod tests {
             let session = session();
             let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
             give_ops(&mut app);
-            let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+            let (alive, gone) = oneshot::channel::<()>();
             running(&session, step, async move {
                 std::future::pending::<()>().await;
                 drop(alive);
@@ -2254,7 +2289,7 @@ mod tests {
         running(&session, Step::Send, async { Some("told".into()) });
         apply_msg(&mut app, &session, Msg::Op(7, sent()));
         forget_shown_op(&session);
-        assert!(session.op_task.borrow().is_some(), "of another dialog");
+        assert!(!session.op_tasks.borrow().is_empty(), "of another dialog");
         apply_msg(&mut app, &session, Msg::Op(1, sent()));
         forget_shown_op(&session);
         assert_eq!(finish_op(&session, Duration::from_millis(50)), None);
@@ -2335,6 +2370,85 @@ mod tests {
         drop(session);
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         assert_eq!(text.matches("\tcancelled\n").count(), 3, "{text:?}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_without_a_line_is_told_on_leaving_unless_it_was_on_the_screen() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Drawn {
+            Never,
+            BeforeTheNext,
+            AfterTheNext,
+        }
+        for drawn in [Drawn::Never, Drawn::BeforeTheNext, Drawn::AfterTheNext] {
+            let (tx, rx) = mpsc::channel();
+            let session = Session { tx, ..session() };
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let dir = std::env::temp_dir().join(format!("k8rs-lost-{}", std::process::id()));
+            let path = dir.join("audit.log");
+            // Nothing can be written to a directory.
+            std::fs::create_dir_all(&path).unwrap();
+            give_ops_with_log(&mut app, &path);
+            begin_op(&app, &session, restart_web(1, Step::Cancel));
+            let answer = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::fs::remove_dir(&path).unwrap();
+            if drawn == Drawn::AfterTheNext {
+                begin_op(&app, &session, restart_web(2, Step::Cancel));
+            }
+            apply_msg(&mut app, &session, answer);
+            if drawn != Drawn::Never {
+                forget_shown_op(&session);
+            }
+            if drawn != Drawn::AfterTheNext {
+                begin_op(&app, &session, restart_web(2, Step::Cancel));
+            }
+            let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+            let says = "the audit log has no line for the cancel: could not open ";
+            let named = told.as_deref().is_some_and(|text| text.starts_with(says));
+            assert_eq!(named, drawn == Drawn::Never, "{drawn:?}: {told:?}");
+            assert_eq!(told.is_some(), named, "{drawn:?}: {told:?}");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text.matches("\tcancelled\n").count(), 1, "{text:?}");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_dir(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn leaving_tells_every_step_and_counts_the_cancels_by_their_reason() {
+        let session = session();
+        running(&session, Step::Send, async { Some("sent".into()) });
+        for why in ["disk full", "no rights", "disk full"] {
+            running(&session, Step::Cancel, async { Some(why.into()) });
+        }
+        running(&session, Step::Cancel, async { None });
+        running(&session, Step::Cancel, std::future::pending());
+        let told = finish_op(&session, Duration::from_millis(50)).unwrap();
+        let says = "sent\n\
+            the audit log has no line for 2 cancels: disk full\n\
+            the audit log has no line for the cancel: no rights\n\
+            the audit log may have no line for the cancel";
+        assert_eq!(told, says);
+    }
+
+    #[test]
+    fn leaving_counts_every_cancel_whose_line_was_not_written_in_time() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let dir = std::env::temp_dir().join(format!("k8rs-late-{}", std::process::id()));
+        let path = dir.join("audit.log");
+        let log = audit::AuditLog::new(Some(path.clone()));
+        *log.stalls.lock().unwrap() = [400; 3].map(Duration::from_millis).into();
+        give_ops_with(&mut app, log);
+        for id in 1..=3 {
+            begin_op(&app, &session, restart_web(id, Step::Cancel));
+        }
+        let told = leave_ops(&mut app, &session, Duration::from_millis(600));
+        let says = "the audit log may have no line for 2 cancels";
+        assert_eq!(told.as_deref(), Some(says));
+        drop(session);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
     }

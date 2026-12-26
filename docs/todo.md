@@ -2205,11 +2205,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Several cancels in a row on a slow disk, then quit: one line may not be written. Reproduce it first with a test. See also "Leaving k8rs does not wait for a disk that hangs".
   - Acceptance: a test with a slow audit log and several cancels; every line is there, within `OP_EXIT_LIMIT`
 
-- [ ] Fix: a cancel whose audit line failed is not told when another step followed it
+- [x] Fix: a cancel whose audit line failed is not told when another step followed it
   - Found while fixing the box above, from reading, not reproduced: in `begin_op` (`src/main.rs`) a step waits for the one before it and drops what that one gives to say. When the first of two cancels cannot be written (disk full) and the second can, and k8rs is left before a draw, nothing says that a line is missing.
   - What was on the screen already must not be said again on leaving (`forget_shown_op`).
   - The same for lines that were not written in time (code review of the box above): steps wait for each other and `finish_op` gives all of them `OP_EXIT_LIMIT`. With 1.5 s per line and three cancels, the 2nd and 3rd are dropped, and the message speaks of one cancel. It has to say how many lines may be missing; show the user the text first.
   - Acceptance: a test with a log that fails once, two cancels and no draw; `leave_ops` names the missing line. With a draw between them it says nothing. A second test with lines slower than the limit: the message counts every cancel without a line.
+  - Text (user, 2026-12-26): counted by reason, `the audit log has no line for 2 cancels: <reason>` and `the audit log may have no line for 2 cancels`; one cancel keeps `the cancel`.
 
 - [ ] Mount options in event messages
   - Found at the security review of the volume findings: a storage driver may repeat its mount arguments in one line of a `FailedMount` message (`mount args: […]`), and those can hold a password. Problems, describe and the Events list show the message. Not seen; from memory of ceph-csi.
