@@ -188,6 +188,7 @@
 - Show a long name whole in the write dialogs
 - Do not restart a rollout paused under the open dialog
 - Do not restart when the dialog's sentence is no longer true
+- Count the pods a restart replaces when ordinals.start is set
 
 ### Maintenance
 

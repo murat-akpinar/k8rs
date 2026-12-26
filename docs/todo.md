@@ -2189,9 +2189,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test that changes the strategy to `Recreate` between the dry-run and the write: nothing is sent, the dialog says why, the audit log has the line; an unchanged object is still restarted
   - Tried on kind (v1.37.0): the strategy set to `Recreate` under the open dialog, then `Enter`: the generation stays the same and the dialog says why; asked again, the new sentence is there and the restart goes out.
 
-- [ ] Fix: the number of pods a restart replaces with `ordinals.start` and a `partition`
+- [x] Fix: the number of pods a restart replaces with `ordinals.start` and a `partition`
   - `statefulset` (`src/restart.rs`) takes the partition as an ordinal. Tried on kind in the review: Kubernetes does not behave so. Repeat it and write the numbers here before the code is changed.
+  - Measured on kind (v1.37.0), 3 replicas, pod UIDs before and after `kubectl rollout restart`: the partition is a count of pods from the first one, whatever `ordinals.start` is.
+    - `start` 0: partition 0 → 3 replaced, 2 → 1 (`-2`)
+    - `start` 5: partition 0 → 3 replaced, 1 → 2 (`-6`, `-7`), 2 → 1 (`-7`), 3, 5 and 7 → none
   - `a_statefulset_counts_only_the_pods_its_partition_lets_go` expects the wrong count for `of(3, 5, 7)`; show the user the old and the new expectation before the commit.
+  - Tried on kind (v1.37.0), `start` 5, 3 pods: the dialog says 1 of 3 for partition 2, and that nothing is replaced for partition 7.
 
 - [ ] Fix: the result of a write can be cleared before it was drawn
   - A key that arrives together with the answer clears the status line. Reproduce it first through `handle_key`.

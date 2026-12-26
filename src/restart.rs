@@ -77,9 +77,9 @@ fn deployment(name: &str, object: &Value) -> String {
 fn statefulset(name: &str, object: &Value) -> String {
     const ROLLING: &str = "/spec/updateStrategy/rollingUpdate";
     let pods = pods(object);
-    let first = number(object, "/spec/ordinals/start", 0);
     let partition = number(object, &format!("{ROLLING}/partition"), 0);
-    let kept = partition.saturating_sub(first).clamp(0, pods);
+    // A count from the first pod, whatever `ordinals.start` is: measured on kind v1.37.0.
+    let kept = partition.clamp(0, pods);
     let replaced = pods - kept;
     let limit = object.pointer(&format!("{ROLLING}/maxUnavailable"));
     let at_once = limit.map_or(1, |value| hundredths(value, pods) / 100);
@@ -237,10 +237,11 @@ mod tests {
             Its partition keeps the others as they are.",
         );
         assert_eq!(of(3, 0, 2), some);
-        assert_eq!(of(3, 5, 7), some, "a partition is an ordinal, not a count");
+        assert_eq!(of(3, 5, 2), some, "a partition is a count, not an ordinal");
         let kept = ok("Its partition keeps every pod of lab/web as it is, so nothing is replaced.");
         assert_eq!(of(3, 0, 3), kept);
         assert_eq!(of(3, 0, 9), kept);
+        assert_eq!(of(3, 5, 7), kept);
     }
 
     #[test]
