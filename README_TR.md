@@ -18,7 +18,8 @@ Rust ve [ratatui](https://ratatui.rs) ile yazılmış, Kubernetes için bir term
 Kümenin durumunu tek bakışta ve sade bir dille gösterir. Her görünümün yanında aynı
 veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da öğrenirsiniz.
 
-> **Alfa.** v1 yapım aşamasında ve **salt okunur**: k8rs kümenizde hiçbir şeyi değiştirmez.
+> **Alfa.** v1 yapım aşamasında. k8rs kümenizi yalnızca siz onaylayınca değiştirir;
+> `--read-only` ile hiçbir zaman değiştirmez.
 
 ## v1 kapsamı
 - **Overview:** context, Kubernetes sürümü, hazır/toplam node sayısı, faza göre pod sayıları, kümenin oluşturulma tarihi.

@@ -7,10 +7,9 @@ mod describe;
 mod drain;
 mod k8s;
 mod marks;
-// TODO: called by the box "Rollout restart from the UI" (docs/todo.md, Phase 6).
-#[allow(dead_code)]
 mod ops;
 mod owner;
+mod restart;
 mod rules;
 mod theme;
 mod ui;
@@ -56,13 +55,14 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::MarkRequest;
 use crate::app::{
-    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, OwnerRequest,
-    RETRY_SECONDS, ReportRequest, Subject, YamlRequest, apply_describe, apply_events, apply_hpas,
-    apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
-    apply_marks, apply_nodes, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
-    connect_ops, handle_key, handle_paste, open_contexts, refresh_owner, refresh_problems,
-    refresh_reports, reset_for_context, resume_view, retry_kind, retry_version, wake_in,
-    wants_retry, wants_version_retry,
+    App, DescribeEvent, DescribeRequest, KindRequest, LogEvent, LogRequest, Object, OpAnswer,
+    OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, Step, Subject, YamlRequest,
+    apply_describe, apply_events, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
+    apply_loaded, apply_log, apply_mark_change, apply_marks, apply_nodes, apply_op, apply_owner,
+    apply_pods, apply_reports, apply_version, apply_yaml, cancel_confirm, connect_ops, handle_key,
+    handle_paste, open_contexts, ops_for, refresh_owner, refresh_problems, refresh_reports,
+    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, wake_in, wants_retry,
+    wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -77,13 +77,14 @@ use crate::k8s::{
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::marks::{Marks, MarksFile};
+use crate::ops::{Op, Ops};
 use crate::owner::{Owner, read_owner};
 use crate::rules::PROBE_EVENTS;
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
 
 const USAGE: &str = "\
-k8rs - a read-only Kubernetes terminal UI
+k8rs - a Kubernetes terminal UI
 
 Usage: k8rs [OPTIONS]
 
@@ -149,6 +150,8 @@ const CONFIG_MAP_PAGE: u32 = 20;
 const WATCH_BUFFER: usize = 64;
 // How long leaving waits for a mark that is still being written.
 const MARKS_EXIT_LIMIT: Duration = Duration::from_secs(2);
+// The same for the audit line of a cancel, and for the answer to a write that was sent.
+const OP_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
 enum Msg {
     Terminal(Event),
@@ -165,6 +168,7 @@ enum Msg {
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Owner(u64, Result<Owner, String>),
+    Op(u64, OpAnswer),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
     Report(u64, ReportUpdate),
@@ -203,6 +207,18 @@ struct Session {
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
     version_task: RefCell<Option<JoinHandle<()>>>,
+    // The last step of a write, until its answer is drawn. A context switch leaves it alone: its
+    // audit line has to be written.
+    op_task: RefCell<Option<OpTask>>,
+}
+
+// The handle gives what to say when k8rs is left before the answer was seen.
+struct OpTask {
+    id: u64,
+    step: Step,
+    label: String,
+    handle: JoinHandle<Option<String>>,
+    answered: bool,
 }
 
 // The watches of the open describe view; aborting them ends the forwarders too.
@@ -561,6 +577,118 @@ fn begin_owner(session: &Session, request: OwnerRequest) {
     });
 }
 
+// --- START FEATURE: write-task ---
+// One step of a write at a time, off the event loop. Only a dry-run is ever cut short, by the
+// cancel that follows it; what was sent runs to its end and to its audit line.
+fn begin_op(app: &App, session: &Session, request: OpRequest) {
+    let OpRequest { id, op, step } = request;
+    // A dialog opens only with an `Ops`, and both go with the context.
+    let Some((ops, step)) = ops_for(app, step) else {
+        return;
+    };
+    let before = session.op_task.borrow_mut().take();
+    if let Some(task) = before.as_ref().filter(|t| t.step == Step::Check)
+        && step == Step::Cancel
+    {
+        task.handle.abort();
+    }
+    let (tx, label) = (session.tx.clone(), op.target().label());
+    let handle = session.runtime.spawn(async move {
+        if let Some(task) = before {
+            // An aborted one ends here too; its answer is of no use any more.
+            let _ = task.handle.await;
+        }
+        let answer = run_step(&ops, &op, step).await;
+        let text = unseen(&answer, &op);
+        // A closed channel means the UI has already exited.
+        let _ = tx.send(Msg::Op(id, answer));
+        text
+    });
+    *session.op_task.borrow_mut() = Some(OpTask {
+        id,
+        step,
+        label,
+        handle,
+        answered: false,
+    });
+}
+
+async fn run_step(ops: &Ops, op: &Op, step: Step) -> OpAnswer {
+    let why = |err: anyhow::Error| bounded(&format!("{err:#}"));
+    match step {
+        Step::Check => OpAnswer::Checked(ops.check(op).await.map_err(why)),
+        Step::Send => OpAnswer::Sent(ops.apply(op).await.map_err(why)),
+        Step::Cancel => OpAnswer::Cancelled(ops.cancel(op).map_err(why)),
+        Step::Refuse => OpAnswer::Refused(ops.refuse(op).map_err(why)),
+    }
+}
+
+fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
+    let name = op.target().label();
+    match answer {
+        OpAnswer::Checked(_) | OpAnswer::Cancelled(Ok(())) | OpAnswer::Refused(_) => None,
+        OpAnswer::Cancelled(Err(why)) => {
+            Some(format!("the audit log has no line for the cancel: {why}"))
+        }
+        OpAnswer::Sent(Ok(outcome)) => {
+            let message = outcome.message.replace('\n', " ");
+            Some(format!("the restart of {name}: {message}"))
+        }
+        OpAnswer::Sent(Err(why)) => Some(format!(
+            "the restart of {name} was not sent: the audit log cannot be written: {why}"
+        )),
+    }
+}
+
+fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
+    let step = match &answer {
+        OpAnswer::Checked(_) => Step::Check,
+        OpAnswer::Sent(_) => Step::Send,
+        OpAnswer::Cancelled(_) => Step::Cancel,
+        OpAnswer::Refused(_) => Step::Refuse,
+    };
+    if let Some(task) = session.op_task.borrow_mut().as_mut() {
+        task.answered |= (task.id, task.step) == (id, step);
+    }
+    apply_op(app, id, answer);
+}
+
+// After every draw: what the screen has said is not said again on leaving.
+fn forget_shown_op(session: &Session) {
+    session.op_task.borrow_mut().take_if(|t| t.answered);
+}
+
+fn start_ops(app: &mut App, session: &Session) {
+    for request in std::mem::take(&mut app.op_requests) {
+        begin_op(app, session, request);
+    }
+}
+
+// However the event loop ended.
+fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String> {
+    cancel_confirm(app);
+    start_ops(app, session);
+    finish_op(session, limit)
+}
+
+// Leaving must neither lose the line of a cancel nor hang on a server that does not answer.
+fn finish_op(session: &Session, limit: Duration) -> Option<String> {
+    let task = session.op_task.borrow_mut().take()?;
+    let wait = async { tokio::time::timeout(limit, task.handle).await };
+    match session.runtime.block_on(wait) {
+        Ok(done) => done.ok().flatten(),
+        Err(_) => match task.step {
+            Step::Check | Step::Refuse => None,
+            Step::Send => Some(format!(
+                "no answer yet about the restart of {}. It may have been done; check it before you try again",
+                task.label
+            )),
+            Step::Cancel => Some("the audit log may have no line for the cancel".into()),
+        },
+    }
+}
+// --- END FEATURE: write-task ---
+
 fn stop_yaml(session: &Session) {
     if let Some((_, handle)) = session.yaml_task.borrow_mut().take() {
         handle.abort();
@@ -836,6 +964,9 @@ fn switch_context(app: &mut App, session: &Session, name: String) {
 }
 
 fn leave_context(app: &mut App, session: &Session, name: &str) {
+    // The reset drops the requests and the `Ops` that would log a cancel.
+    cancel_confirm(app);
+    start_ops(app, session);
     session.epoch.set(session.epoch.get() + 1);
     session.connected.set(false);
     stop_log(session);
@@ -1025,6 +1156,7 @@ fn start(options: Options) -> Result<(), String> {
         kind_task: RefCell::new(None),
         report_task: RefCell::new(None),
         version_task: RefCell::new(None),
+        op_task: RefCell::new(None),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -1075,15 +1207,18 @@ fn add_paste_panic_hook() {
     }));
 }
 
-fn run_in_terminal(app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
+fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
     add_paste_panic_hook();
     match ratatui::try_init() {
         Ok(mut terminal) => {
             begin_load(&session);
             let result = execute!(std::io::stdout(), EnableBracketedPaste)
-                .and_then(|()| run(&mut terminal, app, &session, &rx))
+                .and_then(|()| run(&mut terminal, &mut app, &session, &rx))
                 .map_err(|err| format!("terminal error: {err}"));
             leave_terminal(terminal);
+            if let Some(text) = leave_ops(&mut app, &session, OP_EXIT_LIMIT) {
+                let _ = writeln!(std::io::stderr(), "k8rs: {text}");
+            }
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
                 // Not eprintln: it panics when the terminal is gone.
                 let _ = writeln!(std::io::stderr(), "k8rs: {text}");
@@ -1251,6 +1386,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
+        Msg::Op(id, answer) => on_op(app, session, id, answer),
         Msg::Kind(id, update) => on_kind_update(app, session, id, *update),
         Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Report(id, update) => apply_reports(app, id, update),
@@ -1274,7 +1410,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
 
 fn run(
     terminal: &mut DefaultTerminal,
-    mut app: App,
+    app: &mut App,
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
@@ -1283,14 +1419,19 @@ fn run(
         app.now = Timestamp::now();
         let size = terminal.size()?;
         (app.width, app.height) = (size.width, size.height);
-        terminal.draw(|frame| ui::draw(frame, &app))?;
+        terminal.draw(|frame| ui::draw(frame, app))?;
+        let fits = ui::fits(app.width, app.height);
+        saw_confirm(app, fits);
+        if fits {
+            forget_shown_op(session);
+        }
         #[cfg(debug_assertions)]
         if std::env::var_os("K8RS_TEST_PANIC").is_some() {
             panic!("K8RS_TEST_PANIC is set");
         }
         // Blocks until a key, a resize or a cluster change, or until the next finding is due:
         // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
-        let wake = wake_in(&app, Timestamp::now());
+        let wake = wake_in(app, Timestamp::now());
         let first = match wait(rx, wake) {
             Wait::Closed => break,
             Wait::Woke => None,
@@ -1298,19 +1439,19 @@ fn run(
         };
         let mut problems_stale = first.is_none();
         for msg in first.into_iter().chain(rx.try_iter()) {
-            problems_stale |= apply_msg(&mut app, session, msg);
+            problems_stale |= apply_msg(app, session, msg);
         }
         if problems_stale {
-            refresh_problems(&mut app, Timestamp::now());
+            refresh_problems(app, Timestamp::now());
         }
-        refresh_reports(&mut app);
+        refresh_reports(app);
         if let Some(name) = app.switch_request.take() {
-            switch_context(&mut app, session, name);
+            switch_context(app, session, name);
         }
-        if wants_retry(&mut app, false) {
+        if wants_retry(app, false) {
             begin_attempt(session);
         }
-        start_requests(&mut app, session);
+        start_requests(app, session);
     }
     Ok(())
 }
@@ -1346,6 +1487,7 @@ fn start_requests(app: &mut App, session: &Session) {
     if let Some(request) = app.owner_request.take() {
         begin_owner(session, request);
     }
+    start_ops(app, session);
     if let Some(request) = app.kind_request.take() {
         begin_kind(session, request);
     }
@@ -1362,8 +1504,9 @@ fn start_requests(app: &mut App, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{has_ops, write_ops};
+    use crate::app::{give_ops, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
+    use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -1411,6 +1554,7 @@ mod tests {
             kind_task: RefCell::new(None),
             report_task: RefCell::new(None),
             version_task: RefCell::new(None),
+            op_task: RefCell::new(None),
         }
     }
 
@@ -1965,6 +2109,148 @@ mod tests {
         )
     }
 
+    fn restart_web(id: u64, step: Step) -> OpRequest {
+        let op = Op::RolloutRestart(ops::Target {
+            kind: ops::Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: "u".into(),
+        });
+        OpRequest { id, op, step }
+    }
+
+    fn running(
+        session: &Session,
+        step: Step,
+        run: impl Future<Output = Option<String>> + Send + 'static,
+    ) {
+        let handle = session.runtime.spawn(run);
+        *session.op_task.borrow_mut() = Some(OpTask {
+            id: 1,
+            step,
+            label: "lab/web".into(),
+            handle,
+            answered: false,
+        });
+    }
+
+    #[test]
+    fn a_cancel_cuts_a_running_dry_run_short_but_never_a_write() {
+        for (step, cut) in [(Step::Check, true), (Step::Send, false)] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            give_ops(&mut app);
+            let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+            running(&session, step, async move {
+                std::future::pending::<()>().await;
+                drop(alive);
+                None
+            });
+            begin_op(&app, &session, restart_web(1, Step::Cancel));
+            let wait = async { tokio::time::timeout(Duration::from_millis(300), gone).await };
+            assert_eq!(session.runtime.block_on(wait).is_ok(), cut, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn leaving_waits_for_the_answer_but_not_for_ever_and_says_what_is_not_known() {
+        let session = session();
+        let limit = Duration::from_millis(50);
+        assert_eq!(finish_op(&session, limit), None);
+        running(&session, Step::Send, async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            Some("the restart of lab/web: Done.".into())
+        });
+        let done = finish_op(&session, limit);
+        assert_eq!(done.as_deref(), Some("the restart of lab/web: Done."));
+        running(&session, Step::Send, std::future::pending());
+        let text = finish_op(&session, limit).unwrap();
+        assert!(
+            text.starts_with("no answer yet about the restart of lab/web."),
+            "{text}"
+        );
+        running(&session, Step::Check, std::future::pending());
+        assert_eq!(finish_op(&session, limit), None);
+    }
+
+    #[test]
+    fn an_answer_is_told_on_leaving_only_when_no_frame_has_shown_it() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let sent = || {
+            let message = "Done.".into();
+            OpAnswer::Sent(Ok(ops::Outcome { ok: true, message }))
+        };
+        running(&session, Step::Send, async { Some("told".into()) });
+        apply_msg(&mut app, &session, Msg::Op(1, sent()));
+        let told = finish_op(&session, Duration::from_millis(50));
+        assert_eq!(told.as_deref(), Some("told"), "nothing was drawn since");
+
+        running(&session, Step::Send, async { Some("told".into()) });
+        apply_msg(&mut app, &session, Msg::Op(7, sent()));
+        forget_shown_op(&session);
+        assert!(session.op_task.borrow().is_some(), "of another dialog");
+        apply_msg(&mut app, &session, Msg::Op(1, sent()));
+        forget_shown_op(&session);
+        assert_eq!(finish_op(&session, Duration::from_millis(50)), None);
+    }
+
+    #[test]
+    fn a_closed_guard_sends_nothing_and_still_leaves_a_line_of_every_try() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let path =
+            std::env::temp_dir().join(format!("k8rs-guard-{}/audit.log", std::process::id()));
+        give_ops_with_log(&mut app, &path);
+        app.marks = Marks::of(&["dev"]);
+        for step in [Step::Check, Step::Send, Step::Cancel] {
+            begin_op(&app, &session, restart_web(1, step));
+            assert_eq!(finish_op(&session, Duration::from_secs(5)), None);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let outcomes: Vec<&str> = text.lines().filter_map(|l| l.rsplit('\t').next()).collect();
+        let refused = "refused: writes are off in this context now";
+        assert_eq!(outcomes, [refused, refused, "cancelled"]);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn leaving_a_dialog_leaves_a_cancelled_line_whatever_ended_it() {
+        type Leave = fn(&mut App, &Session) -> Option<String>;
+        let limit = Duration::from_secs(5);
+        let quit: Leave = |app, session| leave_ops(app, session, Duration::from_secs(5));
+        // `Esc` and the keys of a switch can be handled before the next draw.
+        let switch: Leave = |app, session| {
+            apply_msg(app, session, key(KeyCode::Esc, KeyModifiers::NONE));
+            leave_context(app, session, "other");
+            None
+        };
+        for (name, leave) in [("quit", quit), ("switch", switch)] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let dir = std::env::temp_dir().join(format!("k8rs-{name}-{}", std::process::id()));
+            let path = dir.join("audit.log");
+            give_ops_with_log(&mut app, &path);
+            let owned = serde_json::json!({"metadata": {"name": "db-0", "namespace": "lab",
+                "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db",
+                    "uid": "u", "controller": true}]}});
+            let pod = serde_json::from_value(owned).unwrap();
+            apply_pods(&mut app, KindUpdate::Listed(vec![pod]));
+            app.tab = crate::app::Tab::Pods;
+            let t = key(KeyCode::Char('t'), KeyModifiers::NONE);
+            apply_msg(&mut app, &session, t);
+            app.op_requests.clear();
+            assert!(app.confirm.is_some());
+            assert_eq!(leave(&mut app, &session), None);
+            assert_eq!(finish_op(&session, limit), None);
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(text.ends_with("\tcancelled\n"), "{name}: {text:?}");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::remove_dir(&dir).unwrap();
+        }
+    }
+
     // Run with `cargo test --locked -- --ignored ops_restart`. It restarts `lab/web`.
     #[test]
     #[ignore = "writes to kind-k8rs; needs seed-extra"]
@@ -1979,11 +2265,13 @@ mod tests {
         let audit = audit::AuditLog::new(Some(path.clone()));
         let ops = ops::Ops::new(context, cluster.watch_client.clone(), audit);
         let state = || runtime.block_on(web_state(&cluster.client));
-        let restart = |uid: &str| ops::Op::RolloutRestart {
-            kind: ops::Workload::Deployment,
-            namespace: "lab".into(),
-            name: "web".into(),
-            uid: uid.into(),
+        let restart = |uid: &str| {
+            ops::Op::RolloutRestart(ops::Target {
+                kind: ops::Workload::Deployment,
+                namespace: "lab".into(),
+                name: "web".into(),
+                uid: uid.into(),
+            })
         };
         let before = state();
         let other = restart("00000000-0000-0000-0000-000000000000");

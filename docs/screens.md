@@ -3492,13 +3492,16 @@ A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at
 
 - **One order from top to bottom:** what will happen, warnings (`◷`), the context it happens in, the API server's verdict, the input if there is one. The keys that work are in the bottom border and on the key line.
 - **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`.
+- **`Enter` counts only once the accepted dialog has been drawn:** a key typed ahead of the answer, or in a window that is too small to show the dialog, confirms nothing.
 - **The target is fixed when the dialog opens.** A change in the list behind it does not change it. A context switch closes it.
 - **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
 - **A name or a number is typed by hand:** a paste into a dialog's input does nothing. Typing it is the moment to read it.
 - **While a call is on its way** (`◌ Sending…`) no key works except Ctrl+C.
-- **After it:** on success the dialog closes and the status line says so. On failure it stays open and says why, so a failure is never missed.
+- **After it:** on success the dialog closes and the status line says so. On failure it stays open and says why, so a failure is never missed; `Esc` closes it only once it was on the screen.
 - **The server's reason** goes through `strip_control` and `bounded` like all API text, and takes at most 3 rows.
-- A long name is cut with `…` in the title; in the name prompt it goes on in the next row, because it has to be typed.
+- **`Esc` and `q` leave a `cancelled` line in the audit log** while the dry-run is asked or accepted. After a refusal or a failure there is nothing left to cancel: the border says `esc close`, and no line is written.
+- **Leaving k8rs** waits up to 2 s for an audit line, or for the answer of a write that is on its way, and says on the terminal how that write ended or that it is not known.
+- A long name is cut with `…` in the title and in the sentences; in the name prompt it goes on in the next row, because it has to be typed.
 
 The verdict row:
 
@@ -3511,7 +3514,10 @@ The verdict row:
 | not answered | `× Kubernetes did not answer the dry-run, so nothing was changed.` and the reason |
 | sending | `◌ Sending…` |
 | failed after an accepted dry-run | `× Not done.` and the reason |
-| no answer after sending | `× No answer. It may have been done; check the list before you try again.` |
+| no answer after sending | `× No answer. It may have been done; check the list before you try again.` and the reason |
+| the object was made anew under the same name | `× lab/web was deleted and made again since you chose it. Close this and choose it again.`; as the reason under `Dry-run rejected…` or `Not done.` when the server is the one that says it |
+| the object is gone, or cannot be read | `× lab/web no longer exists.` · `× You may not do this: 403, get deployments in namespace lab.` · `× lab/web could not be read, so nothing was changed.` and the reason (no dry-run) |
+| writes went off while the dialog was open | `× Not sent: writes are off in this context now.` |
 | the audit log cannot be written | `× Not sent: the audit log cannot be written.` and the path and reason |
 
 ### Confirmation
@@ -3610,12 +3616,20 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, Recreate Deployment | Kubernetes stops all N pods of lab/web first and then starts new ones. In between the app is down. |
 | Restart, StatefulSet | Kubernetes replaces the N pods of lab/db one after the other, the last one first. |
 | Restart, DaemonSet | Kubernetes replaces the pod of kube-system/kindnet on every node, a few nodes at a time. |
+| Restart, one pod wanted | Kubernetes replaces the pod of lab/web with a new one. · Recreate, or a StatefulSet: Kubernetes stops the pod of lab/web first and then starts a new one. In between the app is down. |
+| Restart, a Deployment or a StatefulSet whose `maxUnavailable` lets every pod go | Kubernetes may stop all 3 pods of lab/web before the new ones are ready. In between the app can be down. · one pod: Kubernetes may stop the pod of lab/web before the new one is ready. In between the app can be down. |
+| Restart, a StatefulSet with `maxUnavailable` above 1 | Kubernetes replaces the 5 pods of lab/db, up to 3 at a time, the last ones first. |
+| Restart, a DaemonSet whose `maxUnavailable` lets every node go | Kubernetes replaces the pod of kube-system/kindnet on every node, maybe on all of them at once. |
+| Restart, no pod wanted | lab/web has no pods now, so nothing is replaced. |
+| Restart, StatefulSet with a `partition` | Kubernetes replaces 1 of the 3 pods of lab/db, the last one first. Its partition keeps the others as they are. · Its partition keeps every pod of lab/db as it is, so nothing is replaced. |
 | Restart, `OnDelete` strategy | Nothing restarts by itself: lab/db replaces a pod only after you delete it. The new pod then uses the new template. |
 | Restart, paused Deployment | `×` The rollout of lab/web is paused, so a restart would do nothing until it is resumed. (refused, no dry-run) |
 | Scale up / down | 2 → 3: one more pod is started. · 3 → 1: 2 pods are stopped. |
 | Scale to 0 | 2 → 0: every web pod stops. |
 | Cordon | No new pods are placed on worker-2. The pods that run there stay. |
 | Uncordon | worker-2 takes new pods again. Pods that left it do not come back by themselves. |
+
+A restart that replaces pods while the app stays up ends with `Nothing else about lab/web changes.` The sentence comes from a read of the object when the dialog opens; until it answers only the context and `◌ Asking Kubernetes…` are there. A long context name takes a second row; a longer one keeps its end after `…`.
 
 When a dialog was opened on a pod, its first row says whose pod it is: `web-55ff88695f-l9gft belongs to the Deployment lab/web.`
 
@@ -4100,6 +4114,11 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | going on | `◌ lab/web: 1 of 2 new pods ready` · scaling down: `◌ lab/web: 2 pods still have to stop` |
 | stuck | `× lab/web: 0 of 1 new pods ready · ImagePullBackOff: the image busybox:doesnotexist could not be pulled…` (the sentence of Problems) |
 | done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` |
+| a restart was accepted | `✓ lab/web: restart accepted`; `◷ lab/web: restart accepted. The audit log has no line for this result: <reason>` |
+| `t` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog opens; any key stops the waiting |
+| that read finds nothing to restart, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` · `× web-1-x: owner unknown: you may not get replicasets (403)` |
+| a write key on a context with a name clash | `× Writes are off: two kubeconfig files use the same name (x shows which)` |
+| a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 
@@ -4123,7 +4142,8 @@ The pod popup gets the owner and, under a rule, the keys that work on this pod. 
   | its ReplicaSet is gone | `not known: its ReplicaSet was deleted` |
   | any other failure | `not known: <reason>`; opening the popup again asks again |
 
-- Under `--read-only` only `l`, `d` and `y` are listed.
+- Under `--read-only` and on a name clash only `l`, `d` and `y` are listed.
+- The row that names the owner appears once the owner is known.
 - At 80×24 the blank lines go. When it is still too high, the container rows are cut first, then the end of "What it means", each with a `…` row in its place; the next step and the keys always stay.
 
 A pod with an owner, 120×36:
@@ -4313,6 +4333,9 @@ The other write keys, each in its own group: Problems `u` go back to the previou
 | writes on | `k8rs changes the cluster only after you confirm.` · `Every try is written to the audit log.` |
 | `--read-only` | `k8rs only reads. It never changes your cluster.` · `The $ line shows the same view as kubectl.` (as today, without any write key) |
 | protected, writes off | `Writes are off: this context is protected.` · `Any write key asks for its name to turn them on.` |
+| name clash | `Writes are off: two files use the same name.` · `x shows which. Rename it, or start with one file.` (without any write key) |
+
+Until k8rs is connected the lines are those of `--read-only`. Over a dialog the help lists its keys under `In a dialog`: `Enter` confirm (only once it works) · `Esc` cancel, or close.
 
 ### Header: read-only, protected, forwards
 
@@ -4413,7 +4436,7 @@ Where that is not true, the first sentence says what is (user, 2026-12-25):
 | has a name clash, with or without `--read-only` | Writes stay off here because of the name clash. Once that is fixed, k8rs can change this cluster. |
 | `--read-only` | Writes stay off now because of --read-only. Without it, k8rs can change this cluster. |
 
-A context with a name clash never opens "Writes are off": typing its name would not turn them on (decision 015).
+A context with a name clash never opens "Writes are off": typing its name would not turn them on (decision 015). A write key there says why in the status line.
 
 ## States
 

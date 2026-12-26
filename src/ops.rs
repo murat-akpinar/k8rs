@@ -9,6 +9,8 @@ use kube::{Api, Client};
 
 use crate::audit::{AuditEntry, AuditLog};
 use crate::k8s::{API_TIMEOUT, ApiFailure, Failure, ShellCommand, bounded, named_command, within};
+use crate::restart::consequence;
+use crate::ui::fit_text;
 
 // --- START FEATURE: write-gate ---
 // The only file that may change the cluster (decision 014; clippy.toml bans the calls elsewhere).
@@ -31,6 +33,8 @@ pub struct Target {
 
 impl Workload {
     // A DaemonSet runs one pod per node, so it has no number to set.
+    // TODO: the box "Scale" (docs/todo.md, Phase 6) uses it outside the tests.
+    #[cfg(test)]
     pub fn can_scale(self) -> bool {
         self != Self::DaemonSet
     }
@@ -58,24 +62,27 @@ impl Workload {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    RolloutRestart {
-        kind: Workload,
-        namespace: String,
-        name: String,
-        uid: String,
-    },
+    RolloutRestart(Target),
+}
+
+impl Target {
+    // For a sentence on the screen, never for a call: it is cleaned and cut.
+    pub fn label(&self) -> String {
+        let name = bounded(&format!("{}/{}", self.namespace, self.name));
+        fit_text(&name, LABEL_MAX)
+    }
 }
 
 impl Op {
+    pub fn target(&self) -> &Target {
+        let Self::RolloutRestart(target) = self;
+        target
+    }
+
     pub fn kubectl(&self) -> ShellCommand {
-        let Self::RolloutRestart {
-            kind,
-            namespace,
-            name,
-            ..
-        } = self;
-        let flags = ShellCommand::default().namespace(Some(namespace));
-        named_command(kind.restart_command(), &[name], flags)
+        let target = self.target();
+        let flags = ShellCommand::default().namespace(Some(&target.namespace));
+        named_command(target.kind.restart_command(), &[&target.name], flags)
     }
 }
 
@@ -85,6 +92,14 @@ impl Op {
 pub struct Verdict {
     pub allowed: bool,
     pub message: String,
+}
+
+// What a dialog shows before `Enter`: what the change will do, when that could be read, and whether
+// it may go on.
+#[derive(Debug, PartialEq)]
+pub struct Checked {
+    pub consequence: Option<String>,
+    pub verdict: Verdict,
 }
 
 #[derive(Debug, PartialEq)]
@@ -99,6 +114,7 @@ pub struct Ops {
     audit: AuditLog,
 }
 
+const LABEL_MAX: usize = 60;
 const FIELD_MANAGER: &str = "k8rs";
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
@@ -111,6 +127,36 @@ impl Ops {
             client,
             audit,
         }
+    }
+
+    // The dry-run, after a read that says what the change will do or why it would be pointless.
+    pub async fn check(&self, op: &Op) -> Result<Checked> {
+        let (consequence, verdict) = match self.consequence(op.target()).await {
+            Ok(text) => (Some(text), self.dry_run(op).await?),
+            Err(message) => {
+                self.record(op, &format!("refused: {message}"))?;
+                let allowed = false;
+                (None, Verdict { allowed, message })
+            }
+        };
+        Ok(Checked {
+            consequence,
+            verdict,
+        })
+    }
+
+    async fn consequence(&self, target: &Target) -> Result<String, String> {
+        let read = within(API_TIMEOUT, self.api(target).get(&target.name)).await;
+        let object = read.map_err(|err| unread(target, err))?;
+        if object.metadata.uid.as_deref() != Some(&target.uid) {
+            return Err(made_anew(target));
+        }
+        consequence(target, &object.data)
+    }
+
+    fn api(&self, target: &Target) -> Api<DynamicObject> {
+        let resource = target.kind.resource();
+        Api::namespaced_with(self.client.clone(), &target.namespace, &resource)
     }
 
     pub async fn dry_run(&self, op: &Op) -> Result<Verdict> {
@@ -134,42 +180,35 @@ impl Ops {
         Ok(outcome)
     }
 
+    pub fn refuse(&self, op: &Op) -> Result<()> {
+        self.record(op, "refused: writes are off in this context now")
+    }
+
     pub fn cancel(&self, op: &Op) -> Result<()> {
         self.record(op, "cancelled")
     }
 
     async fn send(&self, op: &Op, dry_run: bool) -> kube::Result<DynamicObject> {
-        let Op::RolloutRestart {
-            kind,
-            namespace,
-            name,
-            uid,
-        } = op;
-        let api: Api<DynamicObject> =
-            Api::namespaced_with(self.client.clone(), namespace, &kind.resource());
+        let target = op.target();
         let params = PatchParams {
             dry_run,
             field_manager: Some(FIELD_MANAGER.into()),
             ..PatchParams::default()
         };
-        let patch = Patch::Strategic(restart_patch(uid, Timestamp::now()));
+        let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
         // The client is the one of the watches, whose own limit is minutes long.
-        within(API_TIMEOUT, api.patch(name, &params, &patch)).await
+        let call = self.api(target);
+        within(API_TIMEOUT, call.patch(&target.name, &params, &patch)).await
     }
 
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
-        let Op::RolloutRestart {
-            kind,
-            namespace,
-            name,
-            ..
-        } = op;
+        let target = op.target();
         let entry = AuditEntry {
             at: Timestamp::now(),
             context: self.context.clone(),
-            namespace: Some(namespace.clone()),
-            kind: kind.resource().kind,
-            name: name.clone(),
+            namespace: Some(target.namespace.clone()),
+            kind: target.kind.kind(),
+            name: target.name.clone(),
             kubectl: op.kubectl().to_string(),
             outcome: outcome.replace('\n', " "),
         };
@@ -186,6 +225,40 @@ fn restart_patch(uid: &str, now: Timestamp) -> Value {
     })
 }
 
+fn made_anew(target: &Target) -> String {
+    let name = target.label();
+    format!("{name} was deleted and made again since you chose it. Close this and choose it again.")
+}
+
+fn may_not(verb: &str, target: &Target) -> String {
+    let resource = target.kind.resource().plural;
+    let namespace = &target.namespace;
+    bounded(&format!(
+        "You may not do this: 403, {verb} {resource} in namespace {namespace}."
+    ))
+}
+
+fn unread(target: &Target, err: kube::Error) -> String {
+    let (name, failure) = (target.label(), Failure::from_error(&err.into()));
+    match failure.kind {
+        ApiFailure::Denied => may_not("get", target),
+        ApiFailure::NotFound => format!("{name} no longer exists."),
+        _ => format!(
+            "{name} could not be read, so nothing was changed.\n{}",
+            failure.text
+        ),
+    }
+}
+
+// The server only says "field is immutable" of a uid that is no longer the object's.
+fn names_the_uid(err: &kube::Error) -> bool {
+    let kube::Error::Api(status) = err else {
+        return false;
+    };
+    let mut causes = status.details.iter().flat_map(|d| &d.causes);
+    causes.any(|c| c.field == "metadata.uid")
+}
+
 enum Refusal {
     NotAllowed(String),
     Rejected(String),
@@ -200,17 +273,12 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     let answered = matches!(&err, kube::Error::Api(status) if REFUSED.contains(&status.code));
     let failed = matches!(&err, kube::Error::Api(status) if status.code >= REFUSED.end);
     let missing_right = matches!(&err, kube::Error::Api(status) if status.message.contains("cannot patch resource"));
+    if names_the_uid(&err) {
+        return Refusal::Rejected(made_anew(op.target()));
+    }
     let failure = Failure::from_error(&err.into());
     match failure.kind {
-        ApiFailure::Denied if missing_right => {
-            let Op::RolloutRestart {
-                kind, namespace, ..
-            } = op;
-            let resource = kind.resource().plural;
-            let text =
-                format!("You may not do this: 403, patch {resource} in namespace {namespace}.");
-            Refusal::NotAllowed(bounded(&text))
-        }
+        ApiFailure::Denied if missing_right => Refusal::NotAllowed(may_not("patch", op.target())),
         ApiFailure::LoginExpired => Refusal::Rejected(failure.text),
         _ if answered => Refusal::Rejected(failure.text),
         _ if failed => Refusal::Failed(failure.text),
@@ -269,12 +337,12 @@ mod tests {
     use tokio::runtime::Runtime;
 
     fn op() -> Op {
-        Op::RolloutRestart {
+        Op::RolloutRestart(Target {
             kind: Workload::Deployment,
             namespace: "lab".into(),
             name: "web".into(),
             uid: "u-1".into(),
-        }
+        })
     }
 
     // A local API server that gives every request the same answer; the receiver gets each request.
@@ -464,6 +532,71 @@ mod tests {
             "Dry-run rejected, so nothing was changed.\nfailed calling webhook \"x\""
         );
         assert_eq!(sent, format!("{NO_ANSWER}\nfailed calling webhook \"x\""));
+    }
+
+    #[test]
+    fn an_object_made_anew_under_the_same_name_is_not_called_an_immutable_field() {
+        let refused = || {
+            let body = json!({"status": "Failure", "code": 422, "reason": "Invalid",
+                "message": "metadata.uid: Invalid value: \"u-1\": field is immutable",
+                "details": {"causes": [{"field": "metadata.uid"}]}});
+            kube::Error::Api(Box::new(k8s_openapi::serde_json::from_value(body).unwrap()))
+        };
+        let anew = "lab/web was deleted and made again since you chose it. \
+                    Close this and choose it again.";
+        assert_eq!(
+            verdict(&op(), Err(refused())).message,
+            format!("Dry-run rejected, so nothing was changed.\n{anew}")
+        );
+        assert_eq!(
+            outcome(&op(), Err(refused())).message,
+            format!("Not done.\n{anew}")
+        );
+    }
+
+    #[test]
+    fn a_check_ends_with_the_read_when_a_restart_makes_no_sense() {
+        let runtime = Runtime::new().unwrap();
+        let web = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#;
+        let paused = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"paused":true}}"#;
+        let anew = r#"{"metadata":{"name":"web","uid":"u-2"},"spec":{}}"#;
+        let failed = |code| match code {
+            404 => r#"{"message":"not found","code":404}"#,
+            403 => r#"{"message":"forbidden","code":403}"#,
+            _ => r#"{"message":"boom","code":500}"#,
+        };
+        for (code, body, says) in [
+            (200, web, "Dry-run passed"),
+            (200, paused, "The rollout of lab/web is paused"),
+            (200, anew, "lab/web was deleted and made again"),
+            (404, failed(404), "lab/web no longer exists."),
+            (
+                403,
+                failed(403),
+                "You may not do this: 403, get deployments in namespace lab.",
+            ),
+            (
+                500,
+                failed(500),
+                "lab/web could not be read, so nothing was changed.\nboom",
+            ),
+        ] {
+            let passes = body == web;
+            let (url, requests) = stub(code, body);
+            let path = scratch("check");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&op())).unwrap();
+            assert!(checked.verdict.message.starts_with(says), "{checked:?}");
+            assert_eq!(checked.verdict.allowed, passes);
+            assert_eq!(checked.consequence.is_some(), passes);
+            let requests: Vec<String> = requests.try_iter().collect();
+            assert_eq!(requests.len(), if passes { 2 } else { 1 }, "{says}");
+            assert!(requests[0].starts_with("GET /apis/apps/v1/namespaces/lab/deployments/web"));
+            let start = if passes { "dry-run: " } else { "refused: " };
+            let lines = outcomes(&path);
+            assert!(lines.len() == 1 && lines[0].starts_with(start), "{lines:?}");
+            clean(&path);
+        }
     }
 
     #[test]

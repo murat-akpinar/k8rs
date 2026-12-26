@@ -2070,7 +2070,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A paste longer than the filter takes. Options: (a) cut at `MAX_FILTER`; (b) refused whole. Taken: (a), as with typed text.
     - Text that hides the end-of-paste code `ESC[201~` (found in the review). Options: (a) name the limit in `docs/screens.md`; (b) ignore keys that arrive right after a paste. Taken: (a): cleaning pasted text is the terminal's job (tmux 3.8a does it by default), crossterm ends the paste there, and a time limit would guess and could swallow real keys.
 
-- [ ] Rollout restart from the UI
+- [x] Rollout restart from the UI
   - Uses: `Owner::Workload(Target)` (`src/owner.rs`) for `t` on a pod; any other `Owner` offers no key. `refresh_owner` (`src/app/owner.rs`) reads the ReplicaSet only while the popup is open, so `t` on a row of the list has to ask for it too. `Op::RolloutRestart` can hold the `Target` in place of its four fields.
   - Ask the user first: what a write key says on a context with a `name_clash`, and the closing lines of its Help popup (decision 015); `docs/screens.md` before the code.
   - Uses: `ask_for_writes` (`src/app/guard.rs`): in a protected context `t` opens the name prompt; its `#[allow(dead_code)]` goes away here. The prompt can be opened over an open popup. The Help popup gets the "protected, writes off" closing lines.
@@ -2088,8 +2088,26 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot of the help in write mode and under `--read-only`
   - Acceptance: under `--read-only` the key does nothing and its hint is absent (tui-snapshot)
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - What a write key says on a context with a name clash. Options: (a) the status line says why, and the key is not named in the key line, the popups or the help; (b) nothing, as under `--read-only`; (c) a dialog. Taken: (a): the user did not ask for this state as with `--read-only`, so silence would look broken, and a dialog is too much for one sentence. Text: `× Writes are off: two kubeconfig files use the same name (x shows which)`.
+    - The closing lines of its help. Taken: `Writes are off: two files use the same name.` · `x shows which. Rename it, or start with one file.` The other option was the `--read-only` lines, which do not say how to get out.
+    - The reason when the object was made anew. Options: (a) `lab/web was deleted and made again since you chose it. Close this and choose it again.`; (b) the server's `metadata.uid … field is immutable`. Taken: (a): (b) tells a beginner nothing. It is recognised by the field `metadata.uid` in the server's answer, not by its text.
+    - The reason under `No answer. It may have been done…`. Options: (a) drawn; (b) only in the audit log. Taken: (a): it names the webhook or time-out to look at, and the other failures show theirs too.
+    - Where the sentence about the consequence comes from. Options: (a) a read of the object before the dry-run; (b) the answer of the dry-run, one call less. Taken: (a): a paused rollout is refused without a dry-run as the mockup says, and a rejected dry-run still shows what was meant. It needs the right to `get` the object, as `kubectl rollout restart` does.
+    - Texts for one pod, no pod, a StatefulSet with a `partition`, and a `maxUnavailable` that lets many or all pods go at once, which the approved table did not have. Taken: a sentence of their own each, because "a few at a time" or "one after the other" would understate it. The only pod of a StatefulSet is stopped before the new one starts, so its text says that the app is down in between.
+    - A context name longer than its row (found in the review). Options: (a) a second row, and past that the end is kept after `…`; (b) cut at the end. Taken: (a): names of one provider often differ only at the end, and the dialog must tell which cluster is changed.
+    - An answer that arrives together with the quit (found in the review). Taken: it is said on the terminal, as an answer that comes while leaving; no frame showed it.
+    - `t` on a pod whose ReplicaSet is not read yet. Options: (a) the status line says `◌ … reading what it belongs to…` and the dialog opens with the answer, any key stops it; (b) read the ReplicaSet of every row the selection passes; (c) an empty dialog at once. Taken: (a): (b) is a request per key press, (c) a dialog without a target.
+    - The status line after a restart. Taken: `✓ lab/web: restart accepted`, not "restarted": the pods are replaced after it, and with `OnDelete` not at all. "Follow-up after a restart or a scale" replaces it with the progress.
+    - When `Esc` writes a `cancelled` line. Options: (a) while the dry-run is asked or accepted; (b) always. Taken: (a): after a refusal or a failure the log already has a line that says so, and nothing was left to cancel.
+    - `Enter` pressed before the accepted dialog was drawn (found in the review). Options: (a) ignored; (b) it confirms, as the state allows it. Taken: (a): a confirmation nobody could read is none.
+    - `Esc` pressed before a failure was drawn (found in the review). Options: (a) ignored; (b) it closes the dialog unread. Taken: (a): `docs/screens.md` promises that a failure is never missed.
+    - Leaving k8rs with a write on its way. Options: (a) wait up to 2 s for the answer and its audit line, and say on the terminal how it ended; (b) leave at once. Taken: (a), as for the marks file.
+    - `Workload::can_scale` is used by its test only, and the suppression on `mod ops` that hid this goes away here. Options: (a) compiled for tests only until "Scale"; (b) a suppression of its own; (c) delete it with its test. Taken: (a): (b) and (c) need the user.
+    - The READMEs and `--help` said "read-only", which is no longer true. Taken: they say that k8rs changes the cluster only after a confirmation, and never with `--read-only`.
 
 - [ ] Scale
+  - `Workload::can_scale` (`src/ops.rs`) is compiled for tests only until this box: drop its `#[cfg(test)]`.
   - Uses: `Ops`, `Confirm`, the workload views; the owner of a pod (`s` on a pod scales its owner)
   - Produces:
     - `Op::Scale { kind: Workload, namespace: String, name: String, uid: String, from: i32, to: i32 }`, through `patch_scale`: one patch, no read or update of the scale subresource, so a role that may `kubectl scale` may do it here (https://github.com/derailed/k9s/issues/4341)
@@ -2258,6 +2276,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - what k8rs would have to write: a private key and a kubeconfig, which is credential handling and needs its own decision
     - whether a crate is needed to make keys
   - Acceptance (manual): the session summary gives the commands and their output, and the user decides whether this becomes a decision and new boxes. No commit: todo.md is local and nothing else changes.
+
+- [ ] Leaving k8rs does not wait for a disk that hangs
+  - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.
+  - Reproduce it first with a test; look at `Runtime::shutdown_timeout`.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

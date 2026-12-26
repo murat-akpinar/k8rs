@@ -1,0 +1,792 @@
+use ratatui::crossterm::event::KeyCode;
+
+use super::guard::{ask_for_writes, offers_writes, write_ops};
+use super::logs::selected_pod;
+use super::owner::read_of;
+use super::{App, Tab, kind_state, pod_object, visible_rows};
+use crate::k8s::{KindId, KindLoaded, Mark, bounded};
+use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
+use crate::owner::{Owner, PodOwner, ReplicaSetRef, owner_of};
+
+const NAME_CLASH: &str = "Writes are off: two kubeconfig files use the same name (x shows which)";
+const NOT_LOGGED: &str = "Not sent: the audit log cannot be written.";
+const WRITES_OFF: &str = "Not sent: writes are off in this context now.";
+
+// --- START FEATURE: confirm-write ---
+// A write goes out only from here, by `Enter` on an accepted dry-run. The dialog holds the target's
+// uid from the moment it opened and never looks at the selection again.
+#[derive(Debug, PartialEq)]
+pub enum Stage {
+    Asking,
+    // Also what came back of a write that failed: the dialog stays open and says why.
+    Answered(Verdict),
+    Sending,
+}
+
+pub struct Confirm {
+    pub id: u64,
+    pub op: Op,
+    // The pod it was opened on, when the target is that pod's owner.
+    pub pod: Option<String>,
+    pub consequence: Option<String>,
+    pub stage: Stage,
+    // The answer was on the screen, so a key can be a reply to it.
+    pub seen: bool,
+    pub needs_name: bool,
+    pub typed: String,
+}
+
+impl Confirm {
+    pub fn can_confirm(&self) -> bool {
+        self.is_allowed() && (!self.needs_name || self.typed == self.op.target().name)
+    }
+
+    fn is_allowed(&self) -> bool {
+        matches!(&self.stage, Stage::Answered(verdict) if verdict.allowed)
+    }
+
+    // Nothing was refused yet, so closing it is a decision worth a line in the audit log.
+    pub fn can_cancel(&self) -> bool {
+        self.stage == Stage::Asking || self.is_allowed()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Check,
+    Send,
+    Cancel,
+    // The guard closed since the key: only a line in the audit log.
+    Refuse,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct OpRequest {
+    pub id: u64,
+    pub op: Op,
+    pub step: Step,
+}
+
+// The errors are the audit log's: without its line nothing is sent.
+#[derive(Debug)]
+pub enum OpAnswer {
+    Checked(Result<Checked, String>),
+    Sent(Result<Outcome, String>),
+    Cancelled(Result<(), String>),
+    Refused(Result<(), String>),
+}
+
+// The line in the rule above `$`, until the next key. No mark: it is still going on.
+#[derive(Debug, PartialEq)]
+pub struct Status {
+    pub mark: Option<Mark>,
+    pub text: String,
+}
+
+// `t` on a pod whose ReplicaSet is not read yet: the dialog opens with the answer.
+pub struct OwnerWait {
+    pub pod: String,
+    pub replica_set: ReplicaSetRef,
+}
+
+enum Restart {
+    Now(Target),
+    Behind(ReplicaSetRef),
+}
+
+fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
+    app.status = Some(Status {
+        mark: mark.into(),
+        text: bounded(text),
+    });
+}
+
+fn workload(kind: KindId) -> Option<Workload> {
+    match kind {
+        KindId::Deployment => Some(Workload::Deployment),
+        KindId::StatefulSet => Some(Workload::StatefulSet),
+        KindId::DaemonSet => Some(Workload::DaemonSet),
+        _ => None,
+    }
+}
+
+fn selected_workload(app: &App) -> Option<Target> {
+    // After a failure the rows are kept but not drawn.
+    let Some(KindLoaded::Ready(_)) = kind_state(&app.resources) else {
+        return None;
+    };
+    let rows = visible_rows(&app.resources);
+    let row = rows.get(app.selected)?;
+    Some(Target {
+        kind: workload(app.resources.kind)?,
+        namespace: row.namespace.clone()?,
+        name: row.name.clone(),
+        uid: row.uid.clone()?,
+    })
+}
+
+// What `t` acts on here; nothing on a pod whose owner k8rs cannot restart.
+fn selected_restart(app: &App) -> Option<Restart> {
+    // Until the first load no row is on the screen, although a watch may have delivered some.
+    app.overview.as_ref()?;
+    if app.tab == Tab::Resources {
+        return selected_workload(app).map(Restart::Now);
+    }
+    let (namespace, name) = selected_pod(app)?;
+    let owner = match owner_of(pod_object(app, &namespace, &name)?) {
+        PodOwner::Known(owner) => owner,
+        PodOwner::Behind(rs) => match read_of(app, &rs) {
+            None => return Some(Restart::Behind(rs)),
+            Some(read) => read.ok()?,
+        },
+    };
+    match owner {
+        Owner::Workload(target) => Some(Restart::Now(target)),
+        Owner::None | Owner::Other { .. } => None,
+    }
+}
+
+pub fn offers_restart(app: &App) -> bool {
+    offers_writes(app) && selected_restart(app).is_some()
+}
+
+// The owner `t` acts on here, once it is known.
+pub fn restart_owner(app: &App) -> Option<Target> {
+    match selected_restart(app).filter(|_| offers_writes(app))? {
+        Restart::Now(target) => Some(target),
+        Restart::Behind(_) => None,
+    }
+}
+
+pub fn restart_key(app: &mut App) {
+    let Some(restart) = selected_restart(app).filter(|_| !app.read_only) else {
+        return;
+    };
+    if app.name_clash {
+        return say(app, Mark::Error, NAME_CLASH);
+    }
+    if write_ops(app).is_none() {
+        return ask_for_writes(app);
+    }
+    let pod = selected_pod(app).map(|(_, name)| name);
+    match (restart, pod) {
+        (Restart::Now(target), pod) => open_confirm(app, target, pod),
+        (Restart::Behind(replica_set), Some(pod)) => {
+            say(app, None, &format!("{pod}: reading what it belongs to…"));
+            app.owner_wait = Some(OwnerWait { pod, replica_set });
+        }
+        (Restart::Behind(_), None) => {}
+    }
+}
+
+fn open_confirm(app: &mut App, target: Target, pod: Option<String>) {
+    app.confirm_ids += 1;
+    let (id, op) = (app.confirm_ids, Op::RolloutRestart(target));
+    app.op_requests.push(OpRequest {
+        id,
+        op: op.clone(),
+        step: Step::Check,
+    });
+    app.confirm = Some(Confirm {
+        id,
+        op,
+        pod,
+        consequence: None,
+        stage: Stage::Asking,
+        seen: false,
+        needs_name: false,
+        typed: String::new(),
+    });
+}
+
+// The owner of `read` is there. `t` may wait for another one by now: keys and answers that arrive
+// together are applied before `refresh_owner` sees either.
+pub fn apply_wait(app: &mut App, read: &ReplicaSetRef, owner: Result<Owner, String>) {
+    let wait = app.owner_wait.take_if(|w| w.replica_set == *read);
+    let Some(OwnerWait { pod, .. }) = wait else {
+        return;
+    };
+    app.status = None;
+    let text = match owner {
+        Ok(Owner::Workload(target)) => return open_confirm(app, target, Some(pod)),
+        Ok(Owner::Other { kind, name }) => {
+            format!("{pod} belongs to the {kind} {name}, which k8rs cannot restart")
+        }
+        Ok(Owner::None) => format!("{pod} belongs to nothing that k8rs can restart"),
+        Err(why) => format!("{pod}: owner unknown: {why}"),
+    };
+    say(app, Mark::Error, &text);
+}
+
+pub fn confirm_key(app: &mut App, code: KeyCode) {
+    let Some(c) = app.confirm.as_mut().filter(|c| c.stage != Stage::Sending) else {
+        return;
+    };
+    match code {
+        KeyCode::Char('q') => app.quit = true,
+        KeyCode::Char('?') => app.help = true,
+        // A failure is not closed unread; `Esc` on anything else only stops what was asked.
+        KeyCode::Esc if c.can_cancel() || c.seen => cancel_confirm(app),
+        KeyCode::Enter if c.can_confirm() && c.seen => {
+            c.stage = Stage::Sending;
+            app.op_requests.push(OpRequest {
+                id: c.id,
+                op: c.op.clone(),
+                step: Step::Send,
+            });
+        }
+        _ => {}
+    }
+}
+
+// By `Esc`, and by leaving k8rs with the dialog open. What is being sent cannot be taken back.
+pub fn cancel_confirm(app: &mut App) {
+    let open = app.confirm.take_if(|c| c.stage != Stage::Sending);
+    let cancelled = open.filter(Confirm::can_cancel);
+    app.op_requests.extend(cancelled.map(|c| OpRequest {
+        id: c.id,
+        op: c.op,
+        step: Step::Cancel,
+    }));
+}
+
+// After every draw: keys that were typed ahead, or into a window too small for the dialog, must not
+// confirm or close what nobody could read.
+pub fn saw_confirm(app: &mut App, drawn: bool) {
+    let shown = drawn && !app.help;
+    if let Some(c) = &mut app.confirm {
+        c.seen = shown && matches!(c.stage, Stage::Answered(_));
+    }
+}
+
+fn refuse(app: &mut App, id: u64, message: String) {
+    if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+        c.seen = false;
+        c.stage = Stage::Answered(Verdict {
+            allowed: false,
+            message,
+        });
+    }
+}
+
+pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
+    match answer {
+        OpAnswer::Checked(Ok(checked)) => {
+            if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+                c.consequence = checked.consequence;
+                c.stage = Stage::Answered(checked.verdict);
+            }
+        }
+        OpAnswer::Sent(Ok(outcome)) if outcome.ok => done(app, id, &outcome.message),
+        OpAnswer::Sent(Ok(outcome)) => refuse(app, id, outcome.message),
+        OpAnswer::Checked(Err(why)) | OpAnswer::Sent(Err(why)) => {
+            refuse(app, id, format!("{NOT_LOGGED}\n{why}"));
+        }
+        OpAnswer::Refused(Ok(())) => refuse(app, id, WRITES_OFF.into()),
+        OpAnswer::Refused(Err(why)) => {
+            let text = format!("{WRITES_OFF}\nThe audit log has no line for this: {why}");
+            refuse(app, id, text);
+        }
+        OpAnswer::Cancelled(Ok(())) => {}
+        OpAnswer::Cancelled(Err(why)) => {
+            let text = format!("The audit log has no line for the cancel: {why}");
+            say(app, Mark::Warn, &text);
+        }
+    }
+}
+
+// What follows the first line of the message is that its audit line is missing.
+fn done(app: &mut App, id: u64, message: &str) {
+    let Some(c) = app.confirm.take_if(|c| c.id == id) else {
+        return;
+    };
+    let text = format!("{}: restart accepted", c.op.target().label());
+    match message.split_once('\n') {
+        None => say(app, Mark::Ok, &text),
+        Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),
+    }
+}
+// --- END FEATURE: confirm-write ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::guard::give_ops;
+    use crate::app::{
+        Tab, apply_kind, apply_owner, apply_pods, handle_key, refresh_owner, reset_for_context,
+    };
+    use crate::k8s::{KindUpdate, TableRow};
+    use crate::marks::Marks;
+    use crate::theme::{Flavour, theme};
+    use k8s_openapi::api::core::v1::Pod;
+    use k8s_openapi::serde_json::{from_value, json};
+    use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+
+    fn press(a: &mut App, code: KeyCode) {
+        handle_key(a, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn row(name: &str) -> TableRow {
+        TableRow {
+            namespace: Some("lab".into()),
+            name: name.into(),
+            uid: Some(format!("u-{name}")),
+            ..TableRow::default()
+        }
+    }
+
+    fn target(kind: Workload, name: &str) -> Target {
+        Target {
+            kind,
+            namespace: "lab".into(),
+            name: name.into(),
+            uid: format!("u-{name}"),
+        }
+    }
+
+    fn app(tab: Tab) -> App {
+        let mut a = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        a.tab = tab;
+        give_ops(&mut a);
+        a
+    }
+
+    // Resources, on the Deployment lab/web.
+    fn on_web() -> App {
+        let mut a = app(Tab::Resources);
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(vec![row("web")]));
+        a
+    }
+
+    fn pod(name: &str, api: &str, kind: &str, owner: &str) -> Pod {
+        from_value(
+            json!({"metadata": {"name": name, "namespace": "lab", "ownerReferences": [
+            {"apiVersion": api, "kind": kind, "name": owner, "uid": format!("u-{owner}"),
+             "controller": true}]}}),
+        )
+        .unwrap()
+    }
+
+    fn on_pod(pod: Pod) -> App {
+        let mut a = app(Tab::Pods);
+        apply_pods(&mut a, KindUpdate::Listed(vec![pod]));
+        a
+    }
+
+    fn behind() -> App {
+        on_pod(pod("web-1-x", "apps/v1", "ReplicaSet", "web-1"))
+    }
+
+    fn steps(a: &mut App) -> Vec<Step> {
+        std::mem::take(&mut a.op_requests)
+            .into_iter()
+            .map(|r| r.step)
+            .collect()
+    }
+
+    fn passed(allowed: bool) -> OpAnswer {
+        OpAnswer::Checked(Ok(Checked {
+            consequence: Some("c".into()),
+            verdict: Verdict {
+                allowed,
+                message: "m".into(),
+            },
+        }))
+    }
+
+    fn sent(ok: bool, message: &str) -> OpAnswer {
+        OpAnswer::Sent(Ok(Outcome {
+            ok,
+            message: message.into(),
+        }))
+    }
+
+    // On lab/web with the dry-run accepted.
+    fn accepted() -> App {
+        let mut a = on_web();
+        press(&mut a, KeyCode::Char('t'));
+        assert_eq!(steps(&mut a), [Step::Check]);
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        a
+    }
+
+    #[test]
+    fn esc_does_not_close_a_failure_before_it_was_on_the_screen() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 1, sent(false, "Not done."));
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_some(), "typed before the failure was drawn");
+        saw_confirm(&mut a, false);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_some(), "the window is too small to read it");
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_none());
+        assert_eq!(steps(&mut a), [Step::Send]);
+    }
+
+    #[test]
+    fn enter_works_only_on_a_dialog_that_was_on_the_screen() {
+        let mut a = on_web();
+        press(&mut a, KeyCode::Char('t'));
+        saw_confirm(&mut a, true);
+        apply_op(&mut a, 1, passed(true));
+        steps(&mut a);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "typed ahead of the answer");
+        saw_confirm(&mut a, false);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "the window is too small");
+        press(&mut a, KeyCode::Char('?'));
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "the help was over it");
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [Step::Send]);
+    }
+
+    #[test]
+    fn t_does_nothing_on_rows_that_an_error_hides() {
+        let mut a = on_web();
+        let failure = crate::k8s::Failure::from_error(&anyhow::anyhow!("refused"));
+        a.resources.error = Some(failure);
+        assert!(!a.resources.rows.is_empty() && !offers_restart(&a));
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none());
+    }
+
+    #[test]
+    fn t_does_nothing_while_the_rows_are_not_on_the_screen_yet() {
+        for clash in [false, true] {
+            let mut a = on_web();
+            a.name_clash = clash;
+            a.overview = None;
+            assert!(!offers_restart(&a));
+            press(&mut a, KeyCode::Char('t'));
+            assert!(a.confirm.is_none() && a.status.is_none());
+        }
+    }
+
+    fn status(a: &App) -> Option<(Option<Mark>, &str)> {
+        a.status.as_ref().map(|s| (s.mark, s.text.as_str()))
+    }
+
+    #[test]
+    fn t_on_a_workload_asks_for_a_dry_run_of_exactly_that_object() {
+        for (kind, workload) in [
+            (KindId::Deployment, Workload::Deployment),
+            (KindId::StatefulSet, Workload::StatefulSet),
+            (KindId::DaemonSet, Workload::DaemonSet),
+        ] {
+            let mut a = on_web();
+            a.resources.kind = kind;
+            assert!(offers_restart(&a));
+            press(&mut a, KeyCode::Char('t'));
+            let op = Op::RolloutRestart(target(workload, "web"));
+            let step = Step::Check;
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+            assert!(a.confirm.as_ref().is_some_and(|c| c.pod.is_none()));
+        }
+        let mut a = on_web();
+        a.resources.kind = KindId::Job;
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none() && !offers_restart(&a));
+        let mut a = on_web();
+        a.resources.rows.clear();
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none(), "no row, no target");
+    }
+
+    #[test]
+    fn a_watch_event_does_not_change_the_target_of_an_open_dialog() {
+        let mut a = accepted();
+        let id = a.resources.id;
+        let mut anew = row("web");
+        anew.uid = Some("u-new".into());
+        apply_kind(&mut a, id, KindUpdate::Applied(anew));
+        apply_kind(&mut a, id, KindUpdate::Applied(row("a-first")));
+        apply_kind(&mut a, id, KindUpdate::Deleted(row("web")));
+        press(&mut a, KeyCode::Enter);
+        let request = &a.op_requests[0];
+        assert_eq!(request.step, Step::Send);
+        assert_eq!(*request.op.target(), target(Workload::Deployment, "web"));
+    }
+
+    #[test]
+    fn enter_sends_once_and_only_after_an_accepted_dry_run() {
+        let mut a = on_web();
+        press(&mut a, KeyCode::Char('t'));
+        steps(&mut a);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "still asking");
+        apply_op(&mut a, 1, passed(false));
+        saw_confirm(&mut a, true);
+        assert!(!a.confirm.as_ref().unwrap().can_confirm());
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "rejected");
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(steps(&mut a), [], "nothing is left to cancel");
+        assert!(a.confirm.is_none());
+
+        let mut a = accepted();
+        for code in [KeyCode::Enter, KeyCode::Enter, KeyCode::Esc] {
+            press(&mut a, code);
+        }
+        "q?t1x"
+            .chars()
+            .for_each(|c| press(&mut a, KeyCode::Char(c)));
+        assert_eq!(steps(&mut a), [Step::Send]);
+        assert!(!a.quit && !a.help && a.tab == Tab::Resources);
+        assert_eq!(a.confirm.as_ref().unwrap().stage, Stage::Sending);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        handle_key(&mut a, ctrl_c);
+        assert!(a.quit);
+    }
+
+    #[test]
+    fn a_name_that_has_to_be_typed_unlocks_only_when_it_is_exact() {
+        let mut a = accepted();
+        let c = a.confirm.as_mut().unwrap();
+        c.needs_name = true;
+        for (typed, opens) in [("", false), ("we", false), ("webs", false), ("web", true)] {
+            c.typed = typed.into();
+            assert_eq!(c.can_confirm(), opens, "{typed}");
+        }
+    }
+
+    #[test]
+    fn esc_makes_no_call_and_leaves_a_cancelled_line() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(steps(&mut a), [Step::Cancel]);
+        assert!(a.confirm.is_none());
+        press(&mut a, KeyCode::Char('t'));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(steps(&mut a), [Step::Check, Step::Cancel], "while asking");
+        apply_op(&mut a, 2, passed(true));
+        assert!(a.confirm.is_none(), "a late answer opens nothing");
+        apply_op(&mut a, 2, OpAnswer::Cancelled(Err("disk full".into())));
+        let says = "The audit log has no line for the cancel: disk full";
+        assert_eq!(status(&a), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn an_answer_to_an_older_dialog_is_dropped() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('t'));
+        apply_op(&mut a, 1, passed(true));
+        assert_eq!(a.confirm.as_ref().unwrap().stage, Stage::Asking);
+        apply_op(&mut a, 2, passed(true));
+        assert!(a.confirm.as_ref().unwrap().can_confirm());
+    }
+
+    #[test]
+    fn a_done_write_closes_the_dialog_and_its_line_goes_with_the_next_key() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 1, sent(true, "Done."));
+        assert!(a.confirm.is_none());
+        let done = "lab/web: restart accepted";
+        assert_eq!(status(&a), Some((Some(Mark::Ok), done)));
+        press(&mut a, KeyCode::Char('j'));
+        assert!(a.status.is_none());
+
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 1, sent(true, "Done.\nThe audit log has no line."));
+        let says = "lab/web: restart accepted. The audit log has no line.";
+        assert_eq!(status(&a), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn a_failed_write_stays_open_with_its_reason_and_cannot_be_sent_again() {
+        let shown = |a: &App| match &a.confirm.as_ref().unwrap().stage {
+            Stage::Answered(v) => v.message.clone(),
+            other => format!("{other:?}"),
+        };
+        let audit = "Not sent: the audit log cannot be written.\ndisk full";
+        for (answer, says) in [
+            (sent(false, "Not done.\nquota"), "Not done.\nquota"),
+            (OpAnswer::Sent(Err("disk full".into())), audit),
+        ] {
+            let mut a = accepted();
+            press(&mut a, KeyCode::Enter);
+            steps(&mut a);
+            apply_op(&mut a, 1, answer);
+            assert_eq!(shown(&a), says);
+            saw_confirm(&mut a, true);
+            press(&mut a, KeyCode::Enter);
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(steps(&mut a), []);
+            assert!(a.confirm.is_none());
+        }
+        let mut a = on_web();
+        press(&mut a, KeyCode::Char('t'));
+        apply_op(&mut a, 1, OpAnswer::Checked(Err("disk full".into())));
+        assert_eq!(shown(&a), audit);
+        apply_op(&mut a, 1, OpAnswer::Refused(Ok(())));
+        assert_eq!(shown(&a), "Not sent: writes are off in this context now.");
+    }
+
+    #[test]
+    fn help_and_quit_work_in_a_dialog_and_esc_closes_the_help_first() {
+        let mut a = accepted();
+        press(&mut a, KeyCode::Char('?'));
+        assert!(a.help);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(steps(&mut a), [], "not through the help");
+        press(&mut a, KeyCode::Esc);
+        assert!(!a.help && a.confirm.is_some());
+        press(&mut a, KeyCode::Char('q'));
+        assert!(a.quit);
+        cancel_confirm(&mut a);
+        assert_eq!(steps(&mut a), [Step::Cancel]);
+    }
+
+    #[test]
+    fn leaving_the_context_drops_the_dialog_the_status_and_the_waiting() {
+        let mut a = accepted();
+        reset_for_context(&mut a, "other".into());
+        assert!(a.confirm.is_none() && a.op_requests.is_empty());
+        assert_eq!(a.confirm_ids, 1, "an old answer must stay old");
+        let mut a = behind();
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.owner_wait.is_some() && a.status.is_some());
+        reset_for_context(&mut a, "other".into());
+        assert!(a.owner_wait.is_none() && a.status.is_none());
+    }
+
+    #[test]
+    fn under_read_only_t_does_nothing_and_on_a_name_clash_it_says_why() {
+        let mut a = on_web();
+        a.read_only = true;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none() && a.status.is_none() && !offers_restart(&a));
+        a.read_only = false;
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none() && !offers_restart(&a));
+        let says = "Writes are off: two kubeconfig files use the same name (x shows which)";
+        assert_eq!(status(&a), Some((Some(Mark::Error), says)));
+    }
+
+    #[test]
+    fn in_a_protected_context_t_asks_for_the_name_and_then_has_to_be_pressed_again() {
+        let mut a = behind();
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Enter);
+        assert!(offers_restart(&a));
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.name_prompt.is_some() && a.confirm.is_none() && a.owner_wait.is_none());
+        "dev".chars().for_each(|c| press(&mut a, KeyCode::Char(c)));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.writes_on && a.confirm.is_none() && a.detail);
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.owner_wait.is_some());
+    }
+
+    #[test]
+    fn t_on_a_pod_restarts_its_owner_and_names_the_pod() {
+        for popup in [false, true] {
+            let mut a = on_pod(pod("db-0", "apps/v1", "StatefulSet", "db"));
+            if popup {
+                press(&mut a, KeyCode::Enter);
+            }
+            press(&mut a, KeyCode::Char('t'));
+            let c = a.confirm.as_ref().unwrap();
+            assert_eq!(*c.op.target(), target(Workload::StatefulSet, "db"));
+            assert_eq!(c.pod.as_deref(), Some("db-0"));
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(a.detail, popup, "back to where it was opened");
+        }
+        let mut a = on_pod(pod("j-x", "batch/v1", "Job", "j"));
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.confirm.is_none() && a.owner_wait.is_none() && !offers_restart(&a));
+    }
+
+    fn answer(a: &mut App, owner: Result<Owner, String>) {
+        refresh_owner(a);
+        let request = a.owner_request.take().unwrap();
+        assert_eq!(request.replica_set.name, "web-1");
+        apply_owner(a, request.id, owner);
+        refresh_owner(a);
+    }
+
+    #[test]
+    fn t_on_a_row_reads_the_replicaset_and_the_dialog_opens_with_the_answer() {
+        let mut a = behind();
+        assert!(offers_restart(&a));
+        press(&mut a, KeyCode::Char('t'));
+        let says = "web-1-x: reading what it belongs to…";
+        assert_eq!(status(&a), Some((None, says)));
+        let web = Owner::Workload(target(Workload::Deployment, "web"));
+        answer(&mut a, Ok(web));
+        let c = a.confirm.as_ref().unwrap();
+        assert_eq!(*c.op.target(), target(Workload::Deployment, "web"));
+        assert_eq!(c.pod.as_deref(), Some("web-1-x"));
+        assert!(a.status.is_none() && a.owner_wait.is_none() && a.owner.is_none());
+    }
+
+    #[test]
+    fn a_pod_whose_owner_cannot_be_restarted_or_read_says_so() {
+        let other = Owner::Other {
+            kind: "ReplicaSet".into(),
+            name: "web-1".into(),
+        };
+        let cases = [
+            (
+                Ok(other),
+                "web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart",
+            ),
+            (
+                Err("you may not get replicasets (403)".to_owned()),
+                "web-1-x: owner unknown: you may not get replicasets (403)",
+            ),
+        ];
+        for (owner, says) in cases {
+            let mut a = behind();
+            press(&mut a, KeyCode::Char('t'));
+            answer(&mut a, owner);
+            assert!(a.confirm.is_none());
+            assert_eq!(status(&a), Some((Some(Mark::Error), says)));
+        }
+    }
+
+    #[test]
+    fn an_older_read_never_answers_for_the_pod_t_was_pressed_on() {
+        let mut a = behind();
+        apply_pods(
+            &mut a,
+            KindUpdate::Applied(pod("web-2-x", "apps/v1", "ReplicaSet", "web-2")),
+        );
+        press(&mut a, KeyCode::Char('t'));
+        refresh_owner(&mut a);
+        let old = a.owner_request.take().unwrap().id;
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Char('t'));
+        let first = Owner::Workload(target(Workload::Deployment, "first"));
+        apply_owner(&mut a, old, Ok(first));
+        assert!(a.confirm.is_none(), "the answer is of web-1");
+        assert_eq!(a.owner_wait.as_ref().unwrap().pod, "web-2-x");
+    }
+
+    #[test]
+    fn any_key_stops_the_waiting_so_no_dialog_opens_over_something_else() {
+        let mut a = behind();
+        press(&mut a, KeyCode::Char('t'));
+        refresh_owner(&mut a);
+        let id = a.owner_request.take().unwrap().id;
+        press(&mut a, KeyCode::Char('/'));
+        assert!(a.owner_wait.is_none() && a.status.is_none());
+        refresh_owner(&mut a);
+        let web = Owner::Workload(target(Workload::Deployment, "web"));
+        apply_owner(&mut a, id, Ok(web));
+        assert!(a.confirm.is_none() && a.owner.is_none());
+    }
+}

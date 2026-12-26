@@ -8,11 +8,11 @@ use super::{fit_text, height, popup_block};
 use crate::app::{App, Ask, NamePrompt, hard_wrap};
 use crate::theme::Theme;
 
-const WIDTH: u16 = 72;
-const BORDERS: u16 = 2;
+pub(super) const WIDTH: u16 = 72;
+pub(super) const BORDERS: u16 = 2;
 // The borders, two columns of indent and one after the text.
-const TEXT_ROOM: usize = 67;
-const LABEL: usize = 9;
+pub(super) const TEXT_ROOM: usize = 67;
+pub(super) const LABEL: usize = 9;
 const CURSOR: &str = "▏";
 // A longer name keeps its end: that is where the typing goes on.
 const TYPED_ROWS: usize = 3;
@@ -44,7 +44,7 @@ pub fn hints(p: &NamePrompt) -> Vec<&'static str> {
     enter.into_iter().chain([esc]).collect()
 }
 
-fn labelled(label: &str, rows: &[&str], t: &Theme) -> Vec<Line<'static>> {
+pub(super) fn labelled(label: &str, rows: &[&str], t: &Theme) -> Vec<Line<'static>> {
     let row = |(i, text): (usize, &&str)| {
         let label = if i == 0 { label } else { "" };
         Line::from(vec![

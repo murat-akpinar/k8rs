@@ -19,7 +19,8 @@ It shows the state of a cluster at a glance, in plain language, and next to ever
 view it shows the `kubectl` command that gives the same data, so you learn the CLI
 while you use it.
 
-> **Alpha.** v1 is being built and is **read-only**: k8rs never changes your cluster.
+> **Alpha.** v1 is being built. k8rs changes your cluster only when you confirm it;
+> with `--read-only` it never does.
 
 ![k8rs: Overview, Nodes and Pods tabs](docs/demo.gif)
 

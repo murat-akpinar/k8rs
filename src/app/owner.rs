@@ -1,9 +1,10 @@
+use super::confirm::apply_wait;
 use super::logs::selected_pod;
 use super::{App, pod_object};
 use crate::k8s::bounded;
 use crate::owner::{Owner, PodOwner, ReplicaSetRef, owner_of};
 
-// The ReplicaSet of the pod whose popup is open, and what the read of it said.
+// The ReplicaSet of the pod whose popup is open, or that `t` waits for, and what the read of it said.
 pub struct OwnerRead {
     pub id: u64,
     pub replica_set: ReplicaSetRef,
@@ -16,6 +17,9 @@ pub struct OwnerRequest {
 }
 
 fn wanted(app: &App) -> Option<ReplicaSetRef> {
+    if let Some(wait) = &app.owner_wait {
+        return Some(wait.replica_set.clone());
+    }
     let (namespace, name) = selected_pod(app).filter(|_| app.detail)?;
     match owner_of(pod_object(app, &namespace, &name)?) {
         PodOwner::Behind(replica_set) => Some(replica_set),
@@ -46,8 +50,16 @@ pub fn refresh_owner(app: &mut App) {
 
 pub fn apply_owner(app: &mut App, id: u64, owner: Result<Owner, String>) {
     if let Some(read) = app.owner.as_mut().filter(|o| o.id == id) {
-        read.owner = Some(owner);
+        read.owner = Some(owner.clone());
+        let read = read.replica_set.clone();
+        apply_wait(app, &read, owner);
     }
+}
+
+// What the read of this ReplicaSet said, or `None` while it is not there.
+pub(super) fn read_of(app: &App, rs: &ReplicaSetRef) -> Option<Result<Owner, String>> {
+    let read = app.owner.as_ref().filter(|o| o.replica_set == *rs)?;
+    read.owner.clone()
 }
 
 // `None` while the pod or its ReplicaSet is still being read.
@@ -58,10 +70,7 @@ fn owner_now(app: &App, namespace: &str, name: &str) -> Option<Result<Owner, Str
     };
     match owner_of(pod) {
         PodOwner::Known(owner) => Some(Ok(owner)),
-        PodOwner::Behind(rs) => {
-            let read = app.owner.as_ref().filter(|o| o.replica_set == rs)?;
-            read.owner.clone()
-        }
+        PodOwner::Behind(rs) => read_of(app, &rs),
     }
 }
 

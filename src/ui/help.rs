@@ -5,7 +5,8 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, selected_subject, table_len,
+    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_restart,
+    offers_writes, selected_subject, table_len,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -13,10 +14,33 @@ use crate::theme::Theme;
 const WIDTH: u16 = 54;
 const KEY_COLUMN: usize = 18;
 const BORDERS: u16 = 2;
-const NOTE: [&str; 2] = [
+const READS: [&str; 2] = [
     "  k8rs only reads. It never changes your cluster.",
     "  The $ line shows the same view as kubectl.",
 ];
+const WRITES: [&str; 2] = [
+    "  k8rs changes the cluster only after you confirm.",
+    "  Every try is written to the audit log.",
+];
+const PROTECTED: [&str; 2] = [
+    "  Writes are off: this context is protected.",
+    "  Any write key asks for its name to turn them on.",
+];
+const NAME_CLASH: [&str; 2] = [
+    "  Writes are off: two files use the same name.",
+    "  x shows which. Rename it, or start with one file.",
+];
+
+// What stands in the way of a write, as the words in the header.
+fn note(app: &App) -> [&'static str; 2] {
+    match () {
+        () if app.read_only => READS,
+        () if app.name_clash => NAME_CLASH,
+        () if !offers_writes(app) => READS,
+        () if is_protected(app) && !app.writes_on => PROTECTED,
+        () => WRITES,
+    }
+}
 
 type Keys = Vec<(&'static str, &'static str)>;
 
@@ -35,6 +59,8 @@ const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
 const FILTER: (&str, &str) = ("/", "filter by name");
 const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
 const LOGS: (&str, &str) = ("l", "logs of the selected pod");
+const RESTART: (&str, &str) = ("t", "restart");
+const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -53,7 +79,12 @@ fn over(everywhere: Keys, title: &str, own: Keys) -> Help {
 
 // The keys of what is open under the popup, in the order `handle_key` gives them out.
 fn help(app: &App) -> Help {
-    if app.describe.is_some() {
+    if let Some(c) = &app.confirm {
+        let enter = c.can_confirm().then_some(("Enter", "restart"));
+        let esc = if c.can_cancel() { "cancel" } else { "close" };
+        let own = enter.into_iter().chain([("Esc", esc)]).collect();
+        over(vec![HELP], "In a dialog", own)
+    } else if app.describe.is_some() {
         over(vec![SCROLL, HELP], "In a describe view", vec![CLOSE_VIEW])
     } else if let Some(view) = &app.yaml {
         let hidden = view.doc.as_ref().is_some_and(|d| d.hidden);
@@ -88,7 +119,11 @@ fn help(app: &App) -> Help {
 
 fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
-        Some(Subject::Pod { .. }) => vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML],
+        Some(Subject::Pod { .. }) => {
+            let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
+            keys.extend(offers_restart(app).then_some(RESTART_OWNER));
+            keys
+        }
         Some(Subject::Node { .. }) => vec![CLOSE_POPUP, DESCRIBE_YAML],
         Some(Subject::Kind { .. }) | None => vec![CLOSE_POPUP],
     }
@@ -116,7 +151,11 @@ fn tab_keys(app: &App) -> Keys {
     let rows = has_rows(app);
     match app.tab {
         Tab::Nodes if rows => vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML],
-        Tab::Problems if rows => vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML],
+        Tab::Problems if rows => {
+            let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
+            keys.extend(offers_writes(app).then_some(RESTART_OWNER));
+            keys
+        }
         Tab::Analysis => {
             let mut keys = vec![("← →", "previous / next report")];
             let pods = rows && app.report == Report::Drain;
@@ -133,10 +172,15 @@ fn tab_keys(app: &App) -> Keys {
                 LOGS,
                 DESCRIBE_YAML,
             ];
+            keys.extend((rows && offers_writes(app)).then_some(RESTART_OWNER));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
             keys
         }
-        Tab::Resources => resource_keys(app.resources.kind, rows),
+        Tab::Resources => {
+            let mut keys = resource_keys(app.resources.kind, rows);
+            keys.extend(offers_restart(app).then_some(RESTART));
+            keys
+        }
     }
 }
 
@@ -176,7 +220,7 @@ fn lines(app: &App, roomy: bool) -> Vec<Line<'static>> {
         lines.extend(blank());
     }
     if roomy {
-        lines.extend(NOTE.map(|s| Line::styled(s, t.muted)));
+        lines.extend(note(app).map(|s| Line::styled(s, t.muted)));
         lines.push(Line::default());
     }
     lines

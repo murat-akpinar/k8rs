@@ -14,7 +14,8 @@ use super::{
     selectable_table, tab_row, titled_block,
 };
 use crate::app::{
-    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
+    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, offers_restart, pods_behind,
+    visible_rows,
 };
 use crate::k8s::{
     Fact, KindEntry, KindId, KindLoaded, Mark, ShellCommand, TableRow, columns, filtered_command,
@@ -220,7 +221,8 @@ pub(super) fn command(app: &App) -> ShellCommand {
 }
 
 // What the selected row can open; nothing without a row.
-fn row_keys(r: &Resources) -> Vec<&'static str> {
+fn row_keys(app: &App) -> Vec<&'static str> {
+    let r = &app.resources;
     if visible_rows(r).is_empty() {
         return Vec::new();
     }
@@ -229,7 +231,8 @@ fn row_keys(r: &Resources) -> Vec<&'static str> {
     }
     let describe = has_describe(r.kind).then_some("d describe");
     let yaml = has_yaml(r.kind).then_some("y YAML");
-    describe.into_iter().chain(yaml).collect()
+    let restart = offers_restart(app).then_some(super::RESTART_HINT);
+    describe.into_iter().chain(yaml).chain(restart).collect()
 }
 
 // The key line of the Resources tab for the state; only keys that work are named.
@@ -243,7 +246,7 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
     match kind_state(r) {
         Some(KindLoaded::Ready(_)) | None => {
             keys.extend((!visible_rows(r).is_empty()).then_some("j/k move"));
-            keys.extend(row_keys(r));
+            keys.extend(row_keys(app));
             keys.push("/ filter");
             keys.extend(namespace);
             keys.extend((!r.row_filter.is_empty()).then_some("esc clear filter"));

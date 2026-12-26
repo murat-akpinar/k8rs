@@ -1,4 +1,5 @@
 mod analysis;
+mod confirm;
 mod contexts;
 mod describe;
 mod failure;
@@ -24,11 +25,13 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, selected_subject,
+    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_restart,
+    restart_owner, selected_subject,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
+use confirm::{draw_confirm, draw_status};
 use contexts::draw_contexts;
 use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
@@ -67,6 +70,9 @@ fn title(tab: Tab) -> &'static str {
 }
 
 fn command(app: &App) -> ShellCommand {
+    if let Some(c) = &app.confirm {
+        return c.op.kubectl();
+    }
     match app.tab {
         _ if app.contexts.is_some() => contexts::COMMAND.into(),
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
@@ -104,9 +110,13 @@ fn inset(area: Rect) -> Rect {
     area.inner(Margin::new(1, 0))
 }
 
+pub fn fits(width: u16, height: u16) -> bool {
+    width >= MIN_WIDTH && height >= MIN_HEIGHT
+}
+
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    if !fits(area.width, area.height) {
         return too_small(frame, area, &app.theme);
     }
     let [header, tabs, top_rule, body, bottom_rule, dollar, keys] = Layout::vertical([
@@ -125,10 +135,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let rule = Block::new().borders(Borders::TOP).border_style(t.border);
     frame.render_widget(&rule, top_rule);
     frame.render_widget(&rule, bottom_rule);
+    if let Some(status) = &app.status {
+        draw_status(frame, bottom_rule, status, t);
+    }
     let body = draw_stale_notice(frame, body, app);
     draw_view(frame, body, app);
     if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
+    }
+    if let Some(c) = &app.confirm {
+        draw_confirm(frame, body, app, c);
     }
     if let Some(p) = &app.name_prompt {
         draw_name_prompt(frame, body, app, p);
@@ -448,20 +464,25 @@ struct PopupText {
 }
 
 const POPUP_BORDERS: u16 = 2;
-// The rule and the keys under it.
-const POPUP_KEY_ROWS: u16 = 2;
 
-// The keys that work on what the popup shows (`detail_key`), with its two columns of indent.
-fn popup_keys(app: &App) -> Option<&'static str> {
-    match selected_subject(app)? {
-        Subject::Pod { .. } => Some("  l logs     d describe   y YAML"),
-        Subject::Node { .. } => Some("  d describe   y YAML"),
-        Subject::Kind { .. } => None,
-    }
+// The rows of keys that work on what the popup shows (`detail_key`), with their two columns of
+// indent. The owner's row is there once the owner is known.
+fn popup_keys(app: &App) -> Vec<String> {
+    let read = match selected_subject(app) {
+        Some(Subject::Pod { .. }) => "  l logs     d describe   y YAML",
+        Some(Subject::Node { .. }) => "  d describe   y YAML",
+        Some(Subject::Kind { .. }) | None => return Vec::new(),
+    };
+    let owner =
+        restart_owner(app).map(|t| format!("  t restart  on the {} {}", t.kind.kind(), t.label()));
+    std::iter::once(read.to_owned()).chain(owner).collect()
 }
 
+// The rule stands above the keys.
 fn popup_chrome(app: &App) -> u16 {
-    POPUP_BORDERS + popup_keys(app).map_or(0, |_| POPUP_KEY_ROWS)
+    let keys = popup_keys(app).len();
+    let rule = usize::from(keys > 0);
+    POPUP_BORDERS + u16::try_from(keys + rule).unwrap_or(u16::MAX)
 }
 
 // The text in `room` rows: blank lines go first (always when not `roomy`), then `cut`, then the
@@ -490,17 +511,20 @@ fn draw_popup(frame: &mut Frame, area: Rect, title: String, lines: Vec<Line<'sta
     frame.render_widget(Clear, area);
     let block = popup_block(title, " esc close ", t);
     frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
-    let Some(keys) = popup_keys(app) else {
+    let keys = popup_keys(app);
+    if keys.is_empty() {
         return;
-    };
-    let row = |from_bottom: u16| Rect {
-        y: area.bottom().saturating_sub(from_bottom),
-        height: 1,
-        ..area
-    };
-    let rule = "─".repeat(usize::from(area.width.saturating_sub(POPUP_BORDERS)));
-    frame.render_widget(Line::styled(format!("├{rule}┤"), t.border), row(3));
-    frame.render_widget(Line::styled(keys, t.text), inset(row(2)));
+    }
+    let room = usize::from(area.width.saturating_sub(POPUP_BORDERS));
+    let rule = Line::styled(format!("├{}┤", "─".repeat(room)), t.border);
+    let rows = keys.iter().map(|row| fit_text(row, room.saturating_sub(1)));
+    let rows: Vec<Line> = rows.map(|row| Line::styled(row, t.text)).collect();
+    // Above the bottom border.
+    let high = height(&rows);
+    let y = area.bottom().saturating_sub(high + 1);
+    let at = |y, height| Rect { y, height, ..area };
+    frame.render_widget(rule, at(y.saturating_sub(1), 1));
+    frame.render_widget(Paragraph::new(rows), inset(at(y, high)));
 }
 
 fn selectable_table<'a>(
@@ -575,7 +599,13 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
     }
 }
 
+const RESTART_HINT: &str = "t restart";
+const DETAIL_HINT: &str = "⏎ detail";
+
 fn hints(app: &App) -> Vec<&'static str> {
+    if let Some(c) = app.confirm.as_ref().filter(|_| !app.help) {
+        return confirm::hints(c);
+    }
     match (&app.name_prompt, &app.contexts) {
         (Some(p), _) => return guard::hints(p),
         (None, Some(p)) if !app.help => return contexts::hints(app, p),
@@ -589,6 +619,11 @@ fn hints(app: &App) -> Vec<&'static str> {
     } else {
         tab_hints(app).to_vec()
     };
+    // A write key comes after the read keys of the row.
+    let row_keys_end = hints.iter().position(|h| *h == DETAIL_HINT);
+    if let Some(at) = row_keys_end.filter(|_| offers_restart(app)) {
+        hints.insert(at + 1, RESTART_HINT);
+    }
     // First, so a narrow line does not drop it.
     if has_unreadable(app) && on_table(app) && !hints.contains(&RETRY_HINT) {
         hints.insert(0, RETRY_HINT);
@@ -623,7 +658,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
         Tab::Nodes => &[
             "d describe",
             "y YAML",
-            "⏎ detail",
+            DETAIL_HINT,
             "j/k move",
             "? help",
             "q quit",
@@ -632,7 +667,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "l logs",
             "d describe",
             "y YAML",
-            "⏎ detail",
+            DETAIL_HINT,
             "j/k move",
             "? help",
             "q quit",
@@ -641,7 +676,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "l logs",
             "d describe",
             "y YAML",
-            "⏎ detail",
+            DETAIL_HINT,
             "/ filter",
             "n namespace",
             "j/k move",

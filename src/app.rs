@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
@@ -20,6 +21,7 @@ use crate::theme::Theme;
 use crate::versions::VersionRow;
 use crate::waste::WasteRow;
 
+mod confirm;
 mod contexts;
 mod describe;
 mod guard;
@@ -28,8 +30,15 @@ mod owner;
 mod reports;
 mod resources;
 mod yaml;
+pub use confirm::{
+    Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
+    offers_restart, restart_owner, saw_confirm,
+};
+use confirm::{confirm_key, restart_key};
 use contexts::contexts_key;
-pub use contexts::{ContextName, ContextPicker, open_contexts, reset_for_context, resume_view};
+pub use contexts::{
+    ContextName, ContextPicker, open_contexts, reset_for_context, resume_view, shown_name,
+};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
     describe_of, line_count, selected_subject,
@@ -38,9 +47,10 @@ use describe::{close_describe, describe_key, open_describe};
 use guard::prompt_key;
 pub use guard::{
     Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, connect_ops, is_protected,
+    offers_writes, ops_for,
 };
 #[cfg(test)]
-pub use guard::{has_ops, write_ops};
+pub use guard::{give_ops, give_ops_with_log, has_ops, write_ops};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
@@ -126,7 +136,14 @@ pub struct App {
     // The name was typed: writes are on although the context is protected, until it is left.
     pub writes_on: bool,
     // Private: a write reaches it only through `write_ops`, which checks the guards.
-    ops: Option<Ops>,
+    ops: Option<Arc<Ops>>,
+    // The open dialog of a write.
+    pub confirm: Option<Confirm>,
+    // Set by a key; the event loop starts them in order and clears them.
+    pub op_requests: Vec<OpRequest>,
+    pub confirm_ids: u64,
+    pub status: Option<Status>,
+    pub owner_wait: Option<OwnerWait>,
     pub name_prompt: Option<NamePrompt>,
     // Set by a key; the event loop has the marks file written and clears it.
     pub mark_request: Option<MarkRequest>,
@@ -208,7 +225,7 @@ pub struct App {
     // Set by a key; the event loop starts the object watch and clears it.
     pub yaml_request: Option<YamlRequest>,
     pub yaml_ids: u64,
-    // Follows the open popup: `refresh_owner` sets and drops it.
+    // Follows the open popup, or the pod `t` waits for: `refresh_owner` sets and drops it.
     pub owner: Option<OwnerRead>,
     // Set by `refresh_owner`; the event loop starts the read and clears it.
     pub owner_request: Option<OwnerRequest>,
@@ -506,9 +523,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if key.kind != KeyEventKind::Press {
         return;
     }
+    (app.status, app.owner_wait) = (None, None);
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         code if app.name_prompt.is_some() => prompt_key(app, code),
+        code if app.confirm.is_some() && !app.help => confirm_key(app, code),
         code if app.typing => filter_key(app, code),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => close(app),
@@ -565,6 +584,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     let code = key.code;
     app.relist |= code == KeyCode::Char('r') && app.drain.open.is_none() && has_unreadable(app);
     match app.tab {
+        _ if code == KeyCode::Char('t') => restart_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),
@@ -719,6 +739,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('l') => open_log(app),
         KeyCode::Char('d') => open_describe(app),
         KeyCode::Char('y') => open_yaml(app),
+        KeyCode::Char('t') => restart_key(app),
         _ => {}
     }
 }

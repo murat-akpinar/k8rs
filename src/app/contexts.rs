@@ -79,7 +79,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
 // --- START FEATURE: context-reset ---
 // Nothing of the old context may show under the new name: the state is rebuilt from `Default`.
 // Kept: the marks and why the last one was not written, the theme, the clock and window size, the open tab, a quit already asked for, and every counter that tells a
-// stale answer from a current one (log, describe, YAML, owner, kind-watch and report ids only ever grow).
+// stale answer from a current one (log, describe, YAML, owner, write, kind-watch and report ids only ever grow).
 // Not kept: `timer_pending`. A retry timer already sleeping carries the old epoch and is dropped
 // on arrival, so the flag would stay set with no timer behind it.
 // Every later box that adds a store or a watch adds it to the reset test.
@@ -102,6 +102,7 @@ pub fn reset_for_context(app: &mut App, raw_context: String) {
         describe_ids: app.describe_ids,
         yaml_ids: app.yaml_ids,
         owner_ids: app.owner_ids,
+        confirm_ids: app.confirm_ids,
         resources,
         reports,
         ..App::new(app.theme, raw_context, String::new())

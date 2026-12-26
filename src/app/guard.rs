@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use ratatui::crossterm::event::KeyCode;
 
 use super::App;
+use super::confirm::Step;
 use super::contexts::shown_name;
 use crate::audit::{AuditLog, audit_path};
 use crate::k8s::{Cluster, MAX_ERROR_CHARS};
@@ -42,8 +45,6 @@ pub fn is_protected(app: &App) -> bool {
 }
 
 // What a write key does in a protected context.
-// TODO: called by the first write key, box "Rollout restart from the UI" (docs/todo.md, Phase 6).
-#[allow(dead_code)]
 pub fn ask_for_writes(app: &mut App) {
     if is_protected(app) && !app.writes_on && can_turn_on(app) {
         app.name_prompt = Some(NamePrompt {
@@ -56,6 +57,12 @@ pub fn ask_for_writes(app: &mut App) {
     }
 }
 
+// Whether a write key does more here than say why it cannot: also while the context's name still
+// has to be typed.
+pub fn offers_writes(app: &App) -> bool {
+    can_turn_on(app) && app.ops.is_some()
+}
+
 fn can_turn_on(app: &App) -> bool {
     !app.read_only && !app.name_clash
 }
@@ -64,20 +71,57 @@ fn can_turn_on(app: &App) -> bool {
 pub fn connect_ops(app: &mut App, cluster: &Cluster) {
     app.ops = can_turn_on(app).then(|| {
         let path = audit_path(|name| std::env::var(name).ok());
-        Ops::new(
+        Arc::new(Ops::new(
             cluster.context.clone(),
             cluster.watch_client.clone(),
             AuditLog::new(path),
-        )
+        ))
     });
 }
 
 // Every write starts here: a protected context gives nothing until its name was typed.
-// TODO: called by the first write key, box "Rollout restart from the UI" (docs/todo.md, Phase 6).
-#[allow(dead_code)]
-pub fn write_ops(app: &App) -> Option<&Ops> {
+pub fn write_ops(app: &App) -> Option<Arc<Ops>> {
     let open = can_turn_on(app) && (!is_protected(app) || app.writes_on);
-    app.ops.as_ref().filter(|_| open)
+    app.ops.clone().filter(|_| open)
+}
+
+// What may run of `step` now. A closed guard sends nothing, but the audit log still gets its line.
+pub fn ops_for(app: &App, step: Step) -> Option<(Arc<Ops>, Step)> {
+    let ops = app.ops.clone()?;
+    let step = match step {
+        Step::Check | Step::Send if write_ops(app).is_none() => Step::Refuse,
+        step => step,
+    };
+    Some((ops, step))
+}
+
+// Writes as on a connected context, with a client that reaches nothing.
+#[cfg(test)]
+pub fn give_ops(app: &mut App) {
+    give_ops_with(app, AuditLog::new(None));
+}
+
+#[cfg(test)]
+pub fn give_ops_with_log(app: &mut App, path: &std::path::Path) {
+    give_ops_with(app, AuditLog::new(Some(path.to_owned())));
+}
+
+#[cfg(test)]
+fn give_ops_with(app: &mut App, audit: AuditLog) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let config = kube::Config::new("http://127.0.0.1:1".parse().unwrap());
+    let client = kube::Client::try_from(config).unwrap();
+    app.overview = Some(crate::k8s::Overview {
+        context: app.context.clone(),
+        server: String::new(),
+        k8s_version: String::new(),
+        counts: Default::default(),
+        namespaces: Ok(vec![]),
+        created: None,
+        certs: vec![],
+    });
+    app.ops = Some(Arc::new(Ops::new(String::new(), client, audit)));
 }
 
 #[cfg(test)]

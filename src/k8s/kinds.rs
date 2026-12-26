@@ -47,6 +47,8 @@ pub(super) fn ready_mark(ready: i32, desired: i32) -> Mark {
 pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
+    // What tells it from one made anew under the same name; a write needs it.
+    pub uid: Option<String>,
     // Drawn after the name and never part of it: commands and selectors are built from `name`.
     pub suffix: &'static str,
     pub mark: Mark,
@@ -405,6 +407,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
     TableRow {
         namespace: row.namespace().map(str::to_owned),
         name: row.name().to_owned(),
+        uid: None,
         suffix: row.suffix(),
         mark: row.mark(),
         summary: Summary::default(),
@@ -421,6 +424,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let typed = R::from_obj(obj);
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
+    row.uid.clone_from(&obj.meta().uid);
     mark_deleted(&mut row, obj.meta());
     row
 }
