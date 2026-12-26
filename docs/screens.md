@@ -4185,8 +4185,9 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 
-- A `✓`, and any line about something that is over, goes away with the next key press. `◌` and stuck stay until they change.
+- A `✓`, and any line about something that is over, goes away with the next key press after it was on the screen. `◌` and stuck stay until they change.
 - One line at a time: a new operation replaces the older one's line. A context switch clears it.
+- Two results that come together, before either was on the screen, stand in one line, the older first; a `✓` keeps the mark of the older one (approved by the user 2026-12-26): `× The audit log has no line for the cancel: disk full. web-1-x: owner unknown: …`
 
 ### Keys on a pod: the popup
 

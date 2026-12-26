@@ -63,7 +63,7 @@ use crate::app::{
     apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_version, apply_yaml,
     cancel_confirm, connect_ops, handle_key, handle_paste, open_contexts, ops_for, refresh_owner,
     refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind, retry_version,
-    saw_confirm, wake_in, wants_retry, wants_version_retry,
+    saw_confirm, saw_status, wake_in, wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
@@ -1439,6 +1439,7 @@ fn run(
         terminal.draw(|frame| ui::draw(frame, app))?;
         let fits = ui::fits(app.width, app.height);
         saw_confirm(app, fits);
+        saw_status(app, fits);
         if fits {
             forget_shown_op(session);
         }

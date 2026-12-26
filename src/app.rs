@@ -31,10 +31,10 @@ mod reports;
 mod resources;
 mod scale;
 mod yaml;
-use confirm::{Act, confirm_key, write_key};
+use confirm::{Act, clear_status, confirm_key, write_key};
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
-    offers_restart, offers_scale, restart_owner, saw_confirm,
+    offers_restart, offers_scale, restart_owner, saw_confirm, saw_status,
 };
 use contexts::contexts_key;
 pub use contexts::{
@@ -531,7 +531,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     if key.kind != KeyEventKind::Press {
         return;
     }
-    (app.status, app.owner_wait) = (None, None);
+    app.owner_wait = None;
+    clear_status(app);
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         code if app.name_prompt.is_some() => prompt_key(app, code),

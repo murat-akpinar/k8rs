@@ -2197,7 +2197,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `a_statefulset_counts_only_the_pods_its_partition_lets_go` expects the wrong count for `of(3, 5, 7)`; show the user the old and the new expectation before the commit.
   - Tried on kind (v1.37.0), `start` 5, 3 pods: the dialog says 1 of 3 for partition 2, and that nothing is replaced for partition 7.
 
-- [ ] Fix: the result of a write can be cleared before it was drawn
+- [x] Fix: the result of a write can be cleared before it was drawn
   - A key that arrives together with the answer clears the status line. Reproduce it first through `handle_key`.
   - Acceptance: a test that applies the answer and a key without a draw between them; the line is still there
 

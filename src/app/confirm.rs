@@ -86,11 +86,12 @@ pub enum OpAnswer {
     Refused(Result<(), String>),
 }
 
-// The line in the rule above `$`, until the next key. No mark: it is still going on.
+// The line in the rule above `$`, until the next key after it was drawn. No mark: it is still going on.
 #[derive(Debug, PartialEq)]
 pub struct Status {
     pub mark: Option<Mark>,
     pub text: String,
+    pub seen: bool,
 }
 
 // The writes that a workload takes, or a pod for its owner.
@@ -125,11 +126,35 @@ enum Goal {
     Behind(ReplicaSetRef),
 }
 
+// A line that was not drawn yet is not lost to a newer one: both are said, or it stays alone when the
+// newer one only says that something is going on.
 fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
+    let unread = app.status.as_ref().filter(|s| !s.seen && s.mark.is_some());
+    let (mark, text) = match (unread, mark.into()) {
+        (None, mark) => (mark, text.to_owned()),
+        (Some(_), None) => return,
+        (Some(old), Some(new)) => {
+            let mark = if new == Mark::Ok { old.mark } else { Some(new) };
+            (mark, format!("{}. {text}", old.text))
+        }
+    };
     app.status = Some(Status {
-        mark: mark.into(),
-        text: bounded(text),
+        mark,
+        text: bounded(&text),
+        seen: false,
     });
+}
+
+// By a key. What is over must be read first: a key that came with it does not clear it.
+pub fn clear_status(app: &mut App) {
+    app.status.take_if(|s| s.seen || s.mark.is_none());
+}
+
+// After every draw, like `saw_confirm`.
+pub fn saw_status(app: &mut App, drawn: bool) {
+    if let Some(status) = &mut app.status {
+        status.seen |= drawn;
+    }
 }
 
 fn workload(kind: KindId) -> Option<Workload> {
@@ -258,7 +283,7 @@ pub fn apply_wait(app: &mut App, read: &ReplicaSetRef, owner: Result<Owner, Stri
     let Some(OwnerWait { act, pod, .. }) = wait else {
         return;
     };
-    app.status = None;
+    app.status.take_if(|s| s.mark.is_none());
     let verb = act.verb();
     let cannot = |kind: &str, name: &str| {
         format!("{pod} belongs to the {kind} {name}, which k8rs cannot {verb}")
@@ -680,6 +705,7 @@ mod tests {
         assert!(a.confirm.is_none());
         let done = "lab/web: restart accepted";
         assert_eq!(status(&a), Some((Some(Mark::Ok), done)));
+        saw_status(&mut a, true);
         press(&mut a, KeyCode::Char('j'));
         assert!(a.status.is_none());
 
@@ -688,6 +714,79 @@ mod tests {
         apply_op(&mut a, 1, sent(true, "Done.\nThe audit log has no line."));
         let says = "lab/web: restart accepted. The audit log has no line.";
         assert_eq!(status(&a), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn a_key_that_comes_with_the_answer_does_not_clear_its_line() {
+        let done = Some((Some(Mark::Ok), "lab/web: restart accepted"));
+        for code in [KeyCode::Char('j'), KeyCode::Esc, KeyCode::Char('?')] {
+            let mut a = accepted();
+            press(&mut a, KeyCode::Enter);
+            apply_op(&mut a, 1, sent(true, "Done."));
+            press(&mut a, code);
+            assert_eq!(status(&a), done, "{code:?} before the line was drawn");
+            saw_status(&mut a, false);
+            press(&mut a, code);
+            assert_eq!(status(&a), done, "{code:?} in a window that is too small");
+            saw_status(&mut a, true);
+            press(&mut a, code);
+            assert_eq!(status(&a), None, "{code:?} after it was drawn");
+        }
+    }
+
+    #[test]
+    fn waiting_for_an_owner_does_not_replace_a_line_nobody_saw() {
+        let lost = "The audit log has no line for the cancel: disk full";
+        let lost = Some((Some(Mark::Warn), lost));
+        let cancel_failed = || OpAnswer::Cancelled(Err("disk full".into()));
+        let web = || Ok(Owner::Workload(target(Workload::Deployment, "web")));
+
+        let mut a = behind();
+        apply_op(&mut a, 1, cancel_failed());
+        press(&mut a, KeyCode::Char('t'));
+        assert!(a.owner_wait.is_some());
+        assert_eq!(status(&a), lost, "t was pressed before the line was drawn");
+
+        let mut a = behind();
+        press(&mut a, KeyCode::Char('t'));
+        apply_op(&mut a, 1, cancel_failed());
+        answer(&mut a, web());
+        assert!(a.confirm.is_some());
+        assert_eq!(status(&a), lost, "the owner came with the line");
+    }
+
+    #[test]
+    fn an_owner_answer_does_not_clear_a_line_that_was_only_just_drawn() {
+        let mut a = behind();
+        press(&mut a, KeyCode::Char('t'));
+        apply_op(&mut a, 1, OpAnswer::Cancelled(Err("disk full".into())));
+        saw_status(&mut a, true);
+        answer(
+            &mut a,
+            Ok(Owner::Workload(target(Workload::Deployment, "web"))),
+        );
+        let says = "The audit log has no line for the cancel: disk full";
+        assert_eq!(status(&a), Some((Some(Mark::Warn), says)), "no key yet");
+    }
+
+    #[test]
+    fn two_lines_that_come_together_are_both_said() {
+        let mut a = behind();
+        press(&mut a, KeyCode::Char('t'));
+        apply_op(&mut a, 1, OpAnswer::Cancelled(Err("disk full".into())));
+        answer(&mut a, Err("not allowed (403)".into()));
+        let says = "The audit log has no line for the cancel: disk full. \
+                    web-1-x: owner unknown: not allowed (403)";
+        assert_eq!(status(&a), Some((Some(Mark::Error), says)));
+
+        let mut a = accepted();
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 7, OpAnswer::Cancelled(Err("disk full".into())));
+        apply_op(&mut a, 1, sent(true, "Done."));
+        let says = "The audit log has no line for the cancel: disk full. \
+                    lab/web: restart accepted";
+        let warn = Some((Some(Mark::Warn), says));
+        assert_eq!(status(&a), warn, "a ✓ must not hide the warning");
     }
 
     #[test]

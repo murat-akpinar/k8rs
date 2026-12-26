@@ -189,6 +189,7 @@
 - Do not restart a rollout paused under the open dialog
 - Do not restart when the dialog's sentence is no longer true
 - Count the pods a restart replaces when ordinals.start is set
+- Keep the result of a write until it was on the screen
 
 ### Maintenance
 

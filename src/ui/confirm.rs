@@ -621,7 +621,11 @@ pub(super) mod tests {
             (None, "◌"),
         ] {
             let text = "lab/web: restart accepted".into();
-            a.status = Some(Status { mark, text });
+            a.status = Some(Status {
+                mark,
+                text,
+                seen: true,
+            });
             let rule = &screen(80, 24, &a)[21];
             assert!(
                 rule.starts_with(&format!("── {symbol} lab/web: restart accepted ───")),
@@ -634,11 +638,13 @@ pub(super) mod tests {
         a.status = Some(Status {
             mark,
             text: clash.into(),
+            seen: true,
         });
         assert!(screen(80, 24, &a)[21].contains(clash));
         a.status = Some(Status {
             mark,
             text: "x".repeat(400),
+            seen: true,
         });
         assert!(screen(80, 24, &a)[21].ends_with("x… ──"));
     }
