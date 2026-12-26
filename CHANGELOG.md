@@ -190,6 +190,7 @@
 - Do not restart when the dialog's sentence is no longer true
 - Count the pods a restart replaces when ordinals.start is set
 - Keep the result of a write until it was on the screen
+- Keep the line of every cancel when k8rs is left at once
 
 ### Maintenance
 

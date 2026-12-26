@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use futures::future::{AbortHandle, abortable};
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
@@ -221,6 +222,8 @@ struct OpTask {
     what: String,
     label: String,
     handle: JoinHandle<Option<String>>,
+    // Ends this step but not its wait for the one before it, whose audit line would be lost.
+    cut: AbortHandle,
     answered: bool,
 }
 
@@ -603,19 +606,21 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     if let Some(task) = before.as_ref().filter(|t| t.step == Step::Check)
         && step == Step::Cancel
     {
-        task.handle.abort();
+        task.cut.abort();
     }
     let (tx, what, label) = (session.tx.clone(), op.what(), op.target().label());
-    let handle = session.runtime.spawn(async move {
-        if let Some(task) = before {
-            // An aborted one ends here too; its answer is of no use any more.
-            let _ = task.handle.await;
-        }
+    let (run, cut) = abortable(async move {
         let answer = run_step(&ops, &op, step).await;
         let text = unseen(&answer, &op);
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::Op(id, answer));
         text
+    });
+    let handle = session.runtime.spawn(async move {
+        if let Some(task) = before {
+            let _ = task.handle.await;
+        }
+        run.await.ok().flatten()
     });
     *session.op_task.borrow_mut() = Some(OpTask {
         id,
@@ -623,6 +628,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         what,
         label,
         handle,
+        cut,
         answered: false,
     });
 }
@@ -1525,7 +1531,7 @@ fn start_requests(app: &mut App, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{give_ops, give_ops_with_log, has_ops, write_ops};
+    use crate::app::{give_ops, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -2145,13 +2151,17 @@ mod tests {
         step: Step,
         run: impl Future<Output = Option<String>> + Send + 'static,
     ) {
-        let handle = session.runtime.spawn(run);
+        let (run, cut) = abortable(run);
+        let handle = session
+            .runtime
+            .spawn(async move { run.await.ok().flatten() });
         *session.op_task.borrow_mut() = Some(OpTask {
             id: 1,
             step,
             what: "restart".into(),
             label: "lab/web".into(),
             handle,
+            cut,
             answered: false,
         });
     }
@@ -2304,6 +2314,29 @@ mod tests {
             std::fs::remove_file(&path).unwrap();
             std::fs::remove_dir(&dir).unwrap();
         }
+    }
+
+    #[test]
+    fn every_cancel_on_a_slow_disk_has_its_line_when_k8rs_is_left() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let dir = std::env::temp_dir().join(format!("k8rs-slow-{}", std::process::id()));
+        let path = dir.join("audit.log");
+        let log = audit::AuditLog::new(Some(path.clone()));
+        *log.stalls.lock().unwrap() = [500, 100, 100].map(Duration::from_millis).into();
+        give_ops_with(&mut app, log);
+        for id in 1..=3 {
+            begin_op(&app, &session, restart_web(id, Step::Check));
+            // The first one could not read the object and is writing that line by now.
+            thread::sleep(Duration::from_millis(100));
+            begin_op(&app, &session, restart_web(id, Step::Cancel));
+        }
+        assert_eq!(leave_ops(&mut app, &session, OP_EXIT_LIMIT), None);
+        drop(session);
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(text.matches("\tcancelled\n").count(), 3, "{text:?}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     // Run with `cargo test --locked -- --ignored ops_restart`. It restarts `lab/web`.

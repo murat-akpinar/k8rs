@@ -51,7 +51,7 @@ pub use guard::{
     offers_writes, ops_for,
 };
 #[cfg(test)]
-pub use guard::{give_ops, give_ops_with_log, has_ops, write_ops};
+pub use guard::{give_ops, give_ops_with, give_ops_with_log, has_ops, write_ops};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,

@@ -58,11 +58,18 @@ pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 // Without a path every line, and with it every write, is refused.
 pub struct AuditLog {
     path: Option<PathBuf>,
+    // How long the disk takes for each of the next lines.
+    #[cfg(test)]
+    pub stalls: std::sync::Mutex<std::collections::VecDeque<std::time::Duration>>,
 }
 
 impl AuditLog {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path }
+        Self {
+            path,
+            #[cfg(test)]
+            stalls: Default::default(),
+        }
     }
 
     // Whether a line could be written now, before a call that writes its line afterwards.
@@ -79,6 +86,8 @@ impl AuditLog {
     // Opened for every line: a file that was rotated or deleted meanwhile would take the lines
     // of a handle kept open with it.
     pub fn append(&self, entry: &AuditEntry) -> Result<()> {
+        #[cfg(test)]
+        self.stall();
         let path = self.path()?;
         let mut file = open_file(path)?;
         line_start(&file)
@@ -87,6 +96,12 @@ impl AuditLog {
                 file.sync_data()
             })
             .with_context(|| format!("could not write {}", path.display()))
+    }
+
+    #[cfg(test)]
+    fn stall(&self) {
+        let next = self.stalls.lock().unwrap().pop_front();
+        std::thread::sleep(next.unwrap_or_default());
     }
 }
 
