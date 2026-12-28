@@ -2564,11 +2564,29 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The usages and the lifetime are not in the audit line: the box asks for the holder and the signer.
     - The test of the box before that this box changes on purpose: `an_approval_is_drawn_as_in_the_mockup` expected no `Asks for` row and an empty row above the border; now it expects the row and no empty one, as the mockup. `the_certificate_is_for_who_the_request_names_and_not_for_who_sent_it` and `an_approval_goes_out_only_after_the_name_is_typed` expect the new text besides what they expected.
 
-- [ ] Approve a CSR: what else the request inside asks for (from the code review of "Approve a CSR: usages, lifetime and the audit line", 2026-12-29)
+- [x] Approve a CSR: what else the request inside asks for (from the code review of "Approve a CSR: usages, lifetime and the audit line", 2026-12-29)
   - The request can carry extensions besides the names: `basicConstraints CA:TRUE` or a `keyUsage` that `spec.usages` does not have. `valid_for` skips them, so the dialog can say `Asks for client auth` while a signer that copies the extensions issues a CA. The signers of Kubernetes itself do not copy them (an assumption, to be checked in their source first).
   - Uses: `valid_for`, `asks` (`src/approve.rs`); the DER builders of its tests
   - Decide first: refuse what is not shown, or show it in the row `Asks for`. `openssl req` can add harmless ones (`CA:FALSE`), which should not be refused.
   - Acceptance: a unit test with a request that asks to be a CA, and one with `CA:FALSE`; `docs/screens.md` says it
+  - security-reviewer
+  - Checked in the source of Kubernetes v1.37.0: `PermissiveSigningPolicy.apply` (`pkg/controller/certificates/authority/policies.go`) drops the extensions of the request and sets `IsCA = false`; usages come from `spec.usages`. Only the names are taken from the request. The assumption holds.
+  - `openssl req` 4.1.1 adds no extension by default; its sample section `v3_req` adds `CA:FALSE` and `keyUsage = nonRepudiation, digitalSignature, keyEncipherment`.
+  - Tried on kind v1.37.0, dry-run and cancelled, 80×24 and 120×36: a temporary request `k8rs-tmp-ca` for an unknown signer with `client auth` in its spec and a CA inside showed `a CA, client auth, cert sign, crl sign · lifetime up to signer`; deleted again.
+  - Found by the code review, fixed with a test that failed first: a CA with all its usual usages needed a third row and was refused; the words are shorter now.
+  - Decided by recommendation (unattended run), user to review:
+    - What is inside the request besides the names. Options: (a) refuse all that is not shown; (b) show CA and usages in the row `Asks for`, refuse the rest. Taken: (b): `openssl` templates often carry usages, and a CA can be what is wanted. An extension that k8rs has no words for (a template name of Active Directory, name constraints, an unknown purpose) is refused, also for a signer of Kubernetes, which would ignore it.
+    - How it is shown. Options: (a) apart from the usages of the spec; (b) in one list, those of the spec first, none twice. Taken: (b): there is no row left, and a signer may follow either.
+    - The words. Options: (a) `a CA certificate`; (b) `a CA`, first in the list. Taken: (b): with (a) a usual CA request does not fit on the two rows.
+    - `CA:FALSE` and the key's id (`subjectKeyIdentifier`) are accepted and not said: they give no right.
+    - A limit on the CAs below it (`pathlen`) is not said. Options: (a) say it; (b) leave it out. Taken: (b): it only makes the CA less, so the dialog never says too little.
+    - The CA in the audit line: a box of its own (next), because the box before decided to leave the usages out.
+
+- [ ] Approve a CSR: say in the audit line that it asked to be a CA (from the code review of "Approve a CSR: what else the request inside asks for", 2026-12-29)
+  - Kubernetes removes the request after a while, and the line that is left reads the same for a CA as for a client certificate.
+  - Uses: `Approval::about` (`src/approve.rs`)
+  - Decide first: only the CA, or the whole row `Asks for` (then tests of earlier boxes expect another text, which needs the user's approval)
+  - Acceptance: a unit test with `tests/fixtures/csrs/ca.pem`; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] Leaving k8rs does not wait for a disk that hangs

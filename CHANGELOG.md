@@ -150,6 +150,7 @@
 - Show what an edit changes and send it
 - Approve a pending certificate request
 - Show what a certificate request asks for and log whose it is
+- Show when a certificate request asks to be a CA
 
 ### Fixes
 

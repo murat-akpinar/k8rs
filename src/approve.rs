@@ -37,6 +37,38 @@ const BLANKS: [char; 5] = ['\u{115f}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{f
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const ORGANIZATION: &[u8] = &[0x55, 0x04, 0x0a];
 const ALT_NAMES: &[u8] = &[0x55, 0x1d, 0x11];
+const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+// Only a number for the key; it gives no right.
+const KEY_ID: &[u8] = &[0x55, 0x1d, 0x0e];
+const CA: &str = "a CA";
+// By bit (RFC 5280, 4.2.1.3), in the words of `spec.usages`.
+const KEY_USAGES: [&str; 9] = [
+    "digital signature",
+    "content commitment",
+    "key encipherment",
+    "data encipherment",
+    "key agreement",
+    "cert sign",
+    "crl sign",
+    "encipher only",
+    "decipher only",
+];
+const ANY_PURPOSE: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
+// 1.3.6.1.5.5.7.3, and the last number of each purpose that `spec.usages` has a word for.
+const PURPOSES: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03];
+const PURPOSE_NAMES: [(u8, &str); 9] = [
+    (1, "server auth"),
+    (2, "client auth"),
+    (3, "code signing"),
+    (4, "email protection"),
+    (5, "ipsec end system"),
+    (6, "ipsec tunnel"),
+    (7, "ipsec user"),
+    (8, "timestamping"),
+    (9, "ocsp signing"),
+];
 // 1.2.840.113549.1.9.14, the extensions a request asks for.
 const EXTENSIONS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e];
 
@@ -170,7 +202,8 @@ fn alt_name(name: &Any) -> Option<String> {
     }
 }
 
-fn alt_names(extension: &[Any]) -> Option<Vec<String>> {
+// The one element that an extension holds.
+fn extension_value<'a>(extension: &[Any<'a>]) -> Option<Any<'a>> {
     let value = match extension {
         [value] => value,
         [flag, value] if is(flag, Class::Universal, Tag::Boolean.0, false) => value,
@@ -178,37 +211,103 @@ fn alt_names(extension: &[Any]) -> Option<Vec<String>> {
         _ => return None,
     };
     let value = is(value, Class::Universal, Tag::OctetString.0, false).then_some(value.data)?;
-    let lists = elements(value)?;
-    let [list] = lists.as_slice() else {
-        return None;
-    };
-    inside(list, Tag::Sequence)?.iter().map(alt_name).collect()
+    let mut values = elements(value)?;
+    values.pop().filter(|_| values.is_empty())
 }
 
-// What it would be valid for. At most one list: another reader could take the other.
-fn valid_for(attributes: &[Any]) -> Option<Vec<String>> {
-    let mut found = None;
-    for attribute in attributes {
-        let (id, values) = identified(attribute)?;
-        // Microsoft's tools ask for names in one of their own, and some signers read it.
-        if id != EXTENSIONS {
+fn alt_names(value: &Any) -> Option<Vec<String>> {
+    inside(value, Tag::Sequence)?.iter().map(alt_name).collect()
+}
+
+fn is_ca(value: &Any) -> Option<bool> {
+    let parts = inside(value, Tag::Sequence)?;
+    let (flag, length) = match parts.as_slice() {
+        [] => return Some(false),
+        [flag] => (flag, None),
+        [flag, length] => (flag, Some(length)),
+        _ => return None,
+    };
+    let known = is(flag, Class::Universal, Tag::Boolean.0, false)
+        && length.is_none_or(|l| is(l, Class::Universal, Tag::Integer.0, false));
+    match flag.data {
+        // Anything but zero is true for a reader that is not strict.
+        [flag] if known => Some(*flag != 0),
+        _ => None,
+    }
+}
+
+fn key_usages(value: &Any) -> Option<Vec<&'static str>> {
+    let bits = is(value, Class::Universal, Tag::BitString.0, false).then_some(value.data)?;
+    // The first byte counts the unused bits at the end.
+    let (_, bytes) = bits.split_first()?;
+    let set = |bit: &usize| bytes[bit / 8] & (0x80 >> (bit % 8)) != 0;
+    let bits = (0..bytes.len() * 8).filter(set);
+    bits.map(|bit| KEY_USAGES.get(bit).copied()).collect()
+}
+
+fn purpose(id: &Any) -> Option<&'static str> {
+    let id = is(id, Class::Universal, Tag::Oid.0, false).then_some(id.data)?;
+    if id == ANY_PURPOSE {
+        return Some("any");
+    }
+    let [last] = id.strip_prefix(PURPOSES)? else {
+        return None;
+    };
+    let named = PURPOSE_NAMES.iter().find(|(number, _)| number == last);
+    named.map(|(_, name)| *name)
+}
+
+// What the request itself asks for. The signers of Kubernetes take only the hosts from it; another
+// one may copy it all.
+#[derive(Default)]
+struct Asked {
+    hosts: Vec<String>,
+    ca: bool,
+    usages: Vec<&'static str>,
+}
+
+fn extensions<'a>(attribute: &Any<'a>) -> Option<Vec<Any<'a>>> {
+    let (id, values) = identified(attribute)?;
+    // Microsoft's tools ask for names in one of their own, and some signers read it.
+    if id != EXTENSIONS {
+        return None;
+    }
+    let [values] = values.as_slice() else {
+        return None;
+    };
+    let asked = inside(values, Tag::Set)?;
+    let [extensions] = asked.as_slice() else {
+        return None;
+    };
+    inside(extensions, Tag::Sequence)
+}
+
+// Nothing when it holds an extension that is not told, or one twice: another reader could take the
+// other one.
+fn asked(attributes: &[Any]) -> Option<Asked> {
+    let (mut asked, mut seen) = (Asked::default(), Vec::new());
+    let all: Vec<_> = attributes.iter().map(extensions).collect::<Option<_>>()?;
+    for extension in all.iter().flatten() {
+        let (id, value) = identified(extension)?;
+        let value = extension_value(&value)?;
+        if seen.contains(&id) {
             return None;
         }
-        let [values] = values.as_slice() else {
-            return None;
-        };
-        let asked = inside(values, Tag::Set)?;
-        let [extensions] = asked.as_slice() else {
-            return None;
-        };
-        for extension in inside(extensions, Tag::Sequence)? {
-            let (id, value) = identified(&extension)?;
-            if id == ALT_NAMES && found.replace(alt_names(&value)?).is_some() {
-                return None;
+        seen.push(id);
+        match id {
+            ALT_NAMES => asked.hosts = alt_names(&value)?,
+            BASIC_CONSTRAINTS => asked.ca = is_ca(&value)?,
+            KEY_USAGE => asked.usages.extend(key_usages(&value)?),
+            EXTENDED_KEY_USAGE => {
+                let purposes = inside(&value, Tag::Sequence)?;
+                let purposes: Option<Vec<_>> = purposes.iter().map(purpose).collect();
+                asked.usages.extend(purposes?);
             }
+            KEY_ID => {}
+            _ => return None,
         }
     }
-    Some(found.unwrap_or_default())
+    Some(asked)
 }
 
 struct Names {
@@ -221,10 +320,18 @@ struct Names {
 }
 
 // What the signer is asked for; it may give a shorter lifetime, or choose one when none is named.
-fn asks(spec: &CertificateSigningRequestSpec) -> Option<String> {
+fn asks(spec: &CertificateSigningRequestSpec, asked: &Asked) -> Option<String> {
     let usages = spec.usages.iter().flatten();
     let whole = |u: &String| shown(u.as_bytes()).filter(|u| !u.contains(BETWEEN));
-    let usages: Vec<String> = usages.map(whole).collect::<Option<_>>()?;
+    let mut usages: Vec<String> = usages.map(whole).collect::<Option<_>>()?;
+    for usage in &asked.usages {
+        if !usages.iter().any(|told| told == usage) {
+            usages.push((*usage).into());
+        }
+    }
+    if asked.ca {
+        usages.insert(0, CA.into());
+    }
     let lifetime = spec.expiration_seconds.map_or_else(
         || "lifetime up to signer".into(),
         |seconds| format!("valid for {}", format_seconds(seconds.into())),
@@ -250,14 +357,14 @@ fn names(csr: &CertificateSigningRequest) -> Result<Names, &'static str> {
         _ => return Err(UNREADABLE),
     };
     let (user, groups) = subject(who).ok_or(NOT_WHOLE)?;
-    let hosts = valid_for(&attributes).ok_or(NOT_WHOLE)?;
-    let told = !hosts.is_empty() || csr.spec.signer_name == SERVING_SIGNER;
+    let asked = asked(&attributes).ok_or(NOT_WHOLE)?;
+    let told = !asked.hosts.is_empty() || csr.spec.signer_name == SERVING_SIGNER;
     let names = Names {
         user: user.unwrap_or_else(|| NO_NAME.into()),
         groups: listed(&groups),
         signer: shown(csr.spec.signer_name.as_bytes()).ok_or(NOT_WHOLE)?,
-        asks: asks(&csr.spec).ok_or(NOT_WHOLE)?,
-        valid_for: told.then(|| listed(&hosts)),
+        asks: asks(&csr.spec, &asked).ok_or(NOT_WHOLE)?,
+        valid_for: told.then(|| listed(&asked.hosts)),
     };
     let rows = |text: &str| hard_wrap(text, NAME_ROOM, NAME_ROOM).len();
     let hosts = names.valid_for.as_deref().map_or(0, rows);
@@ -625,6 +732,145 @@ mod tests {
         let critical = der(0x30, &[oid, der(1, &[vec![0xff]]), value]);
         let flagged = self::built(&[rdn(&CN, "jane")], &[asks_for(&[critical])]);
         assert_eq!(names(&flagged), Some("DNS a".into()));
+    }
+
+    fn extension(oid: &[u8], parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut all = vec![der(6, &[oid.to_vec()])];
+        all.extend_from_slice(parts);
+        der(0x30, &all)
+    }
+
+    // What the row `Asks for` says for a request with `client auth` in its spec.
+    fn asked_with(extensions: &[Vec<u8>]) -> Result<String, String> {
+        let mut csr = built(&[rdn(&CN, "jane")], &[asks_for(extensions)]);
+        csr.spec.usages = Some(vec!["client auth".into()]);
+        approval(&csr).map(|(_, seen)| seen.asks)
+    }
+
+    #[test]
+    fn a_request_that_asks_to_be_a_ca_says_so() {
+        let asks = |request: &str| {
+            let mut csr = csr(request, "example.com/s", json!({}));
+            csr.spec.usages = Some(vec!["client auth".into()]);
+            approval(&csr).map(|(_, seen)| seen.asks)
+        };
+        // Both written by `openssl req`.
+        assert_eq!(
+            asks(include_str!("../tests/fixtures/csrs/ca.pem")),
+            Ok("a CA, client auth, cert sign, crl sign · lifetime up to signer".to_owned())
+        );
+        assert_eq!(
+            asks(include_str!("../tests/fixtures/csrs/not-ca.pem")),
+            Ok(
+                "client auth, digital signature, content commitment, key encipherment \
+                 · lifetime up to signer"
+                    .to_owned()
+            )
+        );
+        // Active Directory's name of a template, which its signer reads.
+        assert!(asks(include_str!("../tests/fixtures/csrs/template.pem")).is_err());
+    }
+
+    #[test]
+    fn a_request_to_be_a_ca_is_read_however_it_is_written() {
+        let basic = |parts: &[Vec<u8>]| {
+            asked_with(&[extension(&[0x55, 0x1d, 19], &[der(4, &[der(0x30, parts)])])])
+        };
+        let plain = Ok("client auth · lifetime up to signer".to_owned());
+        let ca = Ok("a CA, client auth · lifetime up to signer".to_owned());
+        let flag = |value: u8| der(1, &[vec![value]]);
+        let length = || der(2, &[vec![0]]);
+        assert_eq!(basic(&[]), plain);
+        assert_eq!(basic(&[flag(0)]), plain);
+        assert_eq!(basic(&[flag(0xff)]), ca);
+        assert_eq!(
+            basic(&[flag(1)]),
+            ca,
+            "true for a reader that is not strict"
+        );
+        assert_eq!(basic(&[flag(0xff), length()]), ca);
+        for odd in [
+            vec![length()],
+            vec![flag(0), flag(0xff)],
+            vec![der(1, &[])],
+            vec![der(1, &[vec![0, 0xff]])],
+            vec![flag(0xff), length(), length()],
+        ] {
+            assert!(basic(&odd).is_err(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn the_usages_inside_a_request_are_told_beside_those_of_its_spec() {
+        let bits = |bits: &[u8]| {
+            asked_with(&[extension(
+                &[0x55, 0x1d, 15],
+                &[der(4, &[der(3, &[bits.to_vec()])])],
+            )])
+        };
+        let told = |text: &str| Ok(format!("client auth{text} · lifetime up to signer"));
+        assert_eq!(bits(&[0]), told(""));
+        assert_eq!(bits(&[7, 0x80]), told(", digital signature"));
+        assert_eq!(bits(&[3, 0x18]), told(", data encipherment, key agreement"));
+        assert_eq!(bits(&[7, 1, 0x80]), told(", encipher only, decipher only"));
+        assert!(bits(&[]).is_err());
+        assert!(bits(&[6, 0, 0x40]).is_err(), "a bit without a name");
+        assert!(bits(&[0, 0, 0, 1]).is_err(), "a third byte");
+
+        let extended = |ids: &[&[u8]]| {
+            let ids: Vec<_> = ids.iter().map(|id| der(6, &[id.to_vec()])).collect();
+            asked_with(&[extension(&[0x55, 0x1d, 37], &[der(4, &[der(0x30, &ids)])])])
+        };
+        let purpose = |n: u8| [0x2b, 6, 1, 5, 5, 7, 3, n];
+        // Client auth is not said twice.
+        assert_eq!(extended(&[&purpose(2)]), told(""));
+        assert_eq!(
+            extended(&[&purpose(1), &purpose(3), &[0x55, 0x1d, 37, 0]]),
+            told(", server auth, code signing, any")
+        );
+        assert!(extended(&[&purpose(17)]).is_err(), "no name in Kubernetes");
+    }
+
+    #[test]
+    fn a_ca_with_all_its_usual_usages_has_room() {
+        let ca = der(4, &[der(0x30, &[der(1, &[vec![0xff]])])]);
+        let bits = der(4, &[der(3, &[vec![1, 0xa6]])]);
+        let server = der(6, &[vec![0x2b, 6, 1, 5, 5, 7, 3, 1]]);
+        let asks = asked_with(&[
+            extension(&[0x55, 0x1d, 19], &[ca]),
+            extension(&[0x55, 0x1d, 15], &[bits]),
+            extension(&[0x55, 0x1d, 37], &[der(4, &[der(0x30, &[server])])]),
+        ]);
+        assert_eq!(
+            asks,
+            Ok(
+                "a CA, client auth, digital signature, key encipherment, cert sign, crl sign, \
+                 server auth · lifetime up to signer"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn an_extension_that_is_not_shown_or_comes_twice_is_refused() {
+        let empty = || der(4, &[der(0x30, &[])]);
+        let basic = || extension(&[0x55, 0x1d, 19], &[empty()]);
+        let key_id = || extension(&[0x55, 0x1d, 14], &[der(4, &[der(4, &[vec![7; 20]])])]);
+        assert!(asked_with(&[basic(), key_id()]).is_ok());
+        for (what, extensions) in [
+            ("twice", vec![basic(), basic()]),
+            (
+                "name constraints",
+                vec![extension(&[0x55, 0x1d, 30], &[empty()])],
+            ),
+            ("no value", vec![extension(&[0x55, 0x1d, 19], &[])]),
+            (
+                "two values",
+                vec![extension(&[0x55, 0x1d, 19], &[empty(), empty()])],
+            ),
+        ] {
+            assert!(asked_with(&extensions).is_err(), "{what}");
+        }
     }
 
     #[test]
