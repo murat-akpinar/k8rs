@@ -292,7 +292,10 @@ async fn quit(halt: &mut watch::Receiver<Halt>) {
 }
 
 // What `work` gave, or nothing when k8rs was left first.
-async fn unless_quit<T>(halt: &watch::Receiver<Halt>, work: impl Future<Output = T>) -> Option<T> {
+pub async fn unless_quit<T>(
+    halt: &watch::Receiver<Halt>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
     let mut halt = halt.clone();
     unless(quit(&mut halt), work).await
 }

@@ -102,6 +102,7 @@ list protects a context: writes stay off there until you type its name.
 | `u` | go back to the previous version | Deployments, Problems |
 | `Delete` | delete the pod | a pod |
 | `e` | open a shell in it | a pod with a running container |
+| `w` | forward a port of it to this computer, or stop that | a running pod |
 | `o` | cordon / uncordon | a node |
 | `i` | drain | a node |
 
@@ -118,7 +119,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
   - [x] Delete a pod
   - [x] Cordon and drain
   - [x] Exec
-  - [ ] Port-forward
+  - [x] Port-forward
   - [ ] Edit
   - [ ] Approve a certificate request
 - [ ] Phase 7: Find and move around (search, sort, label filter)

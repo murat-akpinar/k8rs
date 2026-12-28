@@ -7,8 +7,8 @@ use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_cordon,
-    offers_delete, offers_drain, offers_restart, offers_scale, offers_shell, offers_undo,
-    offers_writes, selected_subject, table_len, takes_undo,
+    offers_delete, offers_drain, offers_forward, offers_restart, offers_scale, offers_shell,
+    offers_undo, offers_writes, selected_subject, table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -71,6 +71,8 @@ const CORDON: (&str, &str) = ("o", "cordon");
 const UNCORDON: (&str, &str) = ("o", "uncordon");
 const DRAIN: (&str, &str) = ("i", "drain");
 const SHELL: (&str, &str) = ("e", "shell");
+const FORWARD: (&str, &str) = ("w", "forward a port");
+const INTO_POD: (&str, &str) = ("e · w", "shell · forward a port");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -97,6 +99,9 @@ fn help(app: &App) -> Help {
             false => "close",
         };
         let own = enter.into_iter().chain([("Esc", esc)]).collect();
+        over(vec![HELP], "In a dialog", own)
+    } else if app.forward_stop.is_some() {
+        let own = vec![("Enter", "stop"), ("Esc", "keep it")];
         over(vec![HELP], "In a dialog", own)
     } else if app.scale.is_some() {
         over(vec![HELP], "In a dialog", vec![("Esc", "close")])
@@ -145,6 +150,15 @@ fn write_keys(
     offers_restart(app).then_some(keys)
 }
 
+fn into_pod_key(app: &App) -> Option<(&'static str, &'static str)> {
+    match (offers_shell(app), offers_forward(app)) {
+        (true, true) => Some(INTO_POD),
+        (true, false) => Some(SHELL),
+        (false, true) => Some(FORWARD),
+        (false, false) => None,
+    }
+}
+
 fn cordon_key(app: &App) -> Option<(&'static str, &'static str)> {
     offers_cordon(app).map(|cordon| if cordon { CORDON } else { UNCORDON })
 }
@@ -153,7 +167,7 @@ fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
             let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
-            keys.extend(offers_shell(app).then_some(SHELL));
+            keys.extend(into_pod_key(app));
             keys.extend(write_keys(app, RESTART_OWNER, WRITES_OWNER));
             keys.extend(offers_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
@@ -198,7 +212,7 @@ fn tab_keys(app: &App) -> Keys {
         }
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
-            keys.extend(offers_shell(app).then_some(SHELL));
+            keys.extend(into_pod_key(app));
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
             keys.extend(takes_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
@@ -220,7 +234,7 @@ fn tab_keys(app: &App) -> Keys {
                 LOGS,
                 DESCRIBE_YAML,
             ];
-            keys.extend(offers_shell(app).then_some(SHELL));
+            keys.extend(into_pod_key(app));
             keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
             keys.extend(offers_delete(app).then_some(DELETE));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));

@@ -4,6 +4,7 @@ use k8s_openapi::api::core::v1::Node;
 use ratatui::crossterm::event::KeyCode;
 
 use super::follow::{clear_followed, follow, pods_before, pods_current, saw_followed};
+use super::forward::{PortInput, forward_opened, port_key};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
@@ -55,11 +56,14 @@ pub struct Confirm {
     // What stands behind the pod that would be deleted, once it was read.
     pub owner: Option<Owner>,
     pub plan: Option<Plan>,
+    // Of a port-forward only.
+    pub ports: Option<PortInput>,
 }
 
 impl Confirm {
     pub fn can_confirm(&self) -> bool {
-        self.is_allowed() && (!self.needs_name || self.name_matches())
+        let ready = self.ports.as_ref().is_none_or(PortInput::is_ready);
+        self.is_allowed() && ready && (!self.needs_name || self.name_matches())
     }
 
     pub fn name_matches(&self) -> bool {
@@ -73,7 +77,7 @@ impl Confirm {
     // Letters are no keys then, `q` and `?` too: the name is typed now, or is asked for next.
     pub fn takes_letters(&self) -> bool {
         let asks_for_name = matches!(self.op, Op::DeletePod { .. } | Op::Drain { .. });
-        self.has_input() || (asks_for_name && self.stage == Stage::Asking)
+        self.has_input() || self.ports.is_some() || (asks_for_name && self.stage == Stage::Asking)
     }
 
     fn is_allowed(&self) -> bool {
@@ -525,6 +529,7 @@ fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
         replica_sets: Ok(HashMap::new()),
         owner: None,
         plan: None,
+        ports: None,
     });
     id
 }
@@ -578,6 +583,7 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
         return;
     };
     match code {
+        code if c.ports.is_some() && code != KeyCode::Esc => port_key(c, code),
         // Before the input was drawn a letter is dropped: `q` of a name typed early must not quit.
         KeyCode::Char(_) | KeyCode::Backspace if c.takes_letters() => {
             if c.has_input() && c.seen {
@@ -644,6 +650,9 @@ pub fn saw_confirm(app: &mut App, drawn: bool) {
     if let Some(c) = &mut app.confirm {
         c.seen = shown && matches!(c.stage, Stage::Answered(_) | Stage::Ended(_));
     }
+    if let Some(asked) = &mut app.forward_stop {
+        asked.seen = shown;
+    }
 }
 
 fn refuse(app: &mut App, id: u64, message: String) {
@@ -665,7 +674,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                     Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
-                    Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } | Op::Exec { .. } => {}
+                    _ => {}
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;
@@ -722,6 +731,7 @@ fn done(app: &mut App, id: u64, outcome: &Outcome) {
     if let (Op::RolloutUndo { .. }, Some(read)) = (&c.op, &mut app.owner) {
         read.standing = Some(Ok(Standing::Older));
     }
+    forward_opened(app, id, &c.op);
     let text = c.op.accepted();
     match outcome.message.split_once('\n') {
         None => say(app, Mark::Ok, &text),

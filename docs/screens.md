@@ -4008,7 +4008,7 @@ Keys the shell did not read are dropped on the way back. When k8rs is ended by a
 
 ### Port-forward (`w`)
 
-Two inputs; `Tab` goes to the other one. The pod's port is filled in when a container names one. The local port is the same number, or that plus 8000 below 1024 (80 → 8080).
+Offered on a running pod. Two inputs; `Tab` goes to the other one, and the first digit typed there replaces the number. The pod's port is filled in when a container names one; without one the cursor starts there. The local port is the same number, or that plus 8000 below 1024 (80 → 8080), and follows the pod's port until it is typed itself. There is no dry-run; opening makes one connection to the pod to see that it is allowed, so a server that takes only one connection ever is used up by it.
 
 ```text
 ╭─ Forward a port · Pod · lab/http ────────────────────────────────────╮
@@ -4054,7 +4054,16 @@ A pod has at most one forward. `w` on a pod that has one asks to stop it:
 ╰─────────────────────────────────────────────── ⏎ stop   esc keep it ─╯
 ```
 
-A pod that goes away closes its forward: `× The forward to lab/http is closed: the pod is gone.` on the status line.
+Another number than a port in place of `Then open` and `Context`: `× Only a number from 1 to 65535.` A port below 1024 that the user may not open: `× Your user may not open port 80 on this computer. Type one from 1024 up.` Without the right: `× Not allowed: your user needs create on pods/portforward.` (or `get`, as the server says). A changed number can be tried again. While it opens: `◌ Opening it…`
+
+On the status line:
+
+- `✓ 127.0.0.1:8080 now leads to port 80 of lab/http`
+- `✓ The forward to lab/http is closed.` after a stop
+- `× The forward to lab/http is closed: the pod is gone.`
+- `× Nothing in lab/http answers on port 80.` for a connection nobody in the pod takes, and `× A connection to lab/http failed: <reason>` for any other failure. The forward stays open, and the same reason is said once.
+
+A context switch and quitting close every forward without a word; the audit log has a line for each start and each end, never for a connection. A pod that closes only its own side ends the whole connection, also an upload that is still going on; `kubectl port-forward` does not have this limit. A client that closes only its own side does not make the pod see the end of its input (a limit of kube); it still gets the answer, until the pod was quiet for 10 s. A connection on which nothing came from the pod for about 5 minutes is cut, as is one whose pod takes no data for 10 s; that is said as a failed connection, and the forward stays open for the next one.
 
 ### Approve a CSR (`a`)
 
@@ -4518,7 +4527,7 @@ a protected context with a name clash, alone and with --read-only (the whole row
 
 - **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
 - When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). If that is not enough either, the context name is cut further. The words about writes and the connection state always stay.
-- **Forwards** are named `⇄ namespace/pod:local port`, as many as fit, then `+2`.
+- **Forwards** are named `⇄ namespace/pod:local port`, two spaces apart, as many as fit, then `+2`.
 
 ### Protected contexts (production guard)
 

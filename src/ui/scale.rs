@@ -280,6 +280,7 @@ mod tests {
         let mut a = asked("3");
         a.confirm = Some(Confirm {
             plan: None,
+            ports: None,
             owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
@@ -333,6 +334,7 @@ mod tests {
         let mut a = asked("1");
         a.confirm = Some(Confirm {
             plan: None,
+            ports: None,
             owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,

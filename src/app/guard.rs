@@ -107,8 +107,13 @@ pub fn give_ops_with_log(app: &mut App, path: &std::path::Path) {
 #[cfg(test)]
 pub fn give_ops_with(app: &mut App, audit: AuditLog) {
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    give_ops_at(app, &runtime, "http://127.0.0.1:1", audit);
+}
+
+#[cfg(test)]
+pub fn give_ops_at(app: &mut App, runtime: &tokio::runtime::Runtime, url: &str, audit: AuditLog) {
     let _guard = runtime.enter();
-    let config = kube::Config::new("http://127.0.0.1:1".parse().unwrap());
+    let config = kube::Config::new(url.parse().unwrap());
     let client = kube::Client::try_from(config).unwrap();
     app.overview = Some(crate::k8s::Overview {
         context: app.context.clone(),

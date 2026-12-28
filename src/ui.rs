@@ -4,6 +4,7 @@ mod contexts;
 mod describe;
 mod drain;
 mod failure;
+mod forward;
 mod guard;
 mod help;
 mod logs;
@@ -28,9 +29,9 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_cordon,
-    offers_delete, offers_drain, offers_restart, offers_scale, offers_shell, offers_undo,
-    restart_owner, selected_subject, shown_status, undo_offer,
+    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, number,
+    offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart, offers_scale,
+    offers_shell, offers_undo, restart_owner, selected_subject, shown_status, undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -77,6 +78,9 @@ fn title(tab: Tab) -> &'static str {
 fn command(app: &App) -> ShellCommand {
     if let Some(c) = &app.confirm {
         return c.op.kubectl();
+    }
+    if let Some(open) = asked_forward(app) {
+        return open.op.kubectl();
     }
     if let Some(op) = app.scale.as_ref().and_then(|input| input.op()) {
         return op.kubectl();
@@ -157,6 +161,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let Some(c) = &app.confirm {
         draw_confirm(frame, whole_body, app, c);
+    } else if let Some(open) = asked_forward(app) {
+        forward::draw_stop(frame, whole_body, app, open);
     } else if let Some(input) = &app.scale {
         draw_scale(frame, whole_body, app, input);
     }
@@ -288,21 +294,65 @@ struct HeaderParts {
     version: bool,
 }
 
+// The cluster address goes first, then the names of the forwards, then their number stands alone
+// and the rest is cut.
+fn header_left<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
+    let texts = forward::header_texts(&app.forwards);
+    let Some((number, names)) = texts.split_last() else {
+        return header_name(app, wide, room, t);
+    };
+    let span = |text: &String| Span::styled(format!("  {text}"), t.accent);
+    let with = |text, server| {
+        let mut line = full_name(app, wide, server, t);
+        line.push_span(span(text));
+        line
+    };
+    let first = names.first().map(|all| with(all, true));
+    let shorter = names.iter().map(|text| with(text, false));
+    let fits = |line: &Line| line.width() <= room;
+    first
+        .into_iter()
+        .chain(shorter)
+        .find(fits)
+        .unwrap_or_else(|| {
+            let number = span(number);
+            let mut line = header_name(app, wide, room.saturating_sub(number.width()), t);
+            line.push_span(number);
+            line
+        })
+}
+
+fn full_name<'a>(app: &'a App, wide: bool, server: bool, t: &Theme) -> Line<'a> {
+    let version = true;
+    let parts = HeaderParts { server, version };
+    name_line(app, wide, (usize::MAX, usize::MAX), parts, t)
+}
+
+fn name_line<'a>(
+    app: &'a App,
+    wide: bool,
+    (context_width, ns_width): (usize, usize),
+    parts: HeaderParts,
+    t: &Theme,
+) -> Line<'a> {
+    let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
+    let mut spans = vec![
+        Span::styled("⬢ k8rs", t.accent),
+        Span::styled(" │", t.border),
+    ];
+    let context = fit_text(context, context_width);
+    spans.extend(target_spans(app, context, parts, wide, t));
+    spans.extend(scope(app).map_or(vec![], |ns| scope_spans(app, fit_text(ns, ns_width), t)));
+    Line::from(spans)
+}
+
 // The cluster address goes first, then the context name is cut, then the namespace; the version
 // goes when nothing readable of the namespace would be left, then more of the context name.
 fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
     let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
     let ns = scope(app);
-    let line = |context_width, ns_width, parts| {
-        let context = fit_text(context, context_width);
-        let mut spans = vec![
-            Span::styled("⬢ k8rs", t.accent),
-            Span::styled(" │", t.border),
-        ];
-        spans.extend(target_spans(app, context, parts, wide, t));
-        spans.extend(ns.map_or(vec![], |ns| scope_spans(app, fit_text(ns, ns_width), t)));
-        Line::from(spans)
-    };
+    let line =
+        |context_width, ns_width, parts| name_line(app, wide, (context_width, ns_width), parts, t);
     let parts = |server, version| HeaderParts { server, version };
     let full = line(usize::MAX, usize::MAX, parts(true, true));
     if full.width() <= room {
@@ -371,7 +421,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     .spacing(HEADER_GAP)
     .areas(area);
     let wide = area.width + 2 >= WIDE;
-    frame.render_widget(header_name(app, wide, left.width.into(), t), left);
+    frame.render_widget(header_left(app, wide, left.width.into(), t), left);
     frame.render_widget(right, side);
     if is_protected(app) {
         frame.buffer_mut().set_style(row, t.protected);
@@ -486,7 +536,12 @@ fn popup_keys(app: &App) -> Vec<String> {
     let read = match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
             let shell = if offers_shell(app) { "    e shell" } else { "" };
-            format!("  l logs     d describe   y YAML{shell}")
+            let forward = match offers_forward(app) {
+                true if shell.is_empty() => "    w forward a port",
+                true => "   w forward a port",
+                false => "",
+            };
+            format!("  l logs     d describe   y YAML{shell}{forward}")
         }
         Some(Subject::Node { .. }) => {
             let cordon = offers_cordon(app).map_or("", |cordon| match cordon {
@@ -630,6 +685,7 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
 }
 
 const SHELL_HINT: &str = "e shell";
+const FORWARD_HINT: &str = "w forward";
 const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
 const UNDO_HINT: &str = "u go back";
@@ -650,11 +706,15 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
         .chain(offers_undo(app).then_some(UNDO_HINT))
         .chain(cordon)
         .chain(offers_drain(app).then_some(DRAIN_HINT))
+        .chain(offers_forward(app).then_some(FORWARD_HINT))
 }
 
 fn hints(app: &App) -> Vec<&'static str> {
     if let Some(c) = app.confirm.as_ref().filter(|_| !app.help) {
         return confirm::hints(c);
+    }
+    if app.forward_stop.is_some() && !app.help {
+        return forward::stop_hints();
     }
     if let Some(input) = app.scale.as_ref().filter(|_| !app.help) {
         return scale::hints(input);

@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
+use crate::forward::End;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
     apply_update, apply_watched, bounded, by_key, strip_control, trim_events_keeping,
@@ -25,6 +26,7 @@ mod confirm;
 mod contexts;
 mod describe;
 mod follow;
+mod forward;
 mod guard;
 mod logs;
 mod owner;
@@ -49,13 +51,18 @@ pub use describe::{
 };
 use describe::{close_describe, describe_key, open_describe};
 pub use follow::{Follow, apply_followed, refresh_follow, shown_status};
+pub use forward::{
+    Field, OpenForward, PortInput, StopAsk, asked_forward, forward_failed, forward_over,
+    offers_forward, refresh_forwards,
+};
+use forward::{forward_key, stop_key};
 use guard::prompt_key;
 pub use guard::{
     Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, connect_ops, is_protected,
     offers_writes, ops_for,
 };
 #[cfg(test)]
-pub use guard::{give_ops, give_ops_with, give_ops_with_log, has_ops, write_ops};
+pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
@@ -157,6 +164,12 @@ pub struct App {
     pub status: Option<Status>,
     // What the last restart or scale has done so far; `shown_status` says which line is drawn.
     pub follow: Option<Follow>,
+    // The port-forwards that are open, oldest first.
+    pub forwards: Vec<OpenForward>,
+    // The id of the one that is asked about.
+    pub forward_stop: Option<StopAsk>,
+    // The event loop ends them and clears it.
+    pub forward_ends: Vec<(u64, End)>,
     pub owner_wait: Option<OwnerWait>,
     pub name_prompt: Option<NamePrompt>,
     // Set by a key; the event loop has the marks file written and clears it.
@@ -546,6 +559,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         code if app.name_prompt.is_some() => prompt_key(app, code),
         code if app.confirm.is_some() && !app.help => confirm_key(app, code),
+        code if app.forward_stop.is_some() && !app.help => stop_key(app, code),
         code if app.scale.is_some() && !app.help => scale_key(app, code),
         code if app.typing => filter_key(app, code),
         KeyCode::Char('q') => app.quit = true,
@@ -611,6 +625,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
         _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
         _ if code == KeyCode::Delete => delete_key(app),
         _ if code == KeyCode::Char('e') => shell_key(app),
+        _ if code == KeyCode::Char('w') => forward_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),
@@ -774,6 +789,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('u') => write_key(app, Act::Undo),
         KeyCode::Delete => delete_key(app),
         KeyCode::Char('e') => shell_key(app),
+        KeyCode::Char('w') => forward_key(app),
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
         _ => {}

@@ -4,10 +4,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
-use super::drain;
 use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
+use super::{drain, forward};
 use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
@@ -25,6 +25,7 @@ const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
 const DRAIN: &str = "⏎ drain";
 const OPEN: &str = "⏎ open";
+const FORWARD: &str = "⏎ forward";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const SHELL_WARNING: &str = "What you do in there changes the running container, and k8rs does not check it. The audit log records only the start and the end.";
 const GOING_ON: &str = "◌";
@@ -70,6 +71,7 @@ fn enter(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: false, .. } => UNCORDON,
         Op::Drain { .. } | Op::Evict { .. } => DRAIN,
         Op::Exec { .. } => OPEN,
+        Op::PortForward { .. } => FORWARD,
     }
 }
 
@@ -80,14 +82,17 @@ fn esc(c: &Confirm) -> Option<&'static str> {
         } => Some("esc stop"),
         Stage::Sending | Stage::Draining { .. } => None,
         _ if c.can_cancel() && goes_back(c) => Some("esc back"),
-        _ if c.can_cancel() => Some("esc cancel"),
+        _ if c.can_cancel() || c.ports.is_some() => Some("esc cancel"),
         _ => Some("esc close"),
     }
 }
 
 // `Enter` is named only once it works.
 fn border_hints(c: &Confirm) -> impl Iterator<Item = &'static str> {
-    c.can_confirm().then(|| enter(c)).into_iter().chain(esc(c))
+    let fields = c.ports.as_ref().filter(|_| !c.is_running());
+    let enter = c.can_confirm().then(|| enter(c)).into_iter();
+    let other = fields.map(|_| forward::OTHER_FIELD);
+    enter.chain(other).chain(esc(c))
 }
 
 pub fn hints(c: &Confirm) -> Vec<&'static str> {
@@ -232,6 +237,7 @@ fn verb(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: false, .. } => "Open to new pods",
         Op::Drain { .. } | Op::Evict { .. } => "Drain",
         Op::Exec { .. } => "Shell",
+        Op::PortForward { .. } => forward::VERB,
     }
 }
 
@@ -275,6 +281,9 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
             return drain::refused(plan, answer(c, t), object, t);
         }
         _ => {}
+    }
+    if let Some(ports) = &c.ports {
+        return forward::lines(app, c, ports, object);
     }
     let owner = c.op.workload();
     let pod = owner.and_then(|owner| pod_text(verb(c), c.pod.as_deref(), owner));
@@ -419,6 +428,7 @@ pub(super) mod tests {
         a.confirm = Some(Confirm {
             owner: None,
             plan: None,
+            ports: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
             op: Op::restart(Target {
@@ -1279,7 +1289,7 @@ pub(super) mod tests {
     #[test]
     fn the_shell_key_is_named_in_the_line_the_popup_and_the_help_only_where_it_works() {
         let mut a = on_pod();
-        let line = "  l logs  d describe  y YAML  ⏎ detail  e shell  / filter  n namespace  j/k move  ? help  q quit";
+        let line = "  l logs  d describe  y YAML  ⏎ detail  e shell  w forward  / filter  n namespace  ? help  q quit";
         assert_eq!(screen(100, 24, &a)[23].trim_end(), line);
         assert!(screen(80, 24, &a)[23].contains("⏎ detail  e shell  "));
         a.detail = true;
@@ -1289,7 +1299,10 @@ pub(super) mod tests {
             a.detail = detail;
             press(&mut a, '?');
             let all = screen(80, 24, &a).join("\n");
-            assert!(all.contains("  e                 shell "), "{all}");
+            assert!(
+                all.contains("  e · w             shell · forward a port "),
+                "{all}"
+            );
             press(&mut a, '?');
         }
         a.read_only = true;

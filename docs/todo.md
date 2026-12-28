@@ -2366,7 +2366,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - deleting the pod during exec returns with a message and a usable terminal
   - security-reviewer
 
-- [ ] Port-forward
+- [x] Port-forward
   - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
     - the header lists active forwards

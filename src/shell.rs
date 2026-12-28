@@ -247,7 +247,7 @@ async fn tell_sizes(mut to: futures::channel::mpsc::Sender<TerminalSize>) {
 // --- END FEATURE: pod-shell ---
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::audit::AuditLog;
     use crate::k8s::shell_config;
@@ -341,8 +341,15 @@ mod tests {
         bytes.chunks(3).map(group).collect()
     }
 
+    // What the server has to say to the key of a handshake.
+    pub fn accept(key: &str) -> String {
+        base64(&sha1(
+            format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
+        ))
+    }
+
     // The payload of the next frame of a client, whose frames are masked.
-    fn frame(from: &mut impl Read) -> Option<Vec<u8>> {
+    pub fn frame(from: &mut impl Read) -> Option<Vec<u8>> {
         let mut head = [0; 6];
         from.read_exact(&mut head[..2]).ok()?;
         let len = usize::from(head[1] & 127);
@@ -359,7 +366,7 @@ mod tests {
         )
     }
 
-    fn say(to: &mut impl Write, channel: u8, text: &[u8]) {
+    pub fn say(to: &mut impl Write, channel: u8, text: &[u8]) {
         let len = u8::try_from(text.len() + 1).unwrap();
         let frame = [&[0x82, len, channel], text].concat();
         let _ = to.write_all(&frame);
@@ -398,9 +405,7 @@ mod tests {
                     );
                     continue;
                 };
-                let accept = base64(&sha1(
-                    format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
-                ));
+                let accept = accept(key);
                 let _ = write!(
                     stream,
                     "HTTP/1.1 101 X\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\nsec-websocket-protocol: v5.channel.k8s.io\r\n\r\n"

@@ -99,6 +99,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `u` | önceki sürüme dön | Deployment, Problems |
 | `Delete` | pod'u sil | bir pod |
 | `e` | içinde kabuk aç | çalışan container'ı olan bir pod |
+| `w` | bir portunu bu bilgisayara yönlendir veya bunu durdur | çalışan bir pod |
 | `o` | cordon / uncordon | bir node |
 | `i` | drain | bir node |
 
@@ -115,7 +116,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
   - [x] Pod silme
   - [x] Cordon ve drain
   - [x] Exec
-  - [ ] Port-forward
+  - [x] Port-forward
   - [ ] Düzenleme (edit)
   - [ ] Sertifika isteği onaylama
 - [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)

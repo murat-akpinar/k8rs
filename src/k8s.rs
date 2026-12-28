@@ -70,7 +70,9 @@ pub use logs::{
 };
 pub use network_policies::{NetworkPolicyRow, selects_pod, slim_policy};
 pub use nodes::{NodeRow, PRESSURES, Resources as NodeResources, cordoned, list_nodes, slim_node};
-pub use pods::{ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, list_pods, slim};
+pub use pods::{
+    ContainerRow, Health, MIRROR_ANNOTATION, PodRow, condition_true, first_port, list_pods, slim,
+};
 pub use reports::{
     CERTIFICATES, CSRS, INGRESSES, PDBS, PVCS, ReportData, ReportList, ReportUpdate, SERVICES,
     certificate_api, slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,

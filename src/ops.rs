@@ -1,6 +1,8 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,12 +19,15 @@ use kube::api::{
     ListParams, Patch, PatchParams, PostParams, Preconditions, Resource,
 };
 use kube::{Api, Client};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::audit::{AuditEntry, AuditLog};
 use crate::delete;
 use crate::drain::{NodeDrain, PodRef, would_be_lost};
-use crate::evict::Plan;
+use crate::evict::{Halt, Plan, unless_quit};
 use crate::follow::rollout;
+use crate::forward::{Forward, Trouble, Tunnel};
 use crate::k8s::{
     API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned, named_command,
     slim, slim_pdb, within,
@@ -140,6 +145,15 @@ pub enum Op {
         // Each word as it is; no shell reads it on the way.
         command: Vec<String>,
     },
+    // Never sent as one call: `open_forward` listens, and every connection is one of its own.
+    PortForward {
+        namespace: String,
+        pod: String,
+        uid: String,
+        // The pod's port and the one on this computer; 0 until it was typed.
+        remote: u16,
+        local: u16,
+    },
     // One pod of a drain of `node`.
     Evict {
         node: String,
@@ -164,6 +178,10 @@ pub struct ObjectRef<'a> {
 impl ObjectRef<'_> {
     pub fn kind(&self) -> &str {
         &self.resource.kind
+    }
+
+    pub fn has_uid(&self, uid: &str) -> bool {
+        self.uid == uid
     }
 
     pub fn label(&self) -> String {
@@ -231,6 +249,12 @@ impl Op {
                 pod,
                 uid,
                 ..
+            }
+            | Self::PortForward {
+                namespace,
+                pod,
+                uid,
+                ..
             } => ObjectRef {
                 resource: ApiResource::erase::<Pod>(&()),
                 namespace: Some(namespace),
@@ -264,6 +288,7 @@ impl Op {
             Self::Drain { .. } => "drain",
             Self::Evict { .. } => "evict",
             Self::Exec { .. } => "open",
+            Self::PortForward { .. } => "forward",
         }
     }
 
@@ -274,7 +299,9 @@ impl Op {
             Self::RolloutUndo { .. } => "rollback".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
             Self::DeletePod { .. } => "deletion".into(),
-            Self::Cordon { .. } | Self::Drain { .. } => self.verb().into(),
+            Self::Cordon { .. } | Self::Drain { .. } | Self::PortForward { .. } => {
+                self.verb().into()
+            }
             Self::Evict { .. } => "eviction".into(),
             Self::Exec { .. } => "shell".into(),
         }
@@ -290,6 +317,9 @@ impl Op {
             Self::DeletePod { .. } => format!("{name} was deleted"),
             Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
+            Self::PortForward { remote, local, .. } => {
+                format!("127.0.0.1:{local} now leads to port {remote} of {name}")
+            }
             _ => format!("{name}: {} accepted", self.what()),
         }
     }
@@ -298,7 +328,7 @@ impl Op {
     fn right(&self) -> &'static str {
         match self {
             Self::DeletePod { .. } => "delete",
-            Self::Evict { .. } | Self::Exec { .. } => "create",
+            Self::Evict { .. } | Self::Exec { .. } | Self::PortForward { .. } => "create",
             _ => "patch",
         }
     }
@@ -309,6 +339,7 @@ impl Op {
             Self::Scale { .. } => format!("{resource}/scale"),
             Self::Evict { .. } => format!("{resource}/eviction"),
             Self::Exec { .. } => format!("{resource}/exec"),
+            Self::PortForward { .. } => format!("{resource}/portforward"),
             _ => resource,
         }
     }
@@ -352,9 +383,21 @@ impl Op {
                 let flags = command.iter().fold(flags, |all, word| all.word(word));
                 ("kubectl exec -it", flags)
             }
+            Self::PortForward { remote, local, .. } => {
+                return forward_command(&object, *remote, *local);
+            }
         };
         named_command(command, &[name], flags.namespace(namespace))
     }
+}
+
+// Without the ports while they are not both typed.
+fn forward_command(pod: &ObjectRef, remote: u16, local: u16) -> ShellCommand {
+    let ports = (remote != 0 && local != 0).then(|| format!("{local}:{remote}"));
+    let name = format!("pod/{}", pod.name);
+    let words: Vec<String> = std::iter::once(name).chain(ports).collect();
+    let flags = ShellCommand::default().namespace(pod.namespace);
+    named_command("kubectl port-forward", &words, flags)
 }
 
 // What the API server says to the dry-run. In both messages the server's reason follows the
@@ -410,6 +453,14 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    pub fn done() -> Self {
+        Self {
+            ok: true,
+            template: None,
+            message: DONE.into(),
+        }
+    }
+
     pub fn refused(message: String) -> Self {
         Self {
             ok: false,
@@ -433,6 +484,8 @@ const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 const CONFLICT: u16 = 409;
 const TOO_MANY: u16 = 429;
 const BUDGETS: &str = "poddisruptionbudgets";
+const NO_CALL: &str = "it is not sent as one call";
+const DONE: &str = "Done.";
 const NOT_DONE: &str = "Not done.";
 // How the first line of a message ends when a read or a dry-run failed.
 pub const NOTHING: &str = "Nothing was changed.";
@@ -564,7 +617,7 @@ impl Ops {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
                 evicting(&read(pods, &chosen).await?)
             }
-            Op::Exec { namespace, .. } => {
+            Op::Exec { namespace, .. } | Op::PortForward { namespace, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
                 read(pods, &chosen).await?;
                 Ok(Told::default())
@@ -684,21 +737,83 @@ impl Ops {
     // The line for its end is written by the `Shell`.
     pub async fn open_shell(self: &Arc<Self>, op: &Op) -> Result<Result<Shell, Outcome>> {
         self.record(op, "sending")?;
-        let (mut outcome, line) = match self.consequence(op).await {
-            Err(why) => (Outcome::refused(why.clone()), format!("refused: {why}")),
+        let opened = match self.consequence(op).await {
+            Err(why) => Err(self.not_opened(op, Outcome::refused(why), "refused: ")),
             Ok(_) => match self.exec(op).await {
-                Ok(process) => return Ok(Ok(Shell::new(self.clone(), op.clone(), process))),
-                Err(err) => {
-                    let outcome = outcome(op, Err(err));
-                    let line = outcome.message.clone();
-                    (outcome, line)
-                }
+                Ok(process) => Ok(Shell::new(self.clone(), op.clone(), process)),
+                Err(err) => Err(self.not_opened(op, outcome(op, Err(err)), "")),
             },
         };
-        if let Err(err) = self.record(op, &line) {
+        Ok(opened)
+    }
+
+    fn not_opened(&self, op: &Op, mut outcome: Outcome, lead: &str) -> Outcome {
+        if let Err(err) = self.record(op, &format!("{lead}{}", outcome.message)) {
             outcome.message = format!("{}\n{}", outcome.message, no_line(&err));
         }
-        Ok(Err(outcome))
+        outcome
+    }
+
+    // The line for its end is written by the `Forward`. The port is taken first, so one that is in
+    // use costs no call, and the pod is reached once, so a missing right is said before it opens.
+    // Nothing when k8rs was left first.
+    pub async fn open_forward(
+        self: &Arc<Self>,
+        op: &Op,
+        halt: &watch::Receiver<Halt>,
+    ) -> Result<Option<Result<Forward, Outcome>>> {
+        self.record(op, "sending")?;
+        let opening = async {
+            let refused = |why| (Outcome::refused(why), "refused: ");
+            let listener = listen(op).await.map_err(refused)?;
+            self.consequence(op).await.map_err(refused)?;
+            let tried = self.port_forward(op).await;
+            tried.map_err(|err| (outcome(op, Err(err)), ""))?;
+            Ok(listener)
+        };
+        let Some(opened) = unless_quit(halt, opening).await else {
+            self.cancel(op)?;
+            return Ok(None);
+        };
+        Ok(Some(match opened {
+            Ok(listener) => Ok(Forward::new(self.clone(), op.clone(), listener)),
+            Err((outcome, lead)) => Err(self.not_opened(op, outcome, lead)),
+        }))
+    }
+
+    // A connection is cut once nothing came for as long as a watch may be quiet: that also ends one
+    // to a cluster that is no longer reached.
+    async fn port_forward(&self, op: &Op) -> kube::Result<Tunnel> {
+        let Op::PortForward {
+            namespace,
+            pod,
+            remote,
+            ..
+        } = op
+        else {
+            return Err(kube::Error::Service("not a forward".into()));
+        };
+        let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
+        let made = within(API_TIMEOUT, pods.portforward(pod, &[*remote])).await;
+        made.map(Tunnel::new)
+    }
+
+    // For one connection of a forward that is open. The connection goes by the pod's name, so the uid
+    // is read after it is made and before anything of the client goes through.
+    pub async fn tunnel(&self, op: &Op) -> Result<Tunnel, Trouble> {
+        let failed = |why: &str| {
+            let name = op.object().label();
+            Trouble::Failed(format!(
+                "A connection to {name} failed: {}",
+                without_lead(why)
+            ))
+        };
+        let made = self.port_forward(op).await;
+        match self.is_gone(op).await {
+            Ok(true) => Err(Trouble::PodGone),
+            Ok(false) => made.map_err(|err| failed(&outcome(op, Err(err)).message)),
+            Err(why) => Err(failed(&why)),
+        }
     }
 
     async fn exec(&self, op: &Op) -> kube::Result<AttachedProcess> {
@@ -825,7 +940,7 @@ impl Ops {
                 let call = pods.evict(&pod.name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
-            Op::Exec { .. } => Err(kube::Error::Service("a shell is not sent".into())),
+            Op::Exec { .. } | Op::PortForward { .. } => Err(kube::Error::Service(NO_CALL.into())),
             Op::Cordon { node, uid, cordon } => {
                 patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
             }
@@ -1131,8 +1246,25 @@ enum Refusal {
     NoAnswer(String),
 }
 
+// Loopback only. Nothing else of this computer may offer the way into the pod.
+async fn listen(op: &Op) -> Result<TcpListener, String> {
+    let Op::PortForward { local, .. } = op else {
+        return Err("not a forward".into());
+    };
+    let opened = TcpListener::bind((Ipv4Addr::LOCALHOST, *local)).await;
+    opened.map_err(|err| match err.kind() {
+        ErrorKind::AddrInUse => {
+            format!("Port {local} is already in use on this computer. Type another one.")
+        }
+        ErrorKind::PermissionDenied => {
+            format!("Your user may not open port {local} on this computer. Type one from 1024 up.")
+        }
+        _ => format!("{NOT_DONE}\n{err}"),
+    })
+}
+
 // Which verb a WebSocket needs depends on the server's version.
-fn no_shell(op: &Op, err: kube::Error) -> Refusal {
+fn no_connection(op: &Op, err: kube::Error) -> Refusal {
     let lacks = |verb: &&str| matches!(&err, kube::Error::Api(status) if status.message.contains(&format!("cannot {verb} resource")));
     let verb = [op.right(), "get"].into_iter().find(lacks);
     match verb {
@@ -1144,8 +1276,8 @@ fn no_shell(op: &Op, err: kube::Error) -> Refusal {
             use kube::Error::{Api, UpgradeConnection};
             let answered = matches!(&err, Api(_) | UpgradeConnection(_));
             let text = Failure::from_error(&err.into()).text;
-            // The node may still start it after we stopped waiting.
-            if answered {
+            // The node may still start a shell after we stopped waiting; a forward is only here.
+            if answered || matches!(op, Op::PortForward { .. }) {
                 Refusal::Rejected(text)
             } else {
                 Refusal::NoAnswer(text)
@@ -1156,8 +1288,8 @@ fn no_shell(op: &Op, err: kube::Error) -> Refusal {
 
 // A webhook refuses with a 403 too, and then the permission is not what is missing.
 fn refusal(op: &Op, err: kube::Error) -> Refusal {
-    if matches!(op, Op::Exec { .. }) {
-        return no_shell(op, err);
+    if matches!(op, Op::Exec { .. } | Op::PortForward { .. }) {
+        return no_connection(op, err);
     }
     const REFUSED: std::ops::Range<u16> = 400..500;
     let answered = matches!(&err, kube::Error::Api(status) if REFUSED.contains(&status.code));
@@ -1231,9 +1363,8 @@ fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
     let message = match result.map_err(|err| refusal(op, err)) {
         Ok(template) => {
             return Outcome {
-                ok: true,
                 template,
-                message: "Done.".into(),
+                ..Outcome::done()
             };
         }
         Err(Refusal::NotAllowed(text)) => text,

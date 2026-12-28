@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use k8s_openapi::api::core::v1::{
-    Container, ContainerState, ContainerStateTerminated, ContainerStatus, EmptyDirVolumeSource,
-    Pod, PodCondition, PodSpec, PodStatus, Volume,
+    Container, ContainerPort, ContainerState, ContainerStateTerminated, ContainerStatus,
+    EmptyDirVolumeSource, Pod, PodCondition, PodSpec, PodStatus, Volume,
 };
 use k8s_openapi::jiff::Timestamp;
 use kube::Client;
@@ -13,6 +13,7 @@ use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 const NONE: &str = "<none>";
 // The kubelet sets it on the API copy of a static pod.
 pub const MIRROR_ANNOTATION: &str = "kubernetes.io/config.mirror";
+const TCP: &str = "TCP";
 const NODE_LOST: &str = "NodeLost";
 const SCHEDULING_GATED: &str = "SchedulingGated";
 const SIDECAR_POLICY: &str = "Always";
@@ -326,11 +327,24 @@ pub fn slim(pod: &Pod) -> Pod {
         let all = spec.containers.iter_mut();
         for c in all.chain(spec.init_containers.iter_mut().flatten()) {
             (c.env, c.env_from, c.command, c.args) = (None, None, None, None);
-            (c.volume_mounts, c.ports, c.lifecycle) = (None, None, None);
+            (c.volume_mounts, c.lifecycle) = (None, None);
+            c.ports = first_port(c).map(|container_port| {
+                vec![ContainerPort {
+                    container_port,
+                    ..ContainerPort::default()
+                }]
+            });
             (c.liveness_probe, c.readiness_probe, c.startup_probe) = (None, None, None);
         }
     }
     pod
+}
+
+// The first one that a forward can lead to: it carries TCP only.
+pub fn first_port(c: &Container) -> Option<i32> {
+    let tcp = |p: &&ContainerPort| p.protocol.as_deref().is_none_or(|p| p == TCP);
+    let mut ports = c.ports.iter().flatten();
+    ports.find(tcp).map(|p| p.container_port)
 }
 
 pub async fn list_pods(
@@ -608,6 +622,26 @@ mod tests {
         .unwrap();
         let kept = serde_json::to_string(&slim(&p)).unwrap();
         assert!(!kept.contains(SECRET), "{kept}");
+    }
+
+    #[test]
+    fn slim_keeps_the_number_of_the_first_tcp_port_and_nothing_else_of_it() {
+        use k8s_openapi::serde_json;
+        let p: Pod = serde_json::from_value(serde_json::json!({"spec": {"containers": [
+            {"name": "a", "ports": [
+                {"containerPort": 53, "protocol": "UDP", "name": "dns"},
+                {"containerPort": 80, "protocol": "TCP", "name": "http", "hostPort": 8080},
+                {"containerPort": 443}]},
+            {"name": "b", "ports": [{"containerPort": 9, "protocol": "SCTP"}]}]}}))
+        .unwrap();
+        let kept = slim(&p).spec.unwrap().containers;
+        let first = kept[0]
+            .ports
+            .as_ref()
+            .map(|p| serde_json::to_value(p).unwrap());
+        assert_eq!(first, Some(serde_json::json!([{"containerPort": 80}])));
+        assert_eq!(first_port(&kept[0]), Some(80));
+        assert!(kept[1].ports.is_none());
     }
 
     #[test]
