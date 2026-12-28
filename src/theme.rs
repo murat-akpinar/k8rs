@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -35,6 +36,15 @@ impl std::str::FromStr for Flavour {
 
 const USER_DIR: &str = "k8rs";
 
+const DIR_MODE: u32 = 0o700;
+
+// Private from the start: the audit log and the protected contexts are kept there too. One that is
+// there already keeps its mode.
+pub fn create_user_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(DIR_MODE).create(dir)
+}
+
 // k8rs's own directory under an XDG base directory, or under its default in the home directory.
 pub fn user_dir(xdg: Option<&str>, home: Option<&str>, default: &str) -> Option<PathBuf> {
     let base = match (xdg.filter(|v| Path::new(v).is_absolute()), home) {
@@ -68,7 +78,7 @@ pub fn read_saved(path: &Path) -> Option<Flavour> {
 
 pub fn write_saved(path: &Path, flavour: Flavour) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        create_user_dir(dir)?;
     }
     fs::write(path, format!("{}\n", flavour.name()))
 }
@@ -209,6 +219,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("k8rs-theme-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn saving_a_theme_first_makes_the_directory_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        write_saved(&dir.join("k8rs/theme"), Flavour::Mocha).unwrap();
+        let mode = fs::metadata(dir.join("k8rs")).unwrap().permissions().mode();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

@@ -1,19 +1,19 @@
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::cut_line;
-use crate::theme::user_dir;
+use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: audit-log ---
 // Every write attempt leaves one line, and a write whose line cannot be written is refused
 // (decision 014). A field must never be able to start a line or a column of its own.
 const AUDIT_FILE: &str = "audit.log";
-const FILE_MODE: u32 = 0o600;
+pub const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
 const OTHERS: u32 = 0o077;
 const NO_NAMESPACE: &str = "-";
@@ -127,10 +127,7 @@ fn make_private(file: &File, mode: u32) -> std::io::Result<()> {
 fn open_file(path: &Path) -> Result<File> {
     let open = || {
         if let Some(dir) = path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(DIR_MODE)
-                .create(dir)?;
+            create_user_dir(dir)?;
             make_private(&File::open(dir)?, DIR_MODE)?;
         }
         let file = OpenOptions::new()

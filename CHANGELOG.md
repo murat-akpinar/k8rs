@@ -210,6 +210,7 @@
 - Take an eviction back when k8rs is left as its last check ends
 - Keep the keys typed after a hand-over that did not happen
 - Do not quit on a name typed while its dry-run is asked
+- Create the list of protected contexts for the user only
 
 ### Maintenance
 

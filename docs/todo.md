@@ -2379,6 +2379,33 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `ss -ltn` shows only a `127.0.0.1` listener
   - security-reviewer
 
+- [ ] A login program does not share the terminal with the open TUI (user, 2026-12-28)
+  - Why: a kubeconfig user can be a program (`exec:`, for example `aws` or `kubelogin`). kube gives it k8rs's own stdin and stderr unless `interactiveMode` is `Never` (`kube-client-5.3.0/src/client/auth/mod.rs`), also on a context switch, a retry and a token refresh. It then writes over the screen and shares the keys: a letter typed for it can be a key of k8rs. Seen with a test: stdin and stderr of the program were k8rs's terminal.
+  - Uses: `connect`, `watch_config`, `error_text` (`src/k8s.rs`); `begin_connect` (`src/main.rs`); `Screen` (`tests/hand_over.rs`)
+  - `Never` for every connection was tried and dropped: a program that prints a code and waits (`kubelogin` with a device code) then hangs k8rs without a word, because kube waits for it in a blocking call that `API_TIMEOUT` does not reach, and one that asks for an MFA code fails at every start.
+  - Proposed; ask the user for the text and the behaviour:
+    - at start, before the TUI opens, the program has the terminal as today
+    - with the TUI open it never has it; k8rs waits up to 60 s, off the event loop and the runtime's workers, and leaving k8rs does not wait for it
+    - then the screen says what to do: `Login needed. Run "kubectl get ns --context <name>" in another terminal, then press r.`
+  - Find out first, in the kube source: whether a token refresh, which kube starts inside a request, can be given a limit too.
+  - Needs a decision record. A program that opens `/dev/tty` by itself is not stopped.
+  - Acceptance: a test in `tests/hand_over.rs` with a scratch program that notes whether fd 0 and 2 are a terminal: yes at start, no after a context switch. The scratch files go into a directory of their own per run, because two runs at once deleted each other's.
+  - Acceptance: a scratch program that sleeps leaves the TUI usable, ends in the text above, and does not hold up `q`
+  - security-reviewer
+
+- [ ] Hide what the hiding rule does not cover yet (from the review of hidden values, 2026-12-28)
+  - The choice was left to Claude (user, 2026-12-28). `docs/screens.md` gets the new rules in the same commit.
+  - Uses: `is_hidden_annotation` (`src/describe.rs`), `hide_in_message`, `message_text`, `strip_control` (`src/k8s.rs`), `Failure::from_error` (`src/k8s/failure.rs`), `misleads` (`src/audit.rs`)
+  - Produces:
+    - annotation values of an Ingress and a Service are hidden in YAML until `v`, like ConfigMap values, with the keys visible; describe shows the keys only
+    - the user and password of an address inside a message are hidden, not only what follows `?`
+    - the server's message of an API error goes through `message_text`, as an event does, before the dialog, the status line and the audit log
+    - `strip_control` also drops bidi and zero-width format characters and U+2028 (not the joiners it keeps between letters), so every place it covers does; `misleads` goes if nothing else needs it
+  - Not checked: a failed container start on Windows with Docker may repeat the command line and the whole environment after `extra info: {`. Look for a real message first; without one, leave it out and say so here.
+  - Acceptance: unit tests with made-up values: `configuration-snippet` with an `Authorization` header (hidden, and shown after `v`), `https://admin:made-up@nas.example/share`, a webhook's denial that repeats a mount option, a name with U+202E and one with U+2028
+  - Acceptance: tui-snapshot of the YAML and the describe of an Ingress on kind, before and after `v`
+  - security-reviewer
+
 - [ ] Decision: edit (diff, temp files, env values)
   - Ask the user about the temp directory and env values (the diff is already decided), then write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
     - **Diff:** a crate, or a short line diff written by hand.

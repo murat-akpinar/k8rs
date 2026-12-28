@@ -1,10 +1,12 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::audit::FILE_MODE;
 use crate::k8s::{path_end, tilde};
-use crate::theme::user_dir;
+use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: marked-contexts ---
 // The contexts the user protects, one raw name per line (decision 014). A file that cannot be read
@@ -149,18 +151,29 @@ fn read_names(path: &Path) -> io::Result<BTreeSet<String>> {
 // Through a second file: a full disk must not leave the marks cut short. A link stays a link.
 fn write_names(path: &Path, names: &BTreeSet<String>) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        create_user_dir(dir)?;
     }
     let target = if path.is_symlink() {
         path.canonicalize()?
     } else {
         path.to_owned()
     };
+    // Private when it is new; who may use one that is there was somebody's choice.
+    let old_mode = fs::metadata(&target).map(|old| old.permissions());
     let draft = target.with_extension(format!("{}.new", std::process::id()));
     let text: String = names.iter().map(|name| format!("{name}\n")).collect();
-    let written = File::create(&draft)
+    // Left by a k8rs that was killed. `create_new` follows no link, and the mode counts.
+    let _ = fs::remove_file(&draft);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(FILE_MODE)
+        .open(&draft)
         .and_then(|mut file| {
             file.write_all(text.as_bytes())?;
+            if let Ok(mode) = old_mode {
+                file.set_permissions(mode)?;
+            }
             file.sync_all()
         })
         .and_then(|()| fs::rename(&draft, &target));
@@ -314,5 +327,58 @@ mod tests {
     fn the_file_is_shown_under_the_home_directory() {
         let marks = MarksFile::new(None, Some("/h"));
         assert_eq!(marks.shown, "~/.config/k8rs/marked-contexts");
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_and_its_directory_are_private() {
+        let dir = Scratch::new("mode");
+        assert_eq!(dir.file().change("prod", true).1, None);
+        let modes = (mode(&dir.path()), mode(&dir.0.join("k8rs")));
+        assert_eq!(modes, (0o600, 0o700));
+    }
+
+    // A team can share it through a link to the file or to the directory.
+    #[test]
+    fn a_change_keeps_the_mode_the_file_had() {
+        for linked in ["nothing", "file", "directory"] {
+            for was in [0o600, 0o640, 0o644, 0o664] {
+                let dir = Scratch::new(&format!("keeps-{linked}-{was:o}"));
+                dir.write(b"prod\n");
+                let (own, team) = (dir.0.join("k8rs"), dir.0.join("team"));
+                if linked == "file" {
+                    fs::rename(dir.path(), &team).unwrap();
+                    symlink(&team, dir.path()).unwrap();
+                } else if linked == "directory" {
+                    fs::rename(&own, &team).unwrap();
+                    symlink(&team, &own).unwrap();
+                }
+                set_mode(&dir.path(), was);
+                assert_eq!(dir.file().change("dev", true).1, None);
+                assert_eq!(mode(&dir.path()), was, "{was:o}, linked: {linked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_draft_that_was_left_behind_is_not_written_through() {
+        let dir = Scratch::new("draft");
+        dir.write(b"");
+        let other = dir.0.join("other");
+        fs::write(&other, "kept").unwrap();
+        let draft = dir
+            .path()
+            .with_extension(format!("{}.new", std::process::id()));
+        symlink(&other, &draft).unwrap();
+        assert_eq!(dir.file().change("prod", true).1, None);
+        assert_eq!(fs::read_to_string(&other).unwrap(), "kept");
+        assert!(!dir.path().is_symlink() && dir.file().read().covers("prod"));
     }
 }

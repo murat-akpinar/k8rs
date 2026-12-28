@@ -136,6 +136,7 @@ Look here before writing something new. If something already does the job, don't
 | give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, a new reader); `None` when the reader was in the middle of a key and nothing ran; apply the messages it returns before newer ones; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |
 | a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!` | src/main.rs |
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
+| create that directory, private when it is new (`create_user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
 | cut text to a width with `…` (`fit_text`) | src/ui.rs |
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
