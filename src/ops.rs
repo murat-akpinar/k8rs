@@ -189,6 +189,8 @@ pub enum Op {
     ApproveCsr {
         name: String,
         uid: String,
+        // Known once it was read; every audit line from then on says it.
+        approval: Option<Box<Approval>>,
     },
     // One pod of a drain of `node`.
     Evict {
@@ -317,7 +319,7 @@ impl Op {
                 name: node,
                 uid,
             },
-            Self::ApproveCsr { name, uid } => ObjectRef {
+            Self::ApproveCsr { name, uid, .. } => ObjectRef {
                 resource: ApiResource::erase::<CertificateSigningRequest>(&()),
                 namespace: None,
                 name,
@@ -341,6 +343,14 @@ impl Op {
             Self::Exec { .. } => "open",
             Self::PortForward { .. } => "forward",
             Self::ApproveCsr { .. } => "approve",
+        }
+    }
+
+    // What its audit lines say besides the name of the object.
+    fn about(&self) -> Option<String> {
+        match self {
+            Self::ApproveCsr { approval, .. } => approval.as_ref().map(|a| a.about()),
+            _ => None,
         }
     }
 
@@ -1131,6 +1141,7 @@ impl Ops {
             kind: object.kind().into(),
             name: object.name.into(),
             kubectl: op.kubectl().to_string(),
+            about: op.about(),
             outcome: outcome.replace('\n', " "),
         };
         // The disk may be slow; the other tasks of this thread go on meanwhile.
@@ -1243,8 +1254,10 @@ fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
 // The version is known only after the read.
 fn as_told(op: &Op, told: &Told) -> Op {
     let mut op = op.clone();
-    if let Op::RolloutUndo { to, .. } = &mut op {
-        *to = told.undo().cloned();
+    match &mut op {
+        Op::RolloutUndo { to, .. } => *to = told.undo().cloned(),
+        Op::ApproveCsr { approval, .. } => *approval = told.approval.clone().map(Box::new),
+        _ => {}
     }
     op
 }
@@ -2939,6 +2952,7 @@ pub mod tests {
         Op::ApproveCsr {
             name: "jane-laptop".into(),
             uid: "u-1".into(),
+            approval: None,
         }
     }
 
@@ -3008,6 +3022,33 @@ pub mod tests {
         assert!(text.contains(line), "{text}");
         let passed = "dry-run: Dry-run passed: Kubernetes would accept this.";
         assert_eq!(outcomes(&path), [passed, "sending", "Done."]);
+        clean(&path);
+    }
+
+    #[test]
+    fn every_line_of_an_approval_says_whose_certificate_it_is() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub(200, waiting("u-1", json!([])));
+        let path = scratch("approve-about");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&approve())).unwrap();
+        let Op::ApproveCsr { name, uid, .. } = approve() else {
+            panic!("not an approval");
+        };
+        let approval = checked.approval;
+        let seen = Op::ApproveCsr {
+            name,
+            uid,
+            approval,
+        };
+        assert!(runtime.block_on(ops.apply(&seen)).unwrap().ok);
+        runtime.block_on(async { ops.cancel(&seen) }).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let about = "\tkubectl certificate approve jane-laptop\tuser \"jane\", \
+             groups \"devs, ops\", signer \"kubernetes.io/kube-apiserver-client\"\t";
+        let without: Vec<&str> = text.lines().filter(|l| !l.contains(about)).collect();
+        assert!(without.is_empty(), "{without:#?}");
+        assert_eq!(text.lines().count(), 4);
         clean(&path);
     }
 

@@ -1,4 +1,5 @@
-use ratatui::text::Line;
+use ratatui::buffer::CellWidth;
+use ratatui::text::{Line, Span};
 
 use super::fit_text;
 use super::guard::{LABEL, TEXT_ROOM, labelled};
@@ -20,9 +21,20 @@ pub(super) fn fit_start(text: &str, room: usize) -> String {
     if rows.len() < 2 {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
-    let from = chars.len().saturating_sub(room - 1);
-    format!("…{}", chars[from..].iter().collect::<String>())
+    let span = Span::raw(text);
+    let parts: Vec<&str> = span
+        .styled_graphemes(span.style)
+        .map(|g| g.symbol)
+        .collect();
+    let (mut from, mut used) = (text.len(), 1);
+    for part in parts.iter().rev() {
+        used += usize::from(part.cell_width());
+        if used > room {
+            break;
+        }
+        from -= part.len();
+    }
+    format!("…{}", &text[from..])
 }
 
 fn image_rows(image: &Image, named: bool) -> Vec<String> {

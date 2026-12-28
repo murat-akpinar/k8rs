@@ -2539,12 +2539,36 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - No empty row between `Sent by` and `Context`, so that the box fits 80×24.
     - The rights: Kubernetes needs `patch` on `certificatesigningrequests/approval` and `approve` on the signer; the message for the first names it, for the second it is the server's own.
 
-- [ ] Approve a CSR: usages, lifetime and the audit line (from the code review of "Approve a pending CSR", 2026-12-29)
+- [x] Approve a CSR: usages, lifetime and the audit line (from the code review of "Approve a pending CSR", 2026-12-29)
   - The dialog does not say the usages and the lifetime a request asks for (`spec.usages`, `spec.expirationSeconds`): `cert sign` for ten years looks like a client certificate for an hour. It matters for a signer that k8rs does not know.
   - The audit line names only the request, and Kubernetes removes approved requests after a while: it should also say for whom the certificate is and which signer.
   - Uses: `Approval` (`src/approve.rs`), `Ops::record`
   - The dialog is full at 80×24 with the longest names, so the new row counts against `NAME_ROWS`.
   - Acceptance: a unit test for each, and a dry-run of `k8rs-pending` that is cancelled; `docs/screens.md` shows the row
+  - security-reviewer
+  - Tried on kind v1.37.0, dry-run and cancelled, 80×24 and 120×36: `k8rs-pending` (`client auth · lifetime up to signer`), and a temporary request `k8rs-tmp-ca` for an unknown signer (`cert sign, crl sign · valid for 10y`; `kubectl get csr` says `10y` too), deleted again. Both stayed `Pending`.
+  - Found by the code and the security review, all fixed, each with a test that failed first:
+    - with one row left, `Context` and `Object` showed only the rest of the last row, and lost the end of a name in wide letters; `Sent by` did too, before this box
+    - accents in a group, which take no room on the screen, pushed the last group and the signer out of the audit line
+    - letters that are drawn as nothing (`U+180B`, `U+200C` and others) could make another name look like `jane`; this was there before
+    - a usage with ` · ` in it could look like a lifetime
+  - Decided by recommendation (unattended run), user to review:
+    - One row or two. Options: (a) `Usages` and `Lifetime`; (b) one row `Asks for`. Taken: (b): 80×24 has room for one.
+    - The lifetime. Options: (a) in days; (b) as kubectl writes it (`60m`, `10y`). Taken: (b): it can be compared with `kubectl get csr`, and it is short. Like there, it is rounded down.
+    - No lifetime in the request: `lifetime up to signer`, not an empty place: it can be long.
+    - What gives up its row. Options: (a) the names, four rows instead of five, as the box says; (b) the empty row above the border, and with the longest names the first rows of `Context` and of the typed name. Taken: (b): with (a) a node's serving request with a long host name, which can be approved now, would be refused. The usages have two rows of their own, because the usual ones of a server need them.
+    - A usage that cannot be shown whole, or too many: refused, like the names.
+    - Letters without a cell of their own in a certificate's names. Options: (a) a list of the invisible ones; (b) refuse all, real accents written as a letter of their own too. Taken: (b): a list is never complete, and an approval cannot be taken back. `é` as one letter still passes; some scripts, such as Hindi, do not.
+    - Where the audit line says it. Options: (a) in the outcome; (b) a column of its own before the outcome, only in the lines of an approval. Taken: (b): the outcome stays the text of the screen, and a long one cannot push it out. A line of an approval has eight columns, the others seven.
+    - Which lines. Options: (a) only the result; (b) each line from the dry-run on, with `sending` and `cancelled`. Taken: (b): `sending` can be the last line there is (decision 016). A request that could not be read has none.
+    - The usages and the lifetime are not in the audit line: the box asks for the holder and the signer.
+    - The test of the box before that this box changes on purpose: `an_approval_is_drawn_as_in_the_mockup` expected no `Asks for` row and an empty row above the border; now it expects the row and no empty one, as the mockup. `the_certificate_is_for_who_the_request_names_and_not_for_who_sent_it` and `an_approval_goes_out_only_after_the_name_is_typed` expect the new text besides what they expected.
+
+- [ ] Approve a CSR: what else the request inside asks for (from the code review of "Approve a CSR: usages, lifetime and the audit line", 2026-12-29)
+  - The request can carry extensions besides the names: `basicConstraints CA:TRUE` or a `keyUsage` that `spec.usages` does not have. `valid_for` skips them, so the dialog can say `Asks for client auth` while a signer that copies the extensions issues a CA. The signers of Kubernetes itself do not copy them (an assumption, to be checked in their source first).
+  - Uses: `valid_for`, `asks` (`src/approve.rs`); the DER builders of its tests
+  - Decide first: refuse what is not shown, or show it in the row `Asks for`. `openssl req` can add harmless ones (`CA:FALSE`), which should not be refused.
+  - Acceptance: a unit test with a request that asks to be a CA, and one with `CA:FALSE`; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] Leaving k8rs does not wait for a disk that hangs

@@ -477,7 +477,10 @@ pub(crate) fn format_age(created: Timestamp, now: Timestamp) -> String {
     if secs < -1 {
         return "<invalid>".into();
     }
-    let secs = secs.max(0);
+    format_seconds(secs.max(0))
+}
+
+pub(crate) fn format_seconds(secs: i64) -> String {
     let (minutes, hours) = (secs / 60, secs / 3600);
     let (days, years) = (hours / 24, hours / 24 / 365);
     let two = |a: i64, unit_a: &str, b: i64, unit_b: &str| match b {
@@ -2875,6 +2878,7 @@ mod tests {
             let op = opens.map(|(name, uid)| crate::ops::Op::ApproveCsr {
                 name: name.into(),
                 uid: uid.into(),
+                approval: None,
             });
             assert_eq!(asked, op, "{name}");
         }
@@ -2913,6 +2917,7 @@ mod tests {
             groups: "devs".into(),
             names: None,
             signer: "s".into(),
+            asks: "a".into(),
             requester: "helpdesk".into(),
         };
         let checked = crate::ops::Checked {
@@ -2933,7 +2938,12 @@ mod tests {
         saw_confirm(&mut app, true);
         both_show(
             &app,
-            &["User     jane ", "Groups   devs ", "Sent by  helpdesk "],
+            &[
+                "User     jane ",
+                "Groups   devs ",
+                "Asks for a ",
+                "Sent by  helpdesk ",
+            ],
         );
         let steps = |app: &App| app.op_requests.iter().map(|r| r.step).collect::<Vec<_>>();
         for (typed, sent) in [

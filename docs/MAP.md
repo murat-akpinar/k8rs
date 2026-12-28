@@ -153,7 +153,7 @@ Look here before writing something new. If something already does the job, don't
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
 | cut text to a width with `…` (`fit_text`) | src/ui.rs |
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
-| AGE as kubectl prints it (`format_age`) | src/ui.rs |
+| AGE as kubectl prints it (`format_age`), or a number of seconds (`format_seconds`) | src/ui.rs |
 | certificate days left at a given moment, its ok / warn / error threshold and the texts of both (`cert_info`, `days_left`, `level`, `days_text`, `date_text`) | src/certs.rs |
 | the cluster address for the screen, without user, password and query, or `None` when a badly written password may have cut it (`display_server`); `connect` then refuses; give it the kubeconfig's own text (`server_of`), not `Config::cluster_url` | src/k8s.rs |
 | drop control characters, characters that reorder text or are not seen, and emoji skin tones from API / kubeconfig text before drawing, and rewrite the emoji and half-width kana ratatui measures differently from terminals (`strip_control`); run it again on text cut after it, or half of a joined emoji can stay | src/k8s.rs |
@@ -198,7 +198,7 @@ Look here before writing something new. If something already does the job, don't
 | the Events kind: its rows come from `EventListRow` (`KindRow`), ordered by `lastTimestamp` through `TableRow.sort` (none first, as kubectl); `Enter` sets `App.detail` and the popup draws `TableRow.detail`; `MESSAGE` is the one column that takes the spare width (`FLEX`) | src/k8s/events.rs, src/k8s/kinds.rs, src/ui/resources.rs |
 | read the API server's version again: set `App.version_request`; the event loop starts the read (`begin_version`, `read_version_again`), and `apply_version` puts the answer in the header, Overview and Versions | src/app/reports.rs, src/main.rs, src/k8s.rs |
 | a Kubernetes quantity as whole millicores or bytes, rounded up, `None` when it is not one (`cpu_millis`, `bytes`); what the scheduler charges a pod and its limits (`pod_requests`, `pod_limits`) | src/capacity.rs |
-| who a certificate request is for (`approval`): the user, groups and host names inside it, never `spec.username`, which only sent it; it reads the DER itself, because x509-parser drops what follows an element it does not know; whether it still waits (`csr_state`) | src/approve.rs, src/cert_report.rs |
+| who a certificate request is for (`approval`): the user, groups and host names inside it, what it asks for, and the same for the audit log (`Approval::about`); never `spec.username`, which only sent it; it reads the DER itself, because x509-parser drops what follows an element it does not know; whether it still waits (`csr_state`) | src/approve.rs, src/cert_report.rs |
 | whether a node is Ready (`is_ready`) or closed to new pods (`cordoned`) | src/k8s.rs, src/k8s/nodes.rs |
 | whether a Service has a selector that no live pod of its namespace matches (`matches_no_pod`); the same rule as the pod count of Resources; Waste judges Services and Ingress backends with it | src/k8s/services.rs |
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |

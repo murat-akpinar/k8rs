@@ -12,7 +12,6 @@ use super::owner::read_of;
 use super::reports::waiting_request;
 use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
-use crate::approve::Approval;
 use crate::delete::warnings;
 use crate::drain::takes_pods;
 use crate::evict::{Drained, Plan, Progress};
@@ -59,8 +58,6 @@ pub struct Confirm {
     // What stands behind the pod that would be deleted, once it was read.
     pub owner: Option<Owner>,
     pub plan: Option<Plan>,
-    // Of a certificate request only.
-    pub approval: Option<Box<Approval>>,
     // Of a port-forward only.
     pub ports: Option<PortInput>,
     // Of an edit only.
@@ -425,7 +422,11 @@ pub fn drain_key(app: &mut App) {
 
 fn selected_approval(app: &App) -> Option<Op> {
     let (name, uid) = waiting_request(app)?;
-    Some(Op::ApproveCsr { name, uid })
+    Some(Op::ApproveCsr {
+        name,
+        uid,
+        approval: None,
+    })
 }
 
 pub fn offers_approve(app: &App) -> bool {
@@ -564,7 +565,6 @@ fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
         owner: None,
         plan: None,
         ports: None,
-        approval: None,
         edit: None,
     });
     id
@@ -713,6 +713,7 @@ fn checked(app: &mut App, id: u64, checked: Checked) {
         match &mut c.op {
             Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
             Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
+            Op::ApproveCsr { approval, .. } => *approval = checked.approval,
             Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
             Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
             _ => {}
@@ -722,7 +723,6 @@ fn checked(app: &mut App, id: u64, checked: Checked) {
         c.replica_sets = checked.replica_sets;
         c.owner = checked.owner;
         c.plan = checked.plan;
-        c.approval = checked.approval;
         if let Some(edit) = &mut c.edit {
             edit.changes = checked.changes;
         }

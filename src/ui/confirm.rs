@@ -12,7 +12,7 @@ use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
 };
-use crate::approve::{Approval, NAME_ROOM, NAME_ROWS};
+use crate::approve::{NAME_ROOM, NAME_ROWS};
 use crate::evict::End;
 use crate::k8s::{Mark, bounded};
 use crate::ops::{ObjectRef, Op, Target};
@@ -48,6 +48,8 @@ const OWNER_NAME_MAX: usize = 38;
 const TYPED_ROWS: usize = 2;
 // A namespace of 63 characters, the slash and a name of 253.
 const OBJECT_ROWS: usize = 6;
+// Asks for the shortest text: one row each for the object's name, the context's and the typed one.
+const TIGHTEST: usize = 0;
 // The two `─` before the status line's text, and the least that closes the rule after it.
 const RULE_START: u16 = 2;
 const RULE_ENDS: usize = 4;
@@ -162,6 +164,9 @@ pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<L
 // A name that needs more rows keeps its end: that is where long names differ.
 fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
     let room = TEXT_ROOM - LABEL - 1;
+    if most <= 1 {
+        return labelled(label, &[undo::fit_start(name, room).as_str()], t);
+    }
     let rows = hard_wrap(name, room, room);
     let from = rows.len().saturating_sub(most);
     let mut kept: Vec<String> = rows[from..].iter().map(|row| (*row).to_owned()).collect();
@@ -220,8 +225,8 @@ pub(super) fn sentence(text: &str, t: &Theme) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
-    let mut rows = typed_name(&c.typed, TYPED_ROWS, t);
+fn name_input(c: &Confirm, most: usize, t: &Theme) -> Vec<Line<'static>> {
+    let mut rows = typed_name(&c.typed, most, t);
     if !c.name_matches() {
         let object = c.op.object();
         let kind = match c.op {
@@ -236,12 +241,20 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
     rows
 }
 
-fn approval_rows(approval: &Approval, t: &Theme) -> Vec<Line<'static>> {
+fn approval_rows(op: &Op, t: &Theme) -> Vec<Line<'static>> {
+    let Op::ApproveCsr {
+        approval: Some(approval),
+        ..
+    } = op
+    else {
+        return Vec::new();
+    };
     let rows = [
         ("User", Some(&approval.user)),
         ("Groups", Some(&approval.groups)),
         ("Names", approval.names.as_ref()),
         ("Signer", Some(&approval.signer)),
+        ("Asks for", Some(&approval.asks)),
     ];
     let sender = undo::fit_start(&approval.requester, NAME_ROOM);
     let rows = rows
@@ -302,6 +315,24 @@ fn shell_text(op: &Op) -> Option<String> {
     ))
 }
 
+// Where it happens, what Kubernetes says to it, and the name to type.
+fn asked(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
+    let t = &app.theme;
+    let context = shown_name(&app.raw_context);
+    let few = |rows: usize| rows.min(object_most.saturating_add(1));
+    let mut lines = name_rows("Context", &context, few(CONTEXT_ROWS), t);
+    lines.push(Line::default());
+    add_part(&mut lines, answer(c, t));
+    if c.has_input() {
+        lines.extend(name_input(c, few(TYPED_ROWS), t));
+        // An approval has one row too many for 80×24 with it.
+        if !matches!(c.op, Op::ApproveCsr { .. }) {
+            lines.push(Line::default());
+        }
+    }
+    lines
+}
+
 fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let object = object_rows(verb(c), &c.op.object(), object_most, t);
@@ -342,16 +373,9 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
     let warnings = warnings(app, c).iter().flat_map(rows).collect();
     add_part(&mut lines, warnings);
-    lines.extend(c.approval.iter().flat_map(|a| approval_rows(a, t)));
+    lines.extend(approval_rows(&c.op, t));
     lines.extend(object);
-    let context = shown_name(&app.raw_context);
-    lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
-    lines.push(Line::default());
-    add_part(&mut lines, answer(c, t));
-    if c.has_input() {
-        lines.extend(name_input(c, t));
-        lines.push(Line::default());
-    }
+    lines.extend(asked(app, c, object_most));
     lines
 }
 
@@ -369,7 +393,8 @@ pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
     );
 }
 
-// What does not fit gives up its empty rows first, then the start of the object's name.
+// What does not fit gives up its empty rows first, then the start of the object's name, then those of
+// the context's and of what is typed.
 fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
     let all = lines(usize::MAX);
     if all.len() <= room {
@@ -383,7 +408,7 @@ fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Li
     let most = (1..=OBJECT_ROWS)
         .rev()
         .find(|most| full(*most).len() <= room);
-    full(most.unwrap_or(1))
+    full(most.unwrap_or(TIGHTEST))
 }
 
 // `lines` builds the text with at most that many rows for the object's name.
@@ -431,6 +456,7 @@ pub(super) mod tests {
     use super::*;
     use crate::app::{Stage, Status, offers_restart};
     use crate::app::{Tab, give_ops, handle_key};
+    use crate::approve::Approval;
     use crate::evict::{Drained, Plan, Progress};
     use crate::k8s::{Mark, TableRow};
     use crate::ops::{Verdict, Workload};
@@ -469,7 +495,6 @@ pub(super) mod tests {
             owner: None,
             plan: None,
             ports: None,
-            approval: None,
             edit: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
@@ -1239,21 +1264,32 @@ pub(super) mod tests {
         let mut a = dialog(passed);
         a.tab = Tab::Analysis;
         let c = a.confirm.as_mut().unwrap();
-        c.op = Op::ApproveCsr {
-            name: name.into(),
-            uid: "u".into(),
-        };
         c.needs_name = true;
         let signer = crate::cert_report::CLIENT_SIGNER;
         c.consequence = Some(crate::approve::consequence(signer, user));
-        c.approval = Some(Box::new(crate::approve::Approval {
-            user: user.into(),
-            groups: groups.into(),
-            names: None,
-            signer: signer.into(),
-            requester: "kubernetes-admin".into(),
-        }));
+        c.op = Op::ApproveCsr {
+            name: name.into(),
+            uid: "u".into(),
+            approval: Some(Box::new(Approval {
+                user: user.into(),
+                groups: groups.into(),
+                names: None,
+                signer: signer.into(),
+                asks: "client auth · lifetime up to signer".into(),
+                requester: "kubernetes-admin".into(),
+            })),
+        };
         a
+    }
+
+    fn approval_of(a: &mut App) -> &mut Approval {
+        match &mut a.confirm.as_mut().unwrap().op {
+            Op::ApproveCsr {
+                approval: Some(approval),
+                ..
+            } => approval,
+            op => panic!("{op:?}"),
+        }
     }
 
     #[test]
@@ -1281,6 +1317,7 @@ pub(super) mod tests {
                     "│  User     k8rs-pending                                               │",
                     "│  Groups   none                                                       │",
                     "│  Signer   kubernetes.io/kube-apiserver-client                        │",
+                    "│  Asks for client auth · lifetime up to signer                        │",
                     "│  Sent by  kubernetes-admin                                           │",
                     "│  Context  kind-k8rs                                                  │",
                     "│                                                                      │",
@@ -1288,7 +1325,6 @@ pub(super) mod tests {
                     "│                                                                      │",
                     "│  Name     k8rs-pen▏                                                  │",
                     "│           Type the request's name to approve it.                     │",
-                    "│                                                                      │",
                     "╰───────────────────────────────────────────────────────── esc cancel ─╯",
                 ],
                 "{}",
@@ -1313,16 +1349,10 @@ pub(super) mod tests {
         let whole =
             |start: &str, rows: usize| format!("{start}{}!", "x".repeat(NAME_ROOM * rows - 2));
         let mut a = approving(&name, &whole("U", 1), &whole("G", 1));
-        a.confirm.as_mut().unwrap().approval.as_mut().unwrap().names =
-            Some(whole("N", NAME_ROWS - 3));
+        approval_of(&mut a).asks = whole("A", 2);
+        approval_of(&mut a).names = Some(whole("N", NAME_ROWS - 3));
         let account = format!("system:serviceaccount:{}:builder", "n".repeat(60));
-        a.confirm
-            .as_mut()
-            .unwrap()
-            .approval
-            .as_mut()
-            .unwrap()
-            .requester = account;
+        approval_of(&mut a).requester = account;
         a.raw_context = "c".repeat(253);
         a.confirm.as_mut().unwrap().typed = "n".repeat(200);
         let rows = screen(80, 24, &a);
@@ -1330,9 +1360,11 @@ pub(super) mod tests {
         assert_eq!(text_of("User", &rows), whole("U", 1), "{all}");
         assert_eq!(text_of("Groups", &rows), whole("G", 1), "{all}");
         assert_eq!(text_of("Names", &rows), whole("N", 2), "{all}");
+        assert_eq!(text_of("Asks for", &rows), whole("A", 2), "{all}");
         for part in [
             "Signer ",
             "Sent by  …",
+            "Context  …",
             ":builder ",
             "end ",
             "✓ Dry-run",
@@ -1344,16 +1376,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_context_with_one_row_left_fills_it() {
+        let mut a = approving(&"n".repeat(253), "jane", "none");
+        approval_of(&mut a).names = Some("x".repeat(NAME_ROOM * 2));
+        approval_of(&mut a).asks = "x".repeat(NAME_ROOM * 2);
+        a.raw_context = format!(
+            "arn:aws:eks:eu-central-1:123456789012:cluster/{}-eu",
+            "p".repeat(12)
+        );
+        a.confirm.as_mut().unwrap().typed = "n".repeat(200);
+        let rows = screen(80, 24, &a);
+        let kept = format!(
+            "…ws:eks:eu-central-1:123456789012:cluster/{}-eu",
+            "p".repeat(12)
+        );
+        assert_eq!(text_of("Context", &rows), kept, "{}", rows.join("\n"));
+    }
+
+    #[test]
+    fn a_name_of_wide_letters_or_a_full_row_keeps_its_end() {
+        let mut a = approving(&"n".repeat(253), "jane", "none");
+        approval_of(&mut a).names = Some("x".repeat(NAME_ROOM * 2));
+        approval_of(&mut a).asks = "x".repeat(NAME_ROOM * 2);
+        approval_of(&mut a).requester = format!("{}-ops", "界".repeat(40));
+        a.raw_context = format!("{}-prod", "界".repeat(40));
+        a.confirm.as_mut().unwrap().typed = "n".repeat(116);
+        let rows = screen(80, 24, &a);
+        let all = rows.join("\n");
+        for part in ["-prod ", "-ops ", "nnn▏", "Type the request's name"] {
+            assert!(all.contains(part), "{part}: {all}");
+        }
+    }
+
+    #[test]
     fn a_sender_one_letter_too_long_keeps_its_end() {
         let mut a = approving("k8rs-pending", "jane", "none");
         let account = format!("system:serviceaccount:{}:builder", "n".repeat(28));
-        a.confirm
-            .as_mut()
-            .unwrap()
-            .approval
-            .as_mut()
-            .unwrap()
-            .requester = account;
+        approval_of(&mut a).requester = account;
         let rows = screen(80, 24, &a);
         let kept = format!("…stem:serviceaccount:{}:builder", "n".repeat(28));
         assert_eq!(text_of("Sent by", &rows), kept);

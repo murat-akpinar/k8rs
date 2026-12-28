@@ -1,7 +1,10 @@
 use std::io::Cursor;
 use std::net::IpAddr;
 
-use k8s_openapi::api::certificates::v1::CertificateSigningRequest;
+use k8s_openapi::api::certificates::v1::{
+    CertificateSigningRequest, CertificateSigningRequestSpec,
+};
+use ratatui::buffer::CellWidth;
 use x509_parser::asn1_rs::{Any, Class, FromDer, Tag};
 use x509_parser::pem::Pem;
 
@@ -9,12 +12,15 @@ use crate::app::hard_wrap;
 use crate::cert_report::{CLIENT_SIGNER, CsrState, csr_state};
 use crate::k8s::bounded;
 use crate::ops::node_label;
-use crate::ui::fit_text;
+use crate::ui::{fit_text, format_seconds};
 
 // The room of a name in the dialog, which must also fit at 80×24.
 pub const NAME_ROOM: usize = 57;
 // Of the user, the groups, the names and the signer together.
 pub const NAME_ROWS: usize = 5;
+// The usual usages of a server need two.
+const ASKS_ROWS: usize = 2;
+const BETWEEN: &str = " · ";
 // Keeps the sentence at three rows; the name has rows of its own.
 const SENTENCE_NAME: usize = 28;
 const KUBELET_CLIENT_SIGNER: &str = "kubernetes.io/kube-apiserver-client-kubelet";
@@ -44,7 +50,22 @@ pub struct Approval {
     // Hosts, addresses and the like that it would be valid for.
     pub names: Option<String>,
     pub signer: String,
+    // The usages and the lifetime.
+    pub asks: String,
     pub requester: String,
+}
+
+impl Approval {
+    // For the audit log: Kubernetes removes the request after a while. Quoted, so that no name can
+    // pass for another part.
+    pub fn about(&self) -> String {
+        let names = self.names.as_ref();
+        let names = names.map_or(String::new(), |names| format!("names {names:?}, "));
+        format!(
+            "user {:?}, groups {:?}, {names}signer {:?}",
+            self.user, self.groups, self.signer
+        )
+    }
 }
 
 // Exactly one block: with two, another reader could take the other one.
@@ -91,7 +112,9 @@ fn shown(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok()?;
     let same = bounded(name) == name && name.trim() == name && !name.is_empty();
     let clear = !name.contains(", ") && ![NO_NAME, NONE].contains(&name);
-    let blank = |c: char| (c.is_whitespace() && c != ' ') || BLANKS.contains(&c);
+    // A letter without a cell of its own, such as an accent or a joiner, can be there unseen.
+    let no_cell = |c: char| c.encode_utf8(&mut [0; 4]).cell_width() == 0;
+    let blank = |c: char| (c.is_whitespace() && c != ' ') || BLANKS.contains(&c) || no_cell(c);
     (same && clear && !name.contains(blank)).then(|| name.to_owned())
 }
 
@@ -192,8 +215,21 @@ struct Names {
     user: String,
     groups: String,
     signer: String,
+    asks: String,
     // Of a serving certificate also when there are none: they are what it is for.
     valid_for: Option<String>,
+}
+
+// What the signer is asked for; it may give a shorter lifetime, or choose one when none is named.
+fn asks(spec: &CertificateSigningRequestSpec) -> Option<String> {
+    let usages = spec.usages.iter().flatten();
+    let whole = |u: &String| shown(u.as_bytes()).filter(|u| !u.contains(BETWEEN));
+    let usages: Vec<String> = usages.map(whole).collect::<Option<_>>()?;
+    let lifetime = spec.expiration_seconds.map_or_else(
+        || "lifetime up to signer".into(),
+        |seconds| format!("valid for {}", format_seconds(seconds.into())),
+    );
+    Some(format!("{}{BETWEEN}{lifetime}", listed(&usages)))
 }
 
 fn names(csr: &CertificateSigningRequest) -> Result<Names, &'static str> {
@@ -220,12 +256,13 @@ fn names(csr: &CertificateSigningRequest) -> Result<Names, &'static str> {
         user: user.unwrap_or_else(|| NO_NAME.into()),
         groups: listed(&groups),
         signer: shown(csr.spec.signer_name.as_bytes()).ok_or(NOT_WHOLE)?,
+        asks: asks(&csr.spec).ok_or(NOT_WHOLE)?,
         valid_for: told.then(|| listed(&hosts)),
     };
     let rows = |text: &str| hard_wrap(text, NAME_ROOM, NAME_ROOM).len();
     let hosts = names.valid_for.as_deref().map_or(0, rows);
     let used = rows(&names.user) + rows(&names.groups) + rows(&names.signer) + hosts;
-    if used > NAME_ROWS {
+    if used > NAME_ROWS || rows(&names.asks) > ASKS_ROWS {
         return Err(NOT_WHOLE);
     }
     Ok(names)
@@ -277,6 +314,7 @@ pub fn approval(csr: &CertificateSigningRequest) -> Result<(String, Approval), S
         groups: names.groups,
         names: names.valid_for,
         signer: names.signer,
+        asks: names.asks,
         requester: bounded(csr.spec.username.as_deref().unwrap_or("–")),
     };
     Ok((text, approval))
@@ -321,6 +359,7 @@ mod tests {
             groups: "devs, ops".into(),
             names: None,
             signer: CLIENT.into(),
+            asks: "none · lifetime up to signer".into(),
             requester: "helpdesk".into(),
         };
         assert_eq!(seen, expected);
@@ -499,6 +538,12 @@ mod tests {
             ("empty", vec![rdn(&CN, "")]),
             ("no-break space", vec![jane(), rdn(&O, "devs,\u{a0}ops")]),
             ("blank letter", vec![rdn(&CN, "jane\u{3164}")]),
+            ("mark", vec![rdn(&CN, "jane\u{301}")]),
+            ("variation", vec![rdn(&CN, "jane\u{180b}")]),
+            ("joiner", vec![rdn(&CN, "Mü\u{200c}ller")]),
+            ("khmer", vec![rdn(&CN, "jane\u{17b4}")]),
+            ("shorthand", vec![rdn(&CN, "jane\u{1bca0}")]),
+            ("music", vec![rdn(&CN, "jane\u{1d173}")]),
             ("empty group", vec![jane(), rdn(&O, "")]),
             ("looks like two groups", vec![jane(), rdn(&O, "devs, ops")]),
             ("looks like no group", vec![jane(), rdn(&O, "none")]),
@@ -580,6 +625,77 @@ mod tests {
         let critical = der(0x30, &[oid, der(1, &[vec![0xff]]), value]);
         let flagged = self::built(&[rdn(&CN, "jane")], &[asks_for(&[critical])]);
         assert_eq!(names(&flagged), Some("DNS a".into()));
+    }
+
+    #[test]
+    fn the_usages_and_the_lifetime_a_request_asks_for_are_told() {
+        let asks = |usages: &[&str], seconds: Option<i32>| {
+            let mut csr = csr(JANE, "example.com/s", json!({}));
+            csr.spec.usages = Some(usages.iter().map(|u| (*u).to_owned()).collect());
+            csr.spec.expiration_seconds = seconds;
+            approval(&csr).map(|(_, seen)| seen.asks)
+        };
+        let told = |text: &str| Ok(text.to_owned());
+        assert_eq!(
+            asks(&["client auth"], Some(3600)),
+            told("client auth · valid for 60m")
+        );
+        assert_eq!(
+            asks(&["cert sign", "crl sign"], Some(315_360_000)),
+            told("cert sign, crl sign · valid for 10y")
+        );
+        assert_eq!(
+            asks(&["digital signature", "server auth"], None),
+            told("digital signature, server auth · lifetime up to signer")
+        );
+        assert_eq!(asks(&[], None), told("none · lifetime up to signer"));
+        for hidden in [
+            "client auth\u{200b}",
+            "client auth, cert sign",
+            "any · valid for 60m",
+            "",
+        ] {
+            assert!(asks(&[hidden], None).is_err(), "{hidden:?}");
+        }
+        assert!(asks(&["key encipherment"; 23], None).is_err(), "too long");
+    }
+
+    #[test]
+    fn a_second_row_of_usages_takes_no_room_from_the_names() {
+        let hosts = [der(0x82, &["h".repeat(NAME_ROOM * 2 - 4).into()])];
+        let mut full = built(&[rdn(&CN, "jane")], &[asks_for(&[san(&hosts)])]);
+        let usages = ["digital signature", "key encipherment", "server auth"];
+        full.spec.usages = Some(usages.map(str::to_owned).to_vec());
+        let (_, seen) = approval(&full).unwrap();
+        assert_eq!(
+            seen.asks,
+            "digital signature, key encipherment, server auth · lifetime up to signer"
+        );
+    }
+
+    #[test]
+    fn the_audit_log_can_tell_whose_certificate_it_is() {
+        let about = |csr: &CertificateSigningRequest| approval(csr).unwrap().1.about();
+        assert_eq!(
+            about(&csr(JANE, CLIENT, json!({}))),
+            r#"user "jane", groups "devs, ops", signer "kubernetes.io/kube-apiserver-client""#
+        );
+        assert_eq!(
+            about(&csr(NODE, SERVING_SIGNER, json!({}))),
+            "user \"system:node:worker-1\", groups \"system:nodes\", \
+             names \"DNS worker-1, IP 172.18.0.3, IP fd00::3\", \
+             signer \"kubernetes.io/kubelet-serving\""
+        );
+        // The longest there is: every letter of the groups is written as an escape.
+        let group = "\u{10fffd}".repeat(NAME_ROOM * 3);
+        let long = about(&built(&[rdn(&CN, "jane"), rdn(&O, &group)], &[]));
+        assert!(long.len() > 1000 && long.len() < crate::k8s::LOG_LINE_MAX);
+        // A name cannot pass for a part of its own.
+        let forged = built(&[rdn(&CN, r#"jane" signer "x"#)], &[]);
+        assert_eq!(
+            about(&forged),
+            r#"user "jane\" signer \"x", groups "none", signer "kubernetes.io/kube-apiserver-client""#
+        );
     }
 
     #[test]

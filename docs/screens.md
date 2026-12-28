@@ -4068,7 +4068,7 @@ A context switch and quitting close every forward without a word; the audit log 
 
 ### Approve a CSR (`a`)
 
-In the Certificates report, on a pending request. **Changed 2026-12-29 in an unattended run, user to review:** the first drawing named the user who sent the request as the one the certificate is for. It is for the user and the groups in the request itself, which the sender chose.
+In the Certificates report, on a pending request. **Changed 2026-12-29 in an unattended run, user to review:** the first drawing named the user who sent the request as the one the certificate is for. It is for the user and the groups in the request itself, which the sender chose. **The row `Asks for` was added 2026-12-29 in an unattended run, user to review.**
 
 ```text
 ╭─ Approve · CSR · k8rs-pending ───────────────────────────────────────╮
@@ -4080,6 +4080,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 │  User     k8rs-pending                                               │
 │  Groups   none                                                       │
 │  Signer   kubernetes.io/kube-apiserver-client                        │
+│  Asks for client auth · lifetime up to signer                        │
 │  Sent by  kubernetes-admin                                           │
 │  Context  kind-k8rs                                                  │
 │                                                                      │
@@ -4087,15 +4088,16 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 │                                                                      │
 │  Name     k8rs-pen▏                                                  │
 │           Type the request's name to approve it.                     │
-│                                                                      │
 ╰───────────────────────────────────────────────────────── esc cancel ─╯
 ```
 
-- `User` and `Groups` come from the request (its common name and its organizations). A `Names` row follows when the request asks for host names, addresses or the like (`DNS worker-1, IP 172.18.0.3`; also `email`, `URI`), and always for a serving certificate (`none` without any). These and the signer are always shown whole, on at most five rows together. `Sent by` is the user who posted it; a long one keeps its end. No name in the request: `(no name)`; no group: `none`. In the sentence a long name is cut.
+- `User` and `Groups` come from the request (its common name and its organizations). A `Names` row follows when the request asks for host names, addresses or the like (`DNS worker-1, IP 172.18.0.3`; also `email`, `URI`), and always for a serving certificate (`none` without any). These and the signer are always shown whole, on at most five rows together. `Asks for` has the usages (`spec.usages`, in Kubernetes' own words) and the lifetime (`spec.expirationSeconds`): `cert sign, crl sign · valid for 10y`, written as `kubectl get csr` writes REQUESTEDDURATION, or `lifetime up to signer` when none is asked for. No usage: `none`. It is what the request asks for; the signer may give a shorter lifetime. It is always whole too, on at most two rows. `Sent by` is the user who posted it; a long one keeps its end. No name in the request: `(no name)`; no group: `none`. In the sentence a long name is cut.
 - The sentence depends on the signer. `kubernetes.io/kube-apiserver-client` and `kubernetes.io/kube-apiserver-client-kubelet`: as drawn. `kubernetes.io/kubelet-serving`: `Signs a serving certificate for system:node:worker-1. Whoever holds it can pose as each of the names below until it expires, and it cannot be taken back.` Any other: `Lets the signer below issue a certificate for <user>. What it can be used for is up to that signer, and it cannot be taken back.`
-- A request that cannot be read, that names two users or anything besides a user and groups, that carries anything besides extensions, or whose names cannot be shown whole and as they are, is not approved here: `× k8rs cannot say for whom this certificate would be, so nothing was changed.` and under it `The request in it could not be read.` or `It holds something that k8rs cannot show whole.`, then `kubectl describe csr shows more.`
+- A request that cannot be read, that names two users or anything besides a user and groups, that carries anything besides extensions, or whose names cannot be shown whole and as they are (also with an accent or a joiner that is a letter of its own, which can be there unseen), is not approved here: `× k8rs cannot say for whom this certificate would be, so nothing was changed.` and under it `The request in it could not be read.` or `It holds something that k8rs cannot show whole.`, then `kubectl describe csr shows more.`
 - Decided meanwhile: `× k8rs-pending does not wait for an approval any more: it is Denied.` (or what kubectl shows under CONDITION). Changed between the read and the call: `× Not done.` and `k8rs-pending changed at the same moment. Close this and try again.`
 - Without the right: `× You may not do this: 403, patch certificatesigningrequests/approval.` Without the right for that signer the server's own reason stands under `Dry-run rejected…`.
+- There is no empty row above the lower border, so that the box fits 80×24. When even the box without empty rows is too high, `Context` and the typed name keep only their end, on one row.
+- From the dry-run on, each audit line says whose certificate it is, in a column before the outcome: `user "jane", groups "devs, ops", signer "kubernetes.io/kube-apiserver-client"`, with `names "…"` before the signer when the dialog has that row.
 - Status line: `✓ k8rs-pending was approved`. The row then says what the signer did with it.
 - Key line, only on a request that waits: `←/→ report   j/k move   a approve   ? help   q quit`.
 

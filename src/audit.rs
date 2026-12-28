@@ -25,22 +25,24 @@ pub struct AuditEntry {
     pub kind: String,
     pub name: String,
     pub kubectl: String,
+    // A column of its own before the outcome, only where the names do not say enough.
+    pub about: Option<String>,
     pub outcome: String,
 }
 
 pub fn audit_line(entry: &AuditEntry) -> String {
     let at = entry.at.to_string();
-    [
+    let fields = [
         at.as_str(),
         &entry.context,
         entry.namespace.as_deref().unwrap_or(NO_NAMESPACE),
         &entry.kind,
         &entry.name,
         &entry.kubectl,
-        &entry.outcome,
-    ]
-    .map(cut_line)
-    .join("\t")
+    ];
+    let about = entry.about.as_deref();
+    let fields = fields.into_iter().chain(about).chain([&*entry.outcome]);
+    fields.map(cut_line).collect::<Vec<_>>().join("\t")
 }
 
 pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
@@ -154,6 +156,7 @@ mod tests {
             kind: "Deployment".into(),
             name: "web".into(),
             kubectl: "kubectl rollout restart deployment/web -n lab".into(),
+            about: None,
             outcome: "done".into(),
         }
     }
@@ -170,6 +173,18 @@ mod tests {
             ..entry()
         };
         assert_eq!(audit_line(&node).split('\t').nth(2), Some("-"));
+    }
+
+    #[test]
+    fn what_a_line_is_about_stands_before_the_outcome() {
+        let line = audit_line(&AuditEntry {
+            about: Some("user \"jane\"\tx\ny".into()),
+            ..entry()
+        });
+        assert!(
+            line.ends_with("deployment/web -n lab\tuser \"jane\"xy\tdone"),
+            "{line}"
+        );
     }
 
     #[test]

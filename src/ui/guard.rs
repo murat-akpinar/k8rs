@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::problems::wrap;
+use super::undo::fit_start;
 use super::{fit_text, height, popup_block};
 use crate::app::{App, Ask, NamePrompt, hard_wrap};
 use crate::theme::Theme;
@@ -67,6 +68,9 @@ pub(super) fn labelled_at(
 pub(super) fn typed_name(typed: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
     let room = TEXT_ROOM - LABEL;
     let typed = format!("{typed}{CURSOR}");
+    if most <= 1 {
+        return labelled("Name", &[fit_start(&typed, room).as_str()], t);
+    }
     let rows = hard_wrap(&typed, room, room);
     labelled("Name", &rows[rows.len().saturating_sub(most)..], t)
 }

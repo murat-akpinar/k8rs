@@ -149,6 +149,7 @@
 - Open a workload in the editor and read it back
 - Show what an edit changes and send it
 - Approve a pending certificate request
+- Show what a certificate request asks for and log whose it is
 
 ### Fixes
 
