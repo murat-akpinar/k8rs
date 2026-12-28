@@ -7,6 +7,7 @@ Rules:
 - **The last box of every phase is the security and test closure.** It cannot be skipped; the next phase doesn't start until it passes.
 - Acceptance commands are bash; run them with the Bash tool.
 - Phases 1 to 5 are read-only. From Phase 6 on, only the writes of decision 014 are allowed, and only in `src/ops.rs`.
+- `README.md` and `README_TR.md` list the keys and the phases. A box that adds or changes a key updates the key tables, and one that finishes a roadmap line ticks it, in the same commit (user, 2026-12-28).
 - Decision files take the next free number in the order they are written (user, 2026-12-13); `NNN` in a box means that number.
 
 ## Phase 1: Foundation and screen design

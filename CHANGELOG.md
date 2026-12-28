@@ -47,6 +47,7 @@
 - Shorten the map and settle plugin precedence
 - Name the built-in code-review and settle the reuse rule
 - Order the later ideas into phases 7, 8 and 9
+- List the keys, the phases and choosing a cluster in the READMEs
 
 ### Features
 

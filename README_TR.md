@@ -26,6 +26,10 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 - **Sertifikalar:** kubeconfig'teki küme CA'sının ve istemci sertifikasının kalan günü; yeşil, sarı ya da kırmızı.
 - **Nodes:** `kubectl get nodes -o wide` ile aynı sütunlar, ayrıntı penceresiyle.
 - **Pods:** `kubectl get pods -A` ile aynı sütunlar, duruma göre renkli, `/` ile filtrelenebilir.
+- **Problems:** neyin neden bozuk olduğu, sade bir dille.
+- **Analysis:** drain güvenliği, kapasite, israf, sürüm ve sertifika raporları.
+- **Resources:** iş yükleri, ağ, depolama, ayarlar, erişim ve olaylar; her tür için bir tablo.
+- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, pod silme, cordon ve drain; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
 - **Öğretme:** alt satır her zaman eşdeğer `kubectl` komutunu gösterir.
 
 ## Derleme
@@ -36,7 +40,88 @@ cargo build --locked
 cargo run --locked -- --help
 ```
 
-k8rs kubeconfig'inizi `kubectl` ile aynı şekilde okur.
+## Küme seçme
+k8rs kubeconfig'inizi `kubectl` ile aynı şekilde okur: `$KUBECONFIG` içindeki dosyaları,
+o ayarlı değilse `~/.kube/config` dosyasını. `~/.kube` içindeki başka dosyalar
+kendiliğinden alınmaz; onları aralarına `:` koyarak yazın.
+
+```sh
+export KUBECONFIG=~/.kube/config:~/.kube/other.yaml
+k8rs                      # geçerli context
+k8rs --context my-cluster # adıyla bir context
+k8rs --read-only          # kümeyi hiç değiştirmez
+```
+
+k8rs içinde `x` bütün context'leri listeler ve seçtiğinize geçer. O listede `p` bir
+context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
+
+## Kısayollar
+`?` o anki ekranda çalışan tuşları gösterir.
+
+**Her yerde**
+
+| Tuş | İşlem |
+|---|---|
+| `1`-`6` | sekmeye git |
+| `Tab` `Shift+Tab` | sonraki / önceki sekme |
+| `j` `k` ya da `↓` `↑` | aşağı / yukarı git veya kaydır |
+| `g` `G` | ilk / son satır veya en üst / en alt |
+| `Enter` | seçili satırı aç |
+| `Esc` | kapat veya filtreyi temizle |
+| `x` | context (küme) değiştir |
+| `r` | hatadan sonra yeniden dene |
+| `?` | yardım |
+| `q` `Ctrl+C` | çıkış |
+
+**Bakmak**
+
+| Tuş | İşlem | Nerede |
+|---|---|---|
+| `/` | ada göre filtrele | Pods, Resources |
+| `n` | namespace seç veya hepsi | Pods, Resources |
+| `l` | loglar | Pods veya Problems'taki bir pod |
+| `d` | describe | Nodes, Pods, Problems, Resources'taki çoğu tür |
+| `y` | YAML | Nodes, Pods, Problems, Resources'taki çoğu tür |
+| `←` `→` | önceki / sonraki tür veya rapor | Resources, Analysis |
+| `Shift+←` `Shift+→` | önceki / sonraki grup | Resources |
+| `f` | canlı takip aç / kapat | log görünümü |
+| `p` | önceki çalışma aç / kapat | log görünümü |
+| `c` | konteyner seç | log görünümü |
+| `v` | gizli değerleri göster / gizle | YAML görünümü |
+| `p` | context'i koru / korumayı kaldır | context listesi |
+
+**Kümeyi değiştirmek** (`--read-only` ile kapalı)
+
+| Tuş | İşlem | Nerede |
+|---|---|---|
+| `t` | rollout restart | Deployment, StatefulSet, DaemonSet veya pod'un sahibi |
+| `s` | ölçekle | Deployment, StatefulSet veya pod'un sahibi |
+| `u` | önceki sürüme dön | Deployment, Problems |
+| `Delete` | pod'u sil | bir pod |
+| `o` | cordon / uncordon | bir node |
+| `i` | drain | bir node |
+
+Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
+
+## Yol haritası
+- [x] Faz 1: Temel ve ekran tasarımı
+- [x] Faz 2: Overview, Nodes ve Pods
+- [x] Faz 3: Problems sayfası
+- [x] Faz 4: Log, describe, YAML ve Resources sekmesi
+- [x] Faz 5: Analysis raporları
+- [ ] Faz 6: Yazma işlemleri
+  - [x] Yeniden başlatma, ölçekleme ve geri alma
+  - [x] Pod silme
+  - [x] Cordon ve drain
+  - [ ] Exec
+  - [ ] Port-forward
+  - [ ] Düzenleme (edit)
+  - [ ] Sertifika isteği onaylama
+- [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
+- [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
+- [ ] Faz 9: Aynı anda birden fazla kubeconfig
+
+Ayrıntılar [docs/todo.md](docs/todo.md) dosyasında.
 
 ## Lisans
 [GPL-3.0](LICENSE)

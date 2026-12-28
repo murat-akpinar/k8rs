@@ -29,6 +29,10 @@ while you use it.
 - **Certificates:** days left on the kubeconfig's cluster CA and client certificate, in green, yellow or red.
 - **Nodes:** the same columns as `kubectl get nodes -o wide`, with a detail popup.
 - **Pods:** the same columns as `kubectl get pods -A`, coloured by status, filterable with `/`.
+- **Problems:** what is broken and why, in plain words.
+- **Analysis:** reports on drain safety, capacity, waste, versions and certificates.
+- **Resources:** workloads, network, storage, config, access and events, one table per kind.
+- **Changes:** restart, scale, undo, delete a pod, cordon and drain, each after a confirmation and written to an audit log.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
 
 ## Build
@@ -39,7 +43,88 @@ cargo build --locked
 cargo run --locked -- --help
 ```
 
-k8rs reads your kubeconfig the same way `kubectl` does.
+## Choosing a cluster
+k8rs reads your kubeconfig the same way `kubectl` does: the files in `$KUBECONFIG`,
+or `~/.kube/config` when it is not set. Other files in `~/.kube` are not picked up
+on their own; list them, separated by `:`.
+
+```sh
+export KUBECONFIG=~/.kube/config:~/.kube/other.yaml
+k8rs                      # the current context
+k8rs --context my-cluster # a context by name
+k8rs --read-only          # never changes the cluster
+```
+
+Inside k8rs, `x` lists every context and switches to the one you pick. `p` in that
+list protects a context: writes stay off there until you type its name.
+
+## Keys
+`?` shows the keys that work on the current screen.
+
+**Everywhere**
+
+| Key | Action |
+|---|---|
+| `1`-`6` | go to a tab |
+| `Tab` `Shift+Tab` | next / previous tab |
+| `j` `k` or `↓` `↑` | move down / up, or scroll |
+| `g` `G` | first / last row, or top / bottom |
+| `Enter` | open the selected row |
+| `Esc` | close, or clear the filter |
+| `x` | switch context (cluster) |
+| `r` | try again after a failure |
+| `?` | help |
+| `q` `Ctrl+C` | quit |
+
+**Looking**
+
+| Key | Action | Where |
+|---|---|---|
+| `/` | filter by name | Pods, Resources |
+| `n` | pick a namespace, or all | Pods, Resources |
+| `l` | logs | a pod in Pods or Problems |
+| `d` | describe | Nodes, Pods, Problems, most kinds in Resources |
+| `y` | YAML | Nodes, Pods, Problems, most kinds in Resources |
+| `←` `→` | previous / next kind or report | Resources, Analysis |
+| `Shift+←` `Shift+→` | previous / next group | Resources |
+| `f` | follow on / off | log view |
+| `p` | previous run on / off | log view |
+| `c` | pick a container | log view |
+| `v` | show / hide hidden values | YAML view |
+| `p` | protect / unprotect a context | context list |
+
+**Changing the cluster** (off with `--read-only`)
+
+| Key | Action | Where |
+|---|---|---|
+| `t` | rollout restart | Deployments, StatefulSets, DaemonSets, or a pod's owner |
+| `s` | scale | Deployments, StatefulSets, or a pod's owner |
+| `u` | go back to the previous version | Deployments, Problems |
+| `Delete` | delete the pod | a pod |
+| `o` | cordon / uncordon | a node |
+| `i` | drain | a node |
+
+In a dialog `Enter` confirms and `Esc` cancels.
+
+## Roadmap
+- [x] Phase 1: Foundation and screen design
+- [x] Phase 2: Overview, Nodes and Pods
+- [x] Phase 3: Problems page
+- [x] Phase 4: Logs, describe, YAML and the Resources tab
+- [x] Phase 5: Analysis reports
+- [ ] Phase 6: Write operations
+  - [x] Restart, scale and undo
+  - [x] Delete a pod
+  - [x] Cordon and drain
+  - [ ] Exec
+  - [ ] Port-forward
+  - [ ] Edit
+  - [ ] Approve a certificate request
+- [ ] Phase 7: Find and move around (search, sort, label filter)
+- [ ] Phase 8: Log time window, copy, CronJob actions
+- [ ] Phase 9: Several kubeconfigs at once
+
+The details are in [docs/todo.md](docs/todo.md).
 
 ## License
 [GPL-3.0](LICENSE)
