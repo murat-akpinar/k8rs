@@ -2594,9 +2594,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The words and the place. Options: (a) `a CA`, as in the dialog; (b) `asks to be a CA`, first in the column. Taken: (b): the line outlives the request, and `a CA` would read as if the signer had made it one. It has no quotes, so no name in the request can pass for it.
     - A request that does not ask to be a CA: nothing is said, as in the dialog.
 
-- [ ] Leaving k8rs does not wait for a disk that hangs
+- [x] Leaving k8rs does not wait for a disk that hangs
   - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.
   - Reproduce it first with a test; look at `Runtime::shutdown_timeout`.
+  - Found: the wait described above was already gone (`shutdown_timeout`, since "A login program does not share the terminal with the open TUI"), but had no test. Two others were left, both on the main thread, where a disk that hangs also stops the timeout: `leave_ops` ended a shell that had connected but not opened, and a shell that connected even later wrote its line when the session was dropped (`end_session` now).
+  - Tried on kind v1.37.0 with `fdatasync` held up for 30 s: a restart dialog of `demo/web`, dry-run only, left with Ctrl+C; k8rs was gone in about 2 s and named the line.
+  - Decided by recommendation (unattended run), user to review:
+    - What is said when the line of a shell's end was not written in time. Options: (a) nothing; (b) `the audit log may have no line for the end of a shell`, like a forward. Taken: (b): a missing line is never silent.
+    - How long leaving waits for a shell that connected too late. Options: (a) not at all, its line is lost; (b) up to 2 s, as for the other lines. Taken: (b): on a disk that is only slow the line is written.
+
+- [ ] A shell's end that the audit log refuses is told on leaving
+  - Found by the security review of "Leaving k8rs does not wait for a disk that hangs", from reading, not reproduced; older than that box. A line that hangs is named, but one that fails at once (disk full, no rights) is not: `leave_ops` and `end_session` (`src/main.rs`) drop the reason, `Drop for Shell` (`src/shell.rs`) ignores it, and `begin_end` gives nothing to say when SIGTERM ends an open shell. When that last line hangs, `finish_op` says `no answer yet about …` and not that the line may be missing.
+  - Reproduce it first with a test. The mark cannot tell a written line from a lost one: `End::NotOpened` is a warning either way.
+  - Acceptance: a test for each of the three ways, with a log that fails after `sending`; the reason is named once. With a line that was written nothing is said.
+  - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
   - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.

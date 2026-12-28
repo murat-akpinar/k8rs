@@ -194,6 +194,7 @@ const RUNTIME_EXIT_LIMIT: Duration = Duration::from_millis(200);
 
 const MODE_LOST: &str = "The settings of the terminal could not be put back.";
 const HALF_KEY: &str = "The editor did not open: a key was half read. Press m again.";
+const NO_SHELL_LINE: &str = "the audit log may have no line for the end of a shell";
 const NO_FORWARD_LINE: &str = "the audit log may have no line for the end of a forward";
 
 const READER_STOP_TRIES: u32 = 10;
@@ -1048,16 +1049,17 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
     session.draft.take();
     halt_drains(session, None, Halt::Quit);
     start_ops(app, session);
-    let told = finish_op(session, limit);
+    let mut told = Vec::from_iter(finish_op(session, limit));
     // It connected, but the event loop was over before it got the terminal.
     if let Some((_, shell)) = lock(&session.shell).take() {
-        let end = shell.give_up(&End::NotOpened);
-        let _ = session
-            .runtime
-            .block_on(async { tokio::time::timeout(limit, end).await });
+        // On a task of its own: a disk that hangs would hold up the timeout too.
+        let end = async { shell.give_up(&End::NotOpened).await };
+        let end = session.runtime.spawn(end);
+        let wait = async { tokio::time::timeout(limit, end).await };
+        let late = session.runtime.block_on(wait).is_err();
+        told.extend(late.then(|| NO_SHELL_LINE.to_owned()));
     }
-    let lost = finish_forwards(session, limit);
-    let told: Vec<String> = told.into_iter().chain(lost).collect();
+    told.extend(finish_forwards(session, limit));
     (!told.is_empty()).then(|| told.join("\n"))
 }
 
@@ -1787,6 +1789,22 @@ fn init_terminal() -> std::io::Result<DefaultTerminal> {
     ratatui::Terminal::new(CrosstermBackend::new(std::io::stdout()))
 }
 
+// Dropping the runtime would wait for a login program. The rest writes to the disk too, such as the
+// line of a shell that connected only now, so it has a thread of its own.
+fn end_session(session: Session, limit: Duration) -> Option<String> {
+    session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
+    let shell = lock(&session.shell).take();
+    let late = shell.is_some();
+    let logins = (session.logins, session.cluster);
+    let (busy, over) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        drop((logins, shell));
+        drop(busy);
+    });
+    let hangs = over.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
+    (hangs && late).then(|| NO_SHELL_LINE.to_owned())
+}
+
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
     add_panic_hook();
     match init_terminal() {
@@ -1808,10 +1826,11 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             for text in panics.unwrap_or_default() {
                 print_error(&text);
             }
-            // Dropping it would wait for a login program.
-            session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
+            if let Some(text) = end_session(session, OP_EXIT_LIMIT) {
+                print_error(&text);
+            }
             // A message that nobody read may still have the text of an edit.
-            drop((app, session.draft, rx));
+            drop((app, rx));
             edit::left_behind()
                 .iter()
                 .for_each(|text| print_error(text));
@@ -2444,6 +2463,8 @@ mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
+    use crate::ops::tests::{clean, outcomes};
+    use crate::shell::tests::open_on_slow_disk;
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -3504,6 +3525,81 @@ mod tests {
         assert_eq!(text.matches("\tcancelled\n").count(), 3, "{text:?}");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    // The line is still written once the disk is back, so a test can remove its file.
+    fn wait_for_line(path: &Path, says: &str) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(path).is_ok_and(|text| text.contains(says)) {
+            assert!(Instant::now() < end, "no line {says:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    const HANGS: Duration = Duration::from_secs(3);
+    const AT_ONCE: Duration = Duration::from_millis(1500);
+
+    #[test]
+    fn leaving_does_not_wait_for_a_disk_that_hangs_on_a_cancel() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let dir = std::env::temp_dir().join(format!("k8rs-hangs-{}", std::process::id()));
+        let path = dir.join("audit.log");
+        let log = audit::AuditLog::new(Some(path.clone()));
+        *log.stalls.lock().unwrap() = [HANGS].into();
+        give_ops_with(&mut app, log);
+        begin_op(&app, &session, restart_web(1, Step::Cancel));
+        let start = Instant::now();
+        let told = leave_ops(&mut app, &session, Duration::from_millis(50));
+        end_session(session, Duration::from_millis(50));
+        let took = start.elapsed();
+        let says = "the audit log may have no line for the cancel";
+        assert_eq!(told.as_deref(), Some(says));
+        assert!(took < AT_ONCE, "leaving took {took:?}");
+        wait_for_line(&path, "\tcancelled\n");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn leaving_does_not_wait_for_a_disk_that_hangs_on_the_end_of_a_shell() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let t = open_on_slow_disk("shell-hangs", HANGS);
+        *lock(&session.shell) = Some((1, t.shell));
+        let start = Instant::now();
+        let told = leave_ops(&mut app, &session, Duration::from_millis(500));
+        end_session(session, Duration::from_millis(50));
+        let took = start.elapsed();
+        assert!(took < AT_ONCE, "leaving took {took:?}");
+        let says = "the audit log may have no line for the end of a shell";
+        assert_eq!(told.as_deref(), Some(says));
+        wait_for_line(&t.log, "\tThe shell did not open.\n");
+        clean(&t.log);
+    }
+
+    // It connected when `leave_ops` had looked for it already.
+    #[test]
+    fn a_shell_that_connects_too_late_has_its_line_but_a_disk_that_hangs_is_not_waited_for() {
+        for (name, stall) in [
+            ("shell-late", Duration::from_millis(400)),
+            ("shell-late-hangs", HANGS),
+        ] {
+            let session = session();
+            let t = open_on_slow_disk(name, stall);
+            *lock(&session.shell) = Some((1, t.shell));
+            let start = Instant::now();
+            let told = end_session(session, Duration::from_secs(1));
+            let took = start.elapsed();
+            assert!(took < AT_ONCE, "{name}: leaving took {took:?}");
+            let says = "the audit log may have no line for the end of a shell";
+            assert_eq!(told.as_deref(), (stall == HANGS).then_some(says), "{name}");
+            if stall < HANGS {
+                assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
+            }
+            wait_for_line(&t.log, "\tThe shell did not open.\n");
+            clean(&t.log);
+        }
     }
 
     #[test]

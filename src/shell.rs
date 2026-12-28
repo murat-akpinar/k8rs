@@ -430,14 +430,23 @@ pub mod tests {
         (url, typed)
     }
 
-    struct Try {
-        runtime: Runtime,
+    pub struct Try {
+        pub runtime: Runtime,
         typed: mpsc::Receiver<Vec<u8>>,
-        log: PathBuf,
-        shell: Shell,
+        pub log: PathBuf,
+        pub shell: Shell,
     }
 
     fn open(name: &str, does: Pod) -> Try {
+        open_with(name, does, Duration::ZERO)
+    }
+
+    // The disk takes `stall` for the line of its end.
+    pub fn open_on_slow_disk(name: &str, stall: Duration) -> Try {
+        open_with(name, Pod::EndsAtCtrlD, stall)
+    }
+
+    fn open_with(name: &str, does: Pod, stall: Duration) -> Try {
         let runtime = Runtime::new().unwrap();
         let (url, typed) = pod(does);
         let log = scratch(name);
@@ -448,6 +457,7 @@ pub mod tests {
             kube::Client::try_from(config).unwrap()
         };
         let audit = AuditLog::new(Some(log.clone()));
+        *audit.stalls.lock().unwrap() = [Duration::ZERO, stall].into();
         let ops = Arc::new(Ops::new("kind".into(), client, audit));
         let Ok(shell) = runtime.block_on(ops.open_shell(&op())).unwrap() else {
             panic!("no shell");
