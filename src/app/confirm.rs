@@ -66,9 +66,14 @@ impl Confirm {
         self.typed == self.op.object().name
     }
 
-    // Letters are text then, `q` and `?` too.
     pub fn has_input(&self) -> bool {
         self.needs_name && self.is_allowed()
+    }
+
+    // Letters are no keys then, `q` and `?` too: the name is typed now, or is asked for next.
+    pub fn takes_letters(&self) -> bool {
+        let asks_for_name = matches!(self.op, Op::DeletePod { .. } | Op::Drain { .. });
+        self.has_input() || (asks_for_name && self.stage == Stage::Asking)
     }
 
     fn is_allowed(&self) -> bool {
@@ -560,9 +565,9 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
         return;
     };
     match code {
-        // Before the dialog was drawn a letter is dropped: `q` of a name typed early must not quit.
-        KeyCode::Char(_) | KeyCode::Backspace if c.has_input() => {
-            if c.seen {
+        // Before the input was drawn a letter is dropped: `q` of a name typed early must not quit.
+        KeyCode::Char(_) | KeyCode::Backspace if c.takes_letters() => {
+            if c.has_input() && c.seen {
                 type_name(&mut c.typed, code);
             }
         }
@@ -1334,6 +1339,33 @@ mod tests {
 
     fn type_text(a: &mut App, text: &str) {
         text.chars().for_each(|c| press(a, KeyCode::Char(c)));
+    }
+
+    #[test]
+    fn a_name_typed_while_the_dry_run_is_asked_does_nothing() {
+        for drain in [false, true] {
+            let mut p = pod("queue-1-x", "apps/v1", "ReplicaSet", "queue-1");
+            p.metadata.uid = Some("u-q".into());
+            let mut a = on_pod(p);
+            press(&mut a, KeyCode::Delete);
+            if drain {
+                a.confirm.as_mut().unwrap().op = Op::Drain {
+                    node: "queue-1-x".into(),
+                    uid: "u-q".into(),
+                };
+            }
+            assert_eq!(steps(&mut a), [Step::Check]);
+            for seen in [false, true] {
+                saw_confirm(&mut a, seen);
+                type_text(&mut a, "queue-1-x?");
+                assert!(!a.quit, "the q of a name typed early quit k8rs");
+                assert!(!a.help, "the ? opened the help");
+                assert_eq!(a.confirm.as_ref().unwrap().typed, "");
+            }
+            press(&mut a, KeyCode::Esc);
+            assert!(a.confirm.is_none(), "Esc did not cancel");
+            assert_eq!(steps(&mut a), [Step::Cancel]);
+        }
     }
 
     #[test]

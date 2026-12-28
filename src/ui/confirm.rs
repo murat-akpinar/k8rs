@@ -91,7 +91,9 @@ pub fn hints(c: &Confirm) -> Vec<&'static str> {
     if c.is_running() {
         return esc(c).into_iter().chain(["Ctrl+C quit"]).collect();
     }
-    let more = ["? help", "q quit"].into_iter().filter(|_| !c.has_input());
+    let more = ["? help", "q quit"]
+        .into_iter()
+        .filter(|_| !c.takes_letters());
     border_hints(c).chain(more).collect()
 }
 
@@ -1040,6 +1042,22 @@ pub(super) mod tests {
             .iter()
             .rposition(|r| r.ends_with("─╯") && r.contains("esc"));
         rows[top.unwrap()..=end.unwrap()].to_vec()
+    }
+
+    #[test]
+    fn q_and_help_are_not_named_while_a_dialog_that_asks_for_a_name_waits() {
+        let mut deletion = deleting("crash", "gone");
+        let c = deletion.confirm.as_mut().unwrap();
+        (c.stage, c.needs_name) = (Stage::Asking, false);
+        let mut drain = drain(Stage::Asking, None);
+        drain.confirm.as_mut().unwrap().needs_name = false;
+        for (a, keys) in [
+            (deletion, "  esc cancel"),
+            (drain, "  esc cancel"),
+            (dialog(Stage::Asking), "  esc cancel  ? help  q quit"),
+        ] {
+            assert_eq!(screen(80, 24, &a)[23].trim_end(), keys);
+        }
     }
 
     #[test]

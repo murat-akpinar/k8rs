@@ -3502,7 +3502,7 @@ A dialog is 72 columns wide and at most 18 rows high, so it is **the same box at
 - **`Enter` confirms, `Esc` cancels.** `Enter` works, and is named, only after the dry-run was accepted and every input is right. Until then the border says only `esc cancel`. A confirmation that came from a number says `esc back`: `Esc` goes back to the number.
 - **`Enter` counts only once the accepted dialog has been drawn:** a key typed ahead of the answer, or in a window that is too small to show the dialog, confirms nothing.
 - **The target is fixed when the dialog opens.** A change in the list behind it does not change it. A context switch closes it.
-- **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
+- **Inside a text input every letter is text,** `q` and `?` too; `Esc` cancels and Ctrl+C quits. While the dry-run of a pod delete or a drain is asked, letters do nothing and the key line names only `esc cancel`, because the name is asked for next (user, 2026-12-28). In a dialog without an input `?` and `q` work as in every popup; `q` counts as a cancel in the audit log.
 - **A name or a number is typed by hand:** a paste into a dialog's input does nothing. Typing it is the moment to read it.
 - **While a call is on its way** (`◌ Sending…`) no key works except Ctrl+C.
 - **After it:** on success the dialog closes and the status line says so. On failure it stays open and says why, so a failure is never missed; `Esc` closes it only once it was on the screen.
