@@ -1903,7 +1903,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Follow-up after an action: taken, as one status line that does not block the screen → "Follow-up after a restart or a scale".
     - Undo from Problems: taken, key `u`, also in the Deployments view → "Rollout undo".
     - Production guard: taken for this phase, before the first write key → "Production guard".
-    - CronJob actions: later → "Look at last".
+    - CronJob actions: later → Phase 8.
     - Dropped: none. Bulk delete and namespace delete stay out, as above.
 
 - [x] Overview: certificates as plain numbers, and a "How full" block (user, 2026-12-25)
@@ -2450,23 +2450,24 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the audit log has a line for every operation run in this phase
     - `security-reviewer` covers the whole phase, with `src/ops.rs` and `src/audit.rs` named explicitly
 
-## Look at last (user, 2026-12-25)
+## Phase 7: Find and move around (read-only)
 
-Short notes, looked at after every phase above is closed. They are not ready to build: `architect` first splits the ones the user keeps into boxes with acceptance criteria and a phase closure.
+Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-12-28.
 
 - [x] What does k9s have that k8rs does not? (compared 2026-12-25)
   - Read: the README of k9s v0.60.0, the key bindings in its view sources, and its issues about write operations. `tmp/reference/PRIOR-ART.md` holds the earlier reading of its issues (2026-08-14).
   - What k9s got wrong in write operations is in the Phase 6 boxes, each with its issue.
-  - Worth having → the boxes below, most useful first; proposed by Claude, the user may drop any.
+  - Worth having → the boxes of Phases 7 and 8; proposed by Claude, the user may drop any.
   - Already in Phase 6: exec, port-forward, edit, scale, restart, undo, cordon, drain, delete.
   - Left out, already in PROJECT.md: Secret view, CRD browser, ReplicaSets view, permission views, CPU and memory usage.
   - Left out, proposed: delete without a confirmation, marking many rows, a shell on a node (starts a privileged pod), attach, set image (edit does it), saving logs or YAML to a file, plugins, aliases and own key bindings, Helm, benchmarks, image scan, XRay, Pulses and Popeye (Problems and Analysis do that job).
 
+- [ ] Plan this phase
+  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
+  - Acceptance (manual): the user approved the boxes of this phase
+
 - [ ] Search in the log, describe and YAML views
   - `/` in an open view: matches marked, next and previous. Hidden values are never matched, or the search would give them away.
-
-- [ ] Log view: time stamps, a time window, all containers of a pod
-  - Today: the last lines of one container (`LOG_TAIL`, `stream_logs`). Look at `timestamps` and `since_seconds` of `LogParams`.
 
 - [ ] From an object to its pods
   - Pods of the selected Deployment, StatefulSet, DaemonSet, Job, Service or node, as a filtered Pods tab; `Esc` goes back. From a pod to its owner is in Phase 6.
@@ -2480,11 +2481,24 @@ Short notes, looked at after every phase above is closed. They are not ready to 
 - [ ] Who uses this ConfigMap, claim or ServiceAccount?
   - Pods that name it, as a section of describe. From the pod store, no new read.
 
-- [ ] Copy the name or the `$` command
-  - Fits the teaching goal. Look at OSC 52, which also works over ssh; crossterm's `osc52` feature adds `base64`, so ask first. Revealed values are never copied.
-
 - [ ] Go to a kind by typing its name
   - For example `:pvc`, by the short names the Resources tab shows, instead of walking the sub-tabs.
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box; `architect` adds what this phase needs.
+
+## Phase 8: Logs, copy and CronJob actions
+
+- [ ] Plan this phase
+  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
+  - Ask the user first: the `osc52` feature of crossterm, and a decision for the two CronJob writes, which decision 014 does not list.
+  - Acceptance (manual): the user approved the boxes of this phase
+
+- [ ] Log view: time stamps, a time window, all containers of a pod
+  - Today: the last lines of one container (`LOG_TAIL`, `stream_logs`). Look at `timestamps` and `since_seconds` of `LogParams`.
+
+- [ ] Copy the name or the `$` command
+  - Fits the teaching goal. Look at OSC 52, which also works over ssh; crossterm's `osc52` feature adds `base64`, so ask first. Revealed values are never copied.
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25)
   - Left out of Phase 6, which already has ten operations. A patch of `spec.suspend`; needs a key. The dialog says which of the two it does (https://github.com/derailed/k9s/issues/1467).
@@ -2492,7 +2506,20 @@ Short notes, looked at after every phase above is closed. They are not ready to 
 - [ ] CronJob: run now (user, 2026-12-25)
   - Left out of Phase 6 too. Creates a Job, so it is a different kind of write from the patch above; needs a key. The Job's `ownerReferences` entry has `controller: true`, or the CronJob never cleans it up (https://github.com/derailed/k9s/issues/2767).
 
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box; `architect` adds what this phase needs.
+
+## Phase 9: Several kubeconfigs
+
+- [ ] Plan this phase
+  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
+  - Ask the user first: the decision on credential handling.
+  - Acceptance (manual): the user approved the boxes of this phase
+
 - [ ] Several kubeconfigs at once, as in Lens: manage remote clusters from your own PC (user, 2026-12-25)
   - Today: `x` switches between the contexts k8rs read from the kubeconfig, and `$KUBECONFIG` may list several files (`a:b`). A remote cluster already works when its API server is reachable from this PC.
   - Look at: adding a kubeconfig file from inside k8rs and remembering it (its path only, never its content). Two files that use the same name have their own box in Phase 6.
   - Credential handling: needs a decision first.
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box; `architect` adds what this phase needs.

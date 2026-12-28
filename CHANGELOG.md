@@ -46,6 +46,7 @@
 - Name the riskiest change in the box summary
 - Shorten the map and settle plugin precedence
 - Name the built-in code-review and settle the reuse rule
+- Order the later ideas into phases 7, 8 and 9
 
 ### Features
 
