@@ -2383,10 +2383,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Why: a kubeconfig user can be a program (`exec:`, for example `aws` or `kubelogin`). kube gives it k8rs's own stdin and stderr unless `interactiveMode` is `Never` (`kube-client-5.3.0/src/client/auth/mod.rs`), also on a context switch, a retry and a token refresh. It then writes over the screen and shares the keys: a letter typed for it can be a key of k8rs. Seen with a test: stdin and stderr of the program were k8rs's terminal.
   - Uses: `connect`, `watch_config`, `error_text` (`src/k8s.rs`); `begin_connect` (`src/main.rs`); `Screen` (`tests/hand_over.rs`)
   - `Never` for every connection was tried and dropped: a program that prints a code and waits (`kubelogin` with a device code) then hangs k8rs without a word, because kube waits for it in a blocking call that `API_TIMEOUT` does not reach, and one that asks for an MFA code fails at every start.
-  - Proposed; ask the user for the text and the behaviour:
+  - Decided. The choice was left to Claude (user, 2026-12-28); do not ask again:
     - at start, before the TUI opens, the program has the terminal as today
     - with the TUI open it never has it; k8rs waits up to 60 s, off the event loop and the runtime's workers, and leaving k8rs does not wait for it
     - then the screen says what to do: `Login needed. Run "kubectl get ns --context <name>" in another terminal, then press r.`
+    - while k8rs waits, the screen says `Waiting for the login program…`
   - Find out first, in the kube source: whether a token refresh, which kube starts inside a request, can be given a limit too.
   - Needs a decision record. A program that opens `/dev/tty` by itself is not stopped.
   - Acceptance: a test in `tests/hand_over.rs` with a scratch program that notes whether fd 0 and 2 are a terminal: yes at start, no after a context switch. The scratch files go into a directory of their own per run, because two runs at once deleted each other's.
@@ -2402,18 +2403,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the server's message of an API error goes through `message_text`, as an event does, before the dialog, the status line and the audit log
     - `strip_control` also drops bidi and zero-width format characters and U+2028 (not the joiners it keeps between letters), so every place it covers does; `misleads` goes if nothing else needs it
   - Not checked: a failed container start on Windows with Docker may repeat the command line and the whole environment after `extra info: {`. Look for a real message first; without one, leave it out and say so here.
+  - Every fake secret in a test starts with `made-up`; `check-secrets.sh` lets only those through without asking.
   - Acceptance: unit tests with made-up values: `configuration-snippet` with an `Authorization` header (hidden, and shown after `v`), `https://admin:made-up@nas.example/share`, a webhook's denial that repeats a mount option, a name with U+202E and one with U+2028
   - Acceptance: tui-snapshot of the YAML and the describe of an Ingress on kind, before and after `v`
   - security-reviewer
 
 - [ ] Decision: edit (diff, temp files, env values)
-  - Ask the user about the temp directory and env values (the diff is already decided), then write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
+  - Everything below is decided, do not ask again. Write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
     - **Diff:** a crate, or a short line diff written by hand.
       **Decided by the user (2026-12-13):** a hand-written line diff (LCS, a pure function with tests), no crate. Revisit with a crate such as `similar` only if it is measurably slow on a large object.
-    - **Temp directory:** std has no mkdtemp. The proposal is `std::fs::DirBuilder` with mode 0700 under `$XDG_RUNTIME_DIR` (falling back to `std::env::temp_dir()`), a pid-plus-time name, and `create_dir` failing if the directory already exists. That avoids `tempfile`, which is not in the normal dependency tree.
-    - **Env values in the editor file:** a masked file cannot be written back. Either opening the editor counts as the explicit reveal, or k8rs writes placeholders and restores them on read-back when they are unchanged.
+    - **Temp directory** (the choice was left to Claude (user, 2026-12-28)): std has no mkdtemp. Taken: `std::fs::DirBuilder` with mode 0700 under `$XDG_RUNTIME_DIR` (falling back to `std::env::temp_dir()`), a pid-plus-time name, and `create_dir` failing if the directory already exists. That avoids `tempfile`, which is not in the normal dependency tree.
+    - **Hidden values in the editor file:** the choice was left to Claude (user, 2026-12-28). Taken: the file holds the real values, as with `kubectl edit`, and pressing `m` counts as the explicit reveal. The key's help text says so. The diff view keeps them hidden until `v`. Not taken: placeholders restored on read-back, because a wrong match would write a wrong value to the cluster.
+    - **Kinds:** Deployments, StatefulSets and DaemonSets only; a pod edits its owner.
   - YAML parsing is already decided in the Phase 4 dependency decision.
-  - Acceptance (manual): the user approved → `grep -n -e "-edit.md" docs/PROJECT.md` shows the entry
+  - Acceptance: `grep -n -e "-edit.md" docs/PROJECT.md` shows the entry
 
 - [ ] Edit: open in `$EDITOR` and read back
   - Uses: the edit decision; the YAML choice; `hand_over`; `shown`; the owner of a pod (`m` on a pod edits its owner)
@@ -2428,6 +2431,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Ctrl+C while the editor has the terminal in normal mode ends k8rs too, because both are in the same process group. The temp directory would stay.
     - An editor that dies without resetting the terminal (tried with `stty raw -echo`) leaves the shell like that after k8rs quits: crossterm takes the mode it finds on the way back as the one to restore.
     - Acceptance: Ctrl+C in a scratch `EDITOR` that sleeps leaves k8rs running; after a scratch `EDITOR` that runs `stty raw -echo`, quitting k8rs leaves `icanon echo` in `stty -a`
+  - Code that only the next box uses is compiled for tests only until then (as `Workload::can_scale` was), without a lint suppression.
   - Secrets and ConfigMaps are never offered: a ConfigMap's values would need their own reveal rule in the editor file.
   - Acceptance: unit tests for `editor_argv` (`"code -w"`, `"vim"`, empty) and for unchanged → `None`
   - Acceptance: with a scratch `EDITOR` script that edits replicas, `read_back` returns the changed object, and afterwards the temp directory no longer exists → `ls`
@@ -2446,10 +2450,16 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Approve a pending CSR
   - Uses: `csr_rows` (Phase 5); `Ops`; `Confirm` with `needs_name: true`
   - Produces: `Op::ApproveCsr { name: String, uid: String }` through `patch_approval`, started from the Certificates report. The consequence: "signs a certificate for `<spec.username>` (groups …) with signer `<signerName>`; that identity can use the cluster until it expires."
+  - Approving `k8rs-pending` on `kind-k8rs` is allowed, although it cannot be taken back; no other request. The choice was left to Claude (user, 2026-12-28). A pending request expires after a day: run `scripts/cluster.sh seed-extra` first, and at the end delete `k8rs-pending` and seed it again.
   - Acceptance, with writes enabled: `k8rs-pending` shows `Approved,Issued` in `kubectl --context kind-k8rs get csr`, and an audit line is written
   - security-reviewer
 
+- [ ] Leaving k8rs does not wait for a disk that hangs
+  - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.
+  - Reproduce it first with a test; look at `Runtime::shutdown_timeout`.
+
 - [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
+  - Only with the user present, never in an unattended run: it reads the raw kubeconfig and signs a `system:masters` certificate.
   - This is an unverified assumption, so this box only finds out. By hand on kind, with no kubeconfig read into the session:
     1. Read only the subject: `kubectl config view --raw --minify --context kind-k8rs -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -subject`
     2. In `d=$(mktemp -d)`: make an openssl key and a CSR with that subject.
@@ -2461,11 +2471,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - which RBAC it needs
     - what k8rs would have to write: a private key and a kubeconfig, which is credential handling and needs its own decision
     - whether a crate is needed to make keys
-  - Acceptance (manual): the session summary gives the commands and their output, and the user decides whether this becomes a decision and new boxes. No commit: todo.md is local and nothing else changes.
-
-- [ ] Leaving k8rs does not wait for a disk that hangs
-  - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.
-  - Reproduce it first with a test; look at `Runtime::shutdown_timeout`.
+  - Acceptance (manual): the session summary gives the commands and their output, and the user decides whether this becomes a decision and new boxes. Only `docs/todo.md` changes.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

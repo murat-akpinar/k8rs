@@ -48,6 +48,7 @@
 - Name the built-in code-review and settle the reuse rule
 - Order the later ideas into phases 7, 8 and 9
 - List the keys, the phases and choosing a cluster in the READMEs
+- Settle the open choices of the next Phase 6 boxes
 
 ### Features
 
