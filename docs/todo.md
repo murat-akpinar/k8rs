@@ -2425,13 +2425,6 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Describe of an Ingress and a Service. Options: (a) one `Annotation` row per key; (b) one row with all keys. Taken: (a): the same rows as every other describe.
     - U+200C and U+200D. Options: (a) keep both everywhere; (b) keep them only after a character that is not ASCII, where they are spelling or part of an emoji. Taken: (b): between plain letters they are not seen, and a name could pass for another.
 
-- [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of the box above, 2026-12-29)
-  - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.
-  - Uses: `drop_infrastructure_annotations` (`src/yaml.rs`), `HIDDEN`
-  - Needs the user's approval first: the test `a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed` (`src/yaml/tests.rs`) expects `team: core` to be visible, and that would change to `team: <hidden · v reveals>`.
-  - Acceptance: a unit test with a made-up value, hidden, and shown after `v`; `docs/screens.md` says it
-  - security-reviewer
-
 - [ ] Decision: edit (diff, temp files, env values)
   - Everything below is decided, do not ask again. Write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
     - **Diff:** a crate, or a short line diff written by hand.
@@ -2482,6 +2475,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 - [ ] Leaving k8rs does not wait for a disk that hangs
   - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.
   - Reproduce it first with a test; look at `Runtime::shutdown_timeout`.
+
+- [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
+  - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.
+  - Uses: `drop_infrastructure_annotations` (`src/yaml.rs`), `HIDDEN`
+  - Needs the user's approval first: the test `a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed` (`src/yaml/tests.rs`) expects `team: core` to be visible, and that would change to `team: <hidden · v reveals>`.
+  - Acceptance: a unit test with a made-up value, hidden, and shown after `v`; `docs/screens.md` says it
+  - security-reviewer
 
 - [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
   - Only with the user present, never in an unattended run: it reads the raw kubeconfig and signs a `system:masters` certificate.
