@@ -8,6 +8,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `img/logo.png` → the logo at the top of both READMEs
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `tests/closed_terminal.rs` → runs the built binary with a stderr that cannot be written
+- `tests/hand_over.rs` → runs the built binary in a terminal of its own (`script`) and gives that terminal to another program (`K8RS_TEST_HAND_OVER`, debug builds only)
 - `tests/fixtures/` → test data: `deployments/web`, `statefulsets/db`, `daemonsets/kindnet`, `services/{kube-dns,orphan}`, `jobs/{broken-job,migrate}` (+ `broken-job-pod`), `cronjobs/tick`, `ingresses/dead-end`, `networkpolicies/web-allow-all`, `pvcs/{data,unbound}`, `pvs/data`, `configmaps/app-settings`, `storageclasses/standard` (JSON plus the `kubectl get --no-headers` line), `rbac/{role,rolebinding}-pod-reader` and `gateway-api/{gatewayclass-k8rs-none,gateway-front,httproute-front}` (JSON only), `cert.pem` (self-signed certificate, no key), `kubeconfig/minimal.yaml` (one fake cluster, context and user, no credentials), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `clippy.toml` → bans every write call of kube outside `src/ops.rs` (decision 014); a kube update goes through the list again
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
@@ -132,6 +133,7 @@ Look here before writing something new. If something already does the job, don't
 | work that a stop takes back, also one that comes as the work ends (`unless`; `unless_quit` for a drain) | src/ops.rs, src/evict.rs |
 | read or change the marks file off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
+| give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, a new reader); `None` when the reader was in the middle of a key and nothing ran; apply the messages it returns before newer ones; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |
 | a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!` | src/main.rs |
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |

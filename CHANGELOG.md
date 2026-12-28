@@ -135,6 +135,7 @@
 - Drain a node one pod at a time
 - Take a deployment back to its previous version
 - Show how far a rollout undo is
+- Hand the terminal to another program and take it back
 
 ### Fixes
 

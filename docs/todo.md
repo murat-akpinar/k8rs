@@ -2329,7 +2329,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - A pod is told by the name of its ReplicaSet, not by the hash: the pods of an adopted ReplicaSet have no hash. Not by the uid either: a ReplicaSet that is deleted meanwhile comes back with another one (from the review).
   - Decisions (user, 2026-12-28), texts in `docs/screens.md`: "pods of the previous version", without a revision; done once enough of them are ready, as for a restart.
 
-- [ ] Terminal hand-over: one way to leave and re-enter the TUI
+- [x] Terminal hand-over: one way to leave and re-enter the TUI
   - Uses: the `terminal-lifecycle` feature in `src/main.rs`
   - Produces: `suspend_terminal()` and `resume_terminal()`, used by the panic and quit paths now and by exec and edit later. One copy only, because a separate copy per path is how k9s got a different terminal bug for each (see `tmp/reference/PRIOR-ART.md`, "The terminal after a subprocess").
   - The input thread (`spawn_terminal_reader`, `src/main.rs`) sits in `event::read()`. It has to stop reading before the terminal is handed over, or it takes the first keys typed in the shell or the editor (https://github.com/derailed/k9s/issues/177).
@@ -2348,8 +2348,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 - [ ] Exec
   - If this turns on kube's `ws` feature: drop `allow-invalid = true` from the `attach`, `exec` and `portforward` entries of `clippy.toml`, and try that the ban holds.
-  - Uses: the ws decision; `suspend_terminal` and `resume_terminal`; `Ops`; `Confirm`; the Pods view
+  - Uses: the ws decision; `hand_over`; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
+  - `hand_over` runs its work on the event loop thread, so `Msg::Stop` (SIGTERM, decision 009) and watch updates wait in the channel meanwhile (review of the hand-over box, from reading). The work has to receive messages itself: a stop ends it, updates are kept small or applied. `None` from `hand_over` needs a status line text; ask for it.
+  - Acceptance: SIGTERM to k8rs while a shell is open ends it and leaves a usable shell
   - Exec asks for no permission beyond `pods/exec` and the pod itself: k9s began to read the node first, and users without node access lost the key (https://github.com/derailed/k9s/issues/3583).
   - Acceptance, with writes enabled: tui-snapshot in tmux:
     - exec into a `lab/web-*` pod, run `echo ok`, then `exit`
@@ -2381,12 +2383,18 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved → `grep -n -e "-edit.md" docs/PROJECT.md` shows the entry
 
 - [ ] Edit: open in `$EDITOR` and read back
-  - Uses: the edit decision; the YAML choice; `suspend_terminal` and `resume_terminal`; `shown`; the owner of a pod (`m` on a pod edits its owner)
+  - Uses: the edit decision; the YAML choice; `hand_over`; `shown`; the owner of a pod (`m` on a pod edits its owner)
   - Produces:
     - `edit_file(obj: &K) -> Result<PathBuf>`: YAML without `managedFields` or `status`, env handled as decided, mode 0600, a sanitised file name inside the new 0700 directory
     - `editor_argv(editor: &str, path: &Path) -> Vec<OsString>`: splits on whitespace, no shell; quoting is not supported, and the help says so
     - `read_back<K>(path: &Path) -> Result<Option<K>>`: `None` when nothing changed
     - the temp directory is removed on every exit path
+  - `hand_over` runs its work on the event loop thread, so `Msg::Stop` (SIGTERM, decision 009) and watch updates wait in the channel meanwhile (review of the hand-over box, from reading). The work has to receive messages itself: a stop ends it, updates are kept small or applied. `None` from `hand_over` needs a status line text; ask for it.
+  - Acceptance: SIGTERM to k8rs while the editor is open ends it and leaves a usable shell
+  - Two things `hand_over` does not cover, both seen in tmux with `K8RS_TEST_HAND_OVER` (2026-12-28):
+    - Ctrl+C while the editor has the terminal in normal mode ends k8rs too, because both are in the same process group. The temp directory would stay.
+    - An editor that dies without resetting the terminal (tried with `stty raw -echo`) leaves the shell like that after k8rs quits: crossterm takes the mode it finds on the way back as the one to restore.
+    - Acceptance: Ctrl+C in a scratch `EDITOR` that sleeps leaves k8rs running; after a scratch `EDITOR` that runs `stty raw -echo`, quitting k8rs leaves `icanon echo` in `stty -a`
   - Secrets and ConfigMaps are never offered: a ConfigMap's values would need their own reveal rule in the editor file.
   - Acceptance: unit tests for `editor_argv` (`"code -w"`, `"vim"`, empty) and for unchanged → `None`
   - Acceptance: with a scratch `EDITOR` script that edits replicas, `read_back` returns the changed object, and afterwards the temp directory no longer exists → `ls`

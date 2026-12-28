@@ -24,11 +24,13 @@ mod yaml;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
@@ -48,16 +50,19 @@ use k8s_openapi::serde::de::DeserializeOwned;
 use kube::core::{DynamicObject, NamespaceResourceScope};
 use kube::runtime::watcher;
 use kube::{Api, Client};
+use signal_hook::consts::SIGWINCH;
+use signal_hook::low_level::raise;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
+use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
 };
 use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::disable_raw_mode;
+use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::MarkRequest;
@@ -162,6 +167,9 @@ const WATCH_BUFFER: usize = 64;
 const MARKS_EXIT_LIMIT: Duration = Duration::from_secs(2);
 // The same for the audit line of a cancel, and for the answer to a write that was sent.
 const OP_EXIT_LIMIT: Duration = Duration::from_secs(2);
+
+const READER_STOP_TRIES: u32 = 10;
+const READER_STOP_WAIT: Duration = Duration::from_millis(50);
 
 enum Msg {
     Terminal(Event),
@@ -1347,9 +1355,9 @@ fn start(options: Options) -> Result<(), String> {
 }
 
 // --- START FEATURE: terminal-lifecycle ---
-// try_init installs a panic hook that restores the terminal; leave_terminal() covers the normal
-// and error returns. try_init, not init: without a terminal (ssh without -t) init panics.
-// SIGTERM and SIGHUP become Msg::Stop so they leave through the same leave_terminal() (decision 009).
+// Every way out of the TUI, for good or for a while, is suspend_terminal(): quit, error, panic,
+// hand_over(). try_init, not init: without a terminal (ssh without -t) init panics.
+// SIGTERM and SIGHUP become Msg::Stop so they leave the same way (decision 009).
 fn stop_on_signal(session: &Session) -> Result<(), String> {
     let _guard = session.runtime.enter();
     let register =
@@ -1367,32 +1375,102 @@ fn stop_on_signal(session: &Session) -> Result<(), String> {
     Ok(())
 }
 
-// A closed terminal (ssh drop, window closed) makes every eprintln! panic, and a panic inside
-// ratatui's panic hook aborts with a core dump. So neither restore() nor Terminal's Drop is used:
-// both print their errors. Leaving must stay silent.
-fn leave_terminal<B: ratatui::backend::Backend>(mut terminal: ratatui::Terminal<B>) {
+// Gives the terminal back as the shell expects it. Every path out of the TUI goes through here.
+// Silent: when the terminal is gone (ssh drop, window closed) a failed eprintln! panics, and inside
+// the panic hook that aborts with a core dump. So ratatui::restore(), which prints, is not used.
+fn suspend_terminal() {
     let _ = ratatui::try_restore();
-    paste_mode_off();
-    let _ = terminal.show_cursor();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste, Show);
+}
+
+// The way back after `suspend_terminal`. A bracketed paste arrives as one `Event::Paste`, not as
+// key presses.
+fn resume_terminal(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
+    enable_raw_mode()?;
+    execute!(
+        std::io::stdout(),
+        EnterAlternateScreen,
+        EnableBracketedPaste
+    )?;
+    // Not clear(): it asks the terminal where the cursor is and reads the answer from the keys.
+    let size = terminal.size()?;
+    terminal.resize(size.into())
+}
+
+// Runs `work` with the terminal in its hands, then takes it back. The keys go to `work` only, so
+// the reader stops first; `None` when it is in the middle of a key and `work` did not run.
+// Keys typed before are dropped, or they would act on k8rs afterwards. The other messages that
+// waited are returned: apply them before any newer one.
+fn hand_over<T>(
+    terminal: &mut DefaultTerminal,
+    reader: &mut TerminalReader,
+    rx: &mpsc::Receiver<Msg>,
+    work: impl FnOnce() -> T,
+) -> std::io::Result<Option<(T, Vec<Msg>)>> {
+    let stopped = reader.stop()?;
+    let mut done = None;
+    if stopped {
+        let waiting = rx.try_iter().filter(|msg| !is_input(msg)).collect();
+        suspend_terminal();
+        done = Some((work(), waiting));
+        resume_terminal(terminal)?;
+    }
+    // Also when it did not stop: the old one ends at its next key.
+    *reader = spawn_terminal_reader(reader.tx.clone());
+    Ok(done)
+}
+
+fn is_input(msg: &Msg) -> bool {
+    matches!(msg, Msg::Terminal(Event::Key(_) | Event::Paste(_)))
+}
+
+fn panic_for_test() {
+    if cfg!(debug_assertions) && std::env::var_os("K8RS_TEST_PANIC").is_some() {
+        panic!("K8RS_TEST_PANIC is set");
+    }
+}
+
+// The shell command of a test (K8RS_TEST_HAND_OVER), run once with the terminal in its hands.
+fn hand_over_for_test(
+    terminal: &mut DefaultTerminal,
+    reader: &mut TerminalReader,
+    rx: &mpsc::Receiver<Msg>,
+    script: &mut Option<OsString>,
+) -> std::io::Result<Vec<Msg>> {
+    let Some(text) = script.as_ref().filter(|_| cfg!(debug_assertions)) else {
+        return Ok(Vec::new());
+    };
+    let run = || {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(text)
+            .status()
+    };
+    let Some((status, waiting)) = hand_over(terminal, reader, rx, run)? else {
+        return Ok(Vec::new());
+    };
+    status?;
+    *script = None;
+    Ok(waiting)
+}
+
+// Terminal's Drop prints its errors, so it never runs; see `suspend_terminal`.
+fn leave_terminal(terminal: DefaultTerminal) {
+    suspend_terminal();
     std::mem::forget(terminal);
 }
 
-// A bracketed paste arrives as one `Event::Paste`, not as key presses. ratatui does not turn it off.
-fn paste_mode_off() {
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
-}
-
 // Set before `try_init`, so ratatui's hook runs first and this one before the message is printed.
-fn add_paste_panic_hook() {
+fn add_panic_hook() {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        paste_mode_off();
+        suspend_terminal();
         hook(info);
     }));
 }
 
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
-    add_paste_panic_hook();
+    add_panic_hook();
     match ratatui::try_init() {
         Ok(mut terminal) => {
             begin_load(&session);
@@ -1602,7 +1680,8 @@ fn run(
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
-    spawn_terminal_reader(session.tx.clone());
+    let mut reader = spawn_terminal_reader(session.tx.clone());
+    let mut script = std::env::var_os("K8RS_TEST_HAND_OVER");
     while !app.quit {
         app.now = Timestamp::now();
         let size = terminal.size()?;
@@ -1614,10 +1693,7 @@ fn run(
         if fits {
             forget_shown_op(session);
         }
-        #[cfg(debug_assertions)]
-        if std::env::var_os("K8RS_TEST_PANIC").is_some() {
-            panic!("K8RS_TEST_PANIC is set");
-        }
+        panic_for_test();
         // Blocks until a key, a resize or a cluster change, or until the next finding is due:
         // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
         let wake = wake_in(app, Timestamp::now());
@@ -1626,8 +1702,9 @@ fn run(
             Wait::Woke => None,
             Wait::Msg(msg) => Some(msg),
         };
+        let waiting = hand_over_for_test(terminal, &mut reader, rx, &mut script)?;
         let mut problems_stale = first.is_none();
-        for msg in first.into_iter().chain(rx.try_iter()) {
+        for msg in first.into_iter().chain(waiting).chain(rx.try_iter()) {
             problems_stale |= apply_msg(app, session, msg);
         }
         if problems_stale {
@@ -1646,14 +1723,51 @@ fn run(
     Ok(())
 }
 
-fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) {
+struct TerminalReader {
+    tx: mpsc::Sender<Msg>,
+    stop: Arc<AtomicBool>,
+    // Closes when the thread is over.
+    over: mpsc::Receiver<()>,
+}
+
+fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) -> TerminalReader {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (alive, over) = mpsc::channel();
+    let reader = TerminalReader {
+        tx: tx.clone(),
+        stop: stop.clone(),
+        over,
+    };
     thread::spawn(move || {
-        while let Ok(event) = event::read() {
+        let _alive: mpsc::Sender<()> = alive;
+        while !stop.load(Ordering::SeqCst) {
+            let Ok(event) = event::read() else { return };
             if tx.send(Msg::Terminal(event)).is_err() {
                 return;
             }
         }
+        // crossterm keeps what it has read for the next reader; those keys are too old for it.
+        while let Ok(true) = event::poll(Duration::ZERO) {
+            let _ = event::read();
+        }
     });
+    reader
+}
+
+impl TerminalReader {
+    // `event::read` has no way to be cancelled, but it returns on SIGWINCH (decision 018). Sent
+    // again while the thread runs: crossterm drops a signal that comes together with a key.
+    // False: after half a key sequence crossterm waits in a read that no signal ends.
+    fn stop(&self) -> std::io::Result<bool> {
+        self.stop.store(true, Ordering::SeqCst);
+        for _ in 0..READER_STOP_TRIES {
+            raise(SIGWINCH)?;
+            if self.over.recv_timeout(READER_STOP_WAIT) == Err(RecvTimeoutError::Disconnected) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn start_requests(app: &mut App, session: &Session) {

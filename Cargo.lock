@@ -1160,6 +1160,7 @@ dependencies = [
  "kube",
  "ratatui",
  "serde-saphyr",
+ "signal-hook",
  "tokio",
  "x509-parser",
 ]

@@ -80,6 +80,7 @@ Kept under `docs/decisions/`. Current list:
 - 015-name-clashes.md — writes are off in a context that two kubeconfig files define differently (accepted 2026-12-25)
 - 016-audit-before-and-after.md — a write leaves an audit line before and after the call (accepted 2026-12-26)
 - 017-rust-1-101.md — Rust stable 1.101; supersedes 001 for the Rust version only (accepted 2026-12-26)
+- 018-stop-the-key-reader.md — `signal-hook` as a direct dependency, to wake the key reader before the terminal is handed over (accepted 2026-12-28)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from
