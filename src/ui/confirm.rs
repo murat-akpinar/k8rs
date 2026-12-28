@@ -946,7 +946,7 @@ pub(super) mod tests {
         assert!(offers_restart(&a));
         let line = |a: &App| screen(120, 36, a)[35].trim_end().to_owned();
         assert!(
-            line(&a).contains("y YAML   t restart   s scale   u go back   / filter"),
+            line(&a).contains("y YAML   t restart   s scale   u go back   m edit   / filter"),
             "{}",
             line(&a)
         );
@@ -1037,13 +1037,63 @@ pub(super) mod tests {
             a.detail = true;
             let all = screen(w, h, &a).join("\n");
             assert!(
-                all.contains("│  t restart  s scale  on the StatefulSet lab/db "),
+                all.contains("│  t restart  s scale      m edit    on the StatefulSet lab/db "),
                 "{all}"
             );
             assert!(all.contains("│  l logs     d describe   y YAML "), "{all}");
         }
         a.read_only = true;
         assert!(!screen(120, 36, &a).join("\n").contains("t restart"));
+    }
+
+    // The `?` popup of the open tab, without its borders.
+    fn help_keys(a: &mut App) -> Vec<String> {
+        press(a, '?');
+        let rows = screen(80, 24, a);
+        press(a, '?');
+        let left = rows.iter().find_map(|r| r.split_once("╭─ Keys"));
+        let left = left.expect("the popup").0.chars().count() + 1;
+        let inside = |r: &String| r.chars().skip(left).take(52).collect::<String>();
+        rows.iter().map(|r| inside(r).trim().to_owned()).collect()
+    }
+
+    #[test]
+    fn the_help_says_that_the_file_of_an_edit_shows_hidden_values_and_loses_no_key() {
+        let mut a = on_web();
+        let keys = help_keys(&mut a);
+        for row in [
+            "m                 edit, shows hidden values",
+            "/ · n             filter · pick namespace, or all",
+            "← →               previous / next kind",
+            "t · s             restart · scale",
+            "u                 go back to the previous version",
+        ] {
+            assert!(keys.iter().any(|k| k == row), "{row}: {keys:#?}");
+        }
+        a.tab = Tab::Pods;
+        let mut web = pod(
+            "web-1",
+            k8s_openapi::serde_json::json!({ "phase": "Running", "containerStatuses": [{
+                "name": "c", "image": "i", "imageID": "i", "ready": true, "restartCount": 0,
+                "state": { "running": {} } }] }),
+        );
+        let spec = k8s_openapi::serde_json::json!({ "containers": [{ "name": "c" }] });
+        web.spec = k8s_openapi::serde_json::from_value(spec).unwrap();
+        crate::app::apply_pods(&mut a, crate::k8s::KindUpdate::Listed(vec![web]));
+        let keys = help_keys(&mut a);
+        for row in [
+            "m                 edit owner, shows hidden values",
+            "/ · n             filter · pick namespace, or all",
+            "Enter             open detail",
+            "e · w             shell · forward a port",
+            "Delete            delete the pod",
+        ] {
+            assert!(keys.iter().any(|k| k == row), "{row}: {keys:#?}");
+        }
+        a.read_only = true;
+        let keys = help_keys(&mut a);
+        assert!(!keys.iter().any(|k| k.starts_with("m ")), "{keys:#?}");
+        assert!(keys.iter().any(|k| k.starts_with("n  ")), "{keys:#?}");
     }
 
     fn pod(name: &str, status: k8s_openapi::serde_json::Value) -> k8s_openapi::api::core::v1::Pod {

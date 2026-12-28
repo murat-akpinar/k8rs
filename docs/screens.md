@@ -4099,6 +4099,17 @@ In the Certificates report, on a pending request.
 - Hidden values stay hidden here too, and `v` shows them. One that changed reads `<hidden, changed · v reveals>`.
 - `Enter` sends it, `Esc` throws the changes away.
 - Nothing changed: the status line says `· lab/web: no changes, nothing was sent.`
+- The editor is `$KUBE_EDITOR`, then `$EDITOR`, then `vi`, as with `kubectl edit`. It is split at spaces; quotes mean nothing (`k8rs --help` says so). The file holds the hidden values too.
+- While the object is read the status line says `◌ lab/web: opening the editor…`; any key stops that.
+- While the editor is open Ctrl+C belongs to it. When k8rs itself is ended, the editor is ended too and its text is lost.
+
+| How the editor ended | Status line |
+|---|---|
+| the file is not usable | `× lab/web: the file is empty, so nothing was changed.` · `× lab/web: line 7 of the file is not valid YAML, so nothing was changed.` · `× lab/web: the file is no Kubernetes object any more, so nothing was changed.` |
+| with an error, or by Ctrl+C | `× lab/web: the editor vim ended with an error (exit status: 1), so nothing was changed.` |
+| it did not start | `× lab/web: the editor vi (set EDITOR to change it) did not start: No such file or directory (os error 2), so nothing was changed.` |
+| a key was half typed when it should open | `× The editor did not open: a key was half read. Press m again.` |
+| changed, until k8rs can send it | `◷ lab/web: k8rs cannot send an edit yet, so nothing was changed.` |
 
 120×36:
 
@@ -4270,8 +4281,8 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | the write does not hold any more (`rollout undo`, another restart, a new image, a pause, another number) | `◷ lab/web: this restart was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this rollback was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this scale was undone or replaced, so it is not followed any more` |
 | a restart was accepted | `✓ lab/web: restart accepted`; `◷ lab/web: restart accepted. The audit log has no line for this result: <reason>` |
 | a scale was accepted | `✓ lab/web: scaling to 3 accepted`, with the same ending when the audit log has no line |
-| `t` or `s` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog opens; any key stops the waiting |
-| that read finds nothing to restart or scale, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` (or `scale`) · `× web-1-x: owner unknown: you may not get replicasets (403)` |
+| `t`, `s` or `m` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog or the editor opens; any key stops the waiting |
+| that read finds nothing to restart, scale or edit, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` (or `scale`, `edit`) · `× web-1-x: owner unknown: you may not get replicasets (403)` |
 | a write key on a context with a name clash | `× Writes are off: two kubeconfig files use the same name (x shows which)` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
@@ -4439,13 +4450,13 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       killed               │  On Pods                                           │                                │
 │ lab       oom                  │  Enter             open detail                     │                                │
 │ lab       stopped              │  Esc               close popup / clear filter      │                                │
-│ lab       stuck                │  /                 filter by name                  │                                │
-│ lab       unhealthy            │  n                 pick namespace, or all          │                                │
-│ lab       web-55ff88695f-l9gft │  l                 logs of the selected pod        │                                │
-│ lab       web-55ff88695f-xdqzr │  d · y             describe · YAML                 │                                │
-│ lab       with-volume          │  e · w             shell · forward a port          │                                │
-│                                │  t · s             restart · scale its owner       │                                │
-│                                │  m · Delete        edit its owner · delete the pod │                                │
+│ lab       stuck                │  / · n             filter · pick namespace, or all │                                │
+│ lab       unhealthy            │  l                 logs of the selected pod        │                                │
+│ lab       web-55ff88695f-l9gft │  d · y             describe · YAML                 │                                │
+│ lab       web-55ff88695f-xdqzr │  e · w             shell · forward a port          │                                │
+│ lab       with-volume          │  t · s             restart · scale its owner       │                                │
+│                                │  m                 edit owner, shows hidden values │                                │
+│                                │  Delete            delete the pod                  │                                │
 │                                │                                                    │                                │
 │                                │  k8rs changes the cluster only after you confirm.  │                                │
 │                                │  Every try is written to the audit log.            │                                │
@@ -4473,20 +4484,20 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       c│  On Pods                                           │84 (4m ago)…│
 │▶lab       c│  Enter             open detail                     │84 (3m ago)…│
 │ lab       d│  Esc               close popup / clear filter      │ (19h ago) …│
-│ lab       h│  /                 filter by name                  │ (19h ago) …│
-│ lab       i│  n                 pick namespace, or all          │86 (6m ago)…│
-│ lab       k│  l                 logs of the selected pod        │85 (3m ago)…│
-│ lab       o│  d · y             describe · YAML                 │85 (2m ago)…│
-│ lab       s│  e · w             shell · forward a port          │84 (2m ago)…│
-│ lab       s│  t · s             restart · scale its owner       │           …│
-│ lab       u│  m · Delete        edit its owner · delete the pod │62 (3m ago)…│
+│ lab       h│  / · n             filter · pick namespace, or all │ (19h ago) …│
+│ lab       i│  l                 logs of the selected pod        │86 (6m ago)…│
+│ lab       k│  d · y             describe · YAML                 │85 (3m ago)…│
+│ lab       o│  e · w             shell · forward a port          │85 (2m ago)…│
+│ lab       s│  t · s             restart · scale its owner       │84 (2m ago)…│
+│ lab       s│  m                 edit owner, shows hidden values │           …│
+│ lab       u│  Delete            delete the pod                  │62 (3m ago)…│
 ╰────────────╰────────────────────────────────────────────────────╯────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n lab                                       kubectl parity
   ? close help  q quit
 ```
 
-The other write keys, each in its own group: Problems `u` go back to the previous version · Nodes `o · i` cordon · drain · Resources `t · s`, `u · m` on the workloads · Analysis, Certificates `a` approve the request. The closing lines at 120×36:
+The other write keys, each in its own group: Problems `u` go back to the previous version · Nodes `o · i` cordon · drain · Resources `t · s`, `u`, `m` (`edit, shows hidden values`) on the workloads · Analysis, Certificates `a` approve the request. `/ · n` is one row only where the open tab would have more than nine; else each has its own. The closing lines at 120×36:
 
 | Mode | Lines |
 |---|---|

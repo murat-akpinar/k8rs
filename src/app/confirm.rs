@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use k8s_openapi::api::core::v1::Node;
 use ratatui::crossterm::event::KeyCode;
 
+use super::edit::open_edit;
 use super::follow::{clear_followed, follow, pods_before, pods_current, saw_followed};
 use super::forward::{PortInput, forward_opened, port_key};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
@@ -141,12 +142,13 @@ pub enum Act {
     Scale,
     // Back to the version before.
     Undo,
+    Edit,
 }
 
 impl Act {
     fn fits(self, kind: Workload) -> bool {
         match self {
-            Self::Restart => true,
+            Self::Restart | Self::Edit => true,
             Self::Scale => kind.can_scale(),
             Self::Undo => kind == Workload::Deployment,
         }
@@ -157,6 +159,7 @@ impl Act {
             Self::Restart => "restart",
             Self::Scale => "scale",
             Self::Undo => "undo",
+            Self::Edit => "edit",
         }
     }
 }
@@ -493,6 +496,7 @@ fn open(app: &mut App, act: Act, target: Target, pod: Option<String>) {
             open_confirm(app, op, pod);
         }
         Act::Scale => open_scale(app, target, pod),
+        Act::Edit => open_edit(app, target),
     }
 }
 
@@ -558,7 +562,9 @@ pub fn apply_wait(app: &mut App, read: &ReplicaSetRef) {
     let (act, pod) = (wait.act, wait.pod.clone());
     let target = match act {
         Act::Undo => undo_target(app, read, &pod),
-        Act::Restart | Act::Scale => read_of(app, read).map(|owner| taken_by(act, &pod, owner)),
+        Act::Restart | Act::Scale | Act::Edit => {
+            read_of(app, read).map(|owner| taken_by(act, &pod, owner))
+        }
     };
     // The other half is still on its way, or `refresh_owner` asks for it.
     let Some(target) = target else {

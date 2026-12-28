@@ -2435,7 +2435,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - YAML parsing is already decided in the Phase 4 dependency decision.
   - Acceptance: `grep -n -e "-edit.md" docs/PROJECT.md` shows the entry
 
-- [ ] Edit: open in `$EDITOR` and read back
+- [x] Edit: open in `$EDITOR` and read back
   - Uses: the edit decision; the YAML choice; `hand_over`; `shown`; the owner of a pod (`m` on a pod edits its owner)
   - Produces:
     - `edit_file(obj: &K) -> Result<PathBuf>`: YAML without `managedFields` or `status`, env handled as decided, mode 0600, a sanitised file name inside the new 0700 directory
@@ -2455,6 +2455,26 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: unit tests for `editor_argv` (`"code -w"`, `"vim"`, empty) and for unchanged → `None`
   - Acceptance: with a scratch `EDITOR` script that edits replicas, `read_back` returns the changed object, and afterwards the temp directory no longer exists → `ls`
   - security-reviewer
+  - Found by the code review and the security review, all fixed, each with a test:
+    - a stop ended only a wrapper script, not the editor it had started
+    - Ctrl+C in the editor also reached the helper of a login program and cost the login
+    - a key that came together with the object did not stop the editor from opening
+    - `defaultMode: 0644` was read as the number 644
+    - a directory that could not be removed was not told on the way out
+  - Serde round trip: the three workloads and about 60 texts that look like something else in YAML come back unchanged.
+  - Known limits: after SIGKILL the directory stays. Ctrl+C in the moments when k8rs is already leaving, with an object just read, can leave it too.
+  - `edit_file` gives a `Draft` instead of a path, and `read_back` is a method of it: the directory goes with the value, on every way out.
+  - Decided by recommendation (unattended run), user to review:
+    - What `m` does until the next box. Options: (a) the key works, and a changed file ends in `k8rs cannot send an edit yet, so nothing was changed.`; (b) the key exists in debug builds only. Taken: (a): the acceptance runs go through the real key, and nothing is released before v2.0.0.
+    - The editor. Options: (a) `$EDITOR`, then `vi`; (b) `$KUBE_EDITOR` first. Taken: (b): as `kubectl edit` does.
+    - The object is read as JSON, not as a typed Deployment. Options: (a) typed; (b) JSON. Taken: (b): fields that this k8rs does not know would be lost when the object is sent.
+    - What counts as a change. Options: (a) any change of the text; (b) only of the object. Taken: (b): a comment or another order changes nothing.
+    - An editor that ends with an error or by Ctrl+C. Options: (a) read the file anyway; (b) drop it and say so. Taken: (b): as `kubectl edit`.
+    - A key while the object is read. Options: (a) the editor opens anyway; (b) any key stops it. Taken: (b): as for the owner of a pod.
+    - The help. `edit, shows hidden values` and, on a pod, `edit owner, shows hidden values` need a row of their own, so at 80×24 there was one row too many. Options: (a) the mockup's `m · Delete`, without the warning; (b) `/ · n` as one row where there are more than nine. Taken: (b): decision 021 wants the warning in the help. That quotes mean nothing is in `k8rs --help` only.
+    - The words in the status line; all are in `docs/screens.md`, Edit.
+    - Terminal mode, Ctrl+C and the end of the editor's processes: decision 022. Options: (a) `stty`, `ps` and `sh`; (b) a new direct dependency. Taken: (a): a new package needs the user.
+    - Tests of earlier boxes that name the key line, the popup or the terminal hand-over got the new `m`: key line `u go back   / filter` → `u go back   m edit   / filter`; DaemonSet `t restart   / filter` → `t restart   m edit   / filter`; popup `t restart  s scale  on the …` → `t restart  s scale      m edit    on the …`; DaemonSet popup `t restart  on the …` → `t restart  m edit    on the …`. As the mockups the user approved.
 
 - [ ] Edit: dry-run, diff, apply
   - Uses: the diff view from "Screen design: write dialogs"; `read_back`; the hand-written line diff (`line_diff(old: &str, new: &str) -> Vec<DiffLine>`, produced here, with unit tests); `Ops`; `Confirm`
@@ -2462,6 +2482,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
     2. show the diff between the dry-run result and the current object
     3. confirm, then replace, with the audit lines of decision 016
+  - From the box before:
+    - the watches go on while the editor is open, and a login that cannot be renewed switches the context: check that the draft still belongs to the open one, and send only through `write_ops` / `ops_for`
+    - a file that is no valid YAML loses the text today; it should keep it like a refused dry-run
+    - the README tables get the `m` row when edit works
   - Look first at what the API server repeats when it refuses an edit: `Invalid value: …` may hold a whole object, env values included, and `hide_in_message` does not know that form (an assumption from the review of hidden values, not tried).
   - After a rejected dry-run `m` opens the same text again, so the temp directory lives until that dialog closes; after a conflict it is not offered. Acceptance: a test or a run with the scratch `EDITOR` shows the text is kept, and that the directory is gone after `Esc`.
   - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.

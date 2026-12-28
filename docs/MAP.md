@@ -3,7 +3,7 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `tty.rs` (the terminal's raw keys), `login.rs` (runs the login program of a kubeconfig user), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
+- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs`, `edit.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `tty.rs` (the terminal's raw keys), `login.rs` (runs the login program of a kubeconfig user), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `img/logo.png` → the logo at the top of both READMEs
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
@@ -61,6 +61,8 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | pod-shell | src/shell.rs |
 | port-forward | src/forward.rs |
 | login-program | src/login.rs |
+| edit-file | src/edit.rs |
+| run-editor | src/edit.rs |
 | marked-contexts | src/marks.rs |
 | production-guard | src/app/guard.rs |
 | log-buffer | src/k8s/logs.rs |
@@ -137,7 +139,10 @@ Look here before writing something new. If something already does the job, don't
 | work that a stop takes back, also one that comes as the work ends (`unless`; `unless_quit` for a drain) | src/ops.rs, src/evict.rs |
 | read or change the marks file off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
-| give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, drops the keys the work did not read, a new reader); `None` when the reader was in the middle of a key and nothing ran; the work gets the messages that waited, apply them before newer ones (`in_shell` runs the event loop without drawing meanwhile); a connected shell ends only through `begin_end` or `leave_ops`, which also end it in the pod; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |
+| give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, drops the keys the work did not read, a new reader); `None` when the reader was in the middle of a key and nothing ran; the work gets the messages that waited, apply them before newer ones (`run_unseen` runs the event loop without drawing meanwhile, for a shell and an editor); a connected shell ends only through `begin_end` or `leave_ops`, which also end it in the pod; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |
+| an object in `$EDITOR` (decisions 021, 022): `m` sets `App.edit_request`, `begin_edit` reads it (`current_object`) and writes its `Draft` (`edit_file`), `give_editor` runs the editor once the batch is over and no key came (`takes_draft`), `edited` waits for it, compares (`read_back`) and removes the directory; a directory that stays is told on leaving (`left_behind`) | src/edit.rs, src/app/edit.rs, src/main.rs |
+| a new directory only this user can enter (`private_dir`), and `$XDG_RUNTIME_DIR` when it is usable (`runtime_dir`) | src/login.rs |
+| read and put back the settings of the terminal (`mode`, `set_mode`) | src/tty.rs |
 | a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!` | src/main.rs |
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | create that directory, private when it is new (`create_user_dir`) | src/theme.rs |

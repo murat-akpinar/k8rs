@@ -560,8 +560,13 @@ fn popup_keys(app: &App) -> Vec<String> {
         Some(Subject::Kind { .. }) | None => return Vec::new(),
     };
     let owner = restart_owner(app).map(|t| {
-        let scale = if t.kind.can_scale() { "  s scale" } else { "" };
-        format!("  t restart{scale}  on the {} {}", t.kind.kind(), t.label())
+        let scale = if t.kind.can_scale() {
+            "  s scale    "
+        } else {
+            ""
+        };
+        let owner = t.kind.kind();
+        format!("  t restart{scale}  m edit    on the {owner} {}", t.label())
     });
     let delete = offers_delete(app).then(|| DELETE_ROW.to_owned());
     let undo = undo_offer(app).map(undo::key_row);
@@ -699,6 +704,7 @@ const SHELL_HINT: &str = "e shell";
 const FORWARD_HINT: &str = "w forward";
 const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
+const EDIT_HINT: &str = "m edit";
 const UNDO_HINT: &str = "u go back";
 const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
@@ -715,6 +721,7 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
         .chain(restart)
         .chain(offers_scale(app).then_some(SCALE_HINT))
         .chain(offers_undo(app).then_some(UNDO_HINT))
+        .chain(restart.and(Some(EDIT_HINT)))
         .chain(cordon)
         .chain(offers_drain(app).then_some(DRAIN_HINT))
         .chain(offers_forward(app).then_some(FORWARD_HINT))

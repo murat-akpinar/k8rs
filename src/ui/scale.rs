@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn a_daemonset_names_the_restart_only() {
         let mut a = on(KindId::DaemonSet);
-        assert!(screen(120, 36, &a)[35].contains("t restart   / filter"));
+        assert!(screen(120, 36, &a)[35].contains("t restart   m edit   / filter"));
         press(&mut a, KeyCode::Char('?'));
         let all = screen(120, 36, &a).join("\n");
         assert!(
@@ -480,7 +480,7 @@ mod tests {
         press(&mut a, KeyCode::Enter);
         let all = screen(120, 36, &a).join("\n");
         assert!(
-            all.contains("│  t restart  on the DaemonSet lab/ds "),
+            all.contains("│  t restart  m edit    on the DaemonSet lab/ds "),
             "{all}"
         );
         press(&mut a, KeyCode::Char('?'));

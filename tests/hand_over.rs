@@ -27,11 +27,12 @@ impl Screen {
     }
 
     fn open(env: &[(&str, &str)]) -> Self {
+        Self::run(&format!("exec '{}'", env!("CARGO_BIN_EXE_k8rs")), env)
+    }
+
+    fn run(program: &str, env: &[(&str, &str)]) -> Self {
         let home = env!("CARGO_TARGET_TMPDIR");
-        let run = format!(
-            "stty rows 36 cols 120; exec '{}'",
-            env!("CARGO_BIN_EXE_k8rs")
-        );
+        let run = format!("stty rows 36 cols 120; {program}");
         let mut child = Command::new("script")
             .args(["-qfec", &run, "/dev/null"])
             .env("KUBECONFIG", "tests/fixtures/kubeconfig/minimal.yaml")
@@ -367,6 +368,19 @@ fn a_login_program_that_waits_leaves_the_screen_usable_and_ends_in_what_to_do() 
     screen.until("program…");
 }
 
+// Ctrl+C in an editor reaches the helper between kube and the program, which is in the group of k8rs.
+#[test]
+fn an_interrupt_for_the_editor_does_not_end_a_login() {
+    let then = format!("kill -INT $PPID; kill -QUIT $PPID; sleep 0.3; {TOKEN}");
+    let login = Login::new("interrupt", TOKEN, &then);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until("credentials");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
 // kube builds three clients and asks for a login up to three times for each.
 #[test]
 fn a_context_that_was_left_does_not_go_on_with_its_login() {
@@ -401,4 +415,206 @@ fn leaving_does_not_wait_for_a_login_program_and_ends_it() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(size(), before, "the program goes on without k8rs");
     let _ = std::fs::remove_file(&file);
+}
+
+// An API server with one Deployment, lab/web, which has a value k8rs hides. A watch stays silent.
+fn small_cluster() -> String {
+    const WEB: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-web","resourceVersion":"7"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"busybox","env":[{"name":"A","value":"made-up-value"}]}]}}},"status":{"readyReplicas":2}}"#;
+    const VERSION: &str = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
+    let list = |items: &str| {
+        format!(
+            r#"{{"apiVersion":"v1","kind":"List","metadata":{{"resourceVersion":"1"}},"items":[{items}]}}"#
+        )
+    };
+    let (none, all) = (list(""), list(WEB));
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = server.local_addr().expect("its address");
+    let answer = move |path: &str| match path {
+        "/version" => VERSION.to_owned(),
+        "/apis/apps/v1/deployments" => all.clone(),
+        "/apis/apps/v1/namespaces/lab/deployments/web" => WEB.to_owned(),
+        "/api/v1/namespaces/kube-system" => {
+            r#"{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kube-system"}}"#.to_owned()
+        }
+        _ => none.clone(),
+    };
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let target = request.split(' ').nth(1).unwrap_or_default();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if query.contains("watch=true") {
+                // Kept open: dropping it would end the watch.
+                std::mem::forget(stream);
+                continue;
+            }
+            let body = answer(path);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{address}")
+}
+
+// k8rs on the small cluster, with a scratch `EDITOR` that does what `script` says; `$1` is the file.
+struct Editing {
+    dir: std::path::PathBuf,
+}
+
+impl Editing {
+    fn new(name: &str, script: &str) -> Self {
+        let own = format!("edit-{name}-{}", std::process::id());
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(own);
+        std::fs::create_dir(&dir).expect("a directory of its own");
+        let config = format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: small\nclusters:\n  - name: small\n    cluster: {{server: '{}'}}\ncontexts:\n  - name: small\n    context: {{cluster: small, user: none}}\nusers:\n  - name: none\n    user: {{}}\n",
+            small_cluster()
+        );
+        std::fs::write(dir.join("config"), config).expect("the kubeconfig");
+        std::fs::write(dir.join("editor.sh"), script).expect("the editor");
+        Editing { dir }
+    }
+
+    // Opens k8rs, goes to the Deployment and presses `m`; the shell runs `after` when k8rs is over.
+    fn open(&self, after: &str) -> Screen {
+        let config = self.dir.join("config");
+        let editor = format!("sh {}", self.dir.join("editor.sh").display());
+        let k8rs = env!("CARGO_BIN_EXE_k8rs");
+        let program = match after {
+            "" => format!("exec '{k8rs}'"),
+            after => format!("'{k8rs}'; {after}"),
+        };
+        let mut screen = Screen::run(
+            &program,
+            &[
+                ("KUBECONFIG", config.to_str().expect("utf-8")),
+                ("XDG_RUNTIME_DIR", self.dir.to_str().expect("utf-8")),
+                ("KUBE_EDITOR", ""),
+                ("EDITOR", &editor),
+            ],
+        );
+        screen.until("connected");
+        screen.press("6");
+        screen.until("All 2 pods");
+        screen.press("m");
+        screen
+    }
+
+    fn left(&self) -> Vec<String> {
+        let all = std::fs::read_dir(&self.dir).expect("the directory");
+        let names = all.flatten().map(|f| f.file_name());
+        let names = names.map(|n| n.to_string_lossy().into_owned());
+        names.filter(|n| n.starts_with("k8rs-")).collect()
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        for file in ["config", "editor.sh"] {
+            let _ = std::fs::remove_file(self.dir.join(file));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+#[test]
+fn m_opens_the_object_in_the_editor_and_nothing_of_it_is_left() {
+    let script = r#"stat -c 'MO''DE %a %n' "$1"; grep made-up-value "$1"; touch "$1~"; sed -i 's/replicas: 2/replicas: 3/' "$1"; echo DO''NE"#;
+    let editing = Editing::new("changes", script);
+    let mut screen = editing.open("");
+    let shown = screen.until("DONE");
+    assert!(shown.contains("MODE 600 "), "{shown:?}");
+    assert!(shown.contains("/deployment-web.yaml"), "{shown:?}");
+    assert!(shown.contains("made-up-value"), "{shown:?}");
+    screen.until("cannot");
+    assert_eq!(editing.left(), [""; 0]);
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+#[test]
+fn an_editor_that_changes_nothing_is_said_to_have_changed_nothing() {
+    let editing = Editing::new("nothing", "true");
+    let mut screen = editing.open("");
+    screen.until("changes,");
+    assert_eq!(editing.left(), [""; 0]);
+}
+
+#[test]
+fn ctrl_c_in_the_editor_ends_the_editor_and_not_k8rs() {
+    let editing = Editing::new("interrupt", "echo RE''ADY; sleep 20");
+    let mut screen = editing.open("");
+    screen.until("READY");
+    screen.press("\x03");
+    screen.until("ended");
+    screen.until("q quit");
+    assert_eq!(editing.left(), [""; 0]);
+    let left = screen.child.try_wait().expect("wait");
+    assert!(left.is_none(), "k8rs ended too: {left:?}");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+#[test]
+fn an_interrupt_from_outside_still_ends_k8rs() {
+    let k8rs = format!("'{}'; echo EX''IT $?", env!("CARGO_BIN_EXE_k8rs"));
+    let mut screen = Screen::run(
+        &k8rs,
+        &[("K8RS_TEST_HAND_OVER", "kill -INT $PPID; sleep 5")],
+    );
+    screen.until("EXIT 130");
+}
+
+fn is_usable(stty: &str) -> bool {
+    let words: Vec<&str> = stty.split_whitespace().collect();
+    ["icanon", "echo", "isig"].iter().all(|w| words.contains(w))
+}
+
+#[test]
+fn an_editor_that_leaves_the_terminal_raw_does_not_leave_the_shell_so() {
+    let editing = Editing::new("raw", "stty raw -echo");
+    let mut screen = editing.open("stty -a; echo DO''NE");
+    screen.until("changes,");
+    screen.until("q quit");
+    screen.press("q");
+    let shell = screen.until("DONE");
+    assert!(is_usable(&shell), "{shell:?}");
+}
+
+#[test]
+fn a_stop_ends_what_a_wrapper_started_but_nothing_that_left_the_terminal() {
+    let script = r#"d=${0%/*}; setsid sleep 6 & echo $! > "$d/k8rs-apart"; sh -c 'echo $$ > "$0/k8rs-inner"; kill -TERM $1; sleep 20; :' "$d" $PPID; :"#;
+    let editing = Editing::new("wrapper", script);
+    let mut screen = editing.open("echo EX''IT $?");
+    screen.until("EXIT 0");
+    let alive = |name: &str| {
+        let file = editing.dir.join(name);
+        let pid = std::fs::read_to_string(&file).expect("the pid");
+        let _ = std::fs::remove_file(&file);
+        std::path::Path::new("/proc").join(pid.trim()).exists()
+    };
+    assert!(!alive("k8rs-inner"), "it goes on without k8rs");
+    assert!(alive("k8rs-apart"), "such as a window of the editor");
+    assert_eq!(editing.left(), [""; 0]);
+}
+
+#[test]
+fn a_stop_ends_the_editor_and_leaves_a_usable_shell_and_no_file() {
+    let script = r#"stty raw -echo; echo $$ > "${0%/*}/k8rs-pid"; kill -TERM $PPID; exec sleep 20"#;
+    let editing = Editing::new("stop", script);
+    let mut screen = editing.open("echo EX''IT $?; stty -a; echo DO''NE");
+    screen.until("EXIT 0");
+    let shell = screen.until("DONE");
+    assert!(is_usable(&shell), "{shell:?}");
+    assert_eq!(editing.left(), ["k8rs-pid"]);
+    let file = editing.dir.join("k8rs-pid");
+    let pid = std::fs::read_to_string(&file).expect("the pid");
+    let _ = std::fs::remove_file(&file);
+    let alive = std::path::Path::new("/proc").join(pid.trim()).exists();
+    assert!(!alive, "the editor goes on without k8rs");
 }

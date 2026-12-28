@@ -1,7 +1,8 @@
 use std::fs::File;
-use std::io::{ErrorKind, Read, Result, stdout};
+use std::io::{Error, ErrorKind, Read, Result, stdout};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::process::{Command, Output};
 
 use ratatui::crossterm::event::{
     DisableFocusChange, DisableMouseCapture, PopKeyboardEnhancementFlags,
@@ -29,6 +30,28 @@ pub fn reset() -> Result<()> {
         PopKeyboardEnhancementFlags,
         Print(SOFT_RESET)
     )
+}
+
+// The settings of the terminal, such as echo and line editing, in the words of `stty`: std and
+// crossterm have no way to read them. `None` when that program is missing.
+pub fn mode() -> Option<String> {
+    let read = stty("-g").ok().filter(|out| out.status.success())?;
+    let mode = String::from_utf8(read.stdout).ok()?.trim().to_owned();
+    (!mode.is_empty()).then_some(mode)
+}
+
+// A program that was cut off leaves its own, and crossterm would take them for those of the shell.
+pub fn set_mode(mode: &str) -> Result<()> {
+    let set = stty(mode)?;
+    match set.status.success() {
+        true => Ok(()),
+        false => Err(Error::other("stty could not set the terminal")),
+    }
+}
+
+fn stty(arg: &str) -> Result<Output> {
+    let tty = File::open("/dev/tty")?;
+    Command::new("stty").arg(arg).stdin(tty).output()
 }
 
 // Not through crossterm: after half a key sequence even its `poll` waits for the next key.

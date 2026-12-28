@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde_json::Value;
 use kube::config::{AuthInfo, ExecConfig, ExecInteractiveMode};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
 use crate::theme::{create_user_dir, user_dir};
 
@@ -87,18 +87,26 @@ fn close(gate: &Path) {
     let _ = std::fs::remove_file(gate.join(OPEN));
 }
 
+// A new directory that only this user can enter; one that is already there is an error. The name says
+// whose it is, for one that is left behind after SIGKILL.
+pub fn private_dir(base: PathBuf, lead: &str) -> Result<PathBuf> {
+    let now = Timestamp::now().as_nanosecond();
+    let dir = base.join(format!("{lead}-{}-{now}", std::process::id()));
+    let made = DirBuilder::new().mode(PRIVATE).create(&dir);
+    made.with_context(|| format!("could not create {}", dir.display()))?;
+    Ok(dir)
+}
+
+// `$XDG_RUNTIME_DIR`, when it is one.
+pub fn runtime_dir() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    dir.filter(|dir| dir.is_absolute())
+}
+
 // Never in the shared temporary directory: another user could put the files there.
 fn gate_dir() -> Result<PathBuf> {
-    let now = Timestamp::now().as_nanosecond();
-    let name = format!("k8rs-login-{}-{now}", std::process::id());
-    let create = |base: PathBuf| {
-        let dir = base.join(&name);
-        let made = DirBuilder::new().mode(PRIVATE).create(&dir);
-        made.with_context(|| format!("could not create {}", dir.display()))?;
-        Ok(dir)
-    };
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    if let Some(Ok(dir)) = runtime.filter(|dir| dir.is_absolute()).map(create) {
+    let create = |base| private_dir(base, "k8rs-login");
+    if let Some(Ok(dir)) = runtime_dir().map(create) {
         return Ok(dir);
     }
     let (xdg, home) = (std::env::var("XDG_STATE_HOME"), std::env::var("HOME"));
@@ -216,7 +224,12 @@ fn is_login(out: &[u8]) -> bool {
 // one to the helper, but not to the program's own process group.
 fn stop_signals() -> Option<Arc<AtomicBool>> {
     let stop = Arc::new(AtomicBool::new(false));
-    [SIGHUP, SIGINT, SIGTERM]
+    // Only for the editor k8rs has given the terminal to, so caught and forgotten.
+    let not_ours = Arc::new(AtomicBool::new(false));
+    for sig in [SIGINT, SIGQUIT] {
+        signal_hook::flag::register(sig, not_ours.clone()).ok()?;
+    }
+    [SIGHUP, SIGTERM]
         .into_iter()
         .try_for_each(|sig| signal_hook::flag::register(sig, stop.clone()).map(|_| ()))
         .ok()?;

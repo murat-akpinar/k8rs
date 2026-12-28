@@ -16,6 +16,8 @@ use crate::theme::Theme;
 const WIDTH: u16 = 54;
 const KEY_COLUMN: usize = 18;
 const BORDERS: u16 = 2;
+// The rows of the open tab at 80×24, under those of `Everywhere`.
+const TAB_ROWS: usize = 9;
 const READS: [&str; 2] = [
     "  k8rs only reads. It never changes your cluster.",
     "  The $ line shows the same view as kubectl.",
@@ -60,11 +62,14 @@ const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
 const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
 const FILTER: (&str, &str) = ("/", "filter by name");
 const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
+const FILTER_NAMESPACE: (&str, &str) = ("/ · n", "filter · pick namespace, or all");
 const LOGS: (&str, &str) = ("l", "logs of the selected pod");
 const RESTART: (&str, &str) = ("t", "restart");
 const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
 const WRITES_KEYS: (&str, &str) = ("t · s", "restart · scale");
 const WRITES_OWNER: (&str, &str) = ("t · s", "restart · scale its owner");
+const EDIT: (&str, &str) = ("m", "edit, shows hidden values");
+const EDIT_OWNER: (&str, &str) = ("m", "edit owner, shows hidden values");
 const UNDO: (&str, &str) = ("u", "go back to the previous version");
 const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const CORDON: (&str, &str) = ("o", "cordon");
@@ -169,6 +174,7 @@ fn popup_keys(app: &App) -> Keys {
             let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(into_pod_key(app));
             keys.extend(write_keys(app, RESTART_OWNER, WRITES_OWNER));
+            keys.extend(offers_restart(app).then_some(EDIT_OWNER));
             keys.extend(offers_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
             keys
@@ -214,6 +220,7 @@ fn tab_keys(app: &App) -> Keys {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(into_pod_key(app));
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
+            keys.extend(offers_writes(app).then_some(EDIT_OWNER));
             keys.extend(takes_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
             keys
@@ -236,17 +243,30 @@ fn tab_keys(app: &App) -> Keys {
             ];
             keys.extend(into_pod_key(app));
             keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
+            keys.extend((rows && offers_writes(app)).then_some(EDIT_OWNER));
             keys.extend(offers_delete(app).then_some(DELETE));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
-            keys
+            in_room(keys)
         }
         Tab::Resources => {
             let mut keys = resource_keys(app.resources.kind, rows);
             keys.extend(write_keys(app, RESTART, WRITES_KEYS));
             keys.extend(offers_undo(app).then_some(UNDO));
-            keys
+            keys.extend(offers_restart(app).then_some(EDIT));
+            in_room(keys)
         }
     }
+}
+
+// Two rows become one when a terminal of 80×24 would cut the last.
+fn in_room(mut keys: Keys) -> Keys {
+    if keys.len() > TAB_ROWS {
+        keys.retain(|k| *k != NAMESPACE);
+        keys.iter_mut()
+            .filter(|k| **k == FILTER)
+            .for_each(|k| *k = FILTER_NAMESPACE);
+    }
+    keys
 }
 
 fn resource_keys(kind: KindId, rows: bool) -> Keys {

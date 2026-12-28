@@ -25,6 +25,7 @@ use crate::waste::WasteRow;
 mod confirm;
 mod contexts;
 mod describe;
+mod edit;
 mod follow;
 mod forward;
 mod guard;
@@ -52,6 +53,8 @@ pub use describe::{
     describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
+use edit::stop_edit;
+pub use edit::{EditRequest, edit_over, edit_refused, takes_draft};
 pub use follow::{Follow, apply_followed, refresh_follow, shown_status};
 pub use forward::{
     Field, OpenForward, PortInput, StopAsk, asked_forward, forward_failed, forward_over,
@@ -165,6 +168,9 @@ pub struct App {
     pub scale: Option<ScaleInput>,
     pub scale_request: Option<ScaleRequest>,
     pub confirm_ids: u64,
+    // An edit whose object is still being read, by its id.
+    pub edit_wait: Option<u64>,
+    pub edit_request: Option<EditRequest>,
     pub status: Option<Status>,
     // What the last restart or scale has done so far; `shown_status` says which line is drawn.
     pub follow: Option<Follow>,
@@ -570,6 +576,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
     app.owner_wait = None;
+    stop_edit(app);
     clear_status(app);
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
@@ -645,6 +652,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
         _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
         _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
+        _ if code == KeyCode::Char('m') => write_key(app, Act::Edit),
         _ if code == KeyCode::Delete => delete_key(app),
         _ if code == KeyCode::Char('e') => shell_key(app),
         _ if code == KeyCode::Char('w') => forward_key(app),
@@ -809,6 +817,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('t') => write_key(app, Act::Restart),
         KeyCode::Char('s') => write_key(app, Act::Scale),
         KeyCode::Char('u') => write_key(app, Act::Undo),
+        KeyCode::Char('m') => write_key(app, Act::Edit),
         KeyCode::Delete => delete_key(app),
         KeyCode::Char('e') => shell_key(app),
         KeyCode::Char('w') => forward_key(app),

@@ -1154,10 +1154,15 @@ where
     within(limit, read).await
 }
 
+// Of the open object, as JSON: a typed one would lose the fields this k8rs does not know.
+pub async fn current_object(client: &Client, target: &Target) -> Result<DynamicObject, String> {
+    let chosen = target.object();
+    read(api(client, &chosen), &chosen).await
+}
+
 // The number a scale starts from.
 pub async fn current_pods(client: &Client, target: &Target) -> Result<i32, String> {
-    let chosen = target.object();
-    let object = read(api(client, &chosen), &chosen).await?;
+    let object = current_object(client, target).await?;
     Ok(i32::try_from(pods(&object.data)).unwrap_or(i32::MAX))
 }
 

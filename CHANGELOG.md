@@ -146,6 +146,7 @@
 - Forward a port of a pod to this computer
 - Keep a login program away from the open screen
 - Hide passwords in addresses, server messages and annotations
+- Open a workload in the editor and read it back
 
 ### Fixes
 
