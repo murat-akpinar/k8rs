@@ -2340,7 +2340,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a forced panic (the Phase 1 test trigger) still leaves a usable shell
   - Acceptance: `grep -rnE "try_restore|disable_raw_mode|LeaveAlternateScreen" src` shows calls only in `suspend_terminal` and in the error path of `try_init`
 
-- [ ] Decision: kube `ws` and tokio features
+- [x] Decision: kube `ws` and tokio features
   - Ask the user, then write `docs/decisions/NNN-kube-ws.md` and add it to the PROJECT.md Decisions list. It covers:
     - **Decided by the user (2026-12-13):** yes to kube `ws` and the tokio features below; exec and port-forward have no other path. Write the record without asking again; the new crates must pass `cargo deny check`, and a license outside `deny.toml` is still asked.
     - kube's `ws` feature, which adds `tokio-tungstenite` and `tokio/macros` (`kube-client-5.3.0/Cargo.toml:142-146`)
@@ -2348,7 +2348,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance (manual): the user approved; then `cargo build --locked` and `cargo deny check` pass with the features on
 
 - [ ] Exec
-  - If this turns on kube's `ws` feature: drop `allow-invalid = true` from the `attach`, `exec` and `portforward` entries of `clippy.toml`, and try that the ban holds.
+  - The keys typed in the shell are not read with `tokio::io::stdin`: its read cannot be cancelled and would take a key after the shell ends (decision 019).
   - Uses: the ws decision; `hand_over`; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
   - `hand_over` runs its work on the event loop thread, so `Msg::Stop` (SIGTERM, decision 009) and watch updates wait in the channel meanwhile (review of the hand-over box, from reading). The work has to receive messages itself: a stop ends it, updates are kept small or applied. `None` from `hand_over` needs a status line text; ask for it.
@@ -2367,7 +2367,6 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - security-reviewer
 
 - [ ] Port-forward
-  - If this turns on kube's `ws` feature: drop `allow-invalid = true` from the `attach`, `exec` and `portforward` entries of `clippy.toml`, and try that the ban holds.
   - Uses: the ws decision; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::PortForward { namespace, pod, uid, remote: u16, local: u16 }`, bound to `127.0.0.1` only
     - the header lists active forwards

@@ -81,6 +81,7 @@ Kept under `docs/decisions/`. Current list:
 - 016-audit-before-and-after.md — a write leaves an audit line before and after the call (accepted 2026-12-26)
 - 017-rust-1-101.md — Rust stable 1.101; supersedes 001 for the Rust version only (accepted 2026-12-26)
 - 018-stop-the-key-reader.md — `signal-hook` as a direct dependency, to wake the key reader before the terminal is handed over (accepted 2026-12-28)
+- 019-kube-ws.md — kube `ws` and tokio `net`, `io-util`, `io-std` for exec and port-forward (accepted 2026-12-13)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

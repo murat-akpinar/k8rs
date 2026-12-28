@@ -1,5 +1,4 @@
 # Cluster writes live only in src/ops.rs (decision 014). A kube update means going through these lists again.
-# `allow-invalid`: exists only with kube's `ws` feature, which is off. Drop it when that is turned on.
 disallowed-methods = [
     "kube_client::api::Api::create",
     "kube_client::api::Api::delete",
@@ -21,9 +20,9 @@ disallowed-methods = [
     "kube_client::api::Api::replace_resize",
     "kube_client::api::Api::entry",
     "kube_client::api::Api::evict",
-    { path = "kube_client::api::Api::attach", allow-invalid = true },
-    { path = "kube_client::api::Api::exec", allow-invalid = true },
-    { path = "kube_client::api::Api::portforward", allow-invalid = true },
+    "kube_client::api::Api::attach",
+    "kube_client::api::Api::exec",
+    "kube_client::api::Api::portforward",
     "kube_client::api::Api::patch_approval",
     "kube_client::api::Api::restart",
     "kube_client::api::Api::cordon",
@@ -40,9 +39,9 @@ disallowed-methods = [
     "kube_core::request::Request::replace_subresource",
     "kube_core::request::Request::patch_metadata",
     "kube_core::request::Request::evict",
-    { path = "kube_core::request::Request::attach", allow-invalid = true },
-    { path = "kube_core::request::Request::exec", allow-invalid = true },
-    { path = "kube_core::request::Request::portforward", allow-invalid = true },
+    "kube_core::request::Request::attach",
+    "kube_core::request::Request::exec",
+    "kube_core::request::Request::portforward",
     "kube_core::request::Request::restart",
     "kube_core::request::Request::cordon",
     "kube_core::request::Request::uncordon",

@@ -222,6 +222,7 @@
 - Ignore the night runner script and its log
 - Shrink the logo to 480 pixels
 - Let clippy refuse eprintln
+- Turn on kube ws and the tokio features for exec and port-forward
 
 ### Performance
 
