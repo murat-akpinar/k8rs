@@ -2425,7 +2425,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Describe of an Ingress and a Service. Options: (a) one `Annotation` row per key; (b) one row with all keys. Taken: (a): the same rows as every other describe.
     - U+200C and U+200D. Options: (a) keep both everywhere; (b) keep them only after a character that is not ASCII, where they are spelling or part of an emoji. Taken: (b): between plain letters they are not seen, and a name could pass for another.
 
-- [ ] Decision: edit (diff, temp files, env values)
+- [x] Decision: edit (diff, temp files, env values)
   - Everything below is decided, do not ask again. Write `docs/decisions/NNN-edit.md` and add it to the PROJECT.md Decisions list. It covers:
     - **Diff:** a crate, or a short line diff written by hand.
       **Decided by the user (2026-12-13):** a hand-written line diff (LCS, a pure function with tests), no crate. Revisit with a crate such as `similar` only if it is measurably slow on a large object.
@@ -2440,6 +2440,8 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces:
     - `edit_file(obj: &K) -> Result<PathBuf>`: YAML without `managedFields` or `status`, env handled as decided, mode 0600, a sanitised file name inside the new 0700 directory
     - `editor_argv(editor: &str, path: &Path) -> Vec<OsString>`: splits on whitespace, no shell; quoting is not supported, and the help says so
+    - the help text of `m` says that the file shows hidden values (decision 021)
+    - a test that a Deployment, a StatefulSet and a DaemonSet come back from the file unchanged; decision 007 checked only a `Pod`
     - `read_back<K>(path: &Path) -> Result<Option<K>>`: `None` when nothing changed
     - the temp directory is removed on every exit path
   - `hand_over` runs its work on the event loop thread, so `Msg::Stop` (SIGTERM, decision 009) and watch updates wait in the channel meanwhile (review of the hand-over box, from reading). The work has to receive messages itself: a stop ends it, updates are kept small or applied. `None` from `hand_over` needs a status line text; ask for it.

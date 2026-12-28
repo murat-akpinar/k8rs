@@ -83,6 +83,7 @@ Kept under `docs/decisions/`. Current list:
 - 018-stop-the-key-reader.md — `signal-hook` as a direct dependency, to wake the key reader before the terminal is handed over (accepted 2026-12-28)
 - 019-kube-ws.md — kube `ws` and tokio `net`, `io-util`, `io-std` for exec and port-forward (accepted 2026-12-13)
 - 020-login-program.md — a login program of the kubeconfig runs behind k8rs: the terminal only at start, 60 s at most after it (accepted 2026-12-29)
+- 021-edit.md — edit: a hand-written line diff, a private temp directory, real values in the editor file, workloads only (accepted 2026-12-29)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

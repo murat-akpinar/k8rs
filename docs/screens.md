@@ -167,7 +167,7 @@ For Phase 6, not offered under `--read-only`, and final since decision 014 (user
 | `i` | drain | a node |
 | `e` | exec | a pod |
 | `w` | port-forward; again to stop it | a pod |
-| `m` | edit | Deployments, StatefulSets, DaemonSets (other kinds: the edit decision); a pod: its owner |
+| `m` | edit | Deployments, StatefulSets, DaemonSets; a pod: its owner |
 | `a` | approve CSR | Analysis, Certificates, on a pending request |
 
 "A pod" is a pod row in Pods or Problems, or its open popup; "a node" is a row in Nodes, or its open popup. In the context picker `p` protects a context or removes the protection. In every dialog `Enter` confirms and `Esc` cancels.

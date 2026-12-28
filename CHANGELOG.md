@@ -51,6 +51,7 @@
 - Settle the open choices of the next Phase 6 boxes
 - Record the review of four unattended decisions
 - Move the Gateway annotations box after the edit boxes
+- Decide how edit works
 
 ### Features
 
