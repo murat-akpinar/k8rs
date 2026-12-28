@@ -2064,7 +2064,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: a paste goes to an open text input, through `strip_control` and as one line, or nowhere. Leaving the terminal, by quit or by panic, turns it off again; ratatui's panic hook does not do that (`ratatui-0.30.2/src/init.rs`), so k8rs adds its own step.
   - Acceptance: unit tests: a paste holding `s`, digits and newlines changes nothing on every tab; in the filter it is text and does not press `Enter`
   - Acceptance: in tmux, `tmux paste-buffer -p` on Pods does nothing, and into `/` filters; after quitting, and after a panic (`K8RS_TEST_PANIC`), a paste into the shell shows no `200~`
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run). The review was left to Claude (user, 2026-12-29); all kept:
     - A paste into the typed-name prompt and the number input. Options: (a) typed by hand, the paste does nothing; (b) the paste goes in as text and `Enter` is still a separate key. Taken: (a): typing the name is the check that the right object is meant, and a pasted number is what went wrong in k9s. It costs typing a long pod name in "Delete pod". It already holds for the name prompt of a protected context.
     - What the prompt says when a paste is ignored. Options: (a) nothing; (b) a new row "Type it by hand". Taken: (a): the rows of the approved mockups stay as they are, and the row under the input already says to type the name in "Delete pod".
     - A paste of several lines into the filter. Options: (a) the line breaks are dropped and the parts joined; (b) only the first line; (c) a space for each break. Taken: (a): it is what `strip_control` does, and it repairs a name the terminal had wrapped.
@@ -2089,7 +2089,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: tui-snapshot of the help in write mode and under `--read-only`
   - Acceptance: under `--read-only` the key does nothing and its hint is absent (tui-snapshot)
   - security-reviewer
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run). The review was left to Claude (user, 2026-12-29); all kept; the status line and `can_scale` were since replaced by "Follow-up after a restart or a scale" and "Scale":
     - What a write key says on a context with a name clash. Options: (a) the status line says why, and the key is not named in the key line, the popups or the help; (b) nothing, as under `--read-only`; (c) a dialog. Taken: (a): the user did not ask for this state as with `--read-only`, so silence would look broken, and a dialog is too much for one sentence. Text: `× Writes are off: two kubeconfig files use the same name (x shows which)`.
     - The closing lines of its help. Taken: `Writes are off: two files use the same name.` · `x shows which. Rename it, or start with one file.` The other option was the `--read-only` lines, which do not say how to get out.
     - The reason when the object was made anew. Options: (a) `lab/web was deleted and made again since you chose it. Close this and choose it again.`; (b) the server's `metadata.uid … field is immutable`. Taken: (a): (b) tells a beginner nothing. It is recognised by the field `metadata.uid` in the server's answer, not by its text.
@@ -2118,7 +2118,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance, with writes enabled: scaling to a value in 1..=10 (inside the `lab/web` HPA bounds; outside them the HPA may set it back), `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` follows the change, with the audit lines of decision 016 per attempt. Re-run `scripts/cluster.sh seed-extra` afterwards.
   - Acceptance: unit tests for the input parsing, a current number above `SCALE_MAX`, a paste into the input (as decided in the paste box), and `scale_consequence`
   - security-reviewer
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run). The review was left to Claude (user, 2026-12-29); all kept; the status line was since replaced by "Follow-up after a restart or a scale". The changed tests were approved by the user on 2026-12-26:
     - `Op::Scale` holds the `Target`. Options: (a) `Scale { target, from, to }`; (b) the four fields of the box text. Taken: (a), as "Rollout restart from the UI" did.
     - Where the current number comes from. Options: (a) a read of the object when `s` is pressed; (b) the READY cell of the row; (c) a read of the scale subresource. Taken: (a): a pod has no such cell, and (c) needs a right of its own. `kubectl scale` makes the same two calls (tried on kind: GET of the Deployment, PATCH of `deployments/scale`).
     - The number was changed by someone else meanwhile. Options: (a) refused, "lab/web has 4 pods set now, not 3. Close this and choose the number again."; (b) sent anyway. Taken: (a), before the dry-run and once more before the write (found in the review): "one more pod is started" must stay true. The second read comes after the `sending` line, so leaving k8rs during it loses no try. A JSON patch with a `test` would close the last milliseconds, but needs another feature of kube with a new package.
@@ -2143,7 +2143,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Check: the pod describe shows the same events (tried on kind 2026-12-26: it does).
   - Acceptance: unit tests for each case, for a pod that started since the event, for a pod that is gone, and for the time limit
   - Acceptance: against kind, a pod whose volume cannot be mounted (for example a Secret that does not exist): tui-snapshot of Problems and of describe. Multi-Attach needs a second node and an attachable disk, so it is covered by unit tests only.
-  - Decided by recommendation (unattended run), user to review:
+  - Decided by recommendation (unattended run). The review was left to Claude (user, 2026-12-29); all kept:
     - The sentences. Options: (a) the cause before the node, `the volume settings cannot be mounted: the Secret no-such-secret does not exist (node …)`; (b) the node first. Taken: (a): a narrow row cuts its end, and the cause is what helps. For Multi-Attach: `the volume … is still attached to another node; node … waits for it: …`. All texts are in `docs/screens.md`.
     - STATUS. Options: (a) the event's reason (`FailedMount`), as `Unhealthy` has it; (b) `ContainerCreating`. Taken: (a): it is the word `kubectl describe` shows.
     - Severity. Taken: an error with such an event, as for a missing ConfigMap (`CreateContainerConfigError`); a warning for the time limit, because the cause is not known.
