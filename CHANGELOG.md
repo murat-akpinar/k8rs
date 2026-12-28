@@ -151,6 +151,7 @@
 - Approve a pending certificate request
 - Show what a certificate request asks for and log whose it is
 - Show when a certificate request asks to be a CA
+- Say in the audit log when a certificate request asks to be a CA
 
 ### Fixes
 

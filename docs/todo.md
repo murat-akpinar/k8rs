@@ -2582,12 +2582,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A limit on the CAs below it (`pathlen`) is not said. Options: (a) say it; (b) leave it out. Taken: (b): it only makes the CA less, so the dialog never says too little.
     - The CA in the audit line: a box of its own (next), because the box before decided to leave the usages out.
 
-- [ ] Approve a CSR: say in the audit line that it asked to be a CA (from the code review of "Approve a CSR: what else the request inside asks for", 2026-12-29)
+- [x] Approve a CSR: say in the audit line that it asked to be a CA (from the code review of "Approve a CSR: what else the request inside asks for", 2026-12-29)
   - Kubernetes removes the request after a while, and the line that is left reads the same for a CA as for a client certificate.
   - Uses: `Approval::about` (`src/approve.rs`)
   - Decide first: only the CA, or the whole row `Asks for` (then tests of earlier boxes expect another text, which needs the user's approval)
   - Acceptance: a unit test with `tests/fixtures/csrs/ca.pem`; `docs/screens.md` says it
   - security-reviewer
+  - Tried on kind v1.37.0, dry-run and cancelled: a temporary request `k8rs-tmp-ca` from `ca.pem`; both audit lines start the column with `asks to be a CA, user "jane"`. Deleted again.
+  - Decided by recommendation (unattended run), user to review:
+    - What the line says. Options: (a) only that it asks to be a CA; (b) the whole row `Asks for`. Taken: (a): (b) would change what tests of earlier boxes expect. The usages and the lifetime are still not in the audit log.
+    - The words and the place. Options: (a) `a CA`, as in the dialog; (b) `asks to be a CA`, first in the column. Taken: (b): the line outlives the request, and `a CA` would read as if the signer had made it one. It has no quotes, so no name in the request can pass for it.
+    - A request that does not ask to be a CA: nothing is said, as in the dialog.
 
 - [ ] Leaving k8rs does not wait for a disk that hangs
   - Found by the security review of "Rollout restart from the UI", from reading, not reproduced: `finish_op` (`src/main.rs`) waits at most 2 s, but an audit line that blocks (a hung network mount) keeps a runtime worker busy, and dropping the `Runtime` in `run_in_terminal` then waits without a limit. The terminal is already restored, so Ctrl+C still ends it.

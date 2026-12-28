@@ -1276,6 +1276,7 @@ pub(super) mod tests {
                 names: None,
                 signer: signer.into(),
                 asks: "client auth · lifetime up to signer".into(),
+                ca: false,
                 requester: "kubernetes-admin".into(),
             })),
         };

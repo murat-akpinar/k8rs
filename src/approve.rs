@@ -82,8 +82,9 @@ pub struct Approval {
     // Hosts, addresses and the like that it would be valid for.
     pub names: Option<String>,
     pub signer: String,
-    // The usages and the lifetime.
+    // The usages and the lifetime, and that it asks to be a CA.
     pub asks: String,
+    pub ca: bool,
     pub requester: String,
 }
 
@@ -93,8 +94,9 @@ impl Approval {
     pub fn about(&self) -> String {
         let names = self.names.as_ref();
         let names = names.map_or(String::new(), |names| format!("names {names:?}, "));
+        let ca = if self.ca { "asks to be a CA, " } else { "" };
         format!(
-            "user {:?}, groups {:?}, {names}signer {:?}",
+            "{ca}user {:?}, groups {:?}, {names}signer {:?}",
             self.user, self.groups, self.signer
         )
     }
@@ -315,6 +317,7 @@ struct Names {
     groups: String,
     signer: String,
     asks: String,
+    ca: bool,
     // Of a serving certificate also when there are none: they are what it is for.
     valid_for: Option<String>,
 }
@@ -364,6 +367,7 @@ fn names(csr: &CertificateSigningRequest) -> Result<Names, &'static str> {
         groups: listed(&groups),
         signer: shown(csr.spec.signer_name.as_bytes()).ok_or(NOT_WHOLE)?,
         asks: asks(&csr.spec, &asked).ok_or(NOT_WHOLE)?,
+        ca: asked.ca,
         valid_for: told.then(|| listed(&asked.hosts)),
     };
     let rows = |text: &str| hard_wrap(text, NAME_ROOM, NAME_ROOM).len();
@@ -422,6 +426,7 @@ pub fn approval(csr: &CertificateSigningRequest) -> Result<(String, Approval), S
         names: names.valid_for,
         signer: names.signer,
         asks: names.asks,
+        ca: names.ca,
         requester: bounded(csr.spec.username.as_deref().unwrap_or("–")),
     };
     Ok((text, approval))
@@ -467,6 +472,7 @@ mod tests {
             names: None,
             signer: CLIENT.into(),
             asks: "none · lifetime up to signer".into(),
+            ca: false,
             requester: "helpdesk".into(),
         };
         assert_eq!(seen, expected);
@@ -941,6 +947,29 @@ mod tests {
         assert_eq!(
             about(&forged),
             r#"user "jane\" signer \"x", groups "none", signer "kubernetes.io/kube-apiserver-client""#
+        );
+    }
+
+    #[test]
+    fn the_audit_log_says_when_a_request_asks_to_be_a_ca() {
+        let about = |request: &str| {
+            let csr = csr(request, "example.com/s", json!({}));
+            approval(&csr).unwrap().1.about()
+        };
+        assert_eq!(
+            about(include_str!("../tests/fixtures/csrs/ca.pem")),
+            r#"asks to be a CA, user "jane", groups "none", signer "example.com/s""#
+        );
+        assert_eq!(
+            about(include_str!("../tests/fixtures/csrs/not-ca.pem")),
+            r#"user "jane", groups "none", signer "example.com/s""#
+        );
+        // Neither a name nor a usage of the spec can pass for it.
+        let mut forged = built(&[rdn(&CN, "asks to be a CA")], &[]);
+        forged.spec.usages = Some(vec!["a CA".into()]);
+        assert_eq!(
+            approval(&forged).unwrap().1.about(),
+            r#"user "asks to be a CA", groups "none", signer "kubernetes.io/kube-apiserver-client""#
         );
     }
 

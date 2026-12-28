@@ -4097,7 +4097,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 - Decided meanwhile: `× k8rs-pending does not wait for an approval any more: it is Denied.` (or what kubectl shows under CONDITION). Changed between the read and the call: `× Not done.` and `k8rs-pending changed at the same moment. Close this and try again.`
 - Without the right: `× You may not do this: 403, patch certificatesigningrequests/approval.` Without the right for that signer the server's own reason stands under `Dry-run rejected…`.
 - There is no empty row above the lower border, so that the box fits 80×24. When even the box without empty rows is too high, `Context` and the typed name keep only their end, on one row.
-- From the dry-run on, each audit line says whose certificate it is, in a column before the outcome: `user "jane", groups "devs, ops", signer "kubernetes.io/kube-apiserver-client"`, with `names "…"` before the signer when the dialog has that row.
+- From the dry-run on, each audit line says whose certificate it is, in a column before the outcome: `user "jane", groups "devs, ops", signer "kubernetes.io/kube-apiserver-client"`, with `names "…"` before the signer when the dialog has that row. When the request asks to be a CA, the column starts with `asks to be a CA, `, without quotes, so that no name can pass for it. The other usages and the lifetime are not in it. **The CA was added 2026-12-29 in an unattended run, user to review.**
 - Status line: `✓ k8rs-pending was approved`. The row then says what the signer did with it.
 - Key line, only on a request that waits: `←/→ report   j/k move   a approve   ? help   q quit`.
 

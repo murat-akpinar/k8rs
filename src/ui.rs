@@ -2918,6 +2918,7 @@ mod tests {
             names: None,
             signer: "s".into(),
             asks: "a".into(),
+            ca: false,
             requester: "helpdesk".into(),
         };
         let checked = crate::ops::Checked {
