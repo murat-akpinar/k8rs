@@ -471,6 +471,7 @@ pub(super) mod tests {
             to: Some(GoBack {
                 content: 0,
                 revision: 1,
+                replica_set: "web-0".into(),
                 text: text.into(),
                 images: images
                     .iter()

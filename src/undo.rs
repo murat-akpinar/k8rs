@@ -16,6 +16,9 @@ use crate::restart::{number, paused, replacing};
 #[derive(Clone, Debug, PartialEq)]
 pub struct GoBack {
     pub revision: i64,
+    // The name of its ReplicaSet, which its pods carry: an adopted one gives them no hash, and one that
+    // is made again has another uid.
+    pub replica_set: String,
     pub text: String,
     // The changed ones first.
     pub images: Vec<Image>,
@@ -116,6 +119,7 @@ pub fn go_back(target: &Target, deploy: &DynamicObject, rs: &DynamicObject) -> (
     (template.to_string(), &cause).hash(&mut hasher);
     let to = GoBack {
         revision,
+        replica_set: rs.metadata.name.clone().unwrap_or_default(),
         text: format!(
             "{name} goes back to its previous version, revision {revision}. {}",
             replacing(&name, &deploy.data)

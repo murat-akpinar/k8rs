@@ -9,12 +9,12 @@ use crate::follow::{
     is_new, is_ready, may_be_adopted, progress,
 };
 use crate::k8s::{ApiFailure, Failure, KindUpdate, Mark, bounded};
-use crate::ops::Target;
+use crate::ops::{Op, Target};
 use crate::owner::ReplicaSets;
 use crate::rules::Severity;
 
 // --- START FEATURE: follow-write ---
-// The restart or scale whose progress stands in the status line. It carries the id of its dialog,
+// The restart, undo or scale whose progress stands in the status line. It carries the id of its dialog,
 // so an answer about an older one is dropped; `App.status` is drawn over it and never replaced by it.
 pub struct Follow {
     pub id: u64,
@@ -23,7 +23,7 @@ pub struct Follow {
     // `None` when the pod list could not tell.
     before: Option<Before>,
     replica_sets: ReplicaSets,
-    // Of this restart; from the first look at the workload when the answer did not say.
+    // Of this restart or undo; from the first look at the workload when the answer did not say.
     template: Option<u64>,
     // What the status line says of the write until there is progress.
     accepted: String,
@@ -48,6 +48,9 @@ pub(super) fn pods_current(app: &App) -> bool {
 
 // When the write is sent, so no pod that it starts is among them.
 pub fn pods_before(app: &App, c: &Confirm) -> Option<Before> {
+    if let Op::RolloutUndo { to, .. } = &c.op {
+        return Some([to.as_ref()?.replica_set.clone()].into());
+    }
     let (target, goal) = (c.op.workload()?, goal_of(&c.op)?);
     let known = pods_current(app) && pods_known(app, &target.namespace);
     known.then(|| before(goal, &pods_of(app, target, &c.replica_sets)))
@@ -99,9 +102,9 @@ pub fn apply_followed(app: &mut App, id: u64, update: KindUpdate<Rollout>) {
     };
     let now = now.filter(|now| now.uid.as_ref() == Some(&f.target.uid));
     let label = f.target.label();
-    // Then the pods that come are not the ones this restart asked for.
+    // Then the pods that come are not the ones this write asked for.
     let changed = |asked| now.as_ref().is_some_and(|now| now.template != asked);
-    let undone = f.goal == Goal::Restart && f.template.is_some_and(changed);
+    let undone = f.goal.replaces() && f.template.is_some_and(changed);
     f.template = f.template.or(now.as_ref().map(|now| now.template));
     f.now = now;
     if undone {
@@ -135,6 +138,7 @@ fn overtaken(app: &mut App) {
     if let Some(f) = &app.follow {
         let what = match f.goal {
             Goal::Restart => "this restart was undone, replaced or paused",
+            Goal::Undo => "this rollback was undone, replaced or paused",
             Goal::Scale { .. } => "this scale was undone or replaced",
         };
         let text = format!(
@@ -192,7 +196,7 @@ pub fn refresh_follow(app: &mut App) {
         return;
     };
     let (label, namespace) = (f.target.label(), &f.target.namespace);
-    if f.goal == Goal::Restart && now.replaced <= 0 {
+    if f.goal.replaces() && now.replaced <= 0 {
         return nothing_to_follow(app);
     }
     if !pods_known(app, namespace) {
@@ -260,6 +264,7 @@ mod tests {
     use crate::k8s::TableRow;
     use crate::ops::{Checked, Outcome, Verdict};
     use crate::theme::{Flavour, theme};
+    use crate::undo::GoBack;
     use k8s_openapi::jiff::Timestamp;
     use k8s_openapi::serde_json::{from_value, json};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -353,23 +358,7 @@ mod tests {
         };
         let id = a.resources.id;
         apply_kind(&mut a, id, KindUpdate::Listed(vec![web]));
-        press(&mut a, KeyCode::Char('t'));
-        let verdict = Verdict {
-            allowed: true,
-            message: "m".into(),
-        };
-        let checked = Checked {
-            plan: None,
-            undo: None,
-            owner: None,
-            replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
-            consequence: None,
-            needs_name: false,
-            verdict,
-        };
-        apply_op(&mut a, 1, OpAnswer::Checked(Ok(checked)));
-        saw_confirm(&mut a, true);
-        press(&mut a, KeyCode::Enter);
+        confirm(&mut a, 't', None, replica_sets);
         // It is here before the answer to the write.
         see(
             &mut a,
@@ -382,6 +371,26 @@ mod tests {
         };
         apply_op(&mut a, 1, OpAnswer::Sent(Ok(outcome)));
         a
+    }
+
+    fn confirm(a: &mut App, key: char, undo: Option<GoBack>, replica_sets: &[&str]) {
+        press(a, KeyCode::Char(key));
+        let verdict = Verdict {
+            allowed: true,
+            message: "m".into(),
+        };
+        let checked = Checked {
+            plan: None,
+            undo: undo.map(Box::new),
+            owner: None,
+            replica_sets: Ok(replica_sets.iter().map(|&uid| (uid.into(), true)).collect()),
+            consequence: None,
+            needs_name: false,
+            verdict,
+        };
+        apply_op(a, 1, OpAnswer::Checked(Ok(checked)));
+        saw_confirm(a, true);
+        press(a, KeyCode::Enter);
     }
 
     fn sent() -> App {
@@ -852,5 +861,180 @@ mod tests {
         assert!(a.follow.is_none() && line(&a).is_none());
         told(&mut a, KindUpdate::Listed(vec![set(2)]));
         assert!(line(&a).is_none());
+    }
+
+    // `prev-…` is of the version that the undo goes back to, `bad-…` of the one it leaves.
+    fn version_pod(uid: &str, ready: bool) -> Pod {
+        let mut pod = match uid.starts_with("bad") && !ready {
+            true => stuck(uid),
+            false => pod(uid, ready),
+        };
+        let (name, rs) = match uid.starts_with("prev") {
+            true => ("web-5f", "u-prev"),
+            false => ("web-7c", "u-bad"),
+        };
+        let owner = &mut pod.metadata.owner_references.as_mut().unwrap()[0];
+        (owner.name, owner.uid) = (name.into(), rs.into());
+        let labels = pod.metadata.labels.as_mut().unwrap();
+        labels.insert("pod-template-hash".into(), name[4..].into());
+        pod
+    }
+
+    fn undone(pods: &[(&str, bool)]) -> App {
+        let mut a = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        a.tab = Tab::Resources;
+        give_ops(&mut a);
+        see_versions(&mut a, pods);
+        let web = TableRow {
+            namespace: Some("lab".into()),
+            name: "web".into(),
+            uid: Some("u-web".into()),
+            ..TableRow::default()
+        };
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(vec![web]));
+        let to = GoBack {
+            revision: 1,
+            replica_set: "web-5f".into(),
+            text: "c".into(),
+            images: vec![],
+            content: 0,
+        };
+        confirm(&mut a, 'u', Some(to), &["u-prev", "u-bad"]);
+        let outcome = Outcome {
+            ok: true,
+            template: Some(1),
+            message: "Done.".into(),
+        };
+        apply_op(&mut a, 1, OpAnswer::Sent(Ok(outcome)));
+        let accepted = "lab/web goes back to revision 1";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), accepted)));
+        a
+    }
+
+    fn see_versions(a: &mut App, pods: &[(&str, bool)]) {
+        see(
+            a,
+            pods.iter()
+                .map(|(uid, ready)| version_pod(uid, *ready))
+                .collect(),
+        );
+    }
+
+    fn undo_set(pods: i64) -> Rollout {
+        Rollout {
+            template: 1,
+            ..set(pods)
+        }
+    }
+
+    #[test]
+    fn an_undo_of_a_stuck_rollout_counts_the_pods_that_never_stopped() {
+        let mut a = undone(&[("prev-1", true), ("prev-2", true), ("bad-1", false)]);
+        told(&mut a, KindUpdate::Listed(vec![undo_set(2)]));
+        let done = "lab/web: all 2 pods of the previous version are ready";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), done)));
+        assert!(a.follow.as_ref().unwrap().over);
+    }
+
+    #[test]
+    fn an_undo_of_a_finished_rollout_counts_the_pods_that_come_back() {
+        let mut a = undone(&[("bad-1", true), ("bad-2", true)]);
+        told(&mut a, KindUpdate::Listed(vec![undo_set(2)]));
+        let of = |ready| format!("lab/web: {ready} of 2 pods of the previous version ready");
+        assert_eq!(line(&a), Some((None, of(0).as_str())));
+        see_versions(
+            &mut a,
+            &[("bad-1", true), ("prev-1", true), ("prev-2", false)],
+        );
+        assert_eq!(line(&a), Some((None, of(1).as_str())));
+        see_versions(&mut a, &[("prev-1", true), ("prev-2", true)]);
+        let done = "lab/web: all 2 pods of the previous version are ready";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), done)));
+    }
+
+    #[test]
+    fn an_undo_says_why_a_pod_of_the_previous_version_does_not_start() {
+        let mut a = undone(&[("bad-1", false)]);
+        told(&mut a, KindUpdate::Listed(vec![undo_set(1)]));
+        let going = "lab/web: 0 of 1 pods of the previous version ready";
+        assert_eq!(
+            line(&a),
+            Some((None, going)),
+            "the version it leaves is not asked"
+        );
+        let mut prev = version_pod("prev-1", false);
+        prev.status = stuck("prev-1").status;
+        see(&mut a, vec![version_pod("bad-1", false), prev]);
+        let (mark, text) = line(&a).unwrap();
+        assert_eq!(mark, Some(Mark::Error));
+        assert!(
+            text.starts_with(&format!("{going} · {WAITING}: ")),
+            "{text}"
+        );
+        see_versions(&mut a, &[("prev-1", true)]);
+        let done = "lab/web: the pod of the previous version is ready";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), done)));
+    }
+
+    #[test]
+    fn an_undo_waits_until_kubernetes_counts_on_its_pods() {
+        let mut a = undone(&[("bad-1", true)]);
+        see_versions(&mut a, &[("prev-1", true), ("prev-2", true)]);
+        let min_ready = 30;
+        let now = |available| Rollout {
+            min_ready,
+            available,
+            ..undo_set(2)
+        };
+        told(&mut a, KindUpdate::Listed(vec![now(1)]));
+        let ready = "lab/web: all 2 pods of the previous version are ready";
+        let wait = format!("{ready} · must stay ready for 30 s");
+        assert_eq!(line(&a), Some((None, wait.as_str())));
+        told(&mut a, KindUpdate::Applied(now(2)));
+        assert_eq!(line(&a), Some((Some(Mark::Ok), ready)));
+    }
+
+    #[test]
+    fn an_undo_that_does_not_hold_any_more_ends_it() {
+        let says =
+            "lab/web: this rollback was undone, replaced or paused, so it is not followed any more";
+        let paused = Rollout {
+            replaced: 0,
+            ..undo_set(2)
+        };
+        for later in [
+            Rollout {
+                template: 2,
+                ..set(2)
+            },
+            paused,
+        ] {
+            let mut a = undone(&[("bad-1", true)]);
+            told(&mut a, KindUpdate::Listed(vec![undo_set(2)]));
+            told(&mut a, KindUpdate::Applied(later));
+            assert_eq!(line(&a), Some((Some(Mark::Warn), says)));
+            assert!(a.follow.as_ref().unwrap().over);
+        }
+    }
+
+    #[test]
+    fn an_undo_without_pods_to_replace_says_only_that_it_was_accepted() {
+        let mut a = undone(&[]);
+        told(&mut a, KindUpdate::Listed(vec![undo_set(0)]));
+        let accepted = "lab/web goes back to revision 1";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), accepted)));
+        assert!(a.follow.is_none());
+    }
+
+    #[test]
+    fn an_undo_counts_the_pods_of_its_replicaset_when_that_was_made_again() {
+        let mut a = undone(&[("bad-1", true)]);
+        told(&mut a, KindUpdate::Listed(vec![undo_set(1)]));
+        let mut again = version_pod("prev-1", true);
+        again.metadata.owner_references.as_mut().unwrap()[0].uid = "u-again".into();
+        see(&mut a, vec![again]);
+        let done = "lab/web: the pod of the previous version is ready";
+        assert_eq!(line(&a), Some((Some(Mark::Ok), done)));
     }
 }

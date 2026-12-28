@@ -9,19 +9,27 @@ use kube::core::DynamicObject;
 
 use crate::k8s::{condition_true, labels_match};
 use crate::ops::{Op, Target, Workload};
-use crate::owner::{Owner, PodOwner, owner_of};
+use crate::owner::{Owner, PodOwner, controller, owner_of};
 use crate::restart::{number, on_nodes, pods, replaced, surge};
 
 pub const HASH_LABEL: &str = "pod-template-hash";
 const REVISION_LABEL: &str = "controller-revision-hash";
 
 // --- START FEATURE: rollout-progress ---
-// How far a restart or a scale is, in words. The numbers that are set come from the workload, what
+// How far a restart, an undo or a scale is, in words. The numbers that are set come from the workload, what
 // runs comes from its pods: only they tell a new pod from an old one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Goal {
     Restart,
+    Undo,
     Scale { from: i64 },
+}
+
+impl Goal {
+    // By a change of the template; a scale leaves it alone.
+    pub fn replaces(self) -> bool {
+        !matches!(self, Self::Scale { .. })
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -41,7 +49,8 @@ pub struct Rollout {
     pub template: u64,
 }
 
-// What tells the pods from before the write, see `mark`.
+// What tells the pods from before the write, see `mark`; of an undo the ReplicaSet it goes back to,
+// whose pods may never have stopped.
 pub type Before = HashSet<String>;
 
 // The pods that have not ended.
@@ -69,6 +78,7 @@ pub enum Progress {
 pub fn goal_of(op: &Op) -> Option<Goal> {
     match op {
         Op::RolloutRestart { .. } => Some(Goal::Restart),
+        Op::RolloutUndo { .. } => Some(Goal::Undo),
         Op::Scale { from, .. } => Some(Goal::Scale {
             from: i64::from(*from),
         }),
@@ -106,8 +116,9 @@ pub fn progress(goal: Goal, now: &Rollout, seen: &Counts) -> Progress {
     // The new pods that are here, and the ones that are still missing.
     let expected = seen.new + (now.pods - seen.stay).max(0);
     match goal {
-        Goal::Restart if now.replaced <= 0 => Progress::Nothing,
+        Goal::Restart | Goal::Undo if now.replaced <= 0 => Progress::Nothing,
         Goal::Restart => coming(now.replaced, now, seen),
+        Goal::Undo => back(now.replaced, now, seen),
         Goal::Scale { from } if now.pods > from => match seen.ready >= now.pods {
             true => came(running(now.pods), now, seen),
             false => coming(expected.max(now.pods - from), now, seen),
@@ -126,6 +137,15 @@ fn coming(new: i64, now: &Rollout, seen: &Counts) -> Progress {
         ready if ready < new => Progress::Going(format!("{ready} of {new} new pods ready")),
         _ if new == 1 => came("the new pod is ready".into(), now, seen),
         _ => came(format!("all {new} new pods are ready"), now, seen),
+    }
+}
+
+fn back(pods: i64, now: &Rollout, seen: &Counts) -> Progress {
+    const VERSION: &str = "of the previous version";
+    match seen.new_ready {
+        ready if ready < pods => Progress::Going(format!("{ready} of {pods} pods {VERSION} ready")),
+        _ if pods == 1 => came(format!("the pod {VERSION} is ready"), now, seen),
+        _ => came(format!("all {pods} pods {VERSION} are ready"), now, seen),
     }
 }
 
@@ -200,6 +220,7 @@ pub fn may_be_adopted(pod: &Pod, target: &Target, selector: &LabelSelector) -> b
 fn mark(goal: Goal, pod: &Pod) -> Option<&String> {
     match goal {
         Goal::Restart => template(pod),
+        Goal::Undo => controller(&pod.metadata).map(|rs| &rs.name),
         Goal::Scale { .. } => pod.metadata.uid.as_ref(),
     }
 }
@@ -218,7 +239,7 @@ pub fn before(goal: Goal, pods: &[&Pod]) -> Before {
 }
 
 pub fn is_new(goal: Goal, pod: &Pod, before: &Before) -> bool {
-    mark(goal, pod).is_some_and(|mark| !before.contains(mark))
+    mark(goal, pod).is_some_and(|mark| before.contains(mark) == (goal == Goal::Undo))
 }
 
 pub fn is_leaving(pod: &Pod) -> bool {
@@ -282,7 +303,7 @@ mod tests {
         };
         // Every new pod that is here is one more than there were.
         let new = match goal {
-            Goal::Restart => new_ready,
+            Goal::Restart | Goal::Undo => new_ready,
             Goal::Scale { from } => (here - from).max(0),
         };
         let seen = Counts {

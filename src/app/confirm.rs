@@ -644,7 +644,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
             if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
                 match &mut c.op {
                     Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
-                    Op::RolloutUndo { to, .. } => *to = checked.undo,
+                    Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
                     Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } => {}
@@ -1558,6 +1558,7 @@ mod tests {
         press(&mut a, KeyCode::Char('u'));
         let to = GoBack {
             revision: 1,
+            replica_set: "web-0".into(),
             text: "c".into(),
             images: vec![],
             content: 0,
@@ -1565,7 +1566,7 @@ mod tests {
         let OpAnswer::Checked(Ok(checked)) = passed(true) else {
             unreachable!()
         };
-        let undo = Some(to.clone());
+        let undo = Some(Box::new(to.clone()));
         apply_op(
             &mut a,
             1,

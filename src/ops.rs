@@ -338,7 +338,7 @@ pub struct Checked {
     // What stands behind the pod that would be deleted.
     pub owner: Option<Owner>,
     // The version a rollout undo goes back to.
-    pub undo: Option<GoBack>,
+    pub undo: Option<Box<GoBack>>,
     // It cannot be undone, so `Enter` is not enough.
     pub needs_name: bool,
     // What a drain would do, also when it is refused.
@@ -368,7 +368,7 @@ impl Told {
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
     pub ok: bool,
-    // What a restart made of the pod template, see `Rollout`.
+    // What a restart or an undo made of the pod template, see `Rollout`.
     pub template: Option<u64>,
     pub message: String,
 }
@@ -451,7 +451,7 @@ impl Ops {
             replica_sets: Ok(HashMap::new()),
             needs_name: told.as_ref().is_some_and(|told| told.needs_name),
             owner: told.as_ref().and_then(|told| told.owner.clone()),
-            undo: told.as_ref().and_then(Told::undo).cloned(),
+            undo: told.as_ref().and_then(Told::undo).cloned().map(Box::new),
             consequence: told.map(|told| told.text),
             plan: None,
             verdict,
@@ -876,8 +876,8 @@ async fn patch_undo(
         meta.remove("resourceVersion");
     }
     let patch = Patch::Strategic(patch);
-    within(API_TIMEOUT, api.patch(&target.name, params, &patch)).await?;
-    Ok(None)
+    let made = within(API_TIMEOUT, api.patch(&target.name, params, &patch)).await?;
+    Ok(Some(rollout(target.kind, &made).template))
 }
 
 async fn patch_cordon(
@@ -1311,7 +1311,10 @@ pub mod tests {
         assert!(checked.verdict.allowed, "{checked:?}");
         let text = checked.consequence.unwrap();
         assert!(text.starts_with("lab/web goes back to its previous version, revision 1. "));
-        let outcome = runtime.block_on(ops.apply(&undo(checked.undo))).unwrap();
+        assert_eq!(checked.undo.as_ref().unwrap().replica_set, "web-1");
+        let outcome = runtime
+            .block_on(ops.apply(&undo(checked.undo.map(|to| *to))))
+            .unwrap();
         assert!(outcome.ok, "{outcome:?}");
         let sent: Vec<String> = requests.try_iter().collect();
         assert_eq!(sent.len(), 8, "{sent:?}");
@@ -1342,15 +1345,35 @@ pub mod tests {
     }
 
     #[test]
+    fn an_undo_brings_back_the_template_it_made() {
+        const AFTER: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web",
+            "uid":"u-1"},"spec":{"replicas":2,"template":{"metadata":{"labels":{"a":"b"}}}}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub_with(|request| match request.starts_with("PATCH ") {
+            true => (200, AFTER),
+            false => versions(request),
+        });
+        let path = scratch("undo-template");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let to = runtime.block_on(ops.check(&undo(None))).unwrap().undo;
+        let to = to.map(|to| *to);
+        let outcome = runtime.block_on(ops.apply(&undo(to))).unwrap();
+        let after = k8s_openapi::serde_json::from_str(AFTER).unwrap();
+        let made = rollout(Workload::Deployment, &after).template;
+        assert_eq!((outcome.ok, outcome.template), (true, Some(made)));
+        clean(&path);
+    }
+
+    #[test]
     fn an_undo_that_would_go_somewhere_else_now_is_not_sent() {
         let runtime = Runtime::new().unwrap();
         let (url, requests) = stub_with(versions);
         let path = scratch("undo-else");
         let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
         let told = runtime.block_on(ops.check(&undo(None))).unwrap().undo;
-        let mut other_image = told.clone().unwrap();
+        let mut other_image = *told.clone().unwrap();
         other_image.images[0].old = Some("b:other".into());
-        let mut other_version = told.unwrap();
+        let mut other_version = *told.unwrap();
         other_version.revision = 3;
         requests.try_iter().for_each(drop);
         let mut other_template = other_version.clone();

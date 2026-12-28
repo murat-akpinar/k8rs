@@ -3823,7 +3823,7 @@ Refused, and nothing is sent (user, 2026-12-27):
 | the pod in Problems is not of the newest version any more | `×` web-1-x is not of the newest version of lab/web, so going back would not help it. |
 | somebody changed the Deployment while the change was on its way | `×` Not done. lab/web changed at the same moment. Close this and try again. |
 
-In Problems whether `u` helps is known only once the ReplicaSets were read, which happens when the pod's popup opens; it then has the row `u go back to revision 1 (busybox:1.36.1)`, without the image when that ReplicaSet could not be read. Where going back is no help the row is missing and `u` says why. On the row itself the key line does not name it: `u` reads first, then opens the dialog or says why not; when the versions could not be read: `× web-1-x: version unknown: you may not list replicasets (403)`. Once it is done the status line says `✓ lab/web goes back to revision 1`.
+In Problems whether `u` helps is known only once the ReplicaSets were read, which happens when the pod's popup opens; it then has the row `u go back to revision 1 (busybox:1.36.1)`, without the image when that ReplicaSet could not be read. Where going back is no help the row is missing and `u` says why. On the row itself the key line does not name it: `u` reads first, then opens the dialog or says why not; when the versions could not be read: `× web-1-x: version unknown: you may not list replicasets (403)`. Once it is done the status line says `✓ lab/web goes back to revision 1`, then how many pods of that version are ready (section "Status line"). They may never have stopped, when the newer version was stuck: then it is over at once, and the pods of the newer version that still stop are not waited for (user, 2026-12-28). It names no revision, because Kubernetes gives the version a new number.
 
 ### Cordon and uncordon (`o`)
 
@@ -4240,13 +4240,13 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 
 | State | Text |
 |---|---|
-| going on | `◌ lab/web: 1 of 2 new pods ready` · scaling down: `◌ lab/web: 2 pods still have to stop` (one pod: `1 pod still has to stop`) |
+| going on | `◌ lab/web: 1 of 2 new pods ready` · scaling down: `◌ lab/web: 2 pods still have to stop` (one pod: `1 pod still has to stop`) · going back: `◌ lab/web: 1 of 2 pods of the previous version ready` |
 | stuck | `× lab/web: 0 of 1 new pods ready · ImagePullBackOff: the image busybox:doesnotexist could not be pulled…` (the sentence of Problems) |
 | held up by what Problems has as a warning | the same with `◷`: `◷ lab/web: 0 of 1 new pods ready · Pending: no node can accept it: …` |
 | ready, but `minReadySeconds` is not over | `◌ lab/web: all 2 new pods are ready · must stay ready for 30 s` · `◌ lab/web: 3 pods are running · must stay ready for 30 s` |
-| done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` · one pod: `✓ lab/web: the new pod is ready`, `✓ lab/web: 1 pod is running` · scaled down, but a pod that is left is not ready: `✓ lab/web: 2 pods have stopped` (`1 pod has stopped`) |
+| done | `✓ lab/web: all 2 new pods are ready` · `✓ lab/web: 3 pods are running` · `✓ lab/web: every pod has stopped` · one pod: `✓ lab/web: the new pod is ready`, `✓ lab/web: 1 pod is running` · scaled down, but a pod that is left is not ready: `✓ lab/web: 2 pods have stopped` (`1 pod has stopped`) · going back (user, 2026-12-28): `✓ lab/web: all 2 pods of the previous version are ready`, one pod: `✓ lab/web: the pod of the previous version is ready` |
 | the progress cannot be read | `◷ lab/web: restart accepted. Its progress cannot be shown: you may not list or watch deployments (403)` · `…: the pods of lab cannot be read` · `…: the pods of lab were not known when it was sent` · `…: you may not list replicasets (403)`, only when a pod matches the Deployment's selector and its ReplicaSet is not named after it |
-| the write does not hold any more (`rollout undo`, another restart, a new image, a pause, another number) | `◷ lab/web: this restart was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this scale was undone or replaced, so it is not followed any more` |
+| the write does not hold any more (`rollout undo`, another restart, a new image, a pause, another number) | `◷ lab/web: this restart was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this rollback was undone, replaced or paused, so it is not followed any more` · `◷ lab/web: this scale was undone or replaced, so it is not followed any more` |
 | a restart was accepted | `✓ lab/web: restart accepted`; `◷ lab/web: restart accepted. The audit log has no line for this result: <reason>` |
 | a scale was accepted | `✓ lab/web: scaling to 3 accepted`, with the same ending when the audit log has no line |
 | `t` or `s` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog opens; any key stops the waiting |

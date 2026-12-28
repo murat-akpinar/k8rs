@@ -2320,12 +2320,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - When Problems reads the versions. Options: (a) when the popup opens or `u` is pressed; (b) for every selected row. Taken: (a).
     - The four refusals that were not drawn: approved.
 
-- [ ] Progress after a rollout undo
+- [x] Progress after a rollout undo
   - Uses: `Goal`, `goal_of`, `is_new` (`src/follow.rs`); `Op::RolloutUndo`; the status line of `App.follow`
   - Now the status line says only `lab/web goes back to revision 1`. The pods of the version it goes back to can be running already (a stuck rollout keeps them), so "new pod" cannot mean "not there before", as it does for a restart: it means the `pod-template-hash` of that version's ReplicaSet.
   - Produces: `Goal::Undo` and its wording in `docs/screens.md`, approved by the user first
   - Acceptance: unit tests for an undo of a stuck rollout (the old pods still run) and of a finished one
   - Acceptance, with writes enabled: tui-snapshot of both on `lab/web`
+  - A pod is told by the name of its ReplicaSet, not by the hash: the pods of an adopted ReplicaSet have no hash. Not by the uid either: a ReplicaSet that is deleted meanwhile comes back with another one (from the review).
+  - Decisions (user, 2026-12-28), texts in `docs/screens.md`: "pods of the previous version", without a revision; done once enough of them are ready, as for a restart.
 
 - [ ] Terminal hand-over: one way to leave and re-enter the TUI
   - Uses: the `terminal-lifecycle` feature in `src/main.rs`
