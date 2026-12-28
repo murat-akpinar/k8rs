@@ -51,6 +51,15 @@ pub(super) fn head(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Sectio
     (String::new(), rows)
 }
 
+// For a kind whose annotation values are hidden (`Shown::HIDES_ANNOTATIONS`).
+fn head_with_note_keys(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Section {
+    let (title, mut rows) = head(meta, facts, now);
+    for (_, note) in rows.iter_mut().filter(|(key, _)| key == "Annotation") {
+        note.truncate(note.find('=').unwrap_or(note.len()));
+    }
+    (title, rows)
+}
+
 // Images and sizes only: env values are never read here, and the stored object has them blanked.
 fn template_section(template: &PodTemplateSpec) -> Section {
     let spec = template.spec.as_ref();
@@ -132,6 +141,10 @@ pub fn whole<K: Shown>(obj: &K) -> K {
     let mut obj = obj.clone();
     obj.pod_spec_mut().into_iter().for_each(mask_env);
     trim_meta(obj.meta_mut());
+    if K::HIDES_ANNOTATIONS {
+        let notes = obj.meta_mut().annotations.iter_mut().flatten();
+        notes.for_each(|(_, value)| value.clear());
+    }
     obj.inner_metas_mut().into_iter().for_each(trim_meta);
     obj
 }
@@ -603,7 +616,7 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
     let tls: Vec<Row> = spec.tls.iter().flatten().map(tls_line).collect();
     let section = |name: &str, rows: Vec<Row>| (!rows.is_empty()).then(|| (name.to_owned(), rows));
     let sections = vec![
-        Some(head(&ing.metadata, facts, now)),
+        Some(head_with_note_keys(&ing.metadata, facts, now)),
         section("Rules", rules),
         section("TLS", tls),
     ];
@@ -838,7 +851,7 @@ pub fn describe_service(obj: &Service, events: &[Event], now: Timestamp) -> Desc
         .map(|p| row("", &port_line(p)))
         .collect();
     let ports = (!lines.is_empty()).then(|| ("Ports".to_owned(), lines));
-    let sections = vec![Some(head(&obj.metadata, facts, now)), ports];
+    let sections = vec![Some(head_with_note_keys(&obj.metadata, facts, now)), ports];
     finish("Service", &obj.metadata, sections, events, now)
 }
 // --- END FEATURE: describe-workloads ---

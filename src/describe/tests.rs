@@ -4,6 +4,7 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Service};
+use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelectorRequirement;
 use k8s_openapi::serde_json::{self, Value, from_value, json};
 
@@ -1142,4 +1143,37 @@ fn a_long_configmap_key_is_cut_so_its_size_stays_on_an_80_column_screen() {
     let line = &view.sections[1].1[0].1;
     assert!(line.ends_with("…  3 bytes · binary"), "{line}");
     assert!(line.chars().count() < 76, "{line}");
+}
+
+#[test]
+fn an_ingress_and_a_service_describe_only_the_keys_of_their_annotations() {
+    let object = json!({"metadata": {"name": "web", "annotations": {
+        "nginx.ingress.kubernetes.io/configuration-snippet": "x \"made-up\"",
+        "empty": "", "team": "made-up=core", LAST_APPLIED: "made-up"
+    }}});
+    let ingress: Ingress = from_value(object.clone()).unwrap();
+    let service: Service = from_value(object).unwrap();
+    for held in [
+        whole(&ingress).metadata.annotations,
+        whole(&service).metadata.annotations,
+    ] {
+        assert!(!format!("{held:?}").contains("made-up"), "{held:?}");
+    }
+    for view in [
+        describe_ingress(&ingress, &[], now()),
+        describe_ingress(&whole(&ingress), &[], now()),
+        describe_service(&service, &[], now()),
+        describe_service(&whole(&service), &[], now()),
+    ] {
+        let notes = rows(&view, "").iter().filter(|(k, _)| k == "Annotation");
+        let notes: Vec<_> = notes.map(|(_, v)| v.as_str()).collect();
+        assert_eq!(
+            notes,
+            [
+                "empty",
+                "nginx.ingress.kubernetes.io/configuration-snippet",
+                "team"
+            ]
+        );
+    }
 }

@@ -2400,7 +2400,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - When a login runs out later, the text above stands over every tab. Options: (a) a notice over the data; (b) the whole-screen block. Taken: (a): the data already read stays readable.
     - Two texts that were not in the box: the title `The login program gave no login`, and on Resources `This list is read once you are logged in again.`
 
-- [ ] Hide what the hiding rule does not cover yet (from the review of hidden values, 2026-12-28)
+- [x] Hide what the hiding rule does not cover yet (from the review of hidden values, 2026-12-28)
   - The choice was left to Claude (user, 2026-12-28). `docs/screens.md` gets the new rules in the same commit.
   - Uses: `is_hidden_annotation` (`src/describe.rs`), `hide_in_message`, `message_text`, `strip_control` (`src/k8s.rs`), `Failure::from_error` (`src/k8s/failure.rs`), `misleads` (`src/audit.rs`)
   - Produces:
@@ -2412,6 +2412,24 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Every fake secret in a test starts with `made-up`; `check-secrets.sh` lets only those through without asking.
   - Acceptance: unit tests with made-up values: `configuration-snippet` with an `Authorization` header (hidden, and shown after `v`), `https://admin:made-up@nas.example/share`, a webhook's denial that repeats a mount option, a name with U+202E and one with U+2028
   - Acceptance: tui-snapshot of the YAML and the describe of an Ingress on kind, before and after `v`
+  - security-reviewer
+  - Found: the Windows message is real. hcsshim v0.8.6 (`internal/hcs/errors.go`) writes `(extra info: {…})`, and a public log of a failed start shows the arguments and the whole environment in it; hcsshim's `main` no longer writes it there. So it is hidden, to the end of the message.
+  - The code review and the security review found passwords that look like a port (`https://a:12/made-up@…`), cut messages, a command inside the quotes of an address, what Go repeats after `invalid port`, and joiners between plain letters: fixed, each with a test.
+  - Known limit: an address without a scheme (`user:password@tcp(db:3306)/x`) is hidden only after `parse "` and `Location header "`. In `https://a:12?…@host` the `a:12` before the `?` stays.
+  - Decided by recommendation (unattended run), user to review:
+    - Which addresses count. Options: (a) only `http://` and `https://`, as for the query until now; (b) every scheme. Taken: (b), for the query too: `amqp://` and `postgres://` addresses hold passwords as often.
+    - A password with an unescaped `/`, `?`, `#` or `@`. Options: (a) hide only up to the first `@` before the path; (b) hide up to the last `@`, and the host too when a `?` comes before it. Taken: (b): it hides too much rather than too little. A host with a port and an `@` in its path (`https://npm.example:4873/@scope/x`) loses its name in a message.
+    - An address with a port and an `@` only in its query (`http://10.0.0.1:81/h?mail=a@b`). Options: (a) hide the host as well; (b) hide the query only. Taken: (b): a failed probe must still say which address it was.
+    - A message that ends inside an address such as `docker://nginx:1.25-alpine`. Options: (a) show it; (b) hide it, because a cut password looks the same. Taken: (b).
+    - Annotations that repeat the object (`last-applied-configuration`) on an Ingress or a Service. Options: (a) left out until `v`, as on every kind; (b) key shown, value hidden. Taken: (a): one rule for all kinds.
+    - Describe of an Ingress and a Service. Options: (a) one `Annotation` row per key; (b) one row with all keys. Taken: (a): the same rows as every other describe.
+    - U+200C and U+200D. Options: (a) keep both everywhere; (b) keep them only after a character that is not ASCII, where they are spelling or part of an emoji. Taken: (b): between plain letters they are not seen, and a name could pass for another.
+
+- [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of the box above, 2026-12-29)
+  - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.
+  - Uses: `drop_infrastructure_annotations` (`src/yaml.rs`), `HIDDEN`
+  - Needs the user's approval first: the test `a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed` (`src/yaml/tests.rs`) expects `team: core` to be visible, and that would change to `team: <hidden · v reveals>`.
+  - Acceptance: a unit test with a made-up value, hidden, and shown after `v`; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] Decision: edit (diff, temp files, env values)
@@ -2449,6 +2467,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
     2. show the diff between the dry-run result and the current object
     3. confirm, then replace, with the audit lines of decision 016
+  - Look first at what the API server repeats when it refuses an edit: `Invalid value: …` may hold a whole object, env values included, and `hide_in_message` does not know that form (an assumption from the review of hidden values, not tried).
   - After a rejected dry-run `m` opens the same text again, so the temp directory lives until that dialog closes; after a conflict it is not offered. Acceptance: a test or a run with the scratch `EDITOR` shows the text is kept, and that the directory is gone after `Esc`.
   - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.
   - security-reviewer

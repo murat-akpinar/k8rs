@@ -143,6 +143,7 @@
 - Open a shell in a pod's container
 - Forward a port of a pod to this computer
 - Keep a login program away from the open screen
+- Hide passwords in addresses, server messages and annotations
 
 ### Fixes
 

@@ -96,6 +96,9 @@ fn drop_hidden_annotations(meta: &mut ObjectMeta) {
 }
 
 pub trait Shown: Resource + Serialize + Clone + PartialEq {
+    // Whether an annotation of this kind can hold a password as a setting: an ingress controller's
+    // snippet, a load balancer's options. Then the keys are shown and the values need `v`.
+    const HIDES_ANNOTATIONS: bool = false;
     fn pod_spec_mut(&mut self) -> Option<&mut PodSpec> {
         None
     }
@@ -145,6 +148,7 @@ impl Shown for Node {
 }
 
 impl Shown for Service {
+    const HIDES_ANNOTATIONS: bool = true;
     fn messages_mut(&mut self) -> Vec<&mut String> {
         let conditions = self.status.iter_mut().flat_map(|s| &mut s.conditions);
         conditions.flatten().map(|c| &mut c.message).collect()
@@ -170,7 +174,9 @@ impl Shown for PersistentVolumeClaim {
     }
 }
 
-impl Shown for Ingress {}
+impl Shown for Ingress {
+    const HIDES_ANNOTATIONS: bool = true;
+}
 impl Shown for IngressClass {}
 impl Shown for NetworkPolicy {}
 
@@ -385,6 +391,9 @@ pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
         obj.inner_metas_mut()
             .into_iter()
             .for_each(drop_hidden_annotations);
+        if K::HIDES_ANNOTATIONS {
+            hide(obj.meta_mut().annotations.as_mut());
+        }
         obj.mask_values();
         for message in obj.messages_mut() {
             *message = hide_in_message(message, HIDDEN);

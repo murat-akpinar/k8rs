@@ -28,12 +28,6 @@ pub struct AuditEntry {
     pub outcome: String,
 }
 
-// Not control characters, but some viewers break the line at the first two, and the others
-// reorder the text around them.
-fn misleads(c: char) -> bool {
-    matches!(c, '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
 pub fn audit_line(entry: &AuditEntry) -> String {
     let at = entry.at.to_string();
     [
@@ -45,7 +39,7 @@ pub fn audit_line(entry: &AuditEntry) -> String {
         &entry.kubectl,
         &entry.outcome,
     ]
-    .map(|field| cut_line(&field.replace(misleads, "")))
+    .map(cut_line)
     .join("\t")
 }
 

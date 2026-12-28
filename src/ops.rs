@@ -2001,6 +2001,25 @@ pub mod tests {
     }
 
     #[test]
+    fn a_refusal_hides_the_mount_options_it_repeats() {
+        let denied = || {
+            api_error(
+                403,
+                "denied the request: Mounting arguments: -o password=made-up\nOutput: no",
+            )
+        };
+        let says = "denied the request: Mounting arguments: …Output: no";
+        assert_eq!(
+            verdict(&op(), Err(denied())).message,
+            format!("Dry-run rejected, so nothing was changed.\n{says}")
+        );
+        assert_eq!(
+            outcome(&op(), Err(denied())).message,
+            format!("Not done.\n{says}")
+        );
+    }
+
+    #[test]
     fn a_check_ends_with_the_read_when_a_restart_makes_no_sense() {
         let runtime = Runtime::new().unwrap();
         let anew = r#"{"metadata":{"name":"web","uid":"u-2"},"spec":{}}"#;

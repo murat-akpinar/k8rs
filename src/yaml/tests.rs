@@ -722,3 +722,36 @@ fn commands_and_arguments_are_hidden_until_revealed() {
     check(&deployment);
     check(&cron);
 }
+
+const SNIPPET_KEY: &str = "nginx.ingress.kubernetes.io/configuration-snippet";
+const SNIPPET: &str = "proxy_set_header Authorization \"Basic made-up\";";
+
+fn with_snippet() -> serde_json::Value {
+    json!({"metadata": {"name": "web", "annotations": {
+        SNIPPET_KEY: SNIPPET, "team": "made-up-team", LAST_APPLIED: "made-up-copy"
+    }}})
+}
+
+#[test]
+fn annotation_values_of_an_ingress_and_a_service_are_hidden_until_revealed() {
+    fn check<K: Shown + k8s_openapi::serde::de::DeserializeOwned>() {
+        let obj: K = from_value(with_snippet()).unwrap();
+        let hidden = yaml_doc::<K, false>(&obj);
+        let all = text(&hidden);
+        assert!(hidden.hidden && !all.contains("made-up"), "{all}");
+        assert!(!all.contains(LAST_APPLIED), "{all}");
+        for key in [SNIPPET_KEY, "team"] {
+            assert!(all.contains(&format!("{key}: {HIDDEN}")), "{all}");
+        }
+        let shown = text(&yaml_doc::<K, true>(&obj));
+        assert_eq!(shown.matches("made-up").count(), 3, "{shown}");
+        assert!(!shown.contains(HIDDEN), "{shown}");
+    }
+    check::<Ingress>();
+    check::<Service>();
+}
+
+#[test]
+fn an_ingress_without_annotations_has_nothing_to_reveal() {
+    assert!(!yaml_doc::<Ingress, false>(&Ingress::default()).hidden);
+}

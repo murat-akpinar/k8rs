@@ -177,15 +177,25 @@ pub fn pod_scope(namespace: Option<&str>) -> String {
     namespace.map_or_else(|| "all namespaces".into(), |ns| format!("namespace {ns}"))
 }
 
+// Not control characters, but they reorder the text around them, break the line in some viewers or
+// are not seen at all, so a name could pass for another one.
+fn misleads(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e01ef}')
+}
+
 // The rest is for characters ratatui and terminals disagree on, which would leave old cells on
 // screen: the emoji style U+FE0F and skin tones go, and a half-width voicing mark becomes the
 // combining one, or the full-width one where there is no letter to combine with.
 pub fn strip_control(s: &str) -> String {
-    const EMOJI_STYLE: char = '\u{fe0f}';
     let mut out = String::with_capacity(s.len());
-    let dropped = |c: char| c.is_control() || matches!(c, EMOJI_STYLE | '\u{1f3fb}'..='\u{1f3ff}');
+    let dropped = |c: char| c.is_control() || misleads(c) || matches!(c, '\u{1f3fb}'..='\u{1f3ff}');
     for c in s.chars().filter(|&c| !dropped(c)) {
         let follows = out.ends_with(|p: char| !p.is_whitespace());
+        // Spelling in Persian or Hindi, or part of an emoji; unseen anywhere else.
+        let joins = |p: char| !p.is_ascii() && (c == JOINER || p < '\u{2000}');
+        if matches!(c, JOINER | NON_JOINER) && !out.ends_with(joins) {
+            continue;
+        }
         out.push(match c {
             '\u{ff9e}' if follows => '\u{3099}',
             '\u{ff9f}' if follows => '\u{309a}',
@@ -202,6 +212,7 @@ pub fn strip_control(s: &str) -> String {
 }
 
 const JOINER: char = '\u{200d}';
+const NON_JOINER: char = '\u{200c}';
 
 // Alone, the first nine are 1 cell in ratatui and 2 in terminals, the others 2 and 1.
 const MISMEASURED: [char; 19] = [
@@ -266,7 +277,7 @@ pub fn error_text(err: &anyhow::Error) -> String {
     if let Some(text) = causes.find_map(unsupported_proxy) {
         return text;
     }
-    bounded(&format!("{err:#}"))
+    bounded_message(Some(&format!("{err:#}")))
 }
 
 const UNSUPPORTED_PROXY: &str = "k8rs does not support the configured proxy";
@@ -340,9 +351,9 @@ pub(crate) fn bounded(text: &str) -> String {
 // --- END FEATURE: safe-error-text ---
 
 // --- START FEATURE: hide-in-message ---
-// A message repeats the address of a failed probe or hook, the command that could not run or the
-// options of a mount; each can hold a token or password (security.md). Run it on the raw text,
-// before any cut; what has no visible end is hidden to the end. One forward pass: it can be huge.
+// A message repeats an address, the command that could not run or the options of a mount; each can
+// hold a token or password (security.md). Run it on the raw text, before any cut; what has no
+// visible end is hidden to the end. One forward pass: it can be huge.
 struct Opening {
     start: &'static str,
     // None: Go quotes the text, so its closing quote ends it.
@@ -358,7 +369,10 @@ const fn opening(start: &'static str, end: Option<&'static str>, is_command: boo
     }
 }
 
-const OPENINGS: [Opening; 15] = [
+// In no message, so the text is hidden to the end.
+const NO_END: &str = "\0";
+
+const OPENINGS: [Opening; 18] = [
     // The kubelet quotes the container's name, so the ends hold its first quote.
     opening("HTTP lifecycle hook (", Some(") for Container \""), false),
     // A redirect address Go could not parse: written twice, both times without a scheme.
@@ -381,6 +395,12 @@ const OPENINGS: [Opening; 15] = [
     opening("rbd-nbd args: [", Some("], rbd error output: "), true),
     opening("cryptsetup args: [", Some("]: "), true),
     opening("args: [", Some("] stderr: "), true),
+    // hcsshim v0.8, on Windows: the command and the whole environment as JSON. An event is cut, so
+    // the last `}` may be one inside a value.
+    opening("extra info: {", Some(NO_END), true),
+    // Go repeats what a badly written password looked like.
+    opening("invalid port ", None, true),
+    opening("invalid URL escape ", None, true),
 ];
 
 pub(crate) fn hide_in_message(text: &str, with: &str) -> String {
@@ -388,13 +408,12 @@ pub(crate) fn hide_in_message(text: &str, with: &str) -> String {
     let mut rest = text;
     while let Some((start, end, is_command)) = next_span(rest) {
         let span = &rest[start..end];
-        let keep = if is_command {
-            Some(0)
+        out.push_str(&rest[..start]);
+        if is_command {
+            out.push_str(with);
         } else {
-            query_start(span)
-        };
-        out.push_str(&rest[..keep.map_or(end, |k| start + k)]);
-        out.push_str(keep.map_or("", |_| with));
+            push_address(&mut out, span, with);
+        }
         rest = &rest[end..];
         if let Some(path) = repeated_path(rest).filter(|_| is_command) {
             out.push_str(&rest[..path]);
@@ -422,6 +441,86 @@ pub(crate) fn bounded_message(message: Option<&str>) -> String {
     bounded(&message_text(message))
 }
 
+fn push_address(out: &mut String, address: &str, with: &str) {
+    let (before, after) = address.split_at(authority_start(address));
+    out.push_str(before);
+    let at = password_end(after).or_else(|| is_cut(address).then_some(after.len()));
+    if at.is_some() {
+        out.push_str(with);
+    }
+    let (password, host) = after.split_at(at.unwrap_or(0));
+    // An `@` after a `?`: either may be part of the password, so the host is not shown either.
+    if query_start(password).is_some() {
+        return;
+    }
+    let query = query_start(host);
+    out.push_str(&host[..query.unwrap_or(host.len())]);
+    out.push_str(query.map_or("", |_| with));
+}
+
+// Where the user or host starts.
+fn authority_start(address: &str) -> usize {
+    match address.split_once("://") {
+        Some((scheme, _)) if !scheme.contains(['/', '?', '%']) => scheme.len() + "://".len(),
+        _ if address.starts_with('/') => address.len() - address.trim_start_matches('/').len(),
+        _ => 0,
+    }
+}
+
+// What stands before the path, and what follows its last `:` unless that is inside an IPv6 address.
+fn host_and_port(authority: &str) -> (&str, Option<&str>) {
+    let host = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    let port = host.rsplit_once(':').map(|(_, port)| port);
+    (host, port.filter(|_| !host.ends_with(']')))
+}
+
+fn is_number(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+}
+
+// Where the `@` after a user and password is. An unescaped `/`, `?` or `#` in the password ends the
+// host early, and an address inside the path has its own password. What follows a port may be the
+// rest of a password too, but a query often holds an `@`: there only the query is hidden.
+fn password_end(authority: &str) -> Option<usize> {
+    let at = authority.rfind('@')?;
+    let (host, port) = host_and_port(authority);
+    let in_path = || query_start(&authority[..at]).is_none();
+    let hides = host.contains('@')
+        || port.is_some_and(|p| !is_number(p) || in_path())
+        || authority.contains("://");
+    hides.then_some(at)
+}
+
+// Whether an address ends inside its password: nothing follows a port that is none.
+fn is_cut(address: &str) -> bool {
+    let start = authority_start(address);
+    if !address[..start].ends_with("://") {
+        return false;
+    }
+    let text =
+        address[start..].trim_end_matches([':', ',', '.', ';', ')', '\'', '"', '`', '}', '>']);
+    let (host, port) = host_and_port(text);
+    host == text && port.is_some_and(|p| !is_number(p))
+}
+
+// Without quotes an address ends at a space; one in its password is told by the `@` in the next word.
+fn unquoted_end(body: &str) -> Option<usize> {
+    let end = body.find(char::is_whitespace)?;
+    let next = end + body[end..].len() - body[end..].trim_start().len();
+    let word = body[next..].split(char::is_whitespace).next()?;
+    let goes_on = is_cut(&body[..end]) && word.contains('@');
+    Some(if goes_on { next + word.len() } else { end })
+}
+
+// The quotes around an address without an opening may hold more than it, a command for example. A query is hidden to the quote.
+fn quoted_end(quoted: &str) -> usize {
+    let start = authority_start(quoted);
+    let at = start + password_end(&quoted[start..]).unwrap_or(0);
+    let space = quoted[at..].find(char::is_whitespace).map(|i| at + i);
+    let ends_early = space.filter(|&i| query_start(&quoted[..i]).is_none());
+    ends_early.unwrap_or(quoted.len())
+}
+
 // Go writes the `?` of a path it could not parse as `%3F`.
 fn query_start(address: &str) -> Option<usize> {
     let marks = [("?", 1), ("%3F", 3), ("%3f", 3)];
@@ -432,20 +531,29 @@ fn query_start(address: &str) -> Option<usize> {
 // Where the next address or command starts and ends, and whether it is a command.
 fn next_span(text: &str) -> Option<(usize, usize, bool)> {
     let mut starts = text.match_indices([
-        'h', 'H', 'l', 'L', 'p', 'P', 'e', 'E', 'c', 'C', 'm', 'M', 'a', 'A', 'r', 'R',
+        ':', 'i', 'I', 'h', 'H', 'l', 'L', 'p', 'P', 'e', 'E', 'c', 'C', 'm', 'M', 'a', 'A', 'r',
+        'R',
     ]);
     let (start, mark) = starts.find_map(|(i, _)| {
+        if text[i..].starts_with("://") {
+            return Some((scheme_start(&text[..i]), None));
+        }
         let (len, mark) = span_start(&text[i..])?;
-        Some((i + len, mark))
+        Some((i + len, Some(mark)))
     })?;
     let body = &text[start..];
     let is_command = mark.is_some_and(|m| m.is_command);
     let len = if let Some(end) = mark.and_then(|m| m.end) {
         span_end(body, end, is_command)
     } else if let Some(before) = text[..start].strip_suffix('"') {
-        closing_quote(body, backslashes(before))
+        let quoted = &body[..closing_quote(body, backslashes(before)).unwrap_or(body.len())];
+        Some(if mark.is_some() {
+            quoted.len()
+        } else {
+            quoted_end(quoted)
+        })
     } else {
-        body.find(char::is_whitespace)
+        unquoted_end(body)
     };
     let end = start + len.unwrap_or(body.len());
     Some((start, end, is_command))
@@ -470,23 +578,26 @@ fn span_end(body: &str, end: &str, is_command: bool) -> Option<usize> {
     Some(same.last().map_or(first, |(i, _)| i))
 }
 
-// How far into `text` the address or command starts; no mark is an address with a scheme.
-fn span_start(text: &str) -> Option<(usize, Option<&'static Opening>)> {
+fn scheme_start(before: &str) -> usize {
+    let scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+    before.trim_end_matches(scheme).len()
+}
+
+// How far into `text` the address or command after an opening starts.
+fn span_start(text: &str) -> Option<(usize, &'static Opening)> {
     let after = |start: &str| {
         let head = text.get(..start.len())?;
         head.eq_ignore_ascii_case(start)
             .then(|| &text[start.len()..])
     };
-    let marked = OPENINGS.iter().find_map(|mark| {
+    OPENINGS.iter().find_map(|mark| {
         let body = after(mark.start)?;
         let body = match mark.end {
             Some(_) => body,
             None => body.trim_start_matches('\\').strip_prefix('"')?,
         };
-        Some((text.len() - body.len(), Some(mark)))
-    });
-    let has_scheme = || after("http://").or_else(|| after("https://")).is_some();
-    marked.or_else(|| has_scheme().then_some((0, None)))
+        Some((text.len() - body.len(), mark))
+    })
 }
 
 fn backslashes(text: &str) -> usize {
@@ -1537,6 +1648,158 @@ mod tests {
     }
 
     #[test]
+    fn hide_in_message_hides_the_user_and_password_of_an_address() {
+        for (raw, shown) in [
+            (
+                "mount https://admin:made-up@nas.example/share failed",
+                "mount https://…@nas.example/share failed",
+            ),
+            (
+                r#"Get "https://admin:made-up@nas.example:8443/x?t=made-up": eof"#,
+                r#"Get "https://…@nas.example:8443/x?…": eof"#,
+            ),
+            (
+                r#"m: "Get \"https://made-up@nas.example/x\": eof""#,
+                r#"m: "Get \"https://…@nas.example/x\": eof""#,
+            ),
+            (
+                r#"dial "amqp://admin:made-up@mq.example:5672/": refused"#,
+                r#"dial "amqp://…@mq.example:5672/": refused"#,
+            ),
+            (
+                r#"parse "postgres+tls://admin:made-up@db.example:x/": invalid port ":x" after host"#,
+                r#"parse "postgres+tls://…@db.example:x/": invalid port "…" after host"#,
+            ),
+            // Go repeats what it took for the port or an escape.
+            (
+                r#"parse "https://a:made-up/x@nas.example": invalid port ":made-up" after host"#,
+                r#"parse "https://…@nas.example": invalid port "…" after host"#,
+            ),
+            (
+                r#"parse "https://a:p%ma@nas.example": invalid URL escape "%ma""#,
+                r#"parse "https://…@nas.example": invalid URL escape "…""#,
+            ),
+            (
+                r#"parse "admin:made-up@nas.example": first path segment in URL cannot contain colon"#,
+                r#"parse "…@nas.example": first path segment in URL cannot contain colon"#,
+            ),
+            // A password with a character that should have been escaped.
+            ("https://a:made/up@nas.example/x", "https://…@nas.example/x"),
+            ("https://a:made#up@nas.example/x", "https://…@nas.example/x"),
+            ("https://a:made@up@nas.example/x", "https://…@nas.example/x"),
+            (
+                "https://a:made@u/p@nas.example/x",
+                "https://…@nas.example/x",
+            ),
+            ("https://a:made?up@nas.example/x end", "https://… end"),
+            // One that looks like a port.
+            (
+                "https://a:12/made-up@nas.example/x",
+                "https://…@nas.example/x",
+            ),
+            (
+                "https://a:12#made-up@nas.example/x",
+                "https://…@nas.example/x",
+            ),
+            (
+                "https://a:/made-up@nas.example/x",
+                "https://…@nas.example/x",
+            ),
+            ("https://a:?made-up@nas.example/x end", "https://… end"),
+            ("https://a:12?made-up@nas.example/x", "https://a:12?…"),
+            // One with a space, and one that its sender cut.
+            (
+                "at https://a:made up@nas.example/x no",
+                "at https://…@nas.example/x no",
+            ),
+            (
+                r#"Get "https://a:made up@nas.example/x": no"#,
+                r#"Get "https://…@nas.example/x": no"#,
+            ),
+            (
+                "clone failed: https://admin:made-up",
+                "clone failed: https://…",
+            ),
+            // A command in the same quotes.
+            (
+                r#"failed "containerd://4f2a: exec: \"sh made-up\": not found""#,
+                r#"failed "containerd://4f2a: exec: \"…\": not found""#,
+            ),
+            ("https://a:made-up@nas.example/x?m=a@b end", "https://… end"),
+            (
+                "https://proxy.example/https://a:made-up@nas.example/x",
+                "https://…@nas.example/x",
+            ),
+        ] {
+            assert_eq!(hide_in_message(raw, "…"), shown);
+            assert_eq!(hide_in_message(shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
+    fn hide_in_message_leaves_an_at_sign_that_ends_no_password() {
+        for (raw, shown) in [
+            (
+                "https://npm.example/@scope/pkg said no",
+                "https://npm.example/@scope/pkg said no",
+            ),
+            (
+                "http://10.0.0.1:81/h?mail=a@b no",
+                "http://10.0.0.1:81/h?… no",
+            ),
+            ("http://[::1]/h?mail=a@b no", "http://[::1]/h?… no"),
+            (
+                "containerd://4f2a and nginx@sha256:12",
+                "containerd://4f2a and nginx@sha256:12",
+            ),
+            (":// a@b", ":// a@b"),
+            ("http://a:81: refused, a@b", "http://a:81: refused, a@b"),
+            ("(http://a.example:81), a@b", "(http://a.example:81), a@b"),
+            ("http://[fd00::1]: refused", "http://[fd00::1]: refused"),
+            (
+                "`http://a:81` {http://a:81} <http://a:81>",
+                "`http://a:81` {http://a:81} <http://a:81>",
+            ),
+            (
+                r#"parse "/l%zz y?t=made-up": bad"#,
+                r#"parse "/l%zz y?…": bad"#,
+            ),
+            (
+                r#"parse "http://a:x/b": bad"#,
+                r#"parse "http://a:x/b": bad"#,
+            ),
+            (
+                "https://id.example#jane@corp.example",
+                "https://id.example#jane@corp.example",
+            ),
+        ] {
+            assert_eq!(hide_in_message(raw, "…"), shown);
+        }
+    }
+
+    // As hcsshim v0.8 writes it for a container that did not start on Windows.
+    #[test]
+    fn hide_in_message_hides_the_command_and_environment_windows_repeats() {
+        for (raw, shown) in [
+            (
+                r#"container c encountered an error during CreateProcess: failure in a Windows system call: Unspecified error (0x80004005) extra info: {"CommandArgs":["cmd.exe","made-up"],"Environment":{"A":"made-up}"},"ConsoleSize":[0,0]} module=libcontainerd"#,
+                "container c encountered an error during CreateProcess: failure in a Windows system call: Unspecified error (0x80004005) extra info: {…",
+            ),
+            (
+                "CreateProcess c: failed\n(extra info: {\"CommandLine\":\"made-up\",\"Environment\":{}})",
+                "CreateProcess c: failed\n(extra info: {…",
+            ),
+            (
+                r#"failed extra info: {"CommandLine":"echo ${A}","Environment":{"A":"made-up"#,
+                "failed extra info: {…",
+            ),
+        ] {
+            assert_eq!(hide_in_message(raw, "…"), shown);
+            assert_eq!(hide_in_message(shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
     fn hide_in_message_leaves_a_message_without_a_command_or_a_query() {
         for text in [
             r#"failed to start exec "391c9c4c": OCI runtime exec failed"#,
@@ -1581,6 +1844,9 @@ mod tests {
             stat,
             hook,
             "mounting ",
+            "a://b ",
+            "://",
+            "a:b@",
         ] {
             let build = |size| part.repeat(size * 25 / part.len());
             assert_linear(build, |text| assert_eq!(&hide_in_message(text, "…"), text));
@@ -1660,6 +1926,43 @@ mod tests {
     fn strip_control_keeps_joiners_between_letters() {
         let text = "न\u{94d}\u{200d}त\u{94d}\u{200d}र";
         assert_eq!(strip_control(text), text);
+    }
+
+    #[test]
+    fn strip_control_drops_what_reorders_breaks_or_hides_in_text() {
+        assert_eq!(strip_control("web\u{202e}gnp"), "webgnp");
+        assert_eq!(strip_control("web\u{2028}api"), "webapi");
+        for c in [
+            '\u{ad}',
+            '\u{61c}',
+            '\u{180e}',
+            '\u{200b}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{2029}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{206f}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{e0001}',
+            '\u{e007f}',
+            '\u{34f}',
+            '\u{fe00}',
+            '\u{fe0e}',
+            '\u{e0100}',
+            '\u{e01ef}',
+            '\u{200c}',
+            '\u{200d}',
+        ] {
+            assert_eq!(strip_control(&format!("a{c}b")), "ab", "{c:?}");
+        }
+        assert_eq!(strip_control("a\u{200c}b \u{200c}c"), "ab c");
+        let persian = "می\u{200c}خواهم";
+        assert_eq!(strip_control(persian), persian);
+        assert_eq!(strip_control("a – b… ─ é"), "a – b… ─ é");
     }
 
     #[test]

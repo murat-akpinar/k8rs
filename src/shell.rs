@@ -14,7 +14,7 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
-use crate::k8s::{Mark, bounded};
+use crate::k8s::{Mark, bounded, bounded_message};
 use crate::ops::{Op, Ops, no_line};
 
 const BUFFER: usize = 8 * 1024;
@@ -66,7 +66,7 @@ impl End {
         if NO_PROGRAM.iter().all(|text| message.contains(text)) {
             return Self::NoProgram;
         }
-        Self::Failed(bounded(message))
+        Self::Failed(bounded_message(Some(message)))
     }
 
     fn mark(&self) -> Mark {
@@ -619,6 +619,9 @@ pub mod tests {
         let other = failed("container\u{1b}[2J is not running");
         let text = "container[2J is not running".to_owned();
         assert_eq!(End::of(Some(&other)), End::Failed(text));
+        let repeats = failed("command \"sh made-up\" timed out");
+        let text = "command \"…\" timed out".to_owned();
+        assert_eq!(End::of(Some(&repeats)), End::Failed(text));
     }
 
     #[test]

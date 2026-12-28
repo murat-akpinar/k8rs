@@ -3,7 +3,7 @@ use std::iter::successors;
 
 use kube::client::AuthError;
 
-use super::{NOT_UNDERSTOOD, bounded, error_text, unsupported_proxy};
+use super::{NOT_UNDERSTOOD, bounded_message, error_text, unsupported_proxy};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
@@ -47,13 +47,13 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
             401 => ApiFailure::LoginExpired,
             403 => ApiFailure::Denied,
             404 => ApiFailure::NotFound,
-            _ => ApiFailure::Other(bounded(&status.message)),
+            _ => ApiFailure::Other(bounded_message(Some(&status.message))),
         },
         Auth(_) => ApiFailure::LoginExpired,
         HyperError(_) | Service(_) | ReadEvents(_) => ApiFailure::Unreachable,
         SerdeError(_) => ApiFailure::Other(NOT_UNDERSTOOD.into()),
         other => ApiFailure::Other(
-            unsupported_proxy(other).unwrap_or_else(|| bounded(&other.to_string())),
+            unsupported_proxy(other).unwrap_or_else(|| bounded_message(Some(&other.to_string()))),
         ),
     }
 }
@@ -131,8 +131,12 @@ impl Failure {
         };
         let kind = classify(kube);
         let text = match kube {
-            kube::Error::Api(status) if !status.message.is_empty() => bounded(&status.message),
-            _ if kind == ApiFailure::Unreachable => bounded(&err.root_cause().to_string()),
+            kube::Error::Api(status) if !status.message.is_empty() => {
+                bounded_message(Some(&status.message))
+            }
+            _ if kind == ApiFailure::Unreachable => {
+                bounded_message(Some(&err.root_cause().to_string()))
+            }
             _ => error_text(err),
         };
         Self { kind, text }
@@ -294,6 +298,34 @@ mod tests {
         assert_eq!(failure.text, "connection refused");
         let plain = Failure::from_error(&anyhow::anyhow!("no luck"));
         assert_eq!(plain.kind, ApiFailure::Other("no luck".into()));
+    }
+
+    #[test]
+    fn a_servers_message_hides_what_an_event_hides() {
+        let denial = "admission webhook \"v.example\" denied the request: mount failed\n\
+            Mounting arguments: -t cifs -o password=made-up //nas/share /mnt\nOutput: denied";
+        let shown = "admission webhook \"v.example\" denied the request: mount failed\
+            Mounting arguments: …Output: denied";
+        for code in [403, 500] {
+            let failure = Failure::from_error(&api(code, denial).into());
+            assert_eq!(failure.text, shown);
+        }
+        assert_eq!(classify(&api(500, denial)), ApiFailure::Other(shown.into()));
+        let address = "https://admin:made-up@nas.example/share";
+        for err in [
+            anyhow::anyhow!("no answer from {address}"),
+            transport_text(address).into(),
+        ] {
+            let failure = Failure::from_error(&err);
+            assert!(
+                failure.text.ends_with("https://…@nas.example/share"),
+                "{failure:?}"
+            );
+        }
+    }
+
+    fn transport_text(text: &str) -> kube::Error {
+        kube::Error::Service(Box::new(IoError::other(text.to_owned())))
     }
 
     #[test]

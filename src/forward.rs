@@ -10,7 +10,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::sleep;
 
-use crate::k8s::{Mark, bounded};
+use crate::k8s::{Mark, bounded_message};
 use crate::ops::{Op, Ops, no_line};
 
 const BUFFER: usize = 16 * 1024;
@@ -188,7 +188,10 @@ fn reason(op: &Op, remote: u16, why: &str) -> String {
     let name = op.object().label();
     match why.contains(NOBODY_LISTENS) {
         true => format!("Nothing in {name} answers on port {remote}."),
-        false => format!("A connection to {name} failed: {}", bounded(why)),
+        false => format!(
+            "A connection to {name} failed: {}",
+            bounded_message(Some(why))
+        ),
     }
 }
 
@@ -492,6 +495,18 @@ mod tests {
         };
         let lead = "A connection to lab/web-1 failed: failed to receive a WebSocket message: ";
         assert!(why.starts_with(lead), "{why}");
+    }
+
+    #[test]
+    fn a_failed_connection_hides_the_password_of_an_address() {
+        assert_eq!(
+            reason(
+                &to_web(1),
+                80,
+                "no route to https://a:made-up@nas.example/x"
+            ),
+            "A connection to lab/web-1 failed: no route to https://…@nas.example/x"
+        );
     }
 
     #[test]
