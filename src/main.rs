@@ -10,6 +10,7 @@ mod evict;
 mod follow;
 mod forward;
 mod k8s;
+mod login;
 mod marks;
 mod ops;
 mod owner;
@@ -69,7 +70,6 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::app::MarkRequest;
 use crate::app::{
     App, DescribeEvent, DescribeRequest, Follow, KindRequest, LogEvent, LogRequest, Object,
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
@@ -78,9 +78,11 @@ use crate::app::{
     apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
     apply_version, apply_yaml, cancel_confirm, connect_ops, forward_failed, forward_over,
     handle_key, handle_paste, open_contexts, ops_for, refresh_follow, refresh_forwards,
-    refresh_owner, refresh_problems, refresh_reports, reset_for_context, resume_view, retry_kind,
-    retry_version, saw_confirm, saw_status, shell_over, wake_in, wants_retry, wants_version_retry,
+    refresh_owner, refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view,
+    retry_kind, retry_version, saw_confirm, saw_status, shell_over, wake_in, wants_retry,
+    wants_version_retry,
 };
+use crate::app::{MarkRequest, lose_login};
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::evict::Halt;
 use crate::follow::{Rollout, goal_of, rollout};
@@ -92,7 +94,7 @@ use crate::k8s::{
     IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer,
     NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
-    connect, gateway_api, gateway_row, list_contexts, load, row_of, scoped_api, slim,
+    connect, gateway_api, gateway_row, list_contexts, load, reconnect, row_of, scoped_api, slim,
     slim_certificate, slim_csr, slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb,
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
@@ -174,6 +176,9 @@ const MARKS_EXIT_LIMIT: Duration = Duration::from_secs(2);
 // The same for the audit line of a cancel, and for the answer to a write that was sent.
 const OP_EXIT_LIMIT: Duration = Duration::from_secs(2);
 
+// The same for threads that are still busy, as one that waits for a login program.
+const RUNTIME_EXIT_LIMIT: Duration = Duration::from_millis(200);
+
 const NO_FORWARD_LINE: &str = "the audit log may have no line for the end of a forward";
 
 const READER_STOP_TRIES: u32 = 10;
@@ -189,6 +194,12 @@ enum Msg {
     Hpas(u64, Box<KindUpdate<HorizontalPodAutoscaler>>),
     Loaded(u64, Box<Result<Loaded, Failure>>),
     Connected(u64, Box<Result<Cluster, SetupError>>),
+    // The new context has a login program, which is running.
+    LoginWait(u64),
+    // The program may run again.
+    LoginOpened(u64),
+    // It cannot be let run again on this connection.
+    LoginGone(u64),
     LogSignal(u64, Signal),
     LogEnd(u64, Box<Result<(), Failure>>),
     Describe(u64, DescribeEvent),
@@ -233,6 +244,10 @@ struct Session {
     connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
     watch_tasks: RefCell<Vec<JoinHandle<()>>>,
+    // Aborted when the context is left: that ends its login program too.
+    connect_task: RefCell<Option<JoinHandle<()>>>,
+    // Of every connection until k8rs ends: a drain goes on after its context was left.
+    logins: RefCell<Vec<Arc<login::Gate>>>,
     // Asks the open watches for a new LIST; each ignores it unless it could not read an object.
     relist: watch::Sender<()>,
     marks: mpsc::Sender<MarkJob>,
@@ -303,6 +318,12 @@ fn begin_load(session: &Session) {
     let (cluster, tx) = (session.cluster(), session.tx.clone());
     let epoch = session.epoch.get();
     session.runtime.spawn(async move {
+        let again = cluster.clone();
+        let opened = tokio::task::spawn_blocking(move || open_login(&again)).await;
+        if let Ok(false) = opened {
+            let _ = tx.send(Msg::LoginGone(epoch));
+            return;
+        }
         let result = load(&cluster)
             .await
             .map_err(|err| Failure::from_error(&err));
@@ -667,7 +688,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let Some((ops, step)) = ops_for(app, step) else {
         return;
     };
-    let client = session.cluster().client.clone();
+    let cluster = session.cluster();
     let mut tasks = session.op_tasks.borrow_mut();
     let before = tasks.last_mut().and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
@@ -676,6 +697,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let (halt, halted) = watch::channel(Halt::Go);
     let (slot, forwards) = (session.shell.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
+        open_for_check(cluster.clone(), step).await;
         let answer = match (&op, step) {
             (Op::Drain { node, uid }, Step::Send) => {
                 run_drain(&ops, (node, uid), halted, (id, &tx)).await
@@ -685,7 +707,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
             (Op::PortForward { .. }, Step::Send) => {
                 begin_forward(&ops, &op, (id, &halted), (&forwards, &tx)).await?
             }
-            _ => run_step(&ops, &client, &op, step).await,
+            _ => run_step(&ops, &cluster.client, &op, step).await,
         };
         tell_op(&tx, id, answer, &op)
     });
@@ -1334,6 +1356,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     end_forwards(session, None, ForwardEnd::ContextLeft);
     session.epoch.set(session.epoch.get() + 1);
     session.connected.set(false);
+    stop_connect(session);
     stop_log(session);
     stop_describe(session);
     stop_yaml(session);
@@ -1346,12 +1369,23 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     reset_for_context(app, name.to_owned());
 }
 
+fn stop_connect(session: &Session) {
+    if let Some(handle) = session.connect_task.borrow_mut().take() {
+        handle.abort();
+    }
+}
+
 fn begin_connect(session: &Session, context: String) {
+    stop_connect(session);
     let (tx, epoch) = (session.tx.clone(), session.epoch.get());
-    session.runtime.spawn(async move {
-        let result = connect(Some(&context)).await;
+    let handle = session.runtime.spawn(async move {
+        let waits = || {
+            let _ = tx.send(Msg::LoginWait(epoch));
+        };
+        let result = reconnect(&context, waits).await;
         let _ = tx.send(Msg::Connected(epoch, Box::new(result)));
     });
+    *session.connect_task.borrow_mut() = Some(handle);
 }
 
 // A retry loads when connected; after a failed connection it connects again.
@@ -1415,6 +1449,7 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
             // The name may have been typed before the clash was known.
             app.writes_on &= !cluster.name_clash;
             connect_ops(app, &cluster);
+            session.logins.borrow_mut().extend(cluster.login.clone());
             *session.cluster.borrow_mut() = Arc::new(cluster);
             session.connected.set(true);
             begin_load(session);
@@ -1450,6 +1485,11 @@ fn print_error(text: &str) {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [first, rest @ ..] = args.as_slice()
+        && first == login::HELPER
+    {
+        return login::run_helper(rest);
+    }
     let options = match parse(&args) {
         Command::Run(options) => options,
         Command::Help => {
@@ -1514,6 +1554,8 @@ fn start(options: Options) -> Result<(), String> {
     let session = Session {
         target: RefCell::new(cluster.context.clone()),
         runtime,
+        logins: RefCell::new(cluster.login.iter().cloned().collect()),
+        connect_task: RefCell::new(None),
         cluster: RefCell::new(Arc::new(cluster)),
         epoch: Cell::new(0),
         connected: Cell::new(true),
@@ -1697,6 +1739,8 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             for text in panics.unwrap_or_default() {
                 print_error(&text);
             }
+            // Dropping it would wait for a login program.
+            session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
             result
         }
         Err(err) => {
@@ -1823,6 +1867,8 @@ fn apply_log_msg(app: &mut App, session: &Session, msg: Msg) {
 }
 
 fn apply_store_msg(app: &mut App, msg: Msg) {
+    // The answer to the login, or its failure, which `take_msg` keeps.
+    app.login_wait = false;
     match msg {
         Msg::Nodes(_, update) => apply_nodes(app, *update),
         Msg::Pods(_, update) => apply_pods(app, *update),
@@ -1833,28 +1879,125 @@ fn apply_store_msg(app: &mut App, msg: Msg) {
     }
 }
 
+// The failure of a watch or a log that belongs to what is on screen now.
+fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a Failure> {
+    let epoch = session.epoch.get();
+    let describe = app.describe.as_ref().map(|v| v.id);
+    let yaml = app.yaml.as_ref().map(|v| v.id);
+    let log = app.log.as_ref().map(|v| v.id);
+    let follow = app.follow.as_ref().map(|f| f.id);
+    match msg {
+        Msg::Nodes(of, update) if *of == epoch => update.failure(),
+        Msg::Pods(of, update) if *of == epoch => update.failure(),
+        Msg::Events(of, update) if *of == epoch => update.failure(),
+        Msg::Jobs(of, update) if *of == epoch => update.failure(),
+        Msg::Hpas(of, update) if *of == epoch => update.failure(),
+        Msg::Kind(id, update) if *id == app.resources.id => update.failure(),
+        Msg::Report(id, update) if *id == app.reports.id => update.failure(),
+        Msg::Describe(id, event) if Some(*id) == describe => event.failure(),
+        Msg::Yaml(id, update) if Some(*id) == yaml => update.failure(),
+        Msg::Follow(id, update) if Some(*id) == follow => update.failure(),
+        Msg::LogEnd(id, result) if Some(*id) == log => result.as_ref().as_ref().err(),
+        _ => None,
+    }
+}
+
+fn no_login(app: &App, session: &Session, msg: &Msg) -> bool {
+    watch_failure(app, session, msg).is_some_and(|f| f.kind == k8s::ApiFailure::LoginNeeded)
+}
+
+// Lets the login program run again; `Msg::LoginOpened` then starts the watches. When that cannot be
+// done, only a new connection has a directory that works.
+fn begin_login(session: &Session) {
+    let (cluster, tx, epoch) = (session.cluster(), session.tx.clone(), session.epoch.get());
+    session.runtime.spawn_blocking(move || {
+        let opened = open_login(&cluster);
+        let _ = tx.send(if opened {
+            Msg::LoginOpened(epoch)
+        } else {
+            Msg::LoginGone(epoch)
+        });
+    });
+}
+
+// False when the login program cannot be allowed to run. It writes a file, so not on the event loop.
+fn open_login(cluster: &Cluster) -> bool {
+    cluster
+        .login
+        .as_ref()
+        .is_none_or(|gate| gate.open().is_ok())
+}
+
+// A key asked for the check, so a program that gave no login before may run once more.
+async fn open_for_check(cluster: Arc<Cluster>, step: Step) {
+    if step == Step::Check {
+        // When it fails, the check says that there is no login.
+        let _ = tokio::task::spawn_blocking(move || open_login(&cluster)).await;
+    }
+}
+
+fn close_login(session: &Session) {
+    if let Some(gate) = session.cluster().login.clone() {
+        session.runtime.spawn_blocking(move || gate.close());
+    }
+}
+
+fn watch_again(app: &mut App, session: &Session) {
+    // Also a failure of the old watches since `r`.
+    app.login_lost = false;
+    app.login_wait = true;
+    let namespace = app.fallback.as_ref().map(|f| f.namespace.as_str());
+    start_watchers(session, namespace);
+    stop_follow(session);
+    renew_view(app);
+}
+
+// `apply_msg`, and whether it says that a login is needed.
+fn take_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
+    let lost = no_login(app, session, &msg);
+    let stale = apply_msg(app, session, msg);
+    if lost {
+        lose_login(app);
+        close_login(session);
+    }
+    stale
+}
+
+fn of_left_context(session: &Session, msg: &Msg) -> bool {
+    let (Msg::Nodes(epoch, _)
+    | Msg::Pods(epoch, _)
+    | Msg::Events(epoch, _)
+    | Msg::Jobs(epoch, _)
+    | Msg::Hpas(epoch, _)
+    | Msg::Loaded(epoch, _)
+    | Msg::Connected(epoch, _)
+    | Msg::LoginWait(epoch)
+    | Msg::LoginOpened(epoch)
+    | Msg::LoginGone(epoch)
+    | Msg::Retry(epoch)
+    | Msg::Version(epoch, _)
+    | Msg::VersionRetry(epoch)) = msg
+    else {
+        return false;
+    };
+    *epoch != session.epoch.get()
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
         Msg::Terminal(Event::Key(key)) => apply_key(app, session, key),
         Msg::Terminal(Event::Paste(text)) => handle_paste(app, &text),
         Msg::Terminal(_) => {}
-        Msg::Nodes(epoch, _)
-        | Msg::Pods(epoch, _)
-        | Msg::Events(epoch, _)
-        | Msg::Jobs(epoch, _)
-        | Msg::Hpas(epoch, _)
-        | Msg::Loaded(epoch, _)
-        | Msg::Connected(epoch, _)
-        | Msg::Retry(epoch)
-        | Msg::Version(epoch, _)
-        | Msg::VersionRetry(epoch)
-            if epoch != session.epoch.get() => {}
+        _ if of_left_context(session, &msg) => {}
         Msg::Nodes(..) | Msg::Pods(..) | Msg::Events(..) | Msg::Jobs(..) | Msg::Hpas(..) => {
             apply_store_msg(app, msg);
             return true;
         }
         Msg::Loaded(_, result) => on_loaded(app, session, *result),
+        Msg::LoginWait(_) => app.login_wait = true,
+        Msg::LoginOpened(_) => watch_again(app, session),
+        Msg::LoginGone(_) => app.switch_request = Some(retry_target(session)),
         Msg::Connected(_, result) => on_connected(app, session, *result),
         Msg::LogSignal(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
         Msg::Describe(id, event) => apply_describe(app, id, event),
@@ -1917,7 +2060,7 @@ fn run(
         let waiting = hand_over_for_test(terminal, &mut reader, rx, &mut script)?;
         let mut problems_stale = first.is_none();
         for msg in first.into_iter().chain(waiting).chain(rx.try_iter()) {
-            problems_stale |= apply_msg(app, session, msg);
+            problems_stale |= take_msg(app, session, msg);
         }
         settle(app, session, problems_stale);
         give_shell(terminal, &mut reader, app, session, rx)?;
@@ -2002,7 +2145,7 @@ fn in_shell(
         let mut stale = batch.is_empty();
         for msg in batch.into_iter().chain(rx.try_iter()) {
             over |= matches!(msg, Msg::ShellOver(..));
-            stale |= apply_msg(app, session, msg);
+            stale |= take_msg(app, session, msg);
         }
         settle(app, session, stale);
         if app.quit {
@@ -2096,6 +2239,9 @@ impl TerminalReader {
 fn start_requests(app: &mut App, session: &Session) {
     refresh_owner(app);
     drop_requests_until_connected(app, session);
+    if std::mem::take(&mut app.login_request) {
+        begin_login(session);
+    }
     if std::mem::take(&mut app.relist) {
         session.relist.send_replace(());
     }
@@ -2171,6 +2317,7 @@ mod tests {
             namespace: String::new(),
             certs: Vec::new(),
             name_clash: false,
+            login: None,
         };
         Session {
             target: RefCell::new(String::new()),
@@ -2180,6 +2327,8 @@ mod tests {
             connected: Cell::new(true),
             tx: mpsc::channel().0,
             watch_tasks: RefCell::new(Vec::new()),
+            connect_task: RefCell::new(None),
+            logins: RefCell::default(),
             relist: watch::channel(()).0,
             marks: mpsc::channel().0,
             marks_pending: Cell::new(0),
@@ -2207,6 +2356,7 @@ mod tests {
             namespace: String::new(),
             certs: Vec::new(),
             name_clash,
+            login: None,
         }
     }
 
@@ -3277,6 +3427,99 @@ mod tests {
         );
         apply_msg(&mut app, &session, failed);
         assert!(app.failure.is_some());
+    }
+
+    #[test]
+    fn a_lost_login_stays_lost_until_r_and_the_new_watches_are_not_stopped_by_the_old_failure() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.login_wait = true;
+        let failed = |epoch, kind| {
+            let text = String::new();
+            Msg::Jobs(epoch, Box::new(KindUpdate::Failed(Failure { kind, text })))
+        };
+        take_msg(&mut app, &session, failed(0, k8s::ApiFailure::Unreachable));
+        assert!(!app.login_lost && !app.login_wait);
+        take_msg(&mut app, &session, failed(7, k8s::ApiFailure::LoginNeeded));
+        assert!(!app.login_lost, "of a context that was left");
+        take_msg(&mut app, &session, failed(0, k8s::ApiFailure::LoginNeeded));
+        assert!(app.login_lost);
+        app.login_lost = false;
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        assert_eq!(session.watch_tasks.borrow().len(), 5);
+        let listed = Msg::Nodes(0, Box::new(KindUpdate::Listed(Vec::new())));
+        take_msg(&mut app, &session, listed);
+        assert!(!app.login_lost, "the old failure of the jobs counts again");
+        assert_eq!(session.watch_tasks.borrow().len(), 5);
+        take_msg(&mut app, &session, Msg::LoginWait(7));
+        assert!(!app.login_wait, "of a context that was left");
+    }
+
+    #[test]
+    fn a_lost_login_of_a_kind_or_a_report_counts_only_while_it_is_the_open_one() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let needed = || Failure {
+            kind: k8s::ApiFailure::LoginNeeded,
+            text: String::new(),
+        };
+        let kind = |id| Msg::Kind(id, Box::new(KindUpdate::Failed(needed())));
+        let report = |id| {
+            Msg::Report(
+                id,
+                ReportUpdate::Pvcs(Box::new(KindUpdate::Failed(needed()))),
+            )
+        };
+        for old in [kind(9), report(9)] {
+            take_msg(&mut app, &session, old);
+            assert!(!app.login_lost);
+        }
+        for now in [kind(app.resources.id), report(app.reports.id)] {
+            app.login_lost = false;
+            take_msg(&mut app, &session, now);
+            assert!(app.login_lost);
+        }
+    }
+
+    #[test]
+    fn a_failure_between_r_and_the_new_watches_does_not_count() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.login_lost = true;
+        let old = session.runtime.spawn(std::future::pending::<()>());
+        *session.follow_task.borrow_mut() = Some((1, old));
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        assert!(!app.login_lost && app.login_wait);
+        assert!(
+            session.follow_task.borrow().is_none(),
+            "it is watched again"
+        );
+    }
+
+    #[test]
+    fn a_login_that_cannot_be_asked_for_again_connects_anew() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        *session.target.borrow_mut() = "dev".into();
+        take_msg(&mut app, &session, Msg::LoginGone(7));
+        assert_eq!(app.switch_request, None);
+        take_msg(&mut app, &session, Msg::LoginGone(0));
+        assert_eq!(app.switch_request.as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn leaving_a_context_ends_the_connection_that_waits_for_its_login() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "old".into(), String::new());
+        let (end, ended) = oneshot::channel::<()>();
+        let waits = session.runtime.spawn(async move {
+            let _end = end;
+            std::future::pending::<()>().await;
+        });
+        *session.connect_task.borrow_mut() = Some(waits);
+        leave_context(&mut app, &session, "new");
+        assert!(session.connect_task.borrow().is_none());
+        assert!(session.runtime.block_on(ended).is_err(), "it goes on");
     }
 
     #[test]

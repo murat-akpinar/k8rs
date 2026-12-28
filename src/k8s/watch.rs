@@ -34,6 +34,13 @@ pub enum KindUpdate<R> {
 }
 
 impl<R> KindUpdate<R> {
+    pub fn failure(&self) -> Option<&Failure> {
+        match self {
+            Self::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
     pub fn map<T>(&self, f: impl Fn(&R) -> T) -> KindUpdate<T> {
         match self {
             Self::Listed(rows) => KindUpdate::Listed(rows.iter().map(f).collect()),

@@ -347,6 +347,12 @@ pub fn close_node(app: &mut App) {
 // The lists have the scope of the pod store: the namespace k8rs fell back to, never the `n` pick.
 pub fn request_reports(app: &mut App) {
     app.reports = app.reports.restarted();
+    ask_for_reports(app);
+}
+
+// The same lists once more; what they hold stays until the answer.
+pub(super) fn ask_for_reports(app: &mut App) {
+    app.reports.id += 1;
     app.drain.stale = true;
     app.version_request = true;
     app.report_request = Some(ReportRequest {

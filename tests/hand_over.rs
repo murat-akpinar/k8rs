@@ -23,6 +23,10 @@ impl Screen {
     }
 
     fn start_with(scratch: &str, env: &[(&str, &str)]) -> Self {
+        Self::open(&[&[("K8RS_TEST_HAND_OVER", scratch)], env].concat())
+    }
+
+    fn open(env: &[(&str, &str)]) -> Self {
         let home = env!("CARGO_TARGET_TMPDIR");
         let run = format!(
             "stty rows 36 cols 120; exec '{}'",
@@ -30,14 +34,13 @@ impl Screen {
         );
         let mut child = Command::new("script")
             .args(["-qfec", &run, "/dev/null"])
-            .env("K8RS_TEST_HAND_OVER", scratch)
-            .envs(env.iter().copied())
             .env("KUBECONFIG", "tests/fixtures/kubeconfig/minimal.yaml")
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home)
             .env("XDG_STATE_HOME", home)
             .env("TERM", "xterm-256color")
             .env("SHELL", "/bin/sh")
+            .envs(env.iter().copied())
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -222,4 +225,180 @@ fn a_panic_in_a_background_thread_leaves_the_terminal_alone_and_is_told_at_the_e
     let told = screen.until("K8RS_TEST_THREAD_PANIC is set");
     assert!(told.contains("panicked"), "{told:?}");
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+// Two contexts whose user is a login program. It notes for each run whether fd 0 and 2 are a
+// terminal, then does what `then` says; a run without a word on stdout gives no login.
+struct Login {
+    dir: std::path::PathBuf,
+}
+
+const TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"made-up"}}'"#;
+// Asked for again before every request.
+const OLD_TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"made-up","expirationTimestamp":"2020-01-01T00:00:00Z"}}'"#;
+
+// An API server that takes no login, so each load ends at once.
+fn refusing_server() -> String {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = server.local_addr().expect("its address");
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    format!("http://{address}")
+}
+
+impl Login {
+    fn new(name: &str, first: &str, second: &str) -> Self {
+        let own = format!("login-{name}-{}", std::process::id());
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(own);
+        std::fs::create_dir(&dir).expect("a directory of its own");
+        let user = |context: &str, then: &str| {
+            let runs = dir.join(context);
+            let program = dir.join(format!("{context}.sh"));
+            let note = "at() { [ -t \"$1\" ] && echo yes || echo no; }";
+            let text = format!(
+                "{note}\necho \"$(at 0) $(at 2)\" >> '{}'\n{then}\n",
+                runs.display()
+            );
+            std::fs::write(&program, text).expect("the program");
+            format!(
+                "  - name: {context}\n    user:\n      exec:\n        apiVersion: client.authentication.k8s.io/v1\n        interactiveMode: IfAvailable\n        command: sh\n        args: ['{}']\n",
+                program.display()
+            )
+        };
+        let context = |name: &str| {
+            format!("  - name: {name}\n    context: {{cluster: none, user: {name}}}\n")
+        };
+        let config = format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: first\nclusters:\n  - name: none\n    cluster: {{server: '{}'}}\ncontexts:\n{}{}users:\n{}{}",
+            refusing_server(),
+            context("first"),
+            context("second"),
+            user("first", first),
+            user("second", second),
+        );
+        std::fs::write(dir.join("config"), config).expect("the kubeconfig");
+        Login { dir }
+    }
+
+    fn open(&self, env: &[(&str, &str)]) -> Screen {
+        let config = self.dir.join("config");
+        let run = self.dir.to_str().expect("utf-8");
+        let own = [
+            ("KUBECONFIG", config.to_str().expect("utf-8")),
+            ("XDG_RUNTIME_DIR", run),
+        ];
+        Screen::open(&[&own, env].concat())
+    }
+
+    fn runs(&self, context: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.join(context)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        for file in ["first", "second", "first.sh", "second.sh", "config"] {
+            let _ = std::fs::remove_file(self.dir.join(file));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+fn switch(screen: &mut Screen) {
+    screen.press("x");
+    screen.until("second");
+    screen.press("j\r");
+}
+
+#[test]
+fn a_login_program_has_the_terminal_at_start_and_never_after_it() {
+    let login = Login::new("terminal", TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    let first = login.runs("first");
+    assert!(
+        !first.is_empty() && first.iter().all(|run| run == "yes yes"),
+        "{first:?}"
+    );
+    switch(&mut screen);
+    screen.until("credentials");
+    let second = login.runs("second");
+    assert!(
+        !second.is_empty() && second.iter().all(|run| run == "no no"),
+        "{second:?}"
+    );
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+    let left: Vec<_> = std::fs::read_dir(&login.dir).unwrap().collect();
+    assert_eq!(left.len(), 5, "a file is left behind: {left:?}");
+}
+
+#[test]
+fn a_login_that_is_asked_for_again_does_not_get_the_terminal() {
+    let login = Login::new("again", OLD_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    let runs = login.runs("first");
+    let before = runs.iter().take_while(|run| *run == "yes yes").count();
+    assert!(before > 0 && before < runs.len(), "{runs:?}");
+    assert!(runs[before..].iter().all(|run| run == "no no"), "{runs:?}");
+}
+
+#[test]
+fn a_login_program_that_waits_leaves_the_screen_usable_and_ends_in_what_to_do() {
+    let login = Login::new("waits", TOKEN, "sleep 100");
+    let mut screen = login.open(&[("K8RS_TEST_LOGIN_LIMIT", "3")]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until("program…");
+    screen.press("?");
+    screen.until("help");
+    screen.press("?");
+    screen.until("needed.");
+    assert_eq!(login.runs("second"), ["no no"], "one try, then the answer");
+    screen.press("r");
+    screen.until("program…");
+}
+
+// kube builds three clients and asks for a login up to three times for each.
+#[test]
+fn a_context_that_was_left_does_not_go_on_with_its_login() {
+    let login = Login::new("left", TOKEN, &format!("sleep 1; {TOKEN}"));
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until("program…");
+    screen.press("x");
+    screen.until("second");
+    screen.press("k\r");
+    screen.until("credentials");
+    let runs = login.runs("second").len();
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(login.runs("second").len(), runs, "{runs} runs, then more");
+}
+
+#[test]
+fn leaving_does_not_wait_for_a_login_program_and_ends_it() {
+    let alive = r#"while sleep 0.1; do echo on >> "$0.alive"; done"#;
+    let login = Login::new("leaves", TOKEN, alive);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until("program…");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+    let file = login.dir.join("second.sh.alive");
+    thread::sleep(Duration::from_millis(500));
+    let size = || std::fs::metadata(&file).map_or(0, |m| m.len());
+    let before = size();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), before, "the program goes on without k8rs");
+    let _ = std::fs::remove_file(&file);
 }

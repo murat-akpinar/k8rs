@@ -1,0 +1,203 @@
+use super::App;
+use crate::describe::wrap;
+use crate::k8s::ShellCommand;
+
+// The notice has a space on each side, inside the screen's own.
+const NOTICE_MARGIN: u16 = 4;
+
+// A watch needed a new login and its program gave none.
+pub fn lose_login(app: &mut App) {
+    app.login_lost = true;
+    app.login_wait = false;
+}
+
+pub(super) fn login_again(app: &mut App) {
+    app.login_lost = false;
+    app.login_wait = true;
+    app.login_request = true;
+}
+
+pub fn login_text(app: &App) -> String {
+    if app.login_wait {
+        return "Waiting for the login program…".into();
+    }
+    let command = ShellCommand::from("kubectl get ns --context").word(&app.context);
+    format!("Login needed. Run \"{command}\" in another terminal, then press r.")
+}
+
+// The rows above the tab's body; never cut, because the end says what to press.
+pub fn login_notice(app: &App) -> Vec<String> {
+    if app.overview.is_none() || !(app.login_lost || app.login_wait) {
+        return Vec::new();
+    }
+    let room = usize::from(app.width.saturating_sub(NOTICE_MARGIN));
+    wrap(&login_text(app), "", "", room)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{
+        Tab, apply_load_failure, handle_key, log_rows, reset_for_context, wants_retry,
+    };
+    use crate::k8s::{ApiFailure, Failure};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+
+    fn failure(kind: ApiFailure) -> Failure {
+        Failure {
+            kind,
+            text: "x".into(),
+        }
+    }
+
+    // Connected, and then the login ran out while the Pods tab was open.
+    fn ran_out() -> App {
+        App {
+            overview: Some(crate::k8s::Overview {
+                context: "dev".into(),
+                server: String::new(),
+                k8s_version: String::new(),
+                counts: Default::default(),
+                namespaces: Ok(Vec::new()),
+                created: None,
+                certs: Vec::new(),
+            }),
+            context: "dev".into(),
+            tab: Tab::Pods,
+            login_lost: true,
+            width: 120,
+            height: 36,
+            ..App::default()
+        }
+    }
+
+    fn press(app: &mut App, c: char) {
+        handle_key(app, KeyEvent::from(KeyCode::Char(c)));
+    }
+
+    #[test]
+    fn r_asks_for_the_login_again_once_and_only_after_one_that_failed() {
+        let mut a = ran_out();
+        press(&mut a, 'r');
+        assert!(std::mem::take(&mut a.login_request) && a.login_wait && !a.login_lost);
+        assert_eq!(login_notice(&a), ["Waiting for the login program…"]);
+        press(&mut a, 'r');
+        assert!(!a.login_request, "asked again while the program runs");
+        lose_login(&mut a);
+        assert!(login_notice(&a)[0].starts_with("Login needed."));
+        a.login_lost = false;
+        press(&mut a, 'r');
+        assert!(!a.login_request && login_notice(&a).is_empty());
+    }
+
+    #[test]
+    fn r_works_over_an_open_view_and_a_detail_but_is_a_letter_in_a_prompt() {
+        let mut a = ran_out();
+        a.detail = true;
+        press(&mut a, 'r');
+        assert!(a.login_request);
+        for set in [(|a| a.typing = true) as fn(&mut App), |a| a.help = true] {
+            let mut a = ran_out();
+            set(&mut a);
+            press(&mut a, 'r');
+            assert!(!a.login_request && a.login_lost);
+        }
+    }
+
+    #[test]
+    fn an_open_view_is_read_again_under_a_new_id_and_keeps_what_it_shows() {
+        let mut a = ran_out();
+        let subject = || crate::app::Subject::Pod {
+            namespace: "lab".into(),
+            name: "api".into(),
+        };
+        a.describe = Some(crate::app::DescribeView {
+            id: 0,
+            subject: subject(),
+            uid: "u1".into(),
+            object: None,
+            object_error: None,
+            events: Vec::new(),
+            events_state: crate::app::EventsState::Reading,
+            policies: Default::default(),
+            deleted: false,
+            top: 3,
+        });
+        crate::app::renew_view(&mut a);
+        let request = a.describe_request.as_ref().unwrap();
+        let view = a.describe.as_ref().unwrap();
+        assert!(request.id == view.id && view.id > 0 && request.uid == "u1");
+        assert!(a.yaml_request.is_none(), "no YAML view is open");
+    }
+
+    #[test]
+    fn the_notice_is_never_cut_and_takes_its_rows_from_a_view() {
+        let mut a = ran_out();
+        let text =
+            "Login needed. Run \"kubectl get ns --context dev\" in another terminal, then press r.";
+        assert_eq!(login_notice(&a), [text]);
+        a.width = 80;
+        let narrow = login_notice(&a);
+        assert_eq!(narrow.len(), 2);
+        assert!(narrow[1].ends_with("press r."), "{narrow:?}");
+        let with = log_rows(&a);
+        a.login_lost = false;
+        assert_eq!(log_rows(&a), with + 2);
+    }
+
+    #[test]
+    fn an_old_timer_does_not_ask_for_a_login() {
+        let mut a = App::default();
+        assert!(apply_load_failure(&mut a, failure(ApiFailure::Unreachable)));
+        apply_load_failure(&mut a, failure(ApiFailure::LoginNeeded));
+        assert!(!wants_retry(&mut a, true) && !a.timer_pending);
+        a.retry_now = true;
+        assert!(wants_retry(&mut a, false), "r does");
+    }
+
+    #[test]
+    fn a_new_login_keeps_the_rows_and_the_cursor_of_the_lists() {
+        let mut a = ran_out();
+        a.tab = Tab::Resources;
+        a.resources.listed = true;
+        a.resources.rows = vec![Default::default(), Default::default()];
+        a.selected = 1;
+        a.detail = true;
+        let id = a.resources.id;
+        crate::app::renew_view(&mut a);
+        assert!((a.resources.rows.len(), a.selected, a.detail) == (2, 1, true));
+        assert!(a.resources.id > id && a.kind_request.is_some());
+        a.tab = Tab::Analysis;
+        a.reports
+            .pvcs
+            .apply(crate::k8s::KindUpdate::Listed(Vec::new()));
+        let id = a.reports.id;
+        crate::app::renew_view(&mut a);
+        assert!(a.reports.pvcs.state("persistentvolumeclaims").is_some());
+        assert!(a.reports.id > id && a.report_request.is_some());
+    }
+
+    #[test]
+    fn a_context_name_is_quoted_for_the_shell() {
+        let mut a = ran_out();
+        a.context = "a; rm b".into();
+        assert!(login_text(&a).contains("--context 'a; rm b'\" in"));
+    }
+
+    #[test]
+    fn a_failed_login_is_asked_for_again_only_with_r_and_the_wait_ends_with_the_answer() {
+        let mut a = App::default();
+        let needed = || failure(ApiFailure::LoginNeeded);
+        assert!(!apply_load_failure(&mut a, needed()), "no timer");
+        assert!(!a.login_wait);
+        a.retry_now = true;
+        assert!(wants_retry(&mut a, false) && a.login_wait);
+        apply_load_failure(&mut a, needed());
+        assert!(!a.login_wait);
+        a.login_wait = true;
+        a.login_lost = true;
+        a.login_request = true;
+        reset_for_context(&mut a, "other".into());
+        assert!(!a.login_wait && !a.login_lost && !a.login_request);
+    }
+}

@@ -1313,7 +1313,7 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
         ApiFailure::Denied if missing_right => {
             Refusal::NotAllowed(may_not(op.right(), &op.resource(), op.object().namespace))
         }
-        ApiFailure::LoginExpired => Refusal::Rejected(failure.text),
+        ApiFailure::LoginExpired | ApiFailure::LoginNeeded => Refusal::Rejected(failure.text),
         _ if answered => Refusal::Rejected(failure.text),
         _ if failed => Refusal::Failed(failure.text),
         _ => Refusal::NoAnswer(failure.text),

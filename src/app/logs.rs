@@ -1,6 +1,7 @@
 use k8s_openapi::api::core::v1::Pod;
 use ratatui::crossterm::event::KeyCode;
 
+use super::login::login_notice;
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
     ApiFailure, Failure, LogBuffer, LogSpec, LogTarget, RunState, default_container, log_targets,
@@ -184,7 +185,8 @@ pub fn stale_failure(app: &App) -> Option<&Failure> {
 }
 
 pub fn log_rows(app: &App) -> usize {
-    let notice = u16::from(stale_failure(app).is_some());
+    let login = u16::try_from(login_notice(app).len()).unwrap_or(u16::MAX);
+    let notice = login.max(u16::from(stale_failure(app).is_some()));
     usize::from(app.height.saturating_sub(LOG_CHROME_ROWS + notice))
 }
 

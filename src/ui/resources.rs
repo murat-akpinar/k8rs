@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap};
 
-use super::failure::retrying;
+use super::failure::{NO_LOGIN, retrying};
 use super::pods::draw_picker;
 use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
@@ -286,6 +286,11 @@ fn denied_block(kind: &KindEntry, scope: Option<&str>, quoted: String) -> Block 
 }
 
 fn login_block(app: &App) -> Block {
+    let needed = |f: &crate::k8s::Failure| f.kind == crate::k8s::ApiFailure::LoginNeeded;
+    if app.resources.error.as_ref().is_some_and(needed) {
+        let text = "This list is read once you are logged in again.";
+        return (NO_LOGIN.into(), vec![text.into()]);
+    }
     let credentials = format!(
         "{} did not accept the credentials of context {}.",
         app.server, app.context
@@ -1241,6 +1246,14 @@ mod tests {
     fn denied_quote_is_cut_to_the_width() {
         let a = failed(ApiFailure::Denied, &"x".repeat(300));
         assert!(contains(&screen(80, 24, &a), "…"));
+    }
+
+    #[test]
+    fn a_list_without_a_login_program_that_works_promises_no_retry() {
+        let text = screen(80, 24, &failed(ApiFailure::LoginNeeded, "")).join("\n");
+        assert!(text.contains("This list is read once you are logged in again."));
+        assert!(text.contains("The login program gave no login"));
+        assert!(!text.contains("Retrying"), "{text}");
     }
 
     #[test]

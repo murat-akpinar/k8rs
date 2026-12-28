@@ -28,6 +28,7 @@ mod describe;
 mod follow;
 mod forward;
 mod guard;
+mod login;
 mod logs;
 mod owner;
 mod reports;
@@ -43,7 +44,8 @@ pub use confirm::{
 };
 use contexts::contexts_key;
 pub use contexts::{
-    ContextName, ContextPicker, open_contexts, reset_for_context, resume_view, shown_name,
+    ContextName, ContextPicker, open_contexts, renew_view, reset_for_context, resume_view,
+    shown_name,
 };
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
@@ -63,6 +65,8 @@ pub use guard::{
 };
 #[cfg(test)]
 pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
+use login::login_again;
+pub use login::{login_notice, login_text, lose_login};
 pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
@@ -195,6 +199,8 @@ pub struct App {
     pub hpas_listed: bool,
     pub problems: Problems,
     pub loading: bool,
+    // A login program may be running for what was asked for last.
+    pub login_wait: bool,
     pub failure: Option<Failure>,
     pub retry_now: bool,
     pub timer_pending: bool,
@@ -204,6 +210,10 @@ pub struct App {
     pub events_error: Option<Failure>,
     pub jobs_error: Option<Failure>,
     pub hpas_error: Option<Failure>,
+    // A login program gave no login to a watch; it is not run again until `r`.
+    pub login_lost: bool,
+    // Set by that `r`; the event loop lets the program run again and then starts the watches.
+    pub login_request: bool,
     // Set by `r`; the event loop asks the lists with an unreadable object for a new LIST and clears it.
     pub relist: bool,
     pub scope: Option<String>,
@@ -434,6 +444,7 @@ pub fn apply_loaded(app: &mut App, loaded: Loaded) {
     app.pods = loaded.pods;
     app.failure = None;
     app.loading = false;
+    app.login_wait = false;
     app.scope = loaded.fallback.as_ref().map(|f| f.namespace.clone());
     app.fallback = loaded.fallback;
 }
@@ -444,6 +455,7 @@ pub fn apply_load_failure(app: &mut App, failure: Failure) -> bool {
     app.timer_pending |= schedule;
     app.failure = Some(failure);
     app.loading = false;
+    app.login_wait = false;
     schedule
 }
 
@@ -451,8 +463,12 @@ pub fn apply_load_failure(app: &mut App, failure: Failure) -> bool {
 pub fn wants_retry(app: &mut App, timer: bool) -> bool {
     app.timer_pending &= !timer;
     let asked = timer || std::mem::take(&mut app.retry_now);
-    let start = asked && app.failure.is_some() && !app.loading;
+    // A timer of an earlier failure is not a wish to run a login program.
+    let heals = |f: &Failure| !timer || f.kind.retries_on_its_own();
+    let start = asked && app.failure.as_ref().is_some_and(heals) && !app.loading;
     app.loading |= start;
+    let login = |f: &Failure| f.kind == crate::k8s::ApiFailure::LoginNeeded;
+    app.login_wait |= start && app.failure.as_ref().is_some_and(login);
     start
 }
 
@@ -578,6 +594,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         {
             app.retry_now = true;
         }
+        KeyCode::Char('r') if app.login_lost && !choosing(app) => login_again(app),
         KeyCode::Char('x')
             if app.log.is_none()
                 && app.describe.is_none()
@@ -602,6 +619,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
+}
+
+// A list to pick from or the help is open.
+fn choosing(app: &App) -> bool {
+    app.help || app.picker.is_some() || app.shell_pick.is_some() || app.contexts.is_some()
 }
 
 // Text for the filter, or nothing: a name or a number is typed by hand, and no paste is a key.
@@ -3018,6 +3040,7 @@ mod tests {
                 namespace: Some("lab".into()),
                 name: "broken-job".into(),
             },
+            uid: String::new(),
             object: Some(Object::Job(Box::new(job))),
             object_error: None,
             events: Vec::new(),

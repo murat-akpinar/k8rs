@@ -48,7 +48,7 @@ pub fn open_yaml(app: &mut App) {
 
 // Every change of `reveal` starts a new watch with a new id: the object is turned into text
 // where it arrives, so hiding again needs a fresh object, not a masked copy of a revealed one.
-fn restart(app: &mut App) {
+pub(super) fn restart(app: &mut App) {
     app.yaml_ids += 1;
     let Some(view) = app.yaml.as_mut() else {
         return;

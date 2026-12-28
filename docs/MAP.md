@@ -3,12 +3,12 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `tty.rs` (the terminal's raw keys), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
+- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `tty.rs` (the terminal's raw keys), `login.rs` (runs the login program of a kubeconfig user), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `img/logo.png` → the logo at the top of both READMEs
 - `docs/demo.gif` → README animation: Overview, Nodes and Pods tabs captured from the running TUI against `kind-k8rs`
 - `tests/closed_terminal.rs` → runs the built binary with a stderr that cannot be written
-- `tests/hand_over.rs` → runs the built binary in a terminal of its own (`script`) and gives that terminal to another program (`K8RS_TEST_HAND_OVER`, debug builds only)
+- `tests/hand_over.rs` → runs the built binary in a terminal of its own (`script`), gives that terminal to another program (`K8RS_TEST_HAND_OVER`, debug builds only), and checks what a login program gets
 - `tests/fixtures/` → test data: `deployments/web`, `statefulsets/db`, `daemonsets/kindnet`, `services/{kube-dns,orphan}`, `jobs/{broken-job,migrate}` (+ `broken-job-pod`), `cronjobs/tick`, `ingresses/dead-end`, `networkpolicies/web-allow-all`, `pvcs/{data,unbound}`, `pvs/data`, `configmaps/app-settings`, `storageclasses/standard` (JSON plus the `kubectl get --no-headers` line), `rbac/{role,rolebinding}-pod-reader` and `gateway-api/{gatewayclass-k8rs-none,gateway-front,httproute-front}` (JSON only), `cert.pem` (self-signed certificate, no key), `kubeconfig/minimal.yaml` (one fake cluster, context and user, no credentials), `nodes/` (`ready`, `not-ready` captured from `kind-k8rs`), `pods/` (pod JSON captured from `kind-k8rs` by `cluster.sh capture`, plus two `hand-*` variants)
 - `clippy.toml` → bans every write call of kube outside `src/ops.rs` (decision 014); a kube update goes through the list again
 - `deny.toml` → `cargo deny check` policy: license allowlist, crates.io only (decisions 002, 003)
@@ -60,6 +60,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | pod-owner | src/owner.rs |
 | pod-shell | src/shell.rs |
 | port-forward | src/forward.rs |
+| login-program | src/login.rs |
 | marked-contexts | src/marks.rs |
 | production-guard | src/app/guard.rs |
 | log-buffer | src/k8s/logs.rs |
@@ -156,7 +157,8 @@ Look here before writing something new. If something already does the job, don't
 | watch a kind (LIST once, then changes; a new LIST after a failed reconnect, decision 011) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`), whole objects by namespace and name (`by_key`); the same for a store that shows its failure, which only a new LIST clears (`apply_watched`); an always-on store's watch, forwarded with its epoch (`watch_store`, listed in `start_watchers`) | src/k8s/watch.rs, src/main.rs |
 | the findings of one pod (`findings_of`), and the count of running pods (`running_pods`) | src/app.rs |
 | popup block with a key hint in its bottom border (`popup_block`), a detail popup with its keys under a rule (`PopupText`, `fit_popup`, `popup_chrome`, `draw_popup`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |
-| any API error as `ApiFailure { LoginExpired, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |
+| a login program of the kubeconfig (decision 020): `connect` at start, `reconnect` with the TUI open; both put k8rs between kube and the program (`run_helper`), which obeys the connection's `Gate`. `ApiFailure::LoginNeeded` says that it gave no login; `take_msg` keeps that in `App.login_lost` until `r` (`login_again`, then `watch_again`); a new watch of a view is started again in `renew_view`, which keeps the rows (`ask_for_kind`, `ask_for_reports`), and checked in `watch_failure`. The text is `login_text`, above a tab `login_notice`, whose rows `log_rows` takes off | src/login.rs, src/k8s.rs, src/app/login.rs |
+| any API error as `ApiFailure { LoginExpired, LoginNeeded, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |
 | the text for a proxy k8rs cannot use, without its user and password (`unsupported_proxy`, for a `kube::Error`; `has_fragment` catches in `connect` what the parsed address no longer shows) | src/k8s.rs |
 | centred message lines in a block body: loading, empty, error (`draw_message`) | src/ui.rs |
 | findings of every pod, node, probe-failing pod (events), failed Job and HPA that cannot scale, sorted, plus the next moment one appears (`problems(&Sources, now)`; a pod of a failed Job gets no row); the Overview reads only pod and node findings (`overview_findings`); the event loop sleeps until `wake_in`; a probe event is `is_probe_event`, and one of a pod that is ready with no stop since is dropped; the watch asks for `POD_EVENTS` and the store keeps `is_rule_event` | src/rules.rs, src/app.rs |

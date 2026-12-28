@@ -29,9 +29,10 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, number,
-    offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart, offers_scale,
-    offers_shell, offers_undo, restart_owner, selected_subject, shown_status, undo_offer,
+    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
+    login_text, number, offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart,
+    offers_scale, offers_shell, offers_undo, restart_owner, selected_subject, shown_status,
+    undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -178,15 +179,20 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
 // Returns the body that is left under the notice line, if there is one.
 fn draw_stale_notice(frame: &mut Frame, body: Rect, app: &App) -> Rect {
-    let Some(notice) = stale_notice(app) else {
-        return body;
+    let room = usize::from(body.width).saturating_sub(2);
+    let login = login_notice(app);
+    let notice = if login.is_empty() {
+        stale_notice(app).into_iter().collect()
+    } else {
+        login
     };
-    let [line, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(body);
-    let text = format!(
-        " {}",
-        fit_text(&notice, usize::from(line.width).saturating_sub(2))
-    );
-    frame.render_widget(Line::styled(text, app.theme.error), inset(line));
+    let lines: Vec<Line> = notice
+        .iter()
+        .map(|text| Line::styled(format!(" {}", fit_text(text, room)), app.theme.error))
+        .collect();
+    let rows = Constraint::Length(height(&lines));
+    let [above, rest] = Layout::vertical([rows, Constraint::Min(0)]).areas(body);
+    frame.render_widget(Paragraph::new(lines), inset(above));
     rest
 }
 
@@ -215,8 +221,8 @@ fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
         (Some(_), Tab::Analysis) => draw_analysis(frame, body, app),
         (Some(_), Tab::Resources) => draw_resources(frame, body, app),
         _ => match &app.failure {
-            Some(failure) => draw_failure(frame, body, app, failure),
-            None => draw_placeholder(frame, body, app, t),
+            Some(failure) if !app.login_wait => draw_failure(frame, body, app, failure),
+            _ => draw_placeholder(frame, body, app, t),
         },
     }
 }
@@ -658,7 +664,12 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let block = titled_block(title(app.tab), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let text = Paragraph::new("This tab fills in once k8rs connects to the cluster.")
+    let text = if app.login_wait {
+        login_text(app)
+    } else {
+        "This tab fills in once k8rs connects to the cluster.".into()
+    };
+    let text = Paragraph::new(text)
         .style(t.muted)
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true });
@@ -1482,6 +1493,30 @@ mod tests {
         let login = screen(80, 24, &failed(ApiFailure::LoginExpired, "x")).join("\n");
         assert!(login.contains("Your login has expired"));
         assert!(login.contains("Retrying every 30 s"));
+    }
+
+    #[test]
+    fn a_login_program_that_gave_no_login_says_what_to_do_and_that_it_waits() {
+        let mut app = failed(ApiFailure::LoginNeeded, "x");
+        app.context = "dev".into();
+        for (width, height) in [(80, 24), (120, 36)] {
+            let lines = screen(width, height, &app);
+            assert!(lines[0].ends_with("× login expired "), "{}", lines[0]);
+            let text = lines.join("\n");
+            assert!(text.contains("Login needed. Run \"kubectl get ns --context dev\" in"));
+            assert!(text.contains("then press r."), "{text}");
+            assert!(!text.contains("Retrying"));
+        }
+        app.login_wait = true;
+        app.loading = true;
+        both_show(&app, &["Waiting for the login program…", "◌ loading"]);
+        let mut live = connected();
+        live.login_lost = true;
+        live.width = 80;
+        both_show(
+            &live,
+            &["Login needed. Run", "then press r.", "× login expired"],
+        );
     }
 
     #[test]

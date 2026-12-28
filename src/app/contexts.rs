@@ -1,6 +1,10 @@
 use ratatui::crossterm::event::KeyCode;
 
+use super::describe::resume_describe;
 use super::guard::mark_key;
+use super::reports::ask_for_reports;
+use super::resources::ask_for_kind;
+use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
 use crate::k8s::{Clashes, bounded};
 
@@ -116,6 +120,18 @@ pub fn resume_view(app: &mut App) {
     match app.tab {
         Tab::Resources => request_kind(app),
         Tab::Analysis => request_reports(app),
+        Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => {}
+    }
+}
+
+// The same after a new login, also for an open describe or YAML view. It is the same cluster, so
+// what is on screen stays until the answers come.
+pub fn renew_view(app: &mut App) {
+    resume_describe(app);
+    restart_yaml(app);
+    match app.tab {
+        Tab::Resources => ask_for_kind(app),
+        Tab::Analysis => ask_for_reports(app),
         Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => {}
     }
 }

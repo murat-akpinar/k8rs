@@ -93,9 +93,16 @@ pub fn select_kind(app: &mut App, id: KindId) {
 // A cluster-wide kind ignores the namespace pick.
 pub fn request_kind(app: &mut App) {
     let r = &mut app.resources;
-    r.id += 1;
     r.rows.clear();
     r.listed = false;
+    ask_for_kind(app);
+    clamp_selection(app);
+}
+
+// The same kind once more; its rows stay until the answer.
+pub(super) fn ask_for_kind(app: &mut App) {
+    let r = &mut app.resources;
+    r.id += 1;
     r.error = None;
     r.retry_pending = false;
     app.kind_request = Some(KindRequest {
@@ -106,7 +113,6 @@ pub fn request_kind(app: &mut App) {
             .then(|| app.scope.clone())
             .flatten(),
     });
-    clamp_selection(app);
 }
 
 // What the Resources table shows for the kind: `None` while the first answer is awaited.

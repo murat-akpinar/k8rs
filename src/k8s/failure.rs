@@ -8,6 +8,8 @@ use super::{NOT_UNDERSTOOD, bounded, error_text, unsupported_proxy};
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
     LoginExpired,
+    // The login program of the kubeconfig gave no login.
+    LoginNeeded,
     Denied,
     NotFound,
     Unreachable,
@@ -17,9 +19,10 @@ pub enum ApiFailure {
 }
 
 impl ApiFailure {
-    // A 403 or 404 does not fix itself, so only `r` asks again; the rest are tried every 30 s.
+    // A 403 or 404 does not fix itself, and each try of a login program may open a browser, so only
+    // `r` asks again; the rest are tried every 30 s.
     pub fn retries_on_its_own(&self) -> bool {
-        !matches!(self, Self::Denied | Self::NotFound)
+        !matches!(self, Self::Denied | Self::NotFound | Self::LoginNeeded)
     }
 }
 
@@ -34,9 +37,11 @@ pub struct Failure {
 // exec plugin's output (tokens), so they never reach `Other`; the text is already stripped.
 pub fn classify(err: &kube::Error) -> ApiFailure {
     use kube::Error::{Api, Auth, HyperError, ReadEvents, SerdeError, Service};
-    let has_auth = successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
-        .any(|e| e.is::<AuthError>());
+    let auth = successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
+        .find_map(|e| e.downcast_ref::<AuthError>());
+    let has_auth = auth.is_some();
     match err {
+        _ if auth.is_some_and(is_login_program) => ApiFailure::LoginNeeded,
         _ if has_auth => ApiFailure::LoginExpired,
         Api(status) => match status.code {
             401 => ApiFailure::LoginExpired,
@@ -51,6 +56,24 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
             unsupported_proxy(other).unwrap_or_else(|| bounded(&other.to_string())),
         ),
     }
+}
+
+// It ran and gave nothing that can be used. Not `AuthExecStart`: what kube starts is k8rs itself
+// (`login.rs`).
+fn is_login_program(err: &AuthError) -> bool {
+    use AuthError::{
+        AuthExecParse, AuthExecRun, ExecPluginFailed, InvalidBearerToken,
+        MalformedTokenExpirationDate, UnrefreshableTokenResponse,
+    };
+    matches!(
+        err,
+        AuthExecRun { .. }
+            | AuthExecParse(_)
+            | ExecPluginFailed
+            | InvalidBearerToken(_)
+            | MalformedTokenExpirationDate(_)
+            | UnrefreshableTokenResponse
+    )
 }
 // --- END FEATURE: classify-failure ---
 
@@ -73,7 +96,7 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
             resource: resource.into(),
         },
         ApiFailure::NotFound => Loaded::NotInstalled,
-        ApiFailure::LoginExpired => Loaded::LoginExpired,
+        ApiFailure::LoginExpired | ApiFailure::LoginNeeded => Loaded::LoginExpired,
         ApiFailure::Unreachable | ApiFailure::Unreadable | ApiFailure::Other(_) => {
             Loaded::Failed(failure.text.clone())
         }
@@ -216,6 +239,30 @@ mod tests {
             let failure = Failure::from_error(&anyhow::Error::new(err).context("get /version"));
             assert!(!failure.text.contains("secret"), "{}", failure.text);
         }
+    }
+
+    #[test]
+    fn a_login_program_that_gave_no_login_is_told_apart_and_not_run_again_by_itself() {
+        for err in [
+            kube::Error::Auth(AuthError::ExecPluginFailed),
+            kube::Error::Service(Box::new(AuthError::ExecPluginFailed)),
+            kube::Error::Service(Box::new(AuthError::UnrefreshableTokenResponse)),
+            kube::Error::Auth(AuthError::MalformedTokenExpirationDate(
+                "soon".parse::<k8s_openapi::jiff::Timestamp>().unwrap_err(),
+            )),
+        ] {
+            assert_eq!(classify(&err), ApiFailure::LoginNeeded);
+        }
+        assert!(!ApiFailure::LoginNeeded.retries_on_its_own());
+        let of = loaded_failure::<()>(
+            &Failure {
+                kind: ApiFailure::LoginNeeded,
+                text: "x".into(),
+            },
+            "list",
+            "pods",
+        );
+        assert_eq!(of, Loaded::LoginExpired);
     }
 
     #[test]

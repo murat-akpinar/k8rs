@@ -166,6 +166,7 @@ pub enum EventsState {
 pub struct DescribeView {
     pub id: u64,
     pub subject: Subject,
+    pub uid: String,
     pub object: Option<Object>,
     pub object_error: Option<Failure>,
     pub events: Vec<Event>,
@@ -186,6 +187,16 @@ pub enum DescribeEvent {
     Object(Box<KindUpdate<Object>>),
     Events(Box<KindUpdate<Event>>),
     Policies(Box<KindUpdate<NetworkPolicy>>),
+}
+
+impl DescribeEvent {
+    pub fn failure(&self) -> Option<&Failure> {
+        match self {
+            Self::Object(update) => update.failure(),
+            Self::Events(update) => update.failure(),
+            Self::Policies(update) => update.failure(),
+        }
+    }
 }
 
 // Events are selected by kind and name, so those of an object that was deleted and created
@@ -336,11 +347,12 @@ pub fn open_describe(app: &mut App) {
     app.describe_request = Some(DescribeRequest {
         id,
         subject: subject.clone(),
-        uid,
+        uid: uid.clone(),
     });
     app.describe = Some(DescribeView {
         id,
         subject,
+        uid,
         object: None,
         object_error: None,
         events: Vec::new(),
@@ -348,6 +360,20 @@ pub fn open_describe(app: &mut App) {
         policies: ReportList::default(),
         deleted: false,
         top: 0,
+    });
+}
+
+// New watches for the open view; what it shows stays until they answer.
+pub(super) fn resume_describe(app: &mut App) {
+    let Some(view) = app.describe.as_mut() else {
+        return;
+    };
+    app.describe_ids += 1;
+    view.id = app.describe_ids;
+    app.describe_request = Some(DescribeRequest {
+        id: view.id,
+        subject: view.subject.clone(),
+        uid: view.uid.clone(),
     });
 }
 

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -16,6 +17,7 @@ use ratatui::buffer::CellWidth;
 use ratatui::text::Span;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
+use crate::login::{self, Gate};
 use crate::rules::{Severity, pod_findings};
 
 mod access;
@@ -103,6 +105,8 @@ pub struct Cluster {
     pub certs: Vec<KubeCert>,
     // Another kubeconfig file means something else by a name this context uses (decision 015).
     pub name_clash: bool,
+    // Of a user with a login program.
+    pub login: Option<Arc<Gate>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -568,8 +572,15 @@ pub(crate) fn shell_config(config: &Config, silence: Duration) -> Config {
     config
 }
 
-// TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
-pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+// A context as the kubeconfig describes it, before any login.
+struct Target {
+    config: Config,
+    context: String,
+    server: String,
+    name_clash: bool,
+}
+
+async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
     let ReadConfig {
         kubeconfig,
         clashes,
@@ -595,12 +606,24 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     let server = display_server(server_of(&kubeconfig, &context).unwrap_or_default())
         .ok_or_else(|| anyhow!(MISWRITTEN_SERVER))?;
     let proxy_has_fragment = has_fragment(proxy_addresses(&kubeconfig));
-    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options)
+    let config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .with_context(|| format!("could not load context '{}'", bounded(&context)))?;
     if config.proxy_url.is_some() && proxy_has_fragment {
         return Err(anyhow!(UNSUPPORTED_PROXY).into());
     }
+    Ok(Target {
+        config,
+        name_clash: clashes.contains_key(&context),
+        context,
+        server,
+    })
+}
+
+// Runs the login program, if there is one. TLS comes from the kubeconfig untouched; the timeouts
+// bound every request on this client.
+fn build_cluster(target: Target) -> Result<Cluster> {
+    let mut config = target.config;
     // A watch idles longer than API_TIMEOUT, so it gets its own read timeout.
     config.connect_timeout = Some(API_TIMEOUT);
     config.read_timeout = Some(API_TIMEOUT);
@@ -610,19 +633,44 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     let shell_config = shell_config(&config, SHELL_SILENCE);
     let namespace = strip_control(&config.default_namespace);
     let certs = kubeconfig_certs(&config);
-    let client = Client::try_from(config).context("could not build the API client")?;
-    let watch_client = Client::try_from(watch_config).context("could not build the API client")?;
-    let shell_client = Client::try_from(shell_config).context("could not build the API client")?;
+    let client = |config| Client::try_from(config).context("could not build the API client");
     Ok(Cluster {
-        client,
-        watch_client,
-        shell_client,
-        name_clash: clashes.contains_key(&context),
-        context,
-        server,
+        client: client(config)?,
+        watch_client: client(watch_config)?,
+        shell_client: client(shell_config)?,
+        name_clash: target.name_clash,
+        context: target.context,
+        server: target.server,
         namespace,
         certs,
+        login: None,
     })
+}
+
+// Before the TUI opens: a login program may ask its questions in the terminal.
+pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+    let mut target = read_target(context).await?;
+    let gate = login::with_terminal(&mut target.config.auth_info)?;
+    let mut cluster = build_cluster(target)?;
+    if let Some(gate) = &gate {
+        gate.end_terminal()?;
+    }
+    cluster.login = gate.map(Arc::new);
+    Ok(cluster)
+}
+
+// While the TUI is open. `waits` is called when there is a login program to wait for; kube blocks
+// on it, so that happens on a thread of its own. Dropping this ends the program.
+pub async fn reconnect(context: &str, waits: impl FnOnce()) -> Result<Cluster, SetupError> {
+    let mut target = read_target(Some(context)).await?;
+    let gate = login::without_terminal(&mut target.config.auth_info)?;
+    if gate.is_some() {
+        waits();
+    }
+    let built = tokio::task::spawn_blocking(move || build_cluster(target)).await;
+    let mut cluster = built.context("could not build the API client")??;
+    cluster.login = gate.map(Arc::new);
+    Ok(cluster)
 }
 // --- END FEATURE: kube-connect ---
 
@@ -1217,6 +1265,7 @@ mod tests {
                 namespace: "lab".into(),
                 certs: Vec::new(),
                 name_clash: false,
+                login: None,
             };
             load(&cluster).await.unwrap()
         });

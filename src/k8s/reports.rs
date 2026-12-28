@@ -91,6 +91,19 @@ pub enum ReportUpdate {
     Certificates(Box<KindUpdate<DynamicObject>>),
 }
 
+impl ReportUpdate {
+    pub fn failure(&self) -> Option<&Failure> {
+        match self {
+            Self::Pdbs(update) => update.failure(),
+            Self::Services(update) => update.failure(),
+            Self::Pvcs(update) => update.failure(),
+            Self::Ingresses(update) => update.failure(),
+            Self::Csrs(update) => update.failure(),
+            Self::Certificates(update) => update.failure(),
+        }
+    }
+}
+
 impl ReportData {
     // Every list is loading again, under the next id.
     pub fn restarted(&self) -> Self {

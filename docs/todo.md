@@ -2379,7 +2379,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `ss -ltn` shows only a `127.0.0.1` listener
   - security-reviewer
 
-- [ ] A login program does not share the terminal with the open TUI (user, 2026-12-28)
+- [x] A login program does not share the terminal with the open TUI (user, 2026-12-28)
   - Why: a kubeconfig user can be a program (`exec:`, for example `aws` or `kubelogin`). kube gives it k8rs's own stdin and stderr unless `interactiveMode` is `Never` (`kube-client-5.3.0/src/client/auth/mod.rs`), also on a context switch, a retry and a token refresh. It then writes over the screen and shares the keys: a letter typed for it can be a key of k8rs. Seen with a test: stdin and stderr of the program were k8rs's terminal.
   - Uses: `connect`, `watch_config`, `error_text` (`src/k8s.rs`); `begin_connect` (`src/main.rs`); `Screen` (`tests/hand_over.rs`)
   - `Never` for every connection was tried and dropped: a program that prints a code and waits (`kubelogin` with a device code) then hangs k8rs without a word, because kube waits for it in a blocking call that `API_TIMEOUT` does not reach, and one that asks for an MFA code fails at every start.
@@ -2393,6 +2393,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test in `tests/hand_over.rs` with a scratch program that notes whether fd 0 and 2 are a terminal: yes at start, no after a context switch. The scratch files go into a directory of their own per run, because two runs at once deleted each other's.
   - Acceptance: a scratch program that sleeps leaves the TUI usable, ends in the text above, and does not hold up `q`
   - security-reviewer
+  - Found: kube gives a renewal no limit and no other terminal than the client was built with, so k8rs stands between kube and the program (decision 020). Two reviews and a security review: every finding was fixed, each with a test.
+  - Decided by recommendation, user to review:
+    - A program that gave no login is not tried again every 30 s, only with `r`. Options: (a) only `r`; (b) every 30 s, as for an expired login. Taken: (a): each try may open a browser.
+    - The 60 s count for one run of the program, not for all runs of a connection. Options: (a) per run; (b) in all. Taken: (a): kube runs it up to nine times, so (b) refuses a slow program that works.
+    - When a login runs out later, the text above stands over every tab. Options: (a) a notice over the data; (b) the whole-screen block. Taken: (a): the data already read stays readable.
+    - Two texts that were not in the box: the title `The login program gave no login`, and on Resources `This list is read once you are logged in again.`
 
 - [ ] Hide what the hiding rule does not cover yet (from the review of hidden values, 2026-12-28)
   - The choice was left to Claude (user, 2026-12-28). `docs/screens.md` gets the new rules in the same commit.

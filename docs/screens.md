@@ -4809,6 +4809,14 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
   1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
+### Login program
+
+A kubeconfig user can be a program (`exec:`). At start it has the terminal, before k8rs draws anything. With k8rs open it never has it (decision 020), and k8rs waits up to 60 s.
+
+- **While it runs** after a context switch or `r`, the tab body says `Waiting for the login program…`; the header says `◌ loading`. Every key works, also `q`.
+- **When it gave no login**, the body is a block titled `The login program gave no login` with one wrapped sentence: `Login needed. Run "kubectl get ns --context <name>" in another terminal, then press r.` and under it `Press r to try again`. The header says `× login expired`. k8rs does not try again by itself, because each try may open a browser.
+- **When a login runs out later** and the program gives no new one, the data stays, the lists stop as their connections end, and the same sentence stands above the body on every tab, in the error colour, wrapped and never cut. `r` starts them again, also over an open view or detail; a kind on Resources says `This list is read once you are logged in again.` Until the answer the row says `Waiting for the login program…`.
+
 ### API server unreachable
 
 This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible. An error with no block of its own (`Something went wrong talking to the cluster`) has its text wrapped in the block, not cut.

@@ -120,7 +120,8 @@ fn not_followed(app: &mut App, failure: &Failure) {
     let Some(f) = &app.follow else {
         return;
     };
-    if failure.kind.retries_on_its_own() {
+    // A new login starts its watch again.
+    if failure.kind.retries_on_its_own() || failure.kind == ApiFailure::LoginNeeded {
         return;
     }
     let why = match failure.kind {
@@ -817,6 +818,18 @@ mod tests {
         let says = "lab/web: restart accepted. Its progress cannot be shown: \
                     the pods of lab cannot be read";
         assert_eq!(line(&a), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn a_login_that_ran_out_does_not_end_the_progress() {
+        let mut a = followed();
+        let failure = Failure {
+            kind: ApiFailure::LoginNeeded,
+            text: "x".into(),
+        };
+        told(&mut a, KindUpdate::Failed(failure));
+        assert_eq!(line(&a), Some((None, "lab/web: 0 of 2 new pods ready")));
+        assert!(!a.follow.as_ref().unwrap().over);
     }
 
     #[test]
