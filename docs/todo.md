@@ -2352,6 +2352,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.
   - `hand_over` runs its work on the event loop thread, so `Msg::Stop` (SIGTERM, decision 009) and watch updates wait in the channel meanwhile (review of the hand-over box, from reading). The work has to receive messages itself: a stop ends it, updates are kept small or applied. `None` from `hand_over` needs a status line text; ask for it.
   - Acceptance: SIGTERM to k8rs while a shell is open ends it and leaves a usable shell
+  - From the second review of `hand_over` (2026-12-28), for exec and edit alike; ask the user about the first two:
+    - Keys the other program did not read act on k8rs afterwards: a `q` typed while a scratch command slept quit k8rs on return. A late answer of the terminal to an editor's question would come in the same way. Option: throw away what is waiting in `resume_terminal`.
+    - A panic in a background thread runs the panic hooks (ratatui's and ours) while the other program has the terminal, and takes its alternate screen away. With the TUI open, k8rs goes on without raw mode; that is older than `hand_over`. Option: the hooks act only on the main thread, which means replacing ratatui's.
+    - The caller runs inside the message loop of `run`: the messages `hand_over` returns are applied before the loop goes on.
+    - After a hand-over that did not happen two readers live until the next key, and could swap two keys (from reading, not reproduced).
+    - `TerminalReader::stop` waits for the newest reader only. An older one, left by a hand-over that did not happen, could still read while the shell has the terminal and take its keys (from reading; two tests with 24 screens each did not show it). Option: keep the `over` receiver of every reader and wait for all of them.
   - Exec asks for no permission beyond `pods/exec` and the pod itself: k9s began to read the node first, and users without node access lost the key (https://github.com/derailed/k9s/issues/3583).
   - Acceptance, with writes enabled: tui-snapshot in tmux:
     - exec into a `lab/web-*` pod, run `echo ok`, then `exit`

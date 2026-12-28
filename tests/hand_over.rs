@@ -19,6 +19,10 @@ struct Screen {
 
 impl Screen {
     fn start(scratch: &str) -> Self {
+        Self::start_with(scratch, &[])
+    }
+
+    fn start_with(scratch: &str, env: &[(&str, &str)]) -> Self {
         let home = env!("CARGO_TARGET_TMPDIR");
         let run = format!(
             "stty rows 36 cols 120; exec '{}'",
@@ -27,6 +31,7 @@ impl Screen {
         let mut child = Command::new("script")
             .args(["-qfec", &run, "/dev/null"])
             .env("K8RS_TEST_HAND_OVER", scratch)
+            .envs(env.iter().copied())
             .env("KUBECONFIG", "tests/fixtures/kubeconfig/minimal.yaml")
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home)
@@ -164,4 +169,28 @@ fn half_a_key_sequence_delays_the_hand_over_and_does_not_end_k8rs() {
     screen.until("q quit");
     screen.press("q");
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+// Which of the two readers gets the keys is a race, so many screens try it at once.
+#[test]
+fn keys_typed_after_a_hand_over_that_did_not_happen_are_kept() {
+    let tries: Vec<_> = (0..24)
+        .map(|_| {
+            thread::spawn(|| {
+                let once = [("K8RS_TEST_HAND_OVER_ONCE", "1")];
+                let mut screen = Screen::start_with("echo DO''NE", &once);
+                screen.until("q quit");
+                screen.press("\x1b[");
+                thread::sleep(Duration::from_millis(1500));
+                screen.press("zjjjjjjjjjq");
+                screen.exit_code()
+            })
+        })
+        .collect();
+    let codes: Vec<_> = tries
+        .into_iter()
+        .map(|one| one.join().expect("a try"))
+        .collect();
+    let lost = codes.iter().filter(|code| **code != Some(0)).count();
+    assert_eq!(lost, 0, "the q was lost in {lost} of {} tries", codes.len());
 }

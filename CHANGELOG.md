@@ -207,6 +207,7 @@
 - Follow a restart or a scale in the rare cases too
 - Exit normally when the terminal is gone and an error cannot be printed
 - Take an eviction back when k8rs is left as its last check ends
+- Keep the keys typed after a hand-over that did not happen
 
 ### Maintenance
 

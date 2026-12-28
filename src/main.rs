@@ -1431,6 +1431,7 @@ fn panic_for_test() {
 }
 
 // The shell command of a test (K8RS_TEST_HAND_OVER), run once with the terminal in its hands.
+// Tried again until it runs, unless K8RS_TEST_HAND_OVER_ONCE is set.
 fn hand_over_for_test(
     terminal: &mut DefaultTerminal,
     reader: &mut TerminalReader,
@@ -1447,6 +1448,9 @@ fn hand_over_for_test(
             .status()
     };
     let Some((status, waiting)) = hand_over(terminal, reader, rx, run)? else {
+        if std::env::var_os("K8RS_TEST_HAND_OVER_ONCE").is_some() {
+            *script = None;
+        }
         return Ok(Vec::new());
     };
     status?;
@@ -1746,9 +1750,13 @@ fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) -> TerminalReader {
                 return;
             }
         }
-        // crossterm keeps what it has read for the next reader; those keys are too old for it.
+        // crossterm keeps what it has read for the next reader. Passed on, not dropped: `hand_over`
+        // drops the old keys itself, and when it did not happen they are still meant for k8rs.
         while let Ok(true) = event::poll(Duration::ZERO) {
-            let _ = event::read();
+            let Ok(event) = event::read() else { return };
+            if tx.send(Msg::Terminal(event)).is_err() {
+                return;
+            }
         }
     });
     reader
