@@ -147,6 +147,7 @@
 - Keep a login program away from the open screen
 - Hide passwords in addresses, server messages and annotations
 - Open a workload in the editor and read it back
+- Show what an edit changes and send it
 
 ### Fixes
 

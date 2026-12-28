@@ -2476,7 +2476,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Terminal mode, Ctrl+C and the end of the editor's processes: decision 022. Options: (a) `stty`, `ps` and `sh`; (b) a new direct dependency. Taken: (a): a new package needs the user.
     - Tests of earlier boxes that name the key line, the popup or the terminal hand-over got the new `m`: key line `u go back   / filter` → `u go back   m edit   / filter`; DaemonSet `t restart   / filter` → `t restart   m edit   / filter`; popup `t restart  s scale  on the …` → `t restart  s scale      m edit    on the …`; DaemonSet popup `t restart  on the …` → `t restart  m edit    on the …`. As the mockups the user approved.
 
-- [ ] Edit: dry-run, diff, apply
+- [x] Edit: dry-run, diff, apply
   - Uses: the diff view from "Screen design: write dialogs"; `read_back`; the hand-written line diff (`line_diff(old: &str, new: &str) -> Vec<DiffLine>`, produced here, with unit tests); `Ops`; `Confirm`
   - Produces: `Op::Replace { kind: ApiResource, namespace: Option<String>, name: String, uid: String, resource_version: String, object: serde_json::Value }` (`kube::core::ApiResource`, `k8s_openapi::serde_json`)
     1. dry-run `replace` with the original `resourceVersion`; a conflict is refused with "someone else changed it"
@@ -2490,6 +2490,31 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - After a rejected dry-run `m` opens the same text again, so the temp directory lives until that dialog closes; after a conflict it is not offered. Acceptance: a test or a run with the scratch `EDITOR` shows the text is kept, and that the directory is gone after `Esc`.
   - Acceptance, with writes enabled: editing `lab/web` replicas 2 → 3 with the scratch `EDITOR` shows that diff, and after apply `kubectl --context kind-k8rs get deploy web -n lab -o jsonpath='{.spec.replicas}'` prints `3`. An invalid edit is refused by the dry-run. Re-run `seed-extra` afterwards.
   - security-reviewer
+  - What the API server repeats (tried on kind v1.37.0, dry-run): `Invalid value:` holds the refused field as JSON, so a pod template with its env values would be shown; the assumption was right. `hide_in_message` knows the form now, for every message. A wrong type (`cannot unmarshal …`) repeats no value.
+  - `Op::Replace` holds a `Target` instead of kind, namespace, name and uid (only the three workloads can be edited, decision 021), the object as it was opened instead of its `resourceVersion`, and both objects in a type whose `Debug` prints nothing.
+  - Found by the code review, all fixed, each with a test:
+    - a new status alone refused the edit
+    - a higher `ordinals.start` deleted disks without a word
+    - a lower partition, or `OnDelete` no more, replaced pods without a word
+    - of two variables with one name the wrong one was marked as changed
+    - a file in another encoding was thrown away
+  - Found by the security review, both fixed:
+    - Ctrl+C twice while an edit was being sent left its temp directory behind; the text now goes before k8rs waits for the answer (tested)
+    - `DiffLine` had a `Debug` that could print hidden values
+  - Decided by recommendation (unattended run), user to review:
+    - What counts as changed by someone else. Options: (a) as the box says, the original `resourceVersion`; (b) the settings are compared with those that were opened, and the version just read is sent. Taken: (b): every status update raises the version, so an edit of a workload that crashes or rolls out would be refused and its text lost. A change between that read and the call is still a conflict.
+    - A field the server does not know. Options: (a) as the server does by default: drop it silently; (b) ask for the strict check (`fieldValidation=Strict`). Taken: (b): `replicaz: 3` would be lost without a word, and `kubectl edit` is strict too. kube has no option for it, so the request is built in `src/ops.rs`.
+    - An edit that would delete disks (fewer pods of a StatefulSet with `whenScaled: Delete`). Options: (a) type the name in the changes view; (b) refuse it and name `s`. Taken: (b): the scale dialog has that step already, and in the view the letters are keys.
+    - The sentence about the pods. Options: (a) the mockup's `The pod template changes, so the 2 pods of lab/web are replaced.`; (b) the words of the restart and scale dialogs. Taken: (b): (a) is wrong for a paused rollout, `OnDelete` or a partition.
+    - A field that is left out while values are hidden and changed. Options: (a) nothing is said; (b) it is named with its value hidden. Taken: (b): the diff would be empty or miss a change.
+    - The dry-run changes nothing. Options: (a) close with a status line; (b) keep the text. Taken: (b): the user did change something.
+    - The kind, name or namespace was changed in the file. Options: (a) let the server refuse; (b) refuse it here. Taken: (b). `uid` and `resourceVersion` never come from the file: without the version the server overwrites what others did.
+    - The context was left while the editor was open. Options: (a) keep the text; (b) drop it and say so. Taken: (b): it must not reach another cluster.
+    - An editor that fails when it is opened again. Options: (a) drop the text, as the first time; (b) keep it. Taken: (b): it was changed before.
+    - An empty file stays an empty file: the first time it ends the edit, as before.
+    - No progress after an edit, only `edit accepted`: the box does not ask for it.
+    - A difference too large for the table (more than 4 million pairs of lines) is shown as all removed, then all added. It is right, only longer.
+    - Tests of the box before that this box changes on purpose: `how_the_edit_ended_is_said_until_the_next_key` expected `lab/web: k8rs cannot send an edit yet, so nothing was changed.` for a changed file; now that opens the dialog, tested by `a_changed_object_is_tried_and_sent_only_by_enter`. `m_opens_the_object_in_the_editor_and_nothing_of_it_is_left` waited for that sentence and an empty directory; now it waits for the changes, one directory while they are shown and none after `Esc`.
 
 - [ ] Approve a pending CSR
   - Uses: `csr_rows` (Phase 5); `Ops`; `Confirm` with `needs_name: true`

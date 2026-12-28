@@ -7,8 +7,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail};
-use k8s_openapi::serde::Serialize;
 use k8s_openapi::serde::de::DeserializeOwned;
+use k8s_openapi::serde::{Deserialize, Serialize};
 use k8s_openapi::serde_json::{Value, to_value};
 use kube::core::DynamicObject;
 use tokio::signal::unix::{SignalKind, signal};
@@ -25,6 +25,14 @@ const PRIVATE: u32 = 0o600;
 const NAME_MAX: usize = 200;
 // Not the panic's own words, which may repeat the file.
 pub const CRASHED: &str = "k8rs failed during the edit";
+const IDENTITY: [&str; 4] = [
+    "/apiVersion",
+    "/kind",
+    "/metadata/name",
+    "/metadata/namespace",
+];
+const OTHER_OBJECT: &str =
+    "the kind, name or namespace is another one now, and an edit cannot change these";
 const NO_OBJECT: &str = "the file is no Kubernetes object any more";
 
 // --- START FEATURE: edit-file ---
@@ -96,7 +104,8 @@ impl Draft {
 
     // `None` when the object is the same, whatever else changed in the file.
     pub fn read_back<K: DeserializeOwned>(&self) -> Result<Option<K>> {
-        let text = std::fs::read_to_string(&self.path).context("the file cannot be read")?;
+        let bytes = std::fs::read(&self.path).context("the file cannot be read")?;
+        let text = String::from_utf8(bytes).map_err(|_| anyhow!("the file is not UTF-8 text"))?;
         if text.trim().is_empty() {
             bail!("the file is empty");
         }
@@ -106,6 +115,28 @@ impl Draft {
         }
         let object = k8s_openapi::serde_json::from_value(now);
         object.map(Some).map_err(|_| anyhow!(NO_OBJECT))
+    }
+
+    // As `read_back`, for the object it was made of: only what may be sent in its place.
+    pub fn changed(&self) -> Result<Option<Value>> {
+        let Some(mut now) = self.read_back::<Value>()? else {
+            return Ok(None);
+        };
+        DynamicObject::deserialize(&now).map_err(|_| anyhow!(NO_OBJECT))?;
+        let was = parse(&self.text)?;
+        if IDENTITY.iter().any(|at| now.pointer(at) != was.pointer(at)) {
+            bail!(OTHER_OBJECT);
+        }
+        for at in ["uid", "resourceVersion"] {
+            if let Some(own) = was["metadata"].get(at) {
+                now["metadata"][at] = own.clone();
+            }
+        }
+        Ok((now != was).then_some(now))
+    }
+
+    fn has_text(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|text| !text.trim_ascii().is_empty())
     }
 
     // As dropping it does, but a failure is told.
@@ -167,24 +198,45 @@ pub enum Closed {
     Stopped,
 }
 
-// The whole edit, up to the removal of the file: whether the object was changed. Nothing when k8rs
-// has to go.
-pub async fn edited(draft: Draft, stop: watch::Receiver<bool>) -> Option<Result<bool, String>> {
+// How an edit ended. The draft is there while its text may still be wanted.
+pub struct Ended {
+    pub draft: Option<Draft>,
+    // The object to send, or nothing when it is the same.
+    pub object: Result<Option<Value>, String>,
+}
+
+// Runs the editor and reads the file. `keeps`: the text was changed before, so a failure does not
+// cost it. Nothing when k8rs has to go.
+pub async fn edited(draft: Draft, keeps: bool, stop: watch::Receiver<bool>) -> Option<Ended> {
     let editor = editor_of(|name| std::env::var(name).ok());
     let closed = run_editor(&editor_argv(&editor, draft.path()), stop).await;
-    let finish = move || {
-        // No comparison after a failure: its half-saved file is not what was wanted.
-        let read = match closed {
-            Closed::Saved => draft
-                .read_back::<DynamicObject>()
-                .map(|o| Some(o.is_some())),
-            Closed::Failed(why) => Err(anyhow!(why)),
-            Closed::Stopped => Ok(None),
-        };
-        draft.remove().and(read).map_err(|err| format!("{err:#}"))
+    let done = tokio::task::spawn_blocking(move || finish(draft, keeps, closed)).await;
+    done.unwrap_or_else(|_| {
+        Some(Ended {
+            draft: None,
+            object: Err(CRASHED.to_owned()),
+        })
+    })
+}
+
+fn finish(draft: Draft, keeps: bool, closed: Closed) -> Option<Ended> {
+    let (read, keeps) = match closed {
+        Closed::Saved => {
+            let read = draft.changed();
+            let usable = matches!(read, Ok(Some(_)));
+            let broken = read.is_err() && (keeps || draft.has_text());
+            (read, usable || broken)
+        }
+        // No comparison: its half-saved file is not what was wanted.
+        Closed::Failed(why) => (Err(anyhow!(why)), keeps),
+        Closed::Stopped => return None,
     };
-    let done = tokio::task::spawn_blocking(finish).await;
-    done.map_err(|_| CRASHED.to_owned()).flatten().transpose()
+    let (draft, read) = match keeps {
+        true => (Some(draft), read),
+        false => (None, draft.remove().and(read)),
+    };
+    let object = read.map_err(|err| format!("{err:#}"));
+    Some(Ended { draft, object })
 }
 
 // Until it ends or `stop` turns true. It has the terminal of k8rs.
@@ -548,6 +600,71 @@ mod tests {
         let draft = edit_file(&web).unwrap();
         std::fs::remove_file(draft.path()).unwrap();
         assert!(draft.read_back::<DynamicObject>().is_err());
+    }
+
+    #[test]
+    fn what_is_sent_is_the_same_object_in_the_version_that_was_opened() {
+        let web: DynamicObject = from_str(WEB).unwrap();
+        let (uid, version) = (&web.metadata.uid, &web.metadata.resource_version);
+        let draft = edit_file(&web).unwrap();
+        change(&draft, uid.as_ref().unwrap(), "another-uid");
+        change(&draft, version.as_ref().unwrap(), "1");
+        assert!(draft.changed().unwrap().is_none());
+        change(&draft, "replicas: 2", "replicas: 3\n  notKnownYet: 1");
+        let changed = draft.changed().unwrap().unwrap();
+        assert_eq!(changed["metadata"]["uid"], json!(uid));
+        assert_eq!(changed["metadata"]["resourceVersion"], json!(version));
+        assert_eq!(changed["spec"]["notKnownYet"], 1);
+        for (from, to) in [
+            ("kind: Deployment", "kind: StatefulSet"),
+            ("apiVersion: apps/v1", "apiVersion: apps/v2"),
+            ("\n  name: web", "\n  name: web2"),
+            ("\n  namespace: ", "\n  namespace: x"),
+        ] {
+            let draft = edit_file(&web).unwrap();
+            change(&draft, from, to);
+            assert_eq!(draft.changed().unwrap_err().to_string(), OTHER_OBJECT);
+        }
+    }
+
+    #[test]
+    fn a_text_that_cannot_be_used_is_kept_unless_there_is_none() {
+        let end = |text: &str, keeps, closed| {
+            let web: DynamicObject = from_str(WEB).unwrap();
+            let draft = edit_file(&web).unwrap();
+            let dir = draft.path().parent().unwrap().to_owned();
+            std::fs::write(draft.path(), text).unwrap();
+            let ended = finish(draft, keeps, closed);
+            let kept = ended.as_ref().is_some_and(|e| e.draft.is_some());
+            assert_eq!(dir.exists(), kept);
+            (kept, ended.map(|e| e.object.map(|o| o.is_some())))
+        };
+        let failed = || Closed::Failed("no".into());
+        let bad = "line 2 of the file is not valid YAML".to_owned();
+        assert_eq!(
+            end("a: 1\nb: [", false, Closed::Saved),
+            (true, Some(Err(bad)))
+        );
+        let empty = || Some(Err("the file is empty".to_owned()));
+        assert_eq!(end(" \n", false, Closed::Saved), (false, empty()));
+        assert_eq!(end(" \n", true, Closed::Saved), (true, empty()));
+        assert_eq!(
+            end("a: 1", false, failed()),
+            (false, Some(Err("no".into())))
+        );
+        assert_eq!(end("a: 1", true, failed()), (true, Some(Err("no".into()))));
+        assert_eq!(end("a: 1", true, Closed::Stopped), (false, None));
+    }
+
+    #[test]
+    fn a_text_in_another_encoding_is_kept() {
+        let web: DynamicObject = from_str(WEB).unwrap();
+        let draft = edit_file(&web).unwrap();
+        std::fs::write(draft.path(), b"a: \xfc").unwrap();
+        let ended = finish(draft, false, Closed::Saved).unwrap();
+        assert!(ended.draft.is_some());
+        let why = "the file is not UTF-8 text".to_owned();
+        assert_eq!(ended.object, Err(why));
     }
 
     #[test]

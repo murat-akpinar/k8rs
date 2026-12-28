@@ -281,6 +281,7 @@ mod tests {
         a.confirm = Some(Confirm {
             plan: None,
             ports: None,
+            edit: None,
             owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,
@@ -335,6 +336,7 @@ mod tests {
         a.confirm = Some(Confirm {
             plan: None,
             ports: None,
+            edit: None,
             owner: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 9,

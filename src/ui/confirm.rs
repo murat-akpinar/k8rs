@@ -7,7 +7,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::guard::{BORDERS, LABEL, TEXT_ROOM, WIDTH, labelled, typed_name};
 use super::problems::wrap;
 use super::resources::{mark_style, mark_symbol};
-use super::{drain, forward};
+use super::{drain, edit, forward};
 use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
@@ -20,6 +20,7 @@ use crate::theme::Theme;
 pub const RESTART: &str = "⏎ restart";
 const GO_BACK: &str = "⏎ go back";
 const SCALE: &str = "⏎ scale";
+pub const APPLY: &str = "⏎ apply";
 const DELETE: &str = "⏎ delete";
 const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
@@ -66,6 +67,7 @@ fn enter(c: &Confirm) -> &'static str {
         Op::RolloutRestart { .. } => RESTART,
         Op::RolloutUndo { .. } => GO_BACK,
         Op::Scale { .. } => SCALE,
+        Op::Replace { .. } => APPLY,
         Op::DeletePod { .. } => DELETE,
         Op::Cordon { cordon: true, .. } => CORDON,
         Op::Cordon { cordon: false, .. } => UNCORDON,
@@ -81,6 +83,7 @@ fn esc(c: &Confirm) -> Option<&'static str> {
             stopping: false, ..
         } => Some("esc stop"),
         Stage::Sending | Stage::Draining { .. } => None,
+        _ if c.can_cancel() && c.edit.is_some() => Some(edit::DISCARD),
         _ if c.can_cancel() && goes_back(c) => Some("esc back"),
         _ if c.can_cancel() || c.ports.is_some() => Some("esc cancel"),
         _ => Some("esc close"),
@@ -96,6 +99,9 @@ fn border_hints(c: &Confirm) -> impl Iterator<Item = &'static str> {
 }
 
 pub fn hints(c: &Confirm) -> Vec<&'static str> {
+    if let Some(keys) = edit::hints(c) {
+        return keys;
+    }
     if c.is_running() {
         return esc(c).into_iter().chain(["Ctrl+C quit"]).collect();
     }
@@ -232,6 +238,7 @@ fn verb(c: &Confirm) -> &'static str {
         Op::RolloutRestart { .. } => "Restart",
         Op::RolloutUndo { .. } => "Go back",
         Op::Scale { .. } => "Scale",
+        Op::Replace { .. } => "Edit",
         Op::DeletePod { .. } => "Delete",
         Op::Cordon { cordon: true, .. } => "Close to new pods",
         Op::Cordon { cordon: false, .. } => "Open to new pods",
@@ -285,6 +292,9 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     if let Some(ports) = &c.ports {
         return forward::lines(app, c, ports, object);
     }
+    if let Some(lines) = edit::refused(c, object.clone(), t) {
+        return lines;
+    }
     let owner = c.op.workload();
     let pod = owner.and_then(|owner| pod_text(verb(c), c.pod.as_deref(), owner));
     let mut lines = vec![Line::default()];
@@ -319,7 +329,10 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
 }
 
 pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
-    let keys: Vec<&str> = border_hints(c).collect();
+    if let Some(shown) = c.shown_changes() {
+        return edit::draw_changes(frame, body, app, c, shown);
+    }
+    let keys = edit::border_hints(c).unwrap_or_else(|| border_hints(c).collect());
     draw_dialog(
         frame,
         body,
@@ -399,7 +412,7 @@ pub(super) mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::{Terminal, backend::TestBackend};
 
-    fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
+    pub(in crate::ui) fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
         let buf = terminal.backend().buffer();
@@ -408,7 +421,7 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn on_web() -> App {
+    pub(in crate::ui) fn on_web() -> App {
         let mut a = App::new(theme(Flavour::Mocha, true), "kind-k8rs".into(), "s".into());
         a.tab = Tab::Resources;
         a.resources.listed = true;
@@ -429,6 +442,7 @@ pub(super) mod tests {
             owner: None,
             plan: None,
             ports: None,
+            edit: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
             op: Op::restart(Target {

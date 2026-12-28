@@ -415,6 +415,7 @@ pub struct YamlDoc {
     pub hidden: bool,
 }
 
+#[derive(PartialEq)]
 pub struct YamlLine {
     pub text: String,
     // The whole line's size in bytes, when `text` is only its start.
@@ -422,7 +423,7 @@ pub struct YamlLine {
 }
 
 impl YamlLine {
-    fn of(raw: &str) -> Self {
+    pub fn of(raw: &str) -> Self {
         // A tab is a control character that would be dropped, and a config file's words would run together.
         let whole = strip_control(&raw.replace('\t', TAB));
         let mut text = cut_line(&whole);

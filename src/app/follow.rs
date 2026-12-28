@@ -381,6 +381,7 @@ mod tests {
             message: "m".into(),
         };
         let checked = Checked {
+            changes: None,
             plan: None,
             undo: undo.map(Box::new),
             owner: None,

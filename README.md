@@ -32,7 +32,7 @@ while you use it.
 - **Problems:** what is broken and why, in plain words.
 - **Analysis:** reports on drain safety, capacity, waste, versions and certificates.
 - **Resources:** workloads, network, storage, config, access and events, one table per kind.
-- **Changes:** restart, scale, undo, delete a pod, cordon and drain, each after a confirmation and written to an audit log.
+- **Changes:** restart, scale, undo, edit, delete a pod, cordon and drain, each after a confirmation and written to an audit log.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
 
 ## Build
@@ -90,7 +90,7 @@ list protects a context: writes stay off there until you type its name.
 | `f` | follow on / off | log view |
 | `p` | previous run on / off | log view |
 | `c` | pick a container | log view |
-| `v` | show / hide hidden values | YAML view |
+| `v` | show / hide hidden values | YAML view, changes of an edit |
 | `p` | protect / unprotect a context | context list |
 
 **Changing the cluster** (off with `--read-only`)
@@ -101,6 +101,7 @@ list protects a context: writes stay off there until you type its name.
 | `s` | scale | Deployments, StatefulSets, or a pod's owner |
 | `u` | go back to the previous version | Deployments, Problems |
 | `Delete` | delete the pod | a pod |
+| `m` | edit it in `$EDITOR`, with the changes shown before they are sent | Deployments, StatefulSets, DaemonSets, or a pod's owner |
 | `e` | open a shell in it | a pod with a running container |
 | `w` | forward a port of it to this computer, or stop that | a running pod |
 | `o` | cordon / uncordon | a node |
@@ -120,7 +121,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
   - [x] Cordon and drain
   - [x] Exec
   - [x] Port-forward
-  - [ ] Edit
+  - [x] Edit
   - [ ] Approve a certificate request
 - [ ] Phase 7: Find and move around (search, sort, label filter)
 - [ ] Phase 8: Log time window, copy, CronJob actions

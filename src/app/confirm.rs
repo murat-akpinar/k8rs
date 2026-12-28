@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use k8s_openapi::api::core::v1::Node;
 use ratatui::crossterm::event::KeyCode;
 
-use super::edit::open_edit;
+use super::edit::{EditView, edit_key, open_edit};
 use super::follow::{clear_followed, follow, pods_before, pods_current, saw_followed};
 use super::forward::{PortInput, forward_opened, port_key};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
@@ -59,6 +59,8 @@ pub struct Confirm {
     pub plan: Option<Plan>,
     // Of a port-forward only.
     pub ports: Option<PortInput>,
+    // Of an edit only.
+    pub edit: Option<Box<EditView>>,
 }
 
 impl Confirm {
@@ -81,7 +83,7 @@ impl Confirm {
         self.has_input() || self.ports.is_some() || (asks_for_name && self.stage == Stage::Asking)
     }
 
-    fn is_allowed(&self) -> bool {
+    pub(super) fn is_allowed(&self) -> bool {
         matches!(&self.stage, Stage::Answered(verdict) if verdict.allowed)
     }
 
@@ -517,6 +519,12 @@ pub(super) fn open_ready(app: &mut App, op: Op) {
     }
 }
 
+// For what cannot even be tried.
+pub(super) fn open_refused(app: &mut App, op: Op, message: String) {
+    let id = open_dialog(app, op, None);
+    refuse(app, id, message);
+}
+
 fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
     app.confirm_ids += 1;
     let id = app.confirm_ids;
@@ -534,6 +542,7 @@ fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
         owner: None,
         plan: None,
         ports: None,
+        edit: None,
     });
     id
 }
@@ -590,6 +599,11 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
     };
     match code {
         code if c.ports.is_some() && code != KeyCode::Esc => port_key(c, code),
+        KeyCode::Char('j' | 'k' | 'g' | 'G' | 'v' | 'm') | KeyCode::Down | KeyCode::Up
+            if c.edit.is_some() =>
+        {
+            edit_key(app, code);
+        }
         // Before the input was drawn a letter is dropped: `q` of a name typed early must not quit.
         KeyCode::Char(_) | KeyCode::Backspace if c.takes_letters() => {
             if c.has_input() && c.seen {
@@ -671,25 +685,30 @@ fn refuse(app: &mut App, id: u64, message: String) {
     }
 }
 
+fn checked(app: &mut App, id: u64, checked: Checked) {
+    if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
+        match &mut c.op {
+            Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
+            Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
+            Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
+            Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
+            _ => {}
+        }
+        c.consequence = checked.consequence;
+        c.needs_name = checked.needs_name;
+        c.replica_sets = checked.replica_sets;
+        c.owner = checked.owner;
+        c.plan = checked.plan;
+        if let Some(edit) = &mut c.edit {
+            edit.changes = checked.changes;
+        }
+        c.stage = Stage::Answered(checked.verdict);
+    }
+}
+
 pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
     match answer {
-        OpAnswer::Checked(Ok(checked)) => {
-            if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
-                match &mut c.op {
-                    Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
-                    Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
-                    Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
-                    Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
-                    _ => {}
-                }
-                c.consequence = checked.consequence;
-                c.needs_name = checked.needs_name;
-                c.replica_sets = checked.replica_sets;
-                c.owner = checked.owner;
-                c.plan = checked.plan;
-                c.stage = Stage::Answered(checked.verdict);
-            }
-        }
+        OpAnswer::Checked(Ok(answer)) => checked(app, id, answer),
         OpAnswer::Sent(Ok(outcome)) if outcome.ok => done(app, id, &outcome),
         OpAnswer::Sent(Ok(outcome)) => refuse(app, id, outcome.message),
         OpAnswer::NotDrained(plan, outcome) => {
@@ -827,6 +846,7 @@ mod tests {
 
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            changes: None,
             owner: None,
             undo: None,
             replica_sets: Ok(HashMap::new()),
@@ -1343,6 +1363,7 @@ mod tests {
 
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            changes: None,
             plan: None,
             undo: None,
             owner: Some(Owner::Workload(target(Workload::Deployment, "web"))),

@@ -8,7 +8,8 @@ use anyhow::{Context, Result, anyhow};
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::jiff::Timestamp;
-use k8s_openapi::serde::de::DeserializeOwned;
+use k8s_openapi::serde::de::{DeserializeOwned, IgnoredAny};
+use k8s_openapi::serde_json::Deserializer;
 use kube::api::ListParams;
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::{NamespaceResourceScope, Selector, SelectorExt};
@@ -403,7 +404,76 @@ const OPENINGS: [Opening; 18] = [
     opening("invalid URL escape ", None, true),
 ];
 
+// Before the value that the API server refuses, after the path of its field.
+const REFUSED: [&str; 3] = [
+    "Invalid value: ",
+    "Unsupported value: ",
+    "Duplicate value: ",
+];
+const REFUSED_WORDS: usize = 2;
+// In the path of a field that is hidden everywhere else.
+const HIDDEN_FIELDS: [&str; 6] = [
+    ".value:",
+    "command",
+    "args",
+    "httpHeaders",
+    "annotations",
+    ".path:",
+];
+
+// A refused field is repeated as a whole, with whatever it holds: a pod template has the values of
+// its variables.
+fn hide_refused(text: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = refused_start(rest) {
+        let (before, value) = rest.split_at(start);
+        out.push_str(before);
+        let mut words = before.trim_end().rsplit(char::is_whitespace);
+        let field = words.nth(REFUSED_WORDS).unwrap_or_default();
+        let shown = match refused_end(value, HIDDEN_FIELDS.iter().any(|f| field.contains(f))) {
+            Some(end) => {
+                out.push_str(with);
+                end
+            }
+            None => 0,
+        };
+        rest = &value[shown..];
+    }
+    out + rest
+}
+
+fn refused_start(text: &str) -> Option<usize> {
+    let ends = text.match_indices(" value: ");
+    let mut ends = ends.map(|(i, end)| i + end.len());
+    ends.find(|&end| REFUSED.iter().any(|lead| text[..end].ends_with(lead)))
+}
+
+// Where a value that has to be hidden ends; nothing when it may be read.
+fn refused_end(value: &str, is_hidden: bool) -> Option<usize> {
+    let word = value.split([':', ' ']).next().unwrap_or_default();
+    if value.starts_with(['{', '[']) {
+        let mut json = Deserializer::from_str(value).into_iter::<IgnoredAny>();
+        let whole = matches!(json.next(), Some(Ok(_)));
+        return Some(if whole {
+            json.byte_offset()
+        } else {
+            value.len()
+        });
+    }
+    match value.strip_prefix('"') {
+        Some(body) if is_hidden => {
+            Some(closing_quote(body, 0).map_or(value.len(), |end| end + "\"\"".len()))
+        }
+        Some(_) => None,
+        // Go's own form, or a message that was quoted again.
+        None => word.contains(['{', '[', '\\']).then_some(value.len()),
+    }
+}
+
 pub(crate) fn hide_in_message(text: &str, with: &str) -> String {
+    let text = hide_refused(text, with);
+    let text = text.as_str();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((start, end, is_command)) = next_span(rest) {
@@ -1830,6 +1900,70 @@ mod tests {
             }
         }
         panic!("{small:?} grew to {large:?}");
+    }
+
+    #[test]
+    fn hide_in_message_hides_a_value_the_api_server_refuses() {
+        let web = r#"Deployment.apps "web" is invalid: "#;
+        for (raw, shown) in [
+            (
+                r#"[spec.selector: Invalid value: {"matchLabels":{"app":"}: x"}}: field is immutable, spec.a: Required value]"#,
+                "[spec.selector: Invalid value: …: field is immutable, spec.a: Required value]",
+            ),
+            (
+                r#"spec.template: Invalid value: {"env":[{"name":"A","value":"made-up"}]}: field is immutable"#,
+                "spec.template: Invalid value: …: field is immutable",
+            ),
+            (
+                r#"spec.a: Unsupported value: ["made-up"]: supported values: "x""#,
+                r#"spec.a: Unsupported value: …: supported values: "x""#,
+            ),
+            // Go's own form, of an older server; it has no end that can be told.
+            (
+                r#"spec.template: Invalid value: core.PodTemplateSpec{Env:"made-up"}: field is immutable"#,
+                "spec.template: Invalid value: …",
+            ),
+            (
+                r#"spec.template: Invalid value: {\"env\":\"made-up\"}: field is immutable"#,
+                "spec.template: Invalid value: …",
+            ),
+            (
+                r#"spec.containers[0].env[1].value: Invalid value: "made \"up": must be x"#,
+                "spec.containers[0].env[1].value: Invalid value: …: must be x",
+            ),
+            (
+                r#"[spec.containers[0].command[2]: Invalid value: "made-up": no, spec.containers[0].args: Duplicate value: "made-up"]"#,
+                "[spec.containers[0].command[2]: Invalid value: …: no, spec.containers[0].args: Duplicate value: …]",
+            ),
+            (
+                r#"spec.c[0].livenessProbe.httpGet.httpHeaders[0].value: Invalid value: "made-up"#,
+                "spec.c[0].livenessProbe.httpGet.httpHeaders[0].value: Invalid value: …",
+            ),
+            // What helps and hides nothing.
+            (
+                r#"spec.p[0].containerPort: Invalid value: 99999: must be between 1 and 65535, inclusive"#,
+                "spec.p[0].containerPort: Invalid value: 99999: must be between 1 and 65535, inclusive",
+            ),
+            (
+                r#"spec.restartPolicy: Unsupported value: "Alwys": supported values: "Always""#,
+                r#"spec.restartPolicy: Unsupported value: "Alwys": supported values: "Always""#,
+            ),
+        ] {
+            let (raw, shown) = (format!("{web}{raw}"), format!("{web}{shown}"));
+            assert_eq!(hide_in_message(&raw, "…"), shown);
+            assert_eq!(hide_in_message(&shown, "…"), shown, "run twice");
+        }
+    }
+
+    #[test]
+    fn hide_in_message_reads_a_huge_message_with_refused_values_once() {
+        for part in [
+            "a: Invalid value: {\"a\":1}: ",
+            "args: Invalid value: \"",
+            "a: Invalid value: \"a\\\\",
+        ] {
+            assert_linear(|n| part.repeat(n), |text| drop(hide_in_message(text, "…")));
+        }
     }
 
     #[test]

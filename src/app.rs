@@ -53,8 +53,13 @@ pub use describe::{
     describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
+#[cfg(test)]
+pub use edit::open_changes;
 use edit::stop_edit;
-pub use edit::{EditRequest, edit_over, edit_refused, takes_draft};
+pub use edit::{
+    EditRequest, EditStart, EditView, edit_max_top, edit_over, edit_refused, edit_told, edit_width,
+    give_back, take_again, takes_draft,
+};
 pub use follow::{Follow, apply_followed, refresh_follow, shown_status};
 pub use forward::{
     Field, OpenForward, PortInput, StopAsk, asked_forward, forward_failed, forward_over,

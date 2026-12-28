@@ -3,6 +3,7 @@ mod audit;
 mod capacity;
 mod cert_report;
 mod certs;
+mod changes;
 mod delete;
 mod describe;
 mod drain;
@@ -84,9 +85,12 @@ use crate::app::{
     retry_kind, retry_version, saw_confirm, saw_status, shell_over, wake_in, wants_retry,
     wants_version_retry,
 };
-use crate::app::{EditRequest, MarkRequest, edit_over, edit_refused, lose_login, takes_draft};
+use crate::app::{
+    EditRequest, EditStart, MarkRequest, edit_over, edit_refused, give_back, lose_login,
+    take_again, takes_draft,
+};
 use crate::describe::{mask_env, trim_meta, whole};
-use crate::edit::{Draft, edit_file, edited};
+use crate::edit::{Draft, Ended, edit_file, edited};
 use crate::evict::Halt;
 use crate::follow::{Rollout, goal_of, rollout};
 use crate::forward::End as ForwardEnd;
@@ -102,7 +106,7 @@ use crate::k8s::{
     slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::marks::{Marks, MarksFile};
-use crate::ops::{Checked, Op, Ops, Target, current_object};
+use crate::ops::{Checked, Edited, Op, Ops, Target, current_object};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
 use crate::rules::POD_EVENTS;
 use crate::shell::{End, Shell};
@@ -222,9 +226,9 @@ enum Msg {
     // `Session.shell` has one that waits for the terminal.
     Shell,
     // The object of an edit is in its file, or the sentence why not.
-    Draft(u64, Result<(String, Draft), String>),
-    // The name of the object, and whether it was changed; nothing when k8rs has to go.
-    Edited(String, Option<Result<bool, String>>),
+    Draft(u64, Result<(EditStart, Draft), String>),
+    // How it ended, with the epoch it started in; nothing when k8rs has to go.
+    Edited(u64, Box<(EditStart, Option<Ended>)>),
     // How it ended, with its sentence.
     ShellOver(u64, Mark, String),
     // The same of a port-forward, by its dialog's id.
@@ -279,8 +283,8 @@ struct Session {
     op_tasks: RefCell<Vec<OpTask>>,
     // Connected, by the dialog's id. Not in the message: leaving k8rs still has to end it.
     shell: Arc<ShellSlot>,
-    // The edit that waits for the terminal, with its id and the name of its object.
-    draft: RefCell<Option<(u64, String, Draft)>>,
+    // The edit that waits for the terminal, with its id.
+    draft: RefCell<Option<(u64, EditStart, Draft)>>,
     // False while an editor has the terminal: what Ctrl+C sends is then for the editor only.
     alone: Arc<AtomicBool>,
     // The port-forwards that are open, each until its end was read; a context switch ends them.
@@ -704,20 +708,24 @@ fn begin_edit(session: &Session, request: EditRequest) {
     });
 }
 
-async fn write_draft(client: &Client, target: &Target) -> Result<(String, Draft), String> {
+async fn write_draft(client: &Client, target: &Target) -> Result<(EditStart, Draft), String> {
     let (object, name) = (current_object(client, target).await?, target.label());
     let failed = |err: anyhow::Error| format!("{name}: {err:#}");
+    let from = k8s_openapi::serde_json::to_value(&object).map_err(|err| failed(err.into()))?;
     let made = tokio::task::spawn_blocking(move || edit_file(&object)).await;
     let made = made.unwrap_or_else(|_| Err(anyhow::anyhow!(edit::CRASHED)));
     let draft = made.map_err(failed)?;
-    Ok((name, draft))
+    let target = target.clone();
+    let from = Edited(Arc::new(from));
+    let start = EditStart { target, from };
+    Ok((start, draft))
 }
 
 // It waits for the end of the batch, because a key in it still stops the edit.
-fn on_draft(app: &mut App, session: &Session, id: u64, draft: Result<(String, Draft), String>) {
+fn on_draft(app: &mut App, session: &Session, id: u64, draft: Result<(EditStart, Draft), String>) {
     match draft {
-        Ok((name, draft)) if app.edit_wait == Some(id) => {
-            *session.draft.borrow_mut() = Some((id, name, draft));
+        Ok((start, draft)) if app.edit_wait == Some(id) => {
+            *session.draft.borrow_mut() = Some((id, start, draft));
         }
         Err(why) if takes_draft(app, id) => edit_refused(app, &why),
         _ => {}
@@ -1034,6 +1042,9 @@ fn start_ops(app: &mut App, session: &Session) {
 // However the event loop ended.
 fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String> {
     cancel_confirm(app);
+    // The text of an edit goes before anything waits: Ctrl+C kills k8rs from here on.
+    app.confirm.as_mut().and_then(|c| c.edit.take());
+    session.draft.take();
     halt_drains(session, None, Halt::Quit);
     start_ops(app, session);
     let told = finish_op(session, limit);
@@ -1798,7 +1809,8 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             }
             // Dropping it would wait for a login program.
             session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
-            drop((session.draft, rx));
+            // A message that nobody read may still have the text of an edit.
+            drop((app, session.draft, rx));
             edit::left_behind()
                 .iter()
                 .for_each(|text| print_error(text));
@@ -2076,7 +2088,10 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::VersionRetry(_) => retry_version(app),
         Msg::Stop => app.quit = true,
         Msg::Draft(id, draft) => on_draft(app, session, id, draft),
-        Msg::Edited(name, changed) => edit_over(app, &name, changed),
+        Msg::Edited(epoch, over) => {
+            let (start, ended) = *over;
+            edit_over(app, start, epoch == session.epoch.get(), ended);
+        }
         Msg::ShellOver(id, mark, text) => on_shell_over(app, session, id, mark, &text),
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
         Msg::Contexts(read) if app.contexts_loading => {
@@ -2180,12 +2195,13 @@ fn give_shell(
     ran.unwrap_or(Ok(()))
 }
 
-fn take_draft(app: &mut App, session: &Session) -> Option<(String, Draft)> {
-    let (id, name, draft) = session.draft.take()?;
-    (takes_draft(app, id) && !app.quit).then_some((name, draft))
+fn take_draft(app: &mut App, session: &Session) -> Option<(EditStart, Draft)> {
+    let (id, start, draft) = session.draft.take()?;
+    (takes_draft(app, id) && !app.quit).then_some((start, draft))
 }
 
-// The edit that waits for the terminal; dropped when k8rs is on its way out.
+// The edit that waits for the terminal, a new one or the text of the open dialog again. Dropped when
+// k8rs is on its way out.
 fn give_editor(
     terminal: &mut DefaultTerminal,
     reader: &mut TerminalReader,
@@ -2193,15 +2209,22 @@ fn give_editor(
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
-    let Some(draft) = take_draft(app, session) else {
+    let new = take_draft(app, session);
+    let again = new.is_none();
+    let Some((start, draft)) = new.or_else(|| take_again(app)) else {
         return Ok(());
     };
+    let mut draft = Some(draft);
     session.alone.store(false, Ordering::SeqCst);
-    let ran = hand_over(terminal, reader, rx, |waiting| {
-        in_editor(app, session, rx, waiting, draft)
+    let ran = hand_over(terminal, reader, rx, |waiting| match draft.take() {
+        Some(draft) => in_editor(app, session, rx, waiting, (start, draft, again)),
+        None => Ok(()),
     });
     session.alone.store(true, Ordering::SeqCst);
     ran?.unwrap_or_else(|| {
+        if let Some(draft) = draft.filter(|_| again) {
+            give_back(app, draft);
+        }
         edit_refused(app, HALF_KEY);
         Ok(())
     })
@@ -2212,17 +2235,22 @@ fn in_editor(
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
     waiting: Vec<Msg>,
-    (name, draft): (String, Draft),
+    (start, draft, again): (EditStart, Draft, bool),
 ) -> std::io::Result<()> {
     let mode = tty::mode();
     let (halt, stop) = watch::channel(false);
-    let tx = session.tx.clone();
-    let running = session.runtime.spawn(edited(draft, stop));
+    let (tx, epoch) = (session.tx.clone(), session.epoch.get());
+    let running = session.runtime.spawn(edited(draft, again, stop));
     session.runtime.spawn(async move {
         // Also after a panic, or `run_unseen` would wait for nothing.
-        let changed = running.await;
-        let changed = changed.unwrap_or_else(|_| Some(Err(edit::CRASHED.into())));
-        let _ = tx.send(Msg::Edited(name, changed));
+        let crashed = |_| {
+            Some(Ended {
+                draft: None,
+                object: Err(edit::CRASHED.into()),
+            })
+        };
+        let ended = running.await.unwrap_or_else(crashed);
+        let _ = tx.send(Msg::Edited(epoch, Box::new((start, ended))));
     });
     let is_over = |msg: &Msg| matches!(msg, Msg::Edited(..));
     run_unseen(app, session, (rx, waiting), &halt, is_over);
@@ -3266,6 +3294,13 @@ mod tests {
         assert_eq!(unseen(&done, &op).as_deref(), Some(says));
     }
 
+    fn start_of_edit() -> EditStart {
+        EditStart {
+            target: restart_web(1, Step::Send).op.workload().unwrap().clone(),
+            from: Edited(serde_json::json!({}).into()),
+        }
+    }
+
     fn draft() -> (Draft, std::path::PathBuf) {
         let draft = edit_file(&serde_json::json!({ "kind": "Deployment" })).unwrap();
         let dir = draft.path().parent().unwrap().to_owned();
@@ -3277,11 +3312,11 @@ mod tests {
         let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
         let (late, dir) = draft();
         app.edit_wait = Some(2);
-        on_draft(&mut app, &session, 1, Ok(("lab/web".into(), late)));
+        on_draft(&mut app, &session, 1, Ok((start_of_edit(), late)));
         assert!(!dir.exists() && session.draft.borrow().is_none());
 
         let (wanted, dir) = draft();
-        on_draft(&mut app, &session, 2, Ok(("lab/web".into(), wanted)));
+        on_draft(&mut app, &session, 2, Ok((start_of_edit(), wanted)));
         assert!(dir.exists() && session.draft.borrow().is_some());
         leave_context(&mut app, &session, "other");
         assert!(!dir.exists() && session.draft.borrow().is_none());
@@ -3297,6 +3332,31 @@ mod tests {
         assert_eq!(app.status.unwrap().text, "lab/web no longer exists.");
     }
 
+    // The terminal is given back by then, so a second Ctrl+C kills k8rs while it waits.
+    #[test]
+    fn the_files_of_an_edit_are_gone_before_leaving_waits_for_the_answer() {
+        let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
+        give_ops(&mut app);
+        let (sent, shown_dir) = draft();
+        let object = Ok(Some(serde_json::json!({ "spec": { "replicas": 3 } })));
+        let ended = edit::Ended {
+            draft: Some(sent),
+            object,
+        };
+        edit_over(&mut app, start_of_edit(), true, Some(ended));
+        app.confirm.as_mut().unwrap().stage = app::Stage::Sending;
+        let (read, read_dir) = draft();
+        *session.draft.borrow_mut() = Some((2, start_of_edit(), read));
+        assert!(shown_dir.exists() && read_dir.exists());
+
+        running(&session, Step::Send, async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Some(format!("{} {}", shown_dir.exists(), read_dir.exists()))
+        });
+        let left = leave_ops(&mut app, &session, Duration::from_secs(5));
+        assert_eq!(left.as_deref(), Some("false false"), "still on the disk");
+    }
+
     #[test]
     fn a_key_that_comes_with_the_object_still_stops_the_editor() {
         let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
@@ -3304,7 +3364,7 @@ mod tests {
         for key in [None, Some('?')] {
             let (wanted, dir) = draft();
             app.edit_wait = Some(1);
-            on_draft(&mut app, &session, 1, Ok(("lab/web".into(), wanted)));
+            on_draft(&mut app, &session, 1, Ok((start_of_edit(), wanted)));
             if let Some(key) = key {
                 let key = KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE);
                 apply_key(&mut app, &session, key);

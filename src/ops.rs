@@ -13,16 +13,18 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
-use k8s_openapi::serde_json::{Value, json};
+use k8s_openapi::serde_json::{Value, json, to_value};
 use kube::api::{
     ApiResource, AttachParams, AttachedProcess, DeleteParams, DynamicObject, EvictParams,
     ListParams, Patch, PatchParams, PostParams, Preconditions, Resource,
 };
+use kube::core::Request;
 use kube::{Api, Client};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::audit::{AuditEntry, AuditLog};
+use crate::changes::{Changes, first_pod, settings, told};
 use crate::delete;
 use crate::drain::{NodeDrain, PodRef, would_be_lost};
 use crate::evict::{Halt, Plan, unless_quit};
@@ -94,6 +96,24 @@ impl Workload {
             Self::DaemonSet => "kubectl scale daemonset",
         }
     }
+
+    fn edit_command(self) -> &'static str {
+        match self {
+            Self::Deployment => "kubectl edit deployment",
+            Self::StatefulSet => "kubectl edit statefulset",
+            Self::DaemonSet => "kubectl edit daemonset",
+        }
+    }
+}
+
+// An object that holds values k8rs hides, so its Debug prints nothing of it.
+#[derive(Clone, PartialEq)]
+pub struct Edited(pub Arc<Value>);
+
+impl std::fmt::Debug for Edited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Edited")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -117,6 +137,13 @@ pub enum Op {
         to: i32,
         // The user was told that disks are deleted, and typed the name.
         disks_go: bool,
+    },
+    // The whole object as the user left it, and as it was opened: it is sent only while nothing but
+    // the status is another one.
+    Replace {
+        target: Target,
+        from: Edited,
+        object: Edited,
     },
     DeletePod {
         namespace: String,
@@ -228,10 +255,18 @@ impl Op {
         }
     }
 
+    fn edited(&self) -> Option<&Target> {
+        match self {
+            Self::Replace { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
     pub fn object(&self) -> ObjectRef<'_> {
         match self {
             Self::RolloutRestart { target, .. }
             | Self::RolloutUndo { target, .. }
+            | Self::Replace { target, .. }
             | Self::Scale { target, .. } => target.object(),
             Self::DeletePod {
                 namespace,
@@ -282,6 +317,7 @@ impl Op {
             Self::RolloutRestart { .. } => "restart",
             Self::RolloutUndo { .. } => "go back",
             Self::Scale { .. } => "scale",
+            Self::Replace { .. } => "edit",
             Self::DeletePod { .. } => "delete",
             Self::Cordon { cordon: true, .. } => "cordon",
             Self::Cordon { cordon: false, .. } => "uncordon",
@@ -299,9 +335,10 @@ impl Op {
             Self::RolloutUndo { .. } => "rollback".into(),
             Self::Scale { to, .. } => format!("scaling to {to}"),
             Self::DeletePod { .. } => "deletion".into(),
-            Self::Cordon { .. } | Self::Drain { .. } | Self::PortForward { .. } => {
-                self.verb().into()
-            }
+            Self::Replace { .. }
+            | Self::Cordon { .. }
+            | Self::Drain { .. }
+            | Self::PortForward { .. } => self.verb().into(),
             Self::Evict { .. } => "eviction".into(),
             Self::Exec { .. } => "shell".into(),
         }
@@ -329,6 +366,7 @@ impl Op {
         match self {
             Self::DeletePod { .. } => "delete",
             Self::Evict { .. } | Self::Exec { .. } | Self::PortForward { .. } => "create",
+            Self::Replace { .. } => "update",
             _ => "patch",
         }
     }
@@ -369,6 +407,7 @@ impl Op {
                 let number = ShellCommand::default().word(&format!("--replicas={to}"));
                 (target.kind.scale_command(), number)
             }
+            Self::Replace { target, .. } => (target.kind.edit_command(), ShellCommand::default()),
             Self::DeletePod { .. } => ("kubectl delete pod", ShellCommand::default()),
             Self::Cordon { cordon: true, .. } => ("kubectl cordon", ShellCommand::default()),
             Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
@@ -422,6 +461,8 @@ pub struct Checked {
     pub needs_name: bool,
     // What a drain would do, also when it is refused.
     pub plan: Option<Plan>,
+    // What an edit changes, once Kubernetes would take it.
+    pub changes: Option<Changes>,
     pub verdict: Verdict,
 }
 
@@ -432,11 +473,14 @@ struct Told {
     owner: Option<Owner>,
     // With the change that does it.
     undo: Option<(GoBack, Value)>,
+    // What an edit sends.
+    edit: Option<Value>,
 }
 
 impl Told {
     fn patch(&self) -> Option<&Value> {
-        self.undo.as_ref().map(|(_, patch)| patch)
+        let undo = self.undo.as_ref().map(|(_, patch)| patch);
+        undo.or(self.edit.as_ref())
     }
 
     fn undo(&self) -> Option<&GoBack> {
@@ -492,6 +536,9 @@ pub const NOTHING: &str = "Nothing was changed.";
 const UNCHANGED: &str = "nothing was changed.";
 const CLOSED_ALREADY: &str = "The node is closed already. Each eviction gets its own dry-run.";
 const DISKS_GO_NOW: &str = "Kubernetes would now delete the disks of the pods that stop; that was not so when you were asked. Close this and choose the number again.";
+const DISKS_BY_EDIT: &str = "This would also delete the disks of the pods that stop, so nothing was changed.\nSet the number of pods with s (scale): it asks for the name first.";
+const NO_VERSION: &str = "Kubernetes gave no version of it, so it cannot be edited safely.";
+const NO_CHANGE: &str = "Kubernetes would change nothing, so nothing was sent.";
 const GONE_ON: &str = "Going back would now do something else than it says above, so it was not sent. Close this and choose it again.";
 const NO_ANSWER: &str = "No answer. It may have been done; check the list before you try again.";
 
@@ -532,8 +579,10 @@ impl Ops {
 
     // The dry-run, after a read that says what the change will do or why it would be pointless.
     pub async fn check(&self, op: &Op) -> Result<Checked> {
-        if matches!(op, Op::Drain { .. }) {
-            return self.check_drain(op).await;
+        match op {
+            Op::Drain { .. } => return self.check_drain(op).await,
+            Op::Replace { .. } => return self.check_edit(op).await,
+            _ => {}
         }
         let (told, verdict) = match self.consequence(op).await {
             Ok(told) => {
@@ -554,8 +603,91 @@ impl Ops {
             undo: told.as_ref().and_then(Told::undo).cloned().map(Box::new),
             consequence: told.map(|told| told.text),
             plan: None,
+            changes: None,
             verdict,
         })
+    }
+
+    // What it changes is known only from the answer to the dry-run: the server fills in the rest.
+    async fn check_edit(&self, op: &Op) -> Result<Checked> {
+        let now = self.start_of_edit(op).await;
+        // Without its line nothing is sent, so nothing is tried either.
+        tokio::task::block_in_place(|| self.audit.check())?;
+        let refused = |message| ("refused", message);
+        let tried = match now.map_err(refused) {
+            Ok((now, body)) => match self.replace(op, Some(&body), true).await {
+                Ok(made) => compare(op, &now, &made).map_err(refused),
+                Err(err) => Err(("dry-run", verdict(op, Err(err)).message)),
+            },
+            Err(why) => Err(why),
+        };
+        let (changes, told, verdict, lead) = match tried {
+            Ok((changes, told)) => (Some(changes), told, verdict(op, Ok(())), "dry-run"),
+            Err((lead, message)) => {
+                let allowed = false;
+                (None, None, Verdict { allowed, message }, lead)
+            }
+        };
+        self.record(op, &format!("{lead}: {}", verdict.message))?;
+        Ok(Checked {
+            replica_sets: Ok(HashMap::new()),
+            consequence: told,
+            owner: None,
+            undo: None,
+            needs_name: false,
+            plan: None,
+            changes,
+            verdict,
+        })
+    }
+
+    // The object, while it is still as the user was given it, and what to send in its place. The
+    // status changes all the time, most of all while something is broken, so only the settings count.
+    async fn start_of_edit(&self, op: &Op) -> Result<(Value, Value), String> {
+        let chosen = op.object();
+        let now: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+        let version = now.metadata.resource_version.clone().unwrap_or_default();
+        let now = to_value(&now).map_err(|err| err.to_string())?;
+        let Op::Replace { from, object, .. } = op else {
+            return Err("not an edit".into());
+        };
+        if settings(&now) != settings(&from.0) {
+            return Err(changed_meanwhile(&chosen));
+        }
+        // Without it the server would overwrite whatever is there.
+        if version.is_empty() {
+            return Err(NO_VERSION.into());
+        }
+        let mut body = Value::clone(&object.0);
+        body["metadata"]["uid"] = chosen.uid.into();
+        body["metadata"]["resourceVersion"] = version.into();
+        Ok((now, body))
+    }
+
+    // `Api::replace` cannot ask for the strict check, and without it the server drops a field it does
+    // not know, such as a misspelled one, and says nothing.
+    async fn replace(
+        &self,
+        op: &Op,
+        body: Option<&Value>,
+        dry_run: bool,
+    ) -> kube::Result<DynamicObject> {
+        let Some((target, body)) = op.edited().zip(body) else {
+            return Err(kube::Error::Service("not an edit".into()));
+        };
+        let params = PostParams {
+            dry_run,
+            field_manager: Some(FIELD_MANAGER.into()),
+        };
+        let path = DynamicObject::url_path(&target.kind.resource(), Some(&target.namespace));
+        let body = body.to_string().into_bytes();
+        let request = Request::new(path).replace(&target.name, &params, body);
+        let mut request = request.map_err(kube::Error::BuildRequest)?;
+        let strict = format!("{}&fieldValidation=Strict", request.uri());
+        *request.uri_mut() = strict
+            .parse()
+            .map_err(|_| kube::Error::Service("not an address".into()))?;
+        within(API_TIMEOUT, self.client.request(request)).await
     }
 
     // Of a drain only the cordon is tried here; each eviction is, right before it is sent.
@@ -588,6 +720,7 @@ impl Ops {
             undo: None,
             needs_name: true,
             plan,
+            changes: None,
             verdict,
         })
     }
@@ -630,6 +763,13 @@ impl Ops {
                 })
             }
             Op::RolloutUndo { target, pod, .. } => self.going_back(target, pod.as_ref()).await,
+            Op::Replace { .. } => {
+                let (_, body) = self.start_of_edit(op).await?;
+                Ok(Told {
+                    edit: Some(body),
+                    ..Told::default()
+                })
+            }
             Op::Scale {
                 target, from, to, ..
             } => scaling(target, (*from, *to), &data().await?),
@@ -898,7 +1038,8 @@ impl Ops {
     async fn send(
         &self,
         op: &Op,
-        undo: Option<&Value>,
+        // What the read before it made, for an undo and an edit.
+        found: Option<&Value>,
         dry_run: bool,
     ) -> kube::Result<Option<u64>> {
         let params = PatchParams {
@@ -914,13 +1055,14 @@ impl Ops {
                 Ok(Some(rollout(target.kind, &made).template))
             }
             Op::RolloutUndo { target, .. } => {
-                patch_undo(&api, target, undo.cloned(), &params).await
+                patch_undo(&api, target, found.cloned(), &params).await
             }
             Op::Scale { target, to, .. } => {
                 let patch = Patch::Merge(scale_patch(&target.uid, *to));
                 let made = api.patch_scale(&target.name, &params, &patch);
                 within(API_TIMEOUT, made).await.map(|_| None)
             }
+            Op::Replace { .. } => self.replace(op, found, dry_run).await.map(|_| None),
             Op::DeletePod { name, uid, .. } => {
                 let params = delete_params(uid, dry_run);
                 let made = within(API_TIMEOUT, api.delete(name, &params)).await;
@@ -934,17 +1076,19 @@ impl Ops {
                 };
                 patch_cordon(&api, node, cordon_patch(uid, true), &tried).await
             }
-            Op::Evict { pod, .. } => {
-                let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
-                let params = evict_params(&pod.uid, dry_run);
-                let call = pods.evict(&pod.name, &params);
-                within(API_TIMEOUT, call).await.map(|_| None)
-            }
+            Op::Evict { pod, .. } => self.evict(pod, dry_run).await.map(|()| None),
             Op::Exec { .. } | Op::PortForward { .. } => Err(kube::Error::Service(NO_CALL.into())),
             Op::Cordon { node, uid, cordon } => {
                 patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
             }
         }
+    }
+
+    async fn evict(&self, pod: &PodRef, dry_run: bool) -> kube::Result<()> {
+        let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
+        let params = evict_params(&pod.uid, dry_run);
+        let call = pods.evict(&pod.name, &params);
+        within(API_TIMEOUT, call).await.map(|_| ())
     }
 
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
@@ -961,6 +1105,33 @@ impl Ops {
         // The disk may be slow; the other tasks of this thread go on meanwhile.
         tokio::task::block_in_place(|| self.audit.append(&entry))
     }
+}
+
+type Compared = (Changes, Option<String>);
+
+// What the edit changes and what that does, or why it does not go on.
+fn compare(op: &Op, now: &Value, made: &DynamicObject) -> Result<Compared, String> {
+    let Some(target) = op.edited() else {
+        return Err("not an edit".into());
+    };
+    let failed = |err: String| format!("The changes cannot be shown, so {UNCHANGED}\n{err}");
+    let made = to_value(made).map_err(|err| failed(err.to_string()))?;
+    if loses_disks(now, &made) {
+        return Err(DISKS_BY_EDIT.into());
+    }
+    let changes = Changes::of(target.kind, now, &made).map_err(|err| failed(err.to_string()))?;
+    let changes = changes.ok_or(NO_CHANGE)?;
+    Ok((changes, told(target, now, &made)))
+}
+
+// Whether pods stop for good, and their disks go with them.
+fn loses_disks(old: &Value, new: &Value) -> bool {
+    let count = |object| i32::try_from(pods(object)).unwrap_or(i32::MAX);
+    let last = |object| first_pod(object).saturating_add(pods(object));
+    let stops = pods(old) > 0 && (first_pod(new) > first_pod(old) || last(new) < last(old));
+    // Only whether there are fewer counts for it; a pod that moved away is one less.
+    let (from, to) = (count(old), if stops { 0 } else { count(old) });
+    deletes_disks(new, from, to)
 }
 
 fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<Told, String> {
@@ -1171,6 +1342,15 @@ fn made_anew(object: &ObjectRef) -> String {
     format!("{name} was deleted and made again since you chose it. Close this and choose it again.")
 }
 
+fn changed_meanwhile(object: &ObjectRef) -> String {
+    let name = object.label();
+    format!("Someone else changed {name} while you were editing, so {UNCHANGED}")
+}
+
+fn gone(object: &ObjectRef) -> String {
+    format!("{} no longer exists.", object.label())
+}
+
 fn may_not(verb: &str, resource: &str, namespace: Option<&str>) -> String {
     let place = namespace.map_or_else(String::new, |ns| format!(" in namespace {ns}"));
     bounded(&format!(
@@ -1182,7 +1362,7 @@ fn unread(object: &ObjectRef, err: kube::Error) -> String {
     let (name, failure) = (object.label(), Failure::from_error(&err.into()));
     match failure.kind {
         ApiFailure::Denied => may_not("get", &object.resource.plural, object.namespace),
-        ApiFailure::NotFound => format!("{name} no longer exists."),
+        ApiFailure::NotFound => gone(object),
         _ => format!("{name} could not be read, so {UNCHANGED}\n{}", failure.text),
     }
 }
@@ -1220,12 +1400,30 @@ fn names_the_uid(err: &kube::Error) -> bool {
     causes.any(|c| c.field == "metadata.uid")
 }
 
+// Whether the text of an edit is of no use any more: it stands on a version that is gone.
+pub fn is_outdated(op: &Op, message: &str) -> bool {
+    let object = op.object();
+    let texts = [
+        changed_meanwhile(&object),
+        made_anew(&object),
+        gone(&object),
+    ];
+    texts.iter().any(|text| message.contains(text))
+}
+
 // The reason alone, for a sentence that already says that it was not done.
 pub fn without_lead(message: &str) -> &str {
     match message.split_once('\n') {
         Some((lead, why)) if lead == NOT_DONE || lead.ends_with(UNCHANGED) => why,
         _ => message,
     }
+}
+
+// The dialog names the object already: `Deployment.apps "web" is invalid: spec.replicas: …`.
+fn without_object(text: &str) -> &str {
+    let leads = [" is invalid: ", " strict decoding error: "];
+    let mut rests = leads.iter().filter_map(|lead| text.split_once(lead));
+    rests.next().map_or(text, |(_, rest)| rest)
 }
 
 // The server names the budget only in a cause: "The disruption budget web needs 2 healthy pods and
@@ -1310,10 +1508,16 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
             op.object().label()
         ));
     }
+    if conflict && op.edited().is_some() {
+        return Refusal::NotAllowed(changed_meanwhile(&op.object()));
+    }
     if let Some(budget) = held_by(op, &err) {
         return Refusal::Rejected(budget);
     }
-    let failure = Failure::from_error(&err.into());
+    let mut failure = Failure::from_error(&err.into());
+    if op.edited().is_some() {
+        failure.text = without_object(&failure.text).to_owned();
+    }
     match failure.kind {
         ApiFailure::Denied if missing_right => {
             Refusal::NotAllowed(may_not(op.right(), &op.resource(), op.object().namespace))
@@ -1484,6 +1688,202 @@ pub mod tests {
 
     const WEB: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"replicas":2}}"#;
     const PAUSED: &str = r#"{"metadata":{"name":"web","uid":"u-1"},"spec":{"paused":true}}"#;
+
+    // The deployment the edits of these tests start from.
+    const EDITED: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-1","resourceVersion":"7"},"spec":{"replicas":2,"selector":{},"template":{"spec":{"containers":[{"name":"c","image":"a"}]}}},"status":{"replicas":2}}"#;
+    const EDITED_TO_3: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-1","resourceVersion":"8"},"spec":{"replicas":3,"selector":{},"template":{"spec":{"containers":[{"name":"c","image":"a"}]}}},"status":{"replicas":2}}"#;
+
+    fn edit_of(object: &str) -> Op {
+        let object: Value = k8s_openapi::serde_json::from_str(object).unwrap();
+        Op::Replace {
+            target: op().workload().unwrap().clone(),
+            from: Edited(Arc::new(k8s_openapi::serde_json::from_str(EDITED).unwrap())),
+            object: Edited(Arc::new(object)),
+        }
+    }
+
+    // The answer to the reads, then the one to the writes.
+    fn edit_stub(
+        now: (u16, &'static str),
+        made: (u16, &'static str),
+    ) -> (String, Receiver<String>) {
+        stub_with(move |head| if head.starts_with("GET") { now } else { made })
+    }
+
+    #[test]
+    fn an_edit_is_tried_strictly_shown_and_then_sent_with_the_version_it_started_from() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = edit_stub((200, EDITED), (200, EDITED_TO_3));
+        let path = scratch("edit");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        // A version in the text is not the one that counts.
+        let edit = edit_of(&EDITED_TO_3.replace("\"u-1\"", "\"u-9\""));
+        let checked = runtime.block_on(ops.check(&edit)).unwrap();
+        assert!(checked.verdict.allowed, "{:?}", checked.verdict);
+        assert_eq!(
+            checked.consequence.as_deref(),
+            Some("2 → 3: one more pod is started.")
+        );
+        let changes = checked.changes.unwrap();
+        assert_eq!(changes.count(false, crate::changes::Sign::Added), 1);
+        assert!(requests.recv().unwrap().starts_with("GET "));
+        let tried = requests.recv().unwrap();
+        assert!(tried.starts_with("PUT /apis/apps/v1/namespaces/lab/deployments/web?"));
+        for part in [
+            "dryRun=All",
+            "fieldManager=k8rs",
+            "fieldValidation=Strict",
+            r#""resourceVersion":"7""#,
+            r#""uid":"u-1""#,
+            r#""replicas":3"#,
+        ] {
+            assert!(tried.contains(part), "no {part} in {tried}");
+        }
+        assert!(runtime.block_on(ops.apply(&edit)).unwrap().ok);
+        assert!(requests.recv().unwrap().starts_with("GET "));
+        let sent = requests.recv().unwrap();
+        assert!(!sent.contains("dryRun"), "{sent}");
+        assert!(sent.contains(r#""resourceVersion":"7""#), "{sent}");
+        let lines = outcomes(&path);
+        let accepted = "dry-run: Dry-run passed: Kubernetes would accept this.";
+        assert_eq!(lines, [accepted, "sending", "Done."]);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains("kubectl edit deployment web -n lab"), "{log}");
+        clean(&path);
+    }
+
+    const ELSE: &str =
+        "Someone else changed lab/web while you were editing, so nothing was changed.";
+
+    #[test]
+    fn an_object_that_someone_else_changed_is_not_replaced() {
+        const NEWER: &str = r#"{"metadata":{"name":"web","uid":"u-1","resourceVersion":"8"}}"#;
+        const CONFLICT: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","message":"Operation cannot be fulfilled on deployments.apps \"web\": the object has been modified; please apply your changes to the latest version and try again","code":409}"#;
+        let runtime = Runtime::new().unwrap();
+        // Seen by the read, and between the read and the call.
+        for (now, writes) in [((200, NEWER), 0), ((200, EDITED), 1)] {
+            let (url, requests) = edit_stub(now, (409, CONFLICT));
+            let path = scratch(&format!("edit-conflict-{writes}"));
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let edit = edit_of(EDITED_TO_3);
+            let verdict = runtime.block_on(ops.check(&edit)).unwrap().verdict;
+            assert_eq!((verdict.allowed, verdict.message.as_str()), (false, ELSE));
+            assert!(is_outdated(&edit, &verdict.message));
+            let outcome = runtime.block_on(ops.apply(&edit)).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, ELSE));
+            let puts = requests.try_iter().filter(|r| r.starts_with("PUT")).count();
+            assert_eq!(puts, writes * 2);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn an_edit_that_is_refused_says_why_without_the_values() {
+        const INVALID: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Invalid","message":"Deployment.apps \"web\" is invalid: spec.template.spec: Invalid value: {\"env\":\"made-up\"}: no","code":422}"#;
+        const UNKNOWN: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"BadRequest","message":"Deployment in version \"v1\" cannot be handled as a Deployment: strict decoding error: unknown field \"spec.replicaz\"","code":400}"#;
+        const FORBIDDEN: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"deployments.apps \"web\" is forbidden: User \"u\" cannot update resource \"deployments\" in API group \"apps\" in the namespace \"lab\"","code":403}"#;
+        let runtime = Runtime::new().unwrap();
+        for (made, want) in [
+            (
+                (422, INVALID),
+                "Dry-run rejected, so nothing was changed.\nspec.template.spec: Invalid value: …: no",
+            ),
+            (
+                (403, FORBIDDEN),
+                "You may not do this: 403, update deployments in namespace lab.",
+            ),
+            (
+                (400, UNKNOWN),
+                "Dry-run rejected, so nothing was changed.\nunknown field \"spec.replicaz\"",
+            ),
+            (
+                (200, EDITED),
+                "Kubernetes would change nothing, so nothing was sent.",
+            ),
+        ] {
+            let (url, _requests) = edit_stub((200, EDITED), made);
+            let path = scratch("edit-refused");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let edit = edit_of(EDITED_TO_3);
+            let checked = runtime.block_on(ops.check(&edit)).unwrap();
+            assert!(!checked.verdict.allowed && checked.changes.is_none());
+            assert_eq!(checked.verdict.message, want);
+            assert!(!is_outdated(&edit, want));
+            assert!(!format!("{edit:?}").contains("replicas"), "{edit:?}");
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_new_status_does_not_stop_an_edit() {
+        const LATER: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-1","resourceVersion":"9"},"spec":{"replicas":2,"selector":{},"template":{"spec":{"containers":[{"name":"c","image":"a"}]}}},"status":{"replicas":1}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = edit_stub((200, LATER), (200, EDITED_TO_3));
+        let path = scratch("edit-status");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let edit = edit_of(EDITED_TO_3);
+        let verdict = runtime.block_on(ops.check(&edit)).unwrap().verdict;
+        assert!(verdict.allowed, "{verdict:?}");
+        assert!(runtime.block_on(ops.apply(&edit)).unwrap().ok);
+        let puts: Vec<String> = requests
+            .try_iter()
+            .filter(|r| r.starts_with("PUT"))
+            .collect();
+        assert_eq!(puts.len(), 2);
+        // Still the version that was read, so a change in between is refused.
+        assert!(puts.iter().all(|r| r.contains(r#""resourceVersion":"9""#)));
+        clean(&path);
+    }
+
+    #[test]
+    fn an_edit_that_moves_the_first_pod_deletes_disks_too() {
+        const FROM_0: &str = r#"{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"web","uid":"u-1","resourceVersion":"7"},"spec":{"replicas":2,"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"},"selector":{},"serviceName":"s","template":{},"volumeClaimTemplates":[{"metadata":{"name":"d"}}]}}"#;
+        let with = |start: i64, replicas: i64| {
+            let mut object: Value = k8s_openapi::serde_json::from_str(FROM_0).unwrap();
+            object["spec"]["ordinals"] = json!({ "start": start });
+            object["spec"]["replicas"] = replicas.into();
+            object
+        };
+        assert!(loses_disks(&with(0, 2), &with(1, 2)));
+        assert!(loses_disks(&with(0, 2), &with(0, 1)));
+        assert!(loses_disks(&with(3, 2), &with(0, 4)));
+        assert!(!loses_disks(&with(1, 2), &with(0, 3)));
+        assert!(!loses_disks(&with(0, 0), &with(5, 2)));
+    }
+
+    #[test]
+    fn an_edit_that_would_delete_disks_is_left_to_scale() {
+        const DB: &str = r#"{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"web","uid":"u-1","resourceVersion":"7"},"spec":{"replicas":2,"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"},"selector":{},"serviceName":"s","template":{},"volumeClaimTemplates":[{"metadata":{"name":"d"}}]}}"#;
+        const DB_ONE: &str = r#"{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"web","uid":"u-1","resourceVersion":"7"},"spec":{"replicas":1,"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Delete"},"selector":{},"serviceName":"s","template":{},"volumeClaimTemplates":[{"metadata":{"name":"d"}}]}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = edit_stub((200, DB), (200, DB_ONE));
+        let path = scratch("edit-disks");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let mut edit = edit_of(DB_ONE);
+        if let Op::Replace { target, from, .. } = &mut edit {
+            target.kind = Workload::StatefulSet;
+            *from = Edited(Arc::new(k8s_openapi::serde_json::from_str(DB).unwrap()));
+        }
+        let checked = runtime.block_on(ops.check(&edit)).unwrap();
+        assert_eq!(
+            checked.verdict.message,
+            "This would also delete the disks of the pods that stop, so nothing was changed.\n\
+             Set the number of pods with s (scale): it asks for the name first."
+        );
+        assert!(!checked.verdict.allowed);
+        assert!(outcomes(&path)[0].starts_with("refused: "));
+        clean(&path);
+    }
+
+    #[test]
+    fn an_edit_is_not_tried_without_an_audit_log() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = edit_stub((200, EDITED), (200, EDITED_TO_3));
+        let ops = ops(&runtime, &url, AuditLog::new(None));
+        assert!(runtime.block_on(ops.check(&edit_of(EDITED_TO_3))).is_err());
+        assert!(runtime.block_on(ops.apply(&edit_of(EDITED_TO_3))).is_err());
+        assert!(requests.try_iter().all(|r| r.starts_with("GET")));
+    }
 
     #[test]
     fn a_restart_is_tried_then_sent_and_leaves_a_line_before_and_after_the_call() {

@@ -442,7 +442,7 @@ fn small_cluster() -> String {
         for mut stream in server.incoming().flatten() {
             let mut request = [0; 8192];
             let read = stream.read(&mut request).unwrap_or(0);
-            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let mut request = String::from_utf8_lossy(&request[..read]).into_owned();
             let target = request.split(' ').nth(1).unwrap_or_default();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             if query.contains("watch=true") {
@@ -450,7 +450,17 @@ fn small_cluster() -> String {
                 std::mem::forget(stream);
                 continue;
             }
-            let body = answer(path);
+            let mut body = answer(path);
+            if request.starts_with("PUT") {
+                // What was sent is taken as it is; it may come after its head.
+                while !request.ends_with('}') {
+                    let mut more = [0; 8192];
+                    let read = stream.read(&mut more).unwrap_or(0);
+                    request += &String::from_utf8_lossy(&more[..read]);
+                }
+                let (_, sent) = request.split_once("\r\n\r\n").expect("a body");
+                body = sent.to_owned();
+            }
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -531,10 +541,32 @@ fn m_opens_the_object_in_the_editor_and_nothing_of_it_is_left() {
     assert!(shown.contains("MODE 600 "), "{shown:?}");
     assert!(shown.contains("/deployment-web.yaml"), "{shown:?}");
     assert!(shown.contains("made-up-value"), "{shown:?}");
-    screen.until("cannot");
+    let changes = screen.until("⏎ apply");
+    assert!(changes.contains("<hidden · v reveals>") || !changes.contains("value:"));
+    assert!(!changes.contains("made-up-value"), "{changes:?}");
+    assert_eq!(editing.left().len(), 1, "the text may be wanted again");
+    screen.press("\x1b");
+    screen.until("filter");
     assert_eq!(editing.left(), [""; 0]);
     screen.press("q");
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+#[test]
+fn a_text_that_cannot_be_used_is_opened_again_and_goes_with_k8rs() {
+    let script =
+        r#"if grep '^my text: \[' "$1"; then echo AG''AIN; else echo 'my text: [' >> "$1"; fi"#;
+    let editing = Editing::new("again", script);
+    let mut screen = editing.open("");
+    screen.until("not valid YAML");
+    screen.until("m edit again");
+    screen.press("m");
+    screen.until("AGAIN");
+    screen.until("not valid YAML");
+    assert_eq!(editing.left().len(), 1);
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+    assert_eq!(editing.left(), [""; 0]);
 }
 
 #[test]

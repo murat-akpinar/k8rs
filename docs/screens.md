@@ -4098,6 +4098,9 @@ In the Certificates report, on a pending request.
 - `+` lines are in the ok role, `-` lines in the error role, and the sign is always drawn.
 - Hidden values stay hidden here too, and `v` shows them. One that changed reads `<hidden, changed · v reveals>`.
 - `Enter` sends it, `Esc` throws the changes away.
+- Under the answer stands what happens to the pods, when the edit touches them: the new pod template in the words of the restart dialog, the number of pods in those of the scale dialog, a rollout that is no longer paused, `The update strategy changes: pods of lab/db that still have an older template are replaced now.`, and `The first pod of lab/db gets the number 1 instead of 0: pods stop and others start.` These lines stay while the changes scroll.
+- A field that is left out while values are hidden (`last-applied-configuration`, one this k8rs does not know) is named when it changed, with its value hidden.
+- What the server sets itself (`status`, `managedFields`, `resourceVersion`, `generation`) is never shown as a change.
 - Nothing changed: the status line says `· lab/web: no changes, nothing was sent.`
 - The editor is `$KUBE_EDITOR`, then `$EDITOR`, then `vi`, as with `kubectl edit`. It is split at spaces; quotes mean nothing (`k8rs --help` says so). The file holds the hidden values too.
 - While the object is read the status line says `◌ lab/web: opening the editor…`; any key stops that.
@@ -4105,11 +4108,12 @@ In the Certificates report, on a pending request.
 
 | How the editor ended | Status line |
 |---|---|
-| the file is not usable | `× lab/web: the file is empty, so nothing was changed.` · `× lab/web: line 7 of the file is not valid YAML, so nothing was changed.` · `× lab/web: the file is no Kubernetes object any more, so nothing was changed.` |
-| with an error, or by Ctrl+C | `× lab/web: the editor vim ended with an error (exit status: 1), so nothing was changed.` |
+| the file is empty | `× lab/web: the file is empty, so nothing was changed.` |
+| with an error, or by Ctrl+C, the first time | `× lab/web: the editor vim ended with an error (exit status: 1), so nothing was changed.` |
 | it did not start | `× lab/web: the editor vi (set EDITOR to change it) did not start: No such file or directory (os error 2), so nothing was changed.` |
 | a key was half typed when it should open | `× The editor did not open: a key was half read. Press m again.` |
-| changed, until k8rs can send it | `◷ lab/web: k8rs cannot send an edit yet, so nothing was changed.` |
+| in another context than it started in | `× lab/web: the context was left while you were editing, so nothing was changed.` |
+| sent | `✓ lab/web: edit accepted` |
 
 120×36:
 
@@ -4119,8 +4123,10 @@ In the Certificates report, on a pending request.
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────────────────────────────────────────────── values hidden ─╮
 │  ✓ Dry-run passed: Kubernetes would accept this.                                                                     │
-│  The pod template changes, so the 2 pods of lab/web are replaced.                                                    │
+│  The pod template changes. Kubernetes replaces the 2 pods of lab/web with new ones, a few at a time. 2 → 3: one      │
+│  more pod is started.                                                                                                │
 │                                                                                                                      │
+│ ⋯                                                                                                                    │
 │   spec:                                                                                                              │
 │     progressDeadlineSeconds: 600                                                                                     │
 │ -   replicas: 2                                                                                                      │
@@ -4144,8 +4150,6 @@ In the Certificates report, on a pending request.
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
 ╰────────────────────────────────────────────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl edit deployment web -n lab                                                                    kubectl parity
@@ -4160,8 +4164,10 @@ In the Certificates report, on a pending request.
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────── values hidden ─╮
 │  ✓ Dry-run passed: Kubernetes would accept this.                             │
-│  The pod template changes, so the 2 pods of lab/web are replaced.            │
+│  The pod template changes. Kubernetes replaces the 2 pods of lab/web with    │
+│  new ones, a few at a time. 2 → 3: one more pod is started.                  │
 │                                                                              │
+│ ⋯                                                                            │
 │   spec:                                                                      │
 │     progressDeadlineSeconds: 600                                             │
 │ -   replicas: 2                                                              │
@@ -4173,8 +4179,6 @@ In the Certificates report, on a pending request.
 │           - <hidden · v reveals>                                             │
 │           - <hidden · v reveals>                                             │
 │           - <hidden · v reveals>                                             │
-│ -         image: busybox:1.36.1                                              │
-│ +         image: busybox:1.37.0                                              │
 ╰────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl edit deployment web -n lab                            kubectl parity
@@ -4194,7 +4198,19 @@ Rejected. `m` opens the same text again, so the work is not lost; `Esc` throws i
 ╰───────────────────────────────────────── m edit again   esc discard ─╯
 ```
 
-Someone else changed the object meanwhile: `× Someone else changed lab/web while you were editing, so nothing was changed.` There `m` is not offered, because the text is based on an old version.
+Someone else changed the object meanwhile: `× Someone else changed lab/web while you were editing, so nothing was changed.` There `m` is not offered, because the text is based on an old version. A new status alone, as of a workload that crashes, is no change by someone else. The same holds when the object was deleted, or made again.
+
+The same box, with `Your text is kept until you close this.` and `m edit again`, for:
+
+| What was wrong | What it says |
+|---|---|
+| the file is not usable | `× The text cannot be sent, so nothing was changed.`, then `line 7 of the file is not valid YAML` · `the file is not UTF-8 text` · `the file is no Kubernetes object any more` · `the kind, name or namespace is another one now, and an edit cannot change these` |
+| the editor failed when it was opened again | the same first line, then `the editor vim ended with an error (exit status: 1)` |
+| a field Kubernetes does not know | `× Dry-run rejected, so nothing was changed.`, then `unknown field "spec.replicaz"` |
+| the dry-run changes nothing | `× Kubernetes would change nothing, so nothing was sent.` |
+| fewer pods, or a higher first pod number, where that deletes their disks | `× This would also delete the disks of the pods that stop, so nothing was changed.`, then `Set the number of pods with s (scale): it asks for the name first.` |
+
+A value that Kubernetes refuses and repeats (`Invalid value: {…}`) is replaced by `…` when it is a whole object or list, or belongs to a field that is hidden elsewhere.
 
 ### Status line: what happened, and what is going on
 

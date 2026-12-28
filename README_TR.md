@@ -87,7 +87,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `f` | canlı takip aç / kapat | log görünümü |
 | `p` | önceki çalışma aç / kapat | log görünümü |
 | `c` | konteyner seç | log görünümü |
-| `v` | gizli değerleri göster / gizle | YAML görünümü |
+| `v` | gizli değerleri göster / gizle | YAML görünümü, düzenlemenin değişiklikleri |
 | `p` | context'i koru / korumayı kaldır | context listesi |
 
 **Kümeyi değiştirmek** (`--read-only` ile kapalı)
@@ -98,6 +98,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `s` | ölçekle | Deployment, StatefulSet veya pod'un sahibi |
 | `u` | önceki sürüme dön | Deployment, Problems |
 | `Delete` | pod'u sil | bir pod |
+| `m` | `$EDITOR` ile düzenle; değişiklikler gönderilmeden önce gösterilir | Deployment, StatefulSet, DaemonSet veya pod'un sahibi |
 | `e` | içinde kabuk aç | çalışan container'ı olan bir pod |
 | `w` | bir portunu bu bilgisayara yönlendir veya bunu durdur | çalışan bir pod |
 | `o` | cordon / uncordon | bir node |
@@ -117,7 +118,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
   - [x] Cordon ve drain
   - [x] Exec
   - [x] Port-forward
-  - [ ] Düzenleme (edit)
+  - [x] Düzenleme (edit)
   - [ ] Sertifika isteği onaylama
 - [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
 - [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri

@@ -291,7 +291,7 @@ pub(super) fn sentence(text: &str) -> String {
 }
 
 // Greedy word wrap; a word longer than the line is cut with `…`.
-pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match lines.last_mut() {

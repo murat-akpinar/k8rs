@@ -54,7 +54,7 @@ fn first_row<'a>(text: &str, whole: bool, t: &Theme) -> Line<'a> {
     ])
 }
 
-fn cut_note(whole: usize) -> String {
+pub(super) fn cut_note(whole: usize) -> String {
     format!(
         "… cut here: {} KiB of {} KiB shown",
         LOG_LINE_MAX / KIB,
