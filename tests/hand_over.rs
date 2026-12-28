@@ -194,3 +194,32 @@ fn keys_typed_after_a_hand_over_that_did_not_happen_are_kept() {
     let lost = codes.iter().filter(|code| **code != Some(0)).count();
     assert_eq!(lost, 0, "the q was lost in {lost} of {} tries", codes.len());
 }
+
+#[test]
+fn keys_the_other_program_did_not_read_do_nothing_in_k8rs() {
+    let mut screen = Screen::start("echo RE''ADY; sleep 0.5; echo DO''NE");
+    screen.until("READY");
+    screen.press("jjq");
+    screen.until("DONE");
+    screen.until("q quit");
+    thread::sleep(Duration::from_millis(300));
+    let left = screen.child.try_wait().expect("wait");
+    assert!(left.is_none(), "the unread q was applied: {left:?}");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+#[test]
+fn a_panic_in_a_background_thread_leaves_the_terminal_alone_and_is_told_at_the_end() {
+    let panics = [("K8RS_TEST_THREAD_PANIC", "1")];
+    let mut screen = Screen::start_with("echo DO''NE", &panics);
+    let until = screen.until("DONE");
+    assert_eq!(until.matches("\x1b[?1049l").count(), 1, "{until:?}");
+    assert!(!until.contains("panicked"), "{until:?}");
+    screen.until("q quit");
+    screen.press("q");
+    screen.until("\x1b[?1049l");
+    let told = screen.until("K8RS_TEST_THREAD_PANIC is set");
+    assert!(told.contains("panicked"), "{told:?}");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}

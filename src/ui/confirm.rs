@@ -24,7 +24,9 @@ const DELETE: &str = "⏎ delete";
 const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
 const DRAIN: &str = "⏎ drain";
+const OPEN: &str = "⏎ open";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
+const SHELL_WARNING: &str = "What you do in there changes the running container, and k8rs does not check it. The audit log records only the start and the end.";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
 const MARK_WIDTH: usize = 2;
@@ -67,6 +69,7 @@ fn enter(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: true, .. } => CORDON,
         Op::Cordon { cordon: false, .. } => UNCORDON,
         Op::Drain { .. } | Op::Evict { .. } => DRAIN,
+        Op::Exec { .. } => OPEN,
     }
 }
 
@@ -228,7 +231,36 @@ fn verb(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: true, .. } => "Close to new pods",
         Op::Cordon { cordon: false, .. } => "Open to new pods",
         Op::Drain { .. } | Op::Evict { .. } => "Drain",
+        Op::Exec { .. } => "Shell",
     }
+}
+
+fn add_part(lines: &mut Vec<Line<'static>>, part: Vec<Line<'static>>) {
+    if !part.is_empty() {
+        lines.extend(part);
+        lines.push(Line::default());
+    }
+}
+
+fn warnings(app: &App, c: &Confirm) -> Vec<String> {
+    let shell = matches!(c.op, Op::Exec { .. }).then(|| SHELL_WARNING.into());
+    let mut all = delete_warnings(app, c);
+    all.extend(drain_warnings(app, c));
+    all.extend(shell);
+    all
+}
+
+fn shell_text(op: &Op) -> Option<String> {
+    let Op::Exec {
+        container, command, ..
+    } = op
+    else {
+        return None;
+    };
+    let (program, container) = (command.join(" "), bounded(container));
+    Some(format!(
+        "Opens {program} in the container {container}. k8rs steps aside until you type exit."
+    ))
 }
 
 fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
@@ -247,7 +279,8 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let owner = c.op.workload();
     let pod = owner.and_then(|owner| pod_text(verb(c), c.pod.as_deref(), owner));
     let mut lines = vec![Line::default()];
-    let told = pod.iter().chain(&c.consequence);
+    let opens = shell_text(&c.op);
+    let told = pod.iter().chain(&c.consequence).chain(&opens);
     lines.extend(told.flat_map(|text| sentence(text, t)));
     if lines.len() > 1 {
         lines.push(Line::default());
@@ -261,19 +294,14 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
         lines.extend(undo::images(to, most, t));
         lines.push(Line::default());
     }
-    let mut warnings = delete_warnings(app, c);
-    warnings.extend(drain_warnings(app, c));
-    if !warnings.is_empty() {
-        let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
-        lines.extend(warnings.iter().flat_map(rows));
-        lines.push(Line::default());
-    }
+    let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
+    let warnings = warnings(app, c).iter().flat_map(rows).collect();
+    add_part(&mut lines, warnings);
     lines.extend(object);
     let context = shown_name(&app.raw_context);
     lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
     lines.push(Line::default());
-    lines.extend(answer(c, t));
-    lines.push(Line::default());
+    add_part(&mut lines, answer(c, t));
     if c.has_input() {
         lines.extend(name_input(c, t));
         lines.push(Line::default());
@@ -1230,6 +1258,71 @@ pub(super) mod tests {
             assert!(!screen(120, 36, &a).join("\n").contains("delete the pod"));
             press(&mut a, '?');
         }
+    }
+
+    fn on_pod() -> App {
+        let mut a = on_web();
+        a.tab = Tab::Pods;
+        a.raw_context = "kind-k8rs".into();
+        let pod = k8s_openapi::serde_json::from_value(k8s_openapi::serde_json::json!({
+            "metadata": {"name": "p", "namespace": "lab", "uid": "u"},
+            "spec": {"containers": [{"name": "c"}, {"name": "side"}]},
+            "status": {"phase": "Running", "containerStatuses": [
+                {"name": "c", "image": "i", "imageID": "i", "ready": true, "restartCount": 0,
+                 "state": {"running": {}}},
+                {"name": "side", "image": "i", "imageID": "i", "ready": true, "restartCount": 0,
+                 "state": {"running": {}}}]}}));
+        crate::app::apply_pods(&mut a, crate::k8s::KindUpdate::Listed(vec![pod.unwrap()]));
+        a
+    }
+
+    #[test]
+    fn the_shell_key_is_named_in_the_line_the_popup_and_the_help_only_where_it_works() {
+        let mut a = on_pod();
+        let line = "  l logs  d describe  y YAML  ⏎ detail  e shell  / filter  n namespace  j/k move  ? help  q quit";
+        assert_eq!(screen(100, 24, &a)[23].trim_end(), line);
+        assert!(screen(80, 24, &a)[23].contains("⏎ detail  e shell  "));
+        a.detail = true;
+        let popup = "  l logs     d describe   y YAML    e shell ";
+        assert!(screen(80, 24, &a).join("\n").contains(popup));
+        for detail in [true, false] {
+            a.detail = detail;
+            press(&mut a, '?');
+            let all = screen(80, 24, &a).join("\n");
+            assert!(all.contains("  e                 shell "), "{all}");
+            press(&mut a, '?');
+        }
+        a.read_only = true;
+        for detail in [true, false] {
+            a.detail = detail;
+            assert!(!screen(120, 36, &a).join("\n").contains("e shell"));
+        }
+    }
+
+    #[test]
+    fn a_shell_picks_the_container_and_says_what_it_means() {
+        let mut a = on_pod();
+        press(&mut a, 'e');
+        let all = screen(80, 24, &a);
+        assert!(all.join("\n").contains("╭─ Container ─"), "{all:?}");
+        assert!(all.iter().any(|row| row.contains("▶c ")));
+        assert_eq!(
+            all[23].trim_end(),
+            "  j/k move  ⏎ pick  esc close  ? help  q quit"
+        );
+        handle_key(&mut a, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let all = screen(80, 24, &a);
+        for row in [
+            "╭─ Shell · Pod · lab/p ────────────────────────────────────────────────╮",
+            "│  Opens sh in the container c. k8rs steps aside until you type exit.  │",
+            "│  ◷ What you do in there changes the running container, and k8rs does │",
+            "│    not check it. The audit log records only the start and the end.   │",
+            "│  Context  kind-k8rs                                                  │",
+            "╰──────────────────────────────────────────────── ⏎ open   esc cancel ─╯",
+        ] {
+            assert!(all.join("\n").contains(row), "no {row}: {all:#?}");
+        }
+        assert!(all[22].contains("$ kubectl exec -it p -n lab -c c -- sh"));
     }
 
     fn on_node(closed: bool) -> App {

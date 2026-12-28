@@ -31,6 +31,7 @@ mod owner;
 mod reports;
 mod resources;
 mod scale;
+mod shell;
 mod yaml;
 use confirm::{Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, write_key};
 pub use confirm::{
@@ -77,6 +78,8 @@ pub use resources::{
 use resources::{request_kind, resources_key};
 use scale::scale_key;
 pub use scale::{ScaleInput, ScaleRequest, apply_current_pods, scale_warning};
+pub use shell::{ShellPick, offers_shell, shell_over};
+use shell::{shell_key, shell_pick_key};
 pub use yaml::{
     CONTINUED, YamlRequest, YamlView, apply_yaml, hard_wrap, row_count, yaml_indent, yaml_max_top,
     yaml_rows, yaml_top, yaml_width,
@@ -194,6 +197,7 @@ pub struct App {
     pub filter: String,
     pub typing: bool,
     pub picker: Option<Picker>,
+    pub shell_pick: Option<ShellPick>,
     pub contexts: Option<ContextPicker>,
     // Set by `x` and by a pick; the event loop reads the kubeconfig names or switches, and clears them.
     pub contexts_request: bool,
@@ -554,6 +558,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 && app.describe.is_none()
                 && app.yaml.is_none()
                 && app.picker.is_none()
+                && app.shell_pick.is_none()
                 && app.contexts.is_none()
                 && !app.help =>
         {
@@ -564,6 +569,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
                 && app.describe.is_none()
                 && app.yaml.is_none()
                 && app.picker.is_none()
+                && app.shell_pick.is_none()
                 && app.contexts.is_none()
                 && app.drain.open.is_none()
                 && !app.help
@@ -578,6 +584,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.log.is_some() => log_key(app, code),
         code if app.contexts.is_some() => contexts_key(app, code),
         code if app.picker.is_some() => picker_key(app, code),
+        code if app.shell_pick.is_some() => shell_pick_key(app, code),
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
@@ -603,6 +610,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
         _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
         _ if code == KeyCode::Delete => delete_key(app),
+        _ if code == KeyCode::Char('e') => shell_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),
@@ -615,6 +623,8 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
 fn close(app: &mut App) {
     if app.contexts_loading {
         app.contexts_loading = false;
+    } else if app.shell_pick.is_some() && !app.help {
+        app.shell_pick = None;
     } else if app.help {
         app.help = false;
     } else if app.yaml.is_some() {
@@ -763,6 +773,7 @@ fn detail_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('s') => write_key(app, Act::Scale),
         KeyCode::Char('u') => write_key(app, Act::Undo),
         KeyCode::Delete => delete_key(app),
+        KeyCode::Char('e') => shell_key(app),
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
         _ => {}

@@ -87,12 +87,14 @@ pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 pub const API_TIMEOUT: Duration = Duration::from_secs(10);
 // Just above the 290 s the watcher asks the server to end a watch after.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(295);
+const SHELL_SILENCE: Duration = Duration::from_secs(75);
 pub const PAGE_SIZE: u32 = 500;
 pub(crate) const MAX_ERROR_CHARS: usize = 400;
 
 pub struct Cluster {
     pub client: Client,
     pub watch_client: Client,
+    pub shell_client: Client,
     pub context: String,
     pub server: String,
     pub namespace: String,
@@ -555,6 +557,15 @@ pub(crate) fn watch_config(config: &Config) -> Config {
     config
 }
 
+// A shell is never quiet for longer than kube's ping, every 60 s: the server answers it. Keys that go
+// into a dead connection must not count, or it would hold the terminal for as long as somebody types.
+pub(crate) fn shell_config(config: &Config, silence: Duration) -> Config {
+    let mut config = watch_config(config);
+    config.read_timeout = Some(silence);
+    config.reset_reader_on_write = false;
+    config
+}
+
 // TLS comes from the kubeconfig untouched; the timeouts bound every request on this client.
 pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     let ReadConfig {
@@ -594,13 +605,16 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
     config.write_timeout = Some(API_TIMEOUT);
     config.reset_reader_on_write = true;
     let watch_config = watch_config(&config);
+    let shell_config = shell_config(&config, SHELL_SILENCE);
     let namespace = strip_control(&config.default_namespace);
     let certs = kubeconfig_certs(&config);
     let client = Client::try_from(config).context("could not build the API client")?;
     let watch_client = Client::try_from(watch_config).context("could not build the API client")?;
+    let shell_client = Client::try_from(shell_config).context("could not build the API client")?;
     Ok(Cluster {
         client,
         watch_client,
+        shell_client,
         name_clash: clashes.contains_key(&context),
         context,
         server,
@@ -1194,6 +1208,7 @@ mod tests {
             let client = Client::try_from(Config::new(url.parse().unwrap())).unwrap();
             let cluster = Cluster {
                 watch_client: client.clone(),
+                shell_client: client.clone(),
                 client,
                 context: "stub".into(),
                 server: url,

@@ -15,7 +15,9 @@ mod owner;
 mod restart;
 mod rules;
 mod scale;
+mod shell;
 mod theme;
+mod tty;
 mod ui;
 mod undo;
 mod versions;
@@ -30,9 +32,9 @@ use std::hash::Hash;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,6 +59,7 @@ use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use ratatui::DefaultTerminal;
+use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
@@ -74,13 +77,13 @@ use crate::app::{
     apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
     apply_version, apply_yaml, cancel_confirm, connect_ops, handle_key, handle_paste,
     open_contexts, ops_for, refresh_follow, refresh_owner, refresh_problems, refresh_reports,
-    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, wake_in,
-    wants_retry, wants_version_retry,
+    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, shell_over,
+    wake_in, wants_retry, wants_version_retry,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::evict::Halt;
 use crate::follow::{Rollout, goal_of, rollout};
-use crate::k8s::{API_TIMEOUT, bounded, read_version_again};
+use crate::k8s::{API_TIMEOUT, Mark, bounded, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
     CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
@@ -95,6 +98,7 @@ use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Op, Ops};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
 use crate::rules::POD_EVENTS;
+use crate::shell::{End, Shell};
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
 
@@ -190,6 +194,10 @@ enum Msg {
     CurrentPods(u64, Result<i32, String>),
     Follow(u64, Box<KindUpdate<Rollout>>),
     Op(u64, Box<OpAnswer>),
+    // `Session.shell` has one that waits for the terminal.
+    Shell,
+    // How it ended, with its sentence.
+    ShellOver(u64, Mark, String),
     Kind(u64, Box<KindUpdate<TableRow>>),
     KindRetry(u64),
     Report(u64, ReportUpdate),
@@ -232,6 +240,8 @@ struct Session {
     // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
     // them alone: their audit lines have to be written.
     op_tasks: RefCell<Vec<OpTask>>,
+    // Connected, by the dialog's id. Not in the message: leaving k8rs still has to end it.
+    shell: Arc<ShellSlot>,
 }
 
 // The handle gives what to say when k8rs is left before the answer was seen.
@@ -645,24 +655,25 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     check.inspect(|check| check.cut.abort());
     let (tx, what, label) = (session.tx.clone(), op.what(), op.object().label());
     let (halt, halted) = watch::channel(Halt::Go);
+    let slot = session.shell.clone();
     let (run, cut) = abortable(async move {
         let answer = match (&op, step) {
             (Op::Drain { node, uid }, Step::Send) => {
                 run_drain(&ops, (node, uid), halted, (id, &tx)).await
             }
+            (Op::Exec { .. }, Step::Send) => match connect_shell(&ops, &op, id, (&slot, &tx)).await
+            {
+                Some(refused) => OpAnswer::Sent(refused),
+                None => return None,
+            },
             _ => run_step(&ops, &client, &op, step).await,
         };
-        let text = unseen(&answer, &op);
-        // A closed channel means the UI has already exited.
-        let _ = tx.send(Msg::Op(id, Box::new(answer)));
-        text
+        tell_op(&tx, id, answer, &op)
     });
     let (running, over) = oneshot::channel::<()>();
     let handle = session.runtime.spawn(async move {
         let _running = running;
-        if let Some(before) = before {
-            let _ = before.await;
-        }
+        wait_for(before).await;
         run.await.ok().flatten()
     });
     tasks.push(OpTask {
@@ -676,6 +687,44 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         halt: Some(halt),
         answered: false,
     });
+}
+
+async fn wait_for(before: Option<oneshot::Receiver<()>>) {
+    if let Some(before) = before {
+        let _ = before.await;
+    }
+}
+
+// What to say when k8rs is left before the answer was seen.
+fn tell_op(tx: &mpsc::Sender<Msg>, id: u64, answer: OpAnswer, op: &Op) -> Option<String> {
+    let text = unseen(&answer, op);
+    // A closed channel means the UI has already exited.
+    let _ = tx.send(Msg::Op(id, Box::new(answer)));
+    text
+}
+
+type ShellSlot = Mutex<Option<(u64, Shell)>>;
+
+// Nothing when it connected: then the shell is in `slot`.
+async fn connect_shell(
+    ops: &Arc<Ops>,
+    op: &Op,
+    id: u64,
+    (slot, tx): (&ShellSlot, &mpsc::Sender<Msg>),
+) -> Option<Result<ops::Outcome, String>> {
+    match ops.open_shell(op).await {
+        Ok(Ok(shell)) => {
+            lock(slot).replace((id, shell));
+            let _ = tx.send(Msg::Shell);
+            None
+        }
+        Ok(Err(outcome)) => Some(Ok(outcome)),
+        Err(err) => Some(Err(bounded(&format!("{err:#}")))),
+    }
+}
+
+fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 // By `Esc` one drain, by leaving k8rs all of them; no other eviction is sent.
@@ -780,6 +829,36 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
     apply_op(app, id, answer);
 }
 
+// Ends off the event loop, because the pod and the audit log may be slow; `ShellOver` brings the end.
+fn begin_end(
+    session: &Session,
+    id: u64,
+    end: impl Future<Output = (Mark, String)> + Send + 'static,
+) {
+    let tx = session.tx.clone();
+    let running = session.runtime.spawn(end);
+    let handle = session.runtime.spawn(async move {
+        // Also after a panic, or `in_shell` would wait for nothing.
+        let crashed = |err| (Mark::Error, format!("The shell ended: {err}"));
+        let (mark, text) = running.await.unwrap_or_else(crashed);
+        let _ = tx.send(Msg::ShellOver(id, mark, text));
+        None
+    });
+    // Leaving waits for it in place of the task that connected.
+    for task in session.op_tasks.borrow_mut().iter_mut() {
+        if (task.id, task.step) == (id, Step::Send) {
+            task.handle = handle;
+            break;
+        }
+    }
+}
+
+fn on_shell_over(app: &mut App, session: &Session, id: u64, mark: Mark, text: &str) {
+    let mut tasks = session.op_tasks.borrow_mut();
+    tasks.retain(|t| (t.id, t.step) != (id, Step::Send));
+    shell_over(app, mark, text);
+}
+
 // After every draw: what the screen has said is not said again on leaving.
 fn forget_shown_op(session: &Session) {
     session.op_tasks.borrow_mut().retain(|t| !t.answered);
@@ -796,7 +875,15 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
     cancel_confirm(app);
     halt_drains(session, None, Halt::Quit);
     start_ops(app, session);
-    finish_op(session, limit)
+    let told = finish_op(session, limit);
+    // It connected, but the event loop was over before it got the terminal.
+    if let Some((_, shell)) = lock(&session.shell).take() {
+        let end = shell.give_up(&End::NotOpened);
+        let _ = session
+            .runtime
+            .block_on(async { tokio::time::timeout(limit, end).await });
+    }
+    told
 }
 
 // Leaving must neither lose the line of a cancel nor hang on a server that does not answer.
@@ -1349,6 +1436,7 @@ fn start(options: Options) -> Result<(), String> {
         version_task: RefCell::new(None),
         follow_task: RefCell::new(None),
         op_tasks: RefCell::new(Vec::new()),
+        shell: Arc::default(),
     };
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -1356,7 +1444,7 @@ fn start(options: Options) -> Result<(), String> {
 
 // --- START FEATURE: terminal-lifecycle ---
 // Every way out of the TUI, for good or for a while, is suspend_terminal(): quit, error, panic,
-// hand_over(). try_init, not init: without a terminal (ssh without -t) init panics.
+// hand_over(). Without a terminal (ssh without -t) starting is an error, not a panic.
 // SIGTERM and SIGHUP become Msg::Stop so they leave the same way (decision 009).
 fn stop_on_signal(session: &Session) -> Result<(), String> {
     let _guard = session.runtime.enter();
@@ -1399,25 +1487,25 @@ fn resume_terminal(terminal: &mut DefaultTerminal) -> std::io::Result<()> {
 
 // Runs `work` with the terminal in its hands, then takes it back. The keys go to `work` only, so
 // the reader stops first; `None` when it is in the middle of a key and `work` did not run.
-// Keys typed before are dropped, or they would act on k8rs afterwards. The other messages that
-// waited are returned: apply them before any newer one.
+// Keys typed before are dropped, and so are those `work` did not read, or they would act on k8rs
+// afterwards. `work` gets the other messages that waited: apply them before any newer one.
 fn hand_over<T>(
     terminal: &mut DefaultTerminal,
     reader: &mut TerminalReader,
     rx: &mpsc::Receiver<Msg>,
-    work: impl FnOnce() -> T,
-) -> std::io::Result<Option<(T, Vec<Msg>)>> {
-    let stopped = reader.stop()?;
-    let mut done = None;
-    if stopped {
-        let waiting = rx.try_iter().filter(|msg| !is_input(msg)).collect();
-        suspend_terminal();
-        done = Some((work(), waiting));
-        resume_terminal(terminal)?;
+    work: impl FnOnce(Vec<Msg>) -> T,
+) -> std::io::Result<Option<T>> {
+    if !reader.stop()? {
+        return Ok(None);
     }
-    // Also when it did not stop: the old one ends at its next key.
+    let waiting = rx.try_iter().filter(|msg| !is_input(msg)).collect();
+    suspend_terminal();
+    let done = work(waiting);
+    resume_terminal(terminal)?;
+    // Without a terminal of its own there is nothing to drop.
+    let _ = tty::drop_keys();
     *reader = spawn_terminal_reader(reader.tx.clone());
-    Ok(done)
+    Ok(Some(done))
 }
 
 fn is_input(msg: &Msg) -> bool {
@@ -1441,21 +1529,24 @@ fn hand_over_for_test(
     let Some(text) = script.as_ref().filter(|_| cfg!(debug_assertions)) else {
         return Ok(Vec::new());
     };
-    let run = || {
+    let run = |waiting| {
+        if std::env::var_os("K8RS_TEST_THREAD_PANIC").is_some() {
+            let _ = thread::spawn(|| panic!("K8RS_TEST_THREAD_PANIC is set")).join();
+        }
         std::process::Command::new("sh")
             .arg("-c")
             .arg(text)
             .status()
+            .map(|_| waiting)
     };
-    let Some((status, waiting)) = hand_over(terminal, reader, rx, run)? else {
+    let Some(waiting) = hand_over(terminal, reader, rx, run)? else {
         if std::env::var_os("K8RS_TEST_HAND_OVER_ONCE").is_some() {
             *script = None;
         }
         return Ok(Vec::new());
     };
-    status?;
     *script = None;
-    Ok(waiting)
+    waiting
 }
 
 // Terminal's Drop prints its errors, so it never runs; see `suspend_terminal`.
@@ -1464,18 +1555,35 @@ fn leave_terminal(terminal: DefaultTerminal) {
     std::mem::forget(terminal);
 }
 
-// Set before `try_init`, so ratatui's hook runs first and this one before the message is printed.
+// What a panic outside the main thread said while the terminal was in use, for the shell afterwards.
+static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+// Only the main thread's panic ends k8rs. One of another thread leaves the terminal alone: k8rs
+// goes on, or another program has it. So `ratatui::try_init`, whose hook takes it back for every
+// thread, is not used.
 fn add_panic_hook() {
+    let main = thread::current().id();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        suspend_terminal();
-        hook(info);
+        if thread::current().id() == main {
+            suspend_terminal();
+            return hook(info);
+        }
+        if let Ok(mut panics) = PANICS.lock() {
+            panics.push(info.to_string());
+        }
     }));
+}
+
+fn init_terminal() -> std::io::Result<DefaultTerminal> {
+    enable_raw_mode()?;
+    execute!(std::io::stdout(), EnterAlternateScreen)?;
+    ratatui::Terminal::new(CrosstermBackend::new(std::io::stdout()))
 }
 
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
     add_panic_hook();
-    match ratatui::try_init() {
+    match init_terminal() {
         Ok(mut terminal) => {
             begin_load(&session);
             let result = execute!(std::io::stdout(), EnableBracketedPaste)
@@ -1488,6 +1596,10 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
                 }
             }
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
+                print_error(&text);
+            }
+            let panics = PANICS.lock().map(|mut all| std::mem::take(&mut *all));
+            for text in panics.unwrap_or_default() {
                 print_error(&text);
             }
             result
@@ -1661,10 +1773,10 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::KindRetry(id) => retry_kind(app, id),
         Msg::Report(id, update) => apply_reports(app, id, update),
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(session),
-        Msg::Retry(_) => {}
         Msg::Version(_, version) => on_version(app, session, version),
         Msg::VersionRetry(_) => retry_version(app),
         Msg::Stop => app.quit = true,
+        Msg::ShellOver(id, mark, text) => on_shell_over(app, session, id, mark, &text),
         Msg::Contexts(read) if app.contexts_loading => {
             open_contexts(app, read, &session.target.borrow());
         }
@@ -1673,7 +1785,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             session.marks_pending.update(|n| n.saturating_sub(1));
             apply_mark_change(app, marks, error);
         }
-        Msg::Contexts(_) => {}
+        Msg::Retry(_) | Msg::Contexts(_) | Msg::Shell => {}
     }
     false
 }
@@ -1711,50 +1823,150 @@ fn run(
         for msg in first.into_iter().chain(waiting).chain(rx.try_iter()) {
             problems_stale |= apply_msg(app, session, msg);
         }
-        if problems_stale {
-            refresh_problems(app, Timestamp::now());
-        }
-        refresh_follow(app);
-        refresh_reports(app);
-        if let Some(name) = app.switch_request.take() {
-            switch_context(app, session, name);
-        }
-        if wants_retry(app, false) {
-            begin_attempt(session);
-        }
-        start_requests(app, session);
+        settle(app, session, problems_stale);
+        give_shell(terminal, &mut reader, app, session, rx)?;
     }
     Ok(())
 }
 
+// After every batch of messages: what follows from them, and the requests they made.
+fn settle(app: &mut App, session: &Session, problems_stale: bool) {
+    if problems_stale {
+        refresh_problems(app, Timestamp::now());
+    }
+    refresh_follow(app);
+    refresh_reports(app);
+    if let Some(name) = app.switch_request.take() {
+        switch_context(app, session, name);
+    }
+    if wants_retry(app, false) {
+        begin_attempt(session);
+    }
+    start_requests(app, session);
+}
+
+// The shell that waits for the terminal, if there is one and k8rs is not on its way out.
+fn give_shell(
+    terminal: &mut DefaultTerminal,
+    reader: &mut TerminalReader,
+    app: &mut App,
+    session: &Session,
+    rx: &mpsc::Receiver<Msg>,
+) -> std::io::Result<()> {
+    // On the way out `leave_ops` ends it.
+    let mut shell = lock(&session.shell).take_if(|_| !app.quit);
+    if shell.is_none() {
+        return Ok(());
+    }
+    let ran = hand_over(terminal, reader, rx, |waiting| match shell.take() {
+        Some(shell) => in_shell(app, session, rx, waiting, shell),
+        None => Ok(()),
+    });
+    let ran = match ran {
+        Ok(ran) => ran,
+        // k8rs ends with this error, and `leave_ops` ends a shell that did not run.
+        Err(err) => {
+            *lock(&session.shell) = shell;
+            return Err(err);
+        }
+    };
+    if let Some((id, shell)) = shell {
+        begin_end(session, id, async { shell.give_up(&End::HalfKey).await });
+    }
+    ran.unwrap_or(Ok(()))
+}
+
+// The event loop while a shell has the terminal: nothing is drawn and no key is read, but the
+// watches go on and SIGTERM ends the shell. On the way out it waits no longer than leaving does.
+fn in_shell(
+    app: &mut App,
+    session: &Session,
+    rx: &mpsc::Receiver<Msg>,
+    waiting: Vec<Msg>,
+    (id, mut shell): (u64, Shell),
+) -> std::io::Result<()> {
+    let Ok(keys) = tty::keys() else {
+        begin_end(session, id, async { shell.give_up(&End::NotOpened).await });
+        return Ok(());
+    };
+    if let Err(err) = enable_raw_mode() {
+        *lock(&session.shell) = Some((id, shell));
+        return Err(err);
+    }
+    let (halt, stop) = watch::channel(false);
+    begin_end(session, id, async move {
+        let end = shell.run(keys, tokio::io::stdout(), stop).await;
+        shell.end(&end)
+    });
+    let mut leave_by = None;
+    let mut batch = waiting;
+    loop {
+        let mut over = false;
+        let mut stale = batch.is_empty();
+        for msg in batch.into_iter().chain(rx.try_iter()) {
+            over |= matches!(msg, Msg::ShellOver(..));
+            stale |= apply_msg(app, session, msg);
+        }
+        settle(app, session, stale);
+        if app.quit {
+            halt.send_replace(true);
+            leave_by.get_or_insert_with(|| Instant::now() + OP_EXIT_LIMIT);
+        }
+        let left = leave_by.map(|by| by.saturating_duration_since(Instant::now()));
+        if over || left == Some(Duration::ZERO) {
+            break;
+        }
+        let wake = wake_in(app, Timestamp::now());
+        batch = match wait(rx, wake.into_iter().chain(left).min()) {
+            Wait::Closed => break,
+            Wait::Woke => Vec::new(),
+            Wait::Msg(msg) => vec![msg],
+        };
+    }
+    tty::reset()
+}
+
 struct TerminalReader {
     tx: mpsc::Sender<Msg>,
-    stop: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
     // Closes when the thread is over.
     over: mpsc::Receiver<()>,
 }
 
+const READING: u8 = 0;
+const STOPPING: u8 = 1;
+const STOPPED: u8 = 2;
+
+// Whether the state was `from` and is `to` now.
+fn moves(state: &AtomicU8, from: u8, to: u8) -> bool {
+    let order = Ordering::SeqCst;
+    state.compare_exchange(from, to, order, order).is_ok()
+}
+
 fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) -> TerminalReader {
-    let stop = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(AtomicU8::new(READING));
     let (alive, over) = mpsc::channel();
     let reader = TerminalReader {
         tx: tx.clone(),
-        stop: stop.clone(),
+        state: state.clone(),
         over,
     };
     thread::spawn(move || {
         let _alive: mpsc::Sender<()> = alive;
-        while !stop.load(Ordering::SeqCst) {
-            let Ok(event) = event::read() else { return };
-            if tx.send(Msg::Terminal(event)).is_err() {
-                return;
+        let pass_on = || event::read().is_ok_and(|event| tx.send(Msg::Terminal(event)).is_ok());
+        loop {
+            if state.load(Ordering::SeqCst) == STOPPING {
+                // crossterm keeps what it has read for the next reader, long after the hand-over.
+                while let Ok(true) = event::poll(Duration::ZERO) {
+                    if !pass_on() {
+                        return;
+                    }
+                }
+                if moves(&state, STOPPING, STOPPED) {
+                    return;
+                }
             }
-        }
-        // crossterm keeps what it has read for the next reader. Passed on, not dropped: `hand_over`
-        // drops the old keys itself, and when it did not happen they are still meant for k8rs.
-        while let Ok(true) = event::poll(Duration::ZERO) {
-            let Ok(event) = event::read() else { return };
-            if tx.send(Msg::Terminal(event)).is_err() {
+            if !pass_on() {
                 return;
             }
         }
@@ -1765,16 +1977,22 @@ fn spawn_terminal_reader(tx: mpsc::Sender<Msg>) -> TerminalReader {
 impl TerminalReader {
     // `event::read` has no way to be cancelled, but it returns on SIGWINCH (decision 018). Sent
     // again while the thread runs: crossterm drops a signal that comes together with a key.
-    // False: after half a key sequence crossterm waits in a read that no signal ends.
+    // False: after half a key sequence crossterm waits in a read that no signal ends. The thread
+    // then goes on reading for k8rs, so there is never a second one that shares the keys with it.
     fn stop(&self) -> std::io::Result<bool> {
-        self.stop.store(true, Ordering::SeqCst);
+        moves(&self.state, READING, STOPPING);
         for _ in 0..READER_STOP_TRIES {
             raise(SIGWINCH)?;
             if self.over.recv_timeout(READER_STOP_WAIT) == Err(RecvTimeoutError::Disconnected) {
                 return Ok(true);
             }
         }
-        Ok(false)
+        if moves(&self.state, STOPPING, READING) {
+            return Ok(false);
+        }
+        // It saw the stop in the last moment and reads no more.
+        let _ = self.over.recv();
+        Ok(true)
     }
 }
 
@@ -1846,6 +2064,7 @@ mod tests {
         };
         let cluster = Cluster {
             client: client.clone(),
+            shell_client: client.clone(),
             watch_client: client,
             context: String::new(),
             server: String::new(),
@@ -1872,6 +2091,7 @@ mod tests {
             version_task: RefCell::new(None),
             follow_task: RefCell::new(None),
             op_tasks: RefCell::new(Vec::new()),
+            shell: Arc::default(),
         }
     }
 
@@ -1879,6 +2099,7 @@ mod tests {
         let client = session.cluster().client.clone();
         Cluster {
             client: client.clone(),
+            shell_client: client.clone(),
             watch_client: client,
             context: String::new(),
             server: String::new(),

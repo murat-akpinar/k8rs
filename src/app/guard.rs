@@ -71,11 +71,9 @@ fn can_turn_on(app: &App) -> bool {
 pub fn connect_ops(app: &mut App, cluster: &Cluster) {
     app.ops = can_turn_on(app).then(|| {
         let path = audit_path(|name| std::env::var(name).ok());
-        Arc::new(Ops::new(
-            cluster.context.clone(),
-            cluster.watch_client.clone(),
-            AuditLog::new(path),
-        ))
+        let client = cluster.watch_client.clone();
+        let ops = Ops::new(cluster.context.clone(), client, AuditLog::new(path));
+        Arc::new(ops.with_shells(cluster.shell_client.clone()))
     });
 }
 

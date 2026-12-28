@@ -7,8 +7,8 @@ use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_cordon,
-    offers_delete, offers_drain, offers_restart, offers_scale, offers_undo, offers_writes,
-    selected_subject, table_len, takes_undo,
+    offers_delete, offers_drain, offers_restart, offers_scale, offers_shell, offers_undo,
+    offers_writes, selected_subject, table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -70,6 +70,7 @@ const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const CORDON: (&str, &str) = ("o", "cordon");
 const UNCORDON: (&str, &str) = ("o", "uncordon");
 const DRAIN: (&str, &str) = ("i", "drain");
+const SHELL: (&str, &str) = ("e", "shell");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
 
 struct Help {
@@ -99,6 +100,8 @@ fn help(app: &App) -> Help {
         over(vec![HELP], "In a dialog", own)
     } else if app.scale.is_some() {
         over(vec![HELP], "In a dialog", vec![("Esc", "close")])
+    } else if app.shell_pick.is_some() {
+        over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
     } else if app.describe.is_some() {
         over(vec![SCROLL, HELP], "In a describe view", vec![CLOSE_VIEW])
     } else if let Some(view) = &app.yaml {
@@ -150,6 +153,7 @@ fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
             let mut keys = vec![CLOSE_POPUP, LOGS, DESCRIBE_YAML];
+            keys.extend(offers_shell(app).then_some(SHELL));
             keys.extend(write_keys(app, RESTART_OWNER, WRITES_OWNER));
             keys.extend(offers_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
@@ -194,6 +198,7 @@ fn tab_keys(app: &App) -> Keys {
         }
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
+            keys.extend(offers_shell(app).then_some(SHELL));
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
             keys.extend(takes_undo(app).then_some(UNDO));
             keys.extend(offers_delete(app).then_some(DELETE));
@@ -215,6 +220,7 @@ fn tab_keys(app: &App) -> Keys {
                 LOGS,
                 DESCRIBE_YAML,
             ];
+            keys.extend(offers_shell(app).then_some(SHELL));
             keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
             keys.extend(offers_delete(app).then_some(DELETE));
             keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));

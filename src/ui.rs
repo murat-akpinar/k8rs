@@ -29,8 +29,8 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, entry, has_unreadable, is_protected, number, offers_cordon,
-    offers_delete, offers_drain, offers_restart, offers_scale, offers_undo, restart_owner,
-    selected_subject, shown_status, undo_offer,
+    offers_delete, offers_drain, offers_restart, offers_scale, offers_shell, offers_undo,
+    restart_owner, selected_subject, shown_status, undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -42,7 +42,7 @@ use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state}
 use guard::draw_name_prompt;
 use help::draw_help;
 use k8s_openapi::jiff::Timestamp;
-use logs::draw_logs;
+use logs::{PICKER_HINTS, draw_containers, draw_logs};
 use nodes::draw_nodes;
 use overview::draw_overview;
 use pods::draw_pods;
@@ -151,6 +151,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_view(frame, body, app);
     if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
+    }
+    if let Some(pick) = &app.shell_pick {
+        draw_containers(frame, body, (&pick.targets, None), pick.at, t);
     }
     if let Some(c) = &app.confirm {
         draw_confirm(frame, whole_body, app, c);
@@ -481,7 +484,10 @@ const DELETE_ROW: &str = "  Delete  delete this pod";
 // indent. The owner's row is there once the owner is known.
 fn popup_keys(app: &App) -> Vec<String> {
     let read = match selected_subject(app) {
-        Some(Subject::Pod { .. }) => "  l logs     d describe   y YAML".to_owned(),
+        Some(Subject::Pod { .. }) => {
+            let shell = if offers_shell(app) { "    e shell" } else { "" };
+            format!("  l logs     d describe   y YAML{shell}")
+        }
         Some(Subject::Node { .. }) => {
             let cordon = offers_cordon(app).map_or("", |cordon| match cordon {
                 true => "   o close to new pods",
@@ -623,6 +629,7 @@ fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
     }
 }
 
+const SHELL_HINT: &str = "e shell";
 const RESTART_HINT: &str = "t restart";
 const SCALE_HINT: &str = "s scale";
 const UNDO_HINT: &str = "u go back";
@@ -635,8 +642,10 @@ const DETAIL_HINT: &str = "⏎ detail";
 fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
     let restart = offers_restart(app).then_some(RESTART_HINT);
     let cordon = offers_cordon(app).map(|cordon| if cordon { CORDON_HINT } else { UNCORDON_HINT });
-    restart
+    let shell = offers_shell(app).then_some(SHELL_HINT);
+    shell
         .into_iter()
+        .chain(restart)
         .chain(offers_scale(app).then_some(SCALE_HINT))
         .chain(offers_undo(app).then_some(UNDO_HINT))
         .chain(cordon)
@@ -649,6 +658,9 @@ fn hints(app: &App) -> Vec<&'static str> {
     }
     if let Some(input) = app.scale.as_ref().filter(|_| !app.help) {
         return scale::hints(input);
+    }
+    if app.shell_pick.is_some() && !app.help {
+        return PICKER_HINTS.to_vec();
     }
     match (&app.name_prompt, &app.contexts) {
         (Some(p), _) => return guard::hints(p),
@@ -679,6 +691,7 @@ fn on_table(app: &App) -> bool {
         || app.detail
         || app.typing
         || app.picker.is_some()
+        || app.shell_pick.is_some()
         || app.contexts.is_some()
         || app.drain.open.is_some())
 }

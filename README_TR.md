@@ -98,6 +98,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `s` | ölçekle | Deployment, StatefulSet veya pod'un sahibi |
 | `u` | önceki sürüme dön | Deployment, Problems |
 | `Delete` | pod'u sil | bir pod |
+| `e` | içinde kabuk aç | çalışan container'ı olan bir pod |
 | `o` | cordon / uncordon | bir node |
 | `i` | drain | bir node |
 
@@ -113,7 +114,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
   - [x] Yeniden başlatma, ölçekleme ve geri alma
   - [x] Pod silme
   - [x] Cordon ve drain
-  - [ ] Exec
+  - [x] Exec
   - [ ] Port-forward
   - [ ] Düzenleme (edit)
   - [ ] Sertifika isteği onaylama

@@ -171,7 +171,7 @@ enum Goal {
 
 // A line that was not drawn yet is not lost to a newer one: both are said, or it stays alone when the
 // newer one only says that something is going on.
-fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
+pub(super) fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
     let unread = app.status.as_ref().filter(|s| !s.seen && s.mark.is_some());
     let (mark, text) = match (unread, mark.into()) {
         (None, mark) => (mark, text.to_owned()),
@@ -433,7 +433,7 @@ pub fn delete_warnings(app: &App, c: &Confirm) -> Vec<String> {
 }
 
 // Says why not, or asks for the name of a protected context.
-fn may_write(app: &mut App) -> bool {
+pub(super) fn may_write(app: &mut App) -> bool {
     if app.read_only {
         return false;
     }
@@ -493,13 +493,25 @@ fn open(app: &mut App, act: Act, target: Target, pod: Option<String>) {
 }
 
 pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
+    let id = open_dialog(app, op.clone(), pod);
+    let step = Step::Check;
+    app.op_requests.push(OpRequest { id, op, step });
+}
+
+// For what has no dry-run: `Enter` works as soon as the dialog was seen.
+pub(super) fn open_ready(app: &mut App, op: Op) {
+    open_dialog(app, op, None);
+    if let Some(c) = &mut app.confirm {
+        c.stage = Stage::Answered(Verdict {
+            allowed: true,
+            message: String::new(),
+        });
+    }
+}
+
+fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
     app.confirm_ids += 1;
     let id = app.confirm_ids;
-    app.op_requests.push(OpRequest {
-        id,
-        op: op.clone(),
-        step: Step::Check,
-    });
     app.confirm = Some(Confirm {
         id,
         op,
@@ -514,6 +526,7 @@ pub fn open_confirm(app: &mut App, op: Op, pod: Option<String>) {
         owner: None,
         plan: None,
     });
+    id
 }
 
 // What the key acts on, or the sentence why not.
@@ -652,7 +665,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
                     Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
                     Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
                     Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
-                    Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } => {}
+                    Op::Cordon { .. } | Op::Drain { .. } | Op::Evict { .. } | Op::Exec { .. } => {}
                 }
                 c.consequence = checked.consequence;
                 c.needs_name = checked.needs_name;

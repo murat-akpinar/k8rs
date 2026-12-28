@@ -2347,7 +2347,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - the tokio features exec and port-forward need beyond 001's `rt-multi-thread, macros`: `net`, `io-util`, `io-std`, each confirmed by the build
   - Acceptance (manual): the user approved; then `cargo build --locked` and `cargo deny check` pass with the features on
 
-- [ ] Exec
+- [x] Exec
   - The keys typed in the shell are not read with `tokio::io::stdin`: its read cannot be cancelled and would take a key after the shell ends (decision 019).
   - Uses: the ws decision; `hand_over`; `Ops`; `Confirm`; the Pods view
   - Produces: `Op::Exec { namespace, pod, uid, container: String, command: Vec<String> }`, with `["sh"]` as the default command, passed as an argument vector. The audit log records the start and the end, never what is typed.

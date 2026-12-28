@@ -101,6 +101,7 @@ list protects a context: writes stay off there until you type its name.
 | `s` | scale | Deployments, StatefulSets, or a pod's owner |
 | `u` | go back to the previous version | Deployments, Problems |
 | `Delete` | delete the pod | a pod |
+| `e` | open a shell in it | a pod with a running container |
 | `o` | cordon / uncordon | a node |
 | `i` | drain | a node |
 
@@ -116,7 +117,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
   - [x] Restart, scale and undo
   - [x] Delete a pod
   - [x] Cordon and drain
-  - [ ] Exec
+  - [x] Exec
   - [ ] Port-forward
   - [ ] Edit
   - [ ] Approve a certificate request

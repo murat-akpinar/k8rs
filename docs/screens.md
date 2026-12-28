@@ -3980,7 +3980,7 @@ More than 4 pods left are cut to `… and N more`.
 
 ### Shell (`e`)
 
-A pod with more than one container first shows the container picker of the log view. There is no dry-run for a shell.
+A pod with more than one running container first shows the container picker of the log view, with only those that run. A pod without one offers no `e`. There is no dry-run for a shell.
 
 ```text
 ╭─ Shell · Pod · lab/web-55ff88695f-l9gft ─────────────────────────────╮
@@ -3994,6 +3994,17 @@ A pod with more than one container first shows the container picker of the log v
 │                                                                      │
 ╰──────────────────────────────────────────────── ⏎ open   esc cancel ─╯
 ```
+
+Not allowed, or the connection failed: the dialog stays open and says `Not allowed: your user needs create on pods/exec.`, or `Not done.` and the reason; without an answer in 10 s `No answer. It may have been done; …`, as for every write. How a shell ended is said on the status line (user, 2026-12-28):
+
+- `✓ The shell in lab/web-1 ended.` also when its last command failed
+- `◷ The shell in lab/web-1 was cut off: the pod is gone or the connection broke.`
+- `× The container c has no sh, so no shell can open in it.`
+- `× The shell in lab/web-1 failed: <reason>` for any other answer of the server
+- `◷ The shell did not open: a key was half read. Press e again.`
+- `◷ The shell did not open.` when k8rs has no terminal of its own to read from
+
+Keys the shell did not read are dropped on the way back. When k8rs is ended by a signal it clears the shell's line and sends Ctrl+D; a program that runs in it goes on in the container, as with kubectl.
 
 ### Port-forward (`w`)
 

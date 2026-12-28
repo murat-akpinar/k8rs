@@ -13,6 +13,7 @@ const PICKER_ROWS_PADDING: u16 = 2;
 const PICKER_FRAME: u16 = 4;
 const BORDERS: u16 = 2;
 const PICKER_SPACING: usize = 3;
+pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
 pub(super) fn command(view: &LogView) -> ShellCommand {
@@ -30,7 +31,7 @@ pub(super) fn command(view: &LogView) -> ShellCommand {
 
 pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.picker.is_some() {
-        return vec!["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
+        return PICKER_HINTS.to_vec();
     }
     let mut hints = Vec::new();
     if view.can_retry() {
@@ -241,7 +242,7 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         }
     }
     if let Some(at) = view.picker {
-        draw_picker(frame, inner, view, at, t);
+        draw_containers(frame, inner, (&view.targets, Some(view.current)), at, t);
     }
 }
 
@@ -258,15 +259,11 @@ fn state_text(target: &LogTarget) -> (String, bool) {
     }
 }
 
-fn picker_row<'a>(view: &LogView, target: &LogTarget, t: &Theme) -> Row<'a> {
+fn picker_row<'a>(target: &LogTarget, current: bool, t: &Theme) -> Row<'a> {
     let (state, failing) = state_text(target);
     let style = if failing { t.error } else { t.text };
     let kind = if target.init { "init container" } else { "" };
-    let current = if std::ptr::eq(target, view.target()) {
-        "current"
-    } else {
-        ""
-    };
+    let current = if current { "current" } else { "" };
     Row::new([
         Cell::from(target.name.clone()),
         Cell::from(Span::styled(kind, t.muted)),
@@ -275,13 +272,19 @@ fn picker_row<'a>(view: &LogView, target: &LogTarget, t: &Theme) -> Row<'a> {
     ])
 }
 
-fn draw_picker(frame: &mut Frame, inner: Rect, view: &LogView, at: usize, t: &Theme) {
-    let rows: Vec<Row> = view
-        .targets
+pub(super) fn draw_containers(
+    frame: &mut Frame,
+    inner: Rect,
+    (targets, current): (&[LogTarget], Option<usize>),
+    at: usize,
+    t: &Theme,
+) {
+    let rows: Vec<Row> = targets
         .iter()
-        .map(|x| picker_row(view, x, t))
+        .enumerate()
+        .map(|(i, x)| picker_row(x, current == Some(i), t))
         .collect();
-    let col = |f: fn(&LogTarget) -> usize| view.targets.iter().map(f).max().unwrap_or(0);
+    let col = |f: fn(&LogTarget) -> usize| targets.iter().map(f).max().unwrap_or(0);
     let widths = [
         col(|x| x.name.chars().count()),
         "init container".len(),

@@ -1,18 +1,20 @@
 #![allow(clippy::disallowed_methods)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use k8s_openapi::serde_json::{Value, json};
 use kube::api::{
-    ApiResource, DeleteParams, DynamicObject, EvictParams, ListParams, Patch, PatchParams,
-    PostParams, Preconditions, Resource,
+    ApiResource, AttachParams, AttachedProcess, DeleteParams, DynamicObject, EvictParams,
+    ListParams, Patch, PatchParams, PostParams, Preconditions, Resource,
 };
 use kube::{Api, Client};
 
@@ -31,6 +33,7 @@ use crate::owner::{
 };
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
+use crate::shell::Shell;
 use crate::ui::fit_text;
 use crate::undo::{FailingPod, GoBack, choose, go_back, not_read_yet, ready, revision};
 
@@ -128,6 +131,15 @@ pub enum Op {
         node: String,
         uid: String,
     },
+    // Never sent as one call: `open_shell` connects, and the shell gets the terminal.
+    Exec {
+        namespace: String,
+        pod: String,
+        uid: String,
+        container: String,
+        // Each word as it is; no shell reads it on the way.
+        command: Vec<String>,
+    },
     // One pod of a drain of `node`.
     Evict {
         node: String,
@@ -214,6 +226,17 @@ impl Op {
                 name,
                 uid,
             },
+            Self::Exec {
+                namespace,
+                pod,
+                uid,
+                ..
+            } => ObjectRef {
+                resource: ApiResource::erase::<Pod>(&()),
+                namespace: Some(namespace),
+                name: pod,
+                uid,
+            },
             Self::Evict { pod, .. } => ObjectRef {
                 resource: ApiResource::erase::<Pod>(&()),
                 namespace: Some(&pod.namespace),
@@ -240,6 +263,7 @@ impl Op {
             Self::Cordon { cordon: false, .. } => "uncordon",
             Self::Drain { .. } => "drain",
             Self::Evict { .. } => "evict",
+            Self::Exec { .. } => "open",
         }
     }
 
@@ -252,6 +276,7 @@ impl Op {
             Self::DeletePod { .. } => "deletion".into(),
             Self::Cordon { .. } | Self::Drain { .. } => self.verb().into(),
             Self::Evict { .. } => "eviction".into(),
+            Self::Exec { .. } => "shell".into(),
         }
     }
 
@@ -273,7 +298,7 @@ impl Op {
     fn right(&self) -> &'static str {
         match self {
             Self::DeletePod { .. } => "delete",
-            Self::Evict { .. } => "create",
+            Self::Evict { .. } | Self::Exec { .. } => "create",
             _ => "patch",
         }
     }
@@ -283,6 +308,7 @@ impl Op {
         match self {
             Self::Scale { .. } => format!("{resource}/scale"),
             Self::Evict { .. } => format!("{resource}/eviction"),
+            Self::Exec { .. } => format!("{resource}/exec"),
             _ => resource,
         }
     }
@@ -292,6 +318,8 @@ impl Op {
         // kubectl has no command for one eviction, so its line names the drain it belongs to.
         let (name, namespace) = match self {
             Self::Evict { node, .. } => (node.as_str(), None),
+            // Before the `--`, so it is with the flags.
+            Self::Exec { pod, .. } => (pod.as_str(), None),
             _ => (object.name, object.namespace),
         };
         let (command, flags) = match self {
@@ -315,6 +343,14 @@ impl Op {
             Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
             Self::Drain { .. } | Self::Evict { .. } => {
                 ("kubectl drain", " --ignore-daemonsets".into())
+            }
+            Self::Exec {
+                container, command, ..
+            } => {
+                let flags = ShellCommand::default().namespace(object.namespace);
+                let flags = flags.then(" -c").word(container).then(" --");
+                let flags = command.iter().fold(flags, |all, word| all.word(word));
+                ("kubectl exec -it", flags)
             }
         };
         named_command(command, &[name], flags.namespace(namespace))
@@ -386,10 +422,12 @@ impl Outcome {
 pub struct Ops {
     context: String,
     client: Client,
+    shells: Client,
     audit: AuditLog,
 }
 
 const LABEL_MAX: usize = 60;
+const SHELL_BUFFER: usize = 64 * 1024;
 const FIELD_MANAGER: &str = "k8rs";
 const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 const CONFLICT: u16 = 409;
@@ -425,8 +463,17 @@ impl Ops {
     pub fn new(context: String, client: Client, audit: AuditLog) -> Self {
         Self {
             context,
+            shells: client.clone(),
             client,
             audit,
+        }
+    }
+
+    // `client` has to notice a connection that went silent, as `Cluster.shell_client` does.
+    pub fn with_shells(self, client: Client) -> Self {
+        Self {
+            shells: client,
+            ..self
         }
     }
 
@@ -516,6 +563,11 @@ impl Ops {
             Op::Evict { pod, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
                 evicting(&read(pods, &chosen).await?)
+            }
+            Op::Exec { namespace, .. } => {
+                let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
+                read(pods, &chosen).await?;
+                Ok(Told::default())
             }
             Op::RolloutRestart { target, .. } => {
                 let text = consequence(target, &data().await?)?;
@@ -629,6 +681,45 @@ impl Ops {
         Ok(Some(outcome))
     }
 
+    // The line for its end is written by the `Shell`.
+    pub async fn open_shell(self: &Arc<Self>, op: &Op) -> Result<Result<Shell, Outcome>> {
+        self.record(op, "sending")?;
+        let (mut outcome, line) = match self.consequence(op).await {
+            Err(why) => (Outcome::refused(why.clone()), format!("refused: {why}")),
+            Ok(_) => match self.exec(op).await {
+                Ok(process) => return Ok(Ok(Shell::new(self.clone(), op.clone(), process))),
+                Err(err) => {
+                    let outcome = outcome(op, Err(err));
+                    let line = outcome.message.clone();
+                    (outcome, line)
+                }
+            },
+        };
+        if let Err(err) = self.record(op, &line) {
+            outcome.message = format!("{}\n{}", outcome.message, no_line(&err));
+        }
+        Ok(Err(outcome))
+    }
+
+    async fn exec(&self, op: &Op) -> kube::Result<AttachedProcess> {
+        let Op::Exec {
+            namespace,
+            pod,
+            container,
+            command,
+            ..
+        } = op
+        else {
+            return Err(kube::Error::Service("not a shell".into()));
+        };
+        let params = AttachParams::interactive_tty()
+            .container(container)
+            .max_stdin_buf_size(SHELL_BUFFER)
+            .max_stdout_buf_size(SHELL_BUFFER);
+        let pods = Api::<Pod>::namespaced(self.shells.clone(), namespace);
+        within(API_TIMEOUT, pods.exec(pod, command.clone(), &params)).await
+    }
+
     // What a drain would do to the node as it is now.
     pub async fn plan(&self, op: &Op) -> Result<Plan, String> {
         let chosen = op.object();
@@ -664,7 +755,18 @@ impl Ops {
         Ok(found.is_none_or(|now| now.metadata.uid.as_deref() != Some(object.uid)))
     }
 
-    // How a drain ended.
+    // Whether the object is gone or on its way out; also when that cannot be read.
+    pub async fn is_leaving(&self, op: &Op) -> bool {
+        let object = op.object();
+        let read = api(&self.client, &object);
+        let read = within(API_TIMEOUT, read.get_metadata_opt(object.name)).await;
+        let stays = |meta: &ObjectMeta| {
+            meta.uid.as_deref() == Some(object.uid) && meta.deletion_timestamp.is_none()
+        };
+        !matches!(read, Ok(Some(now)) if stays(&now.metadata))
+    }
+
+    // How a drain, or a shell, ended.
     pub fn ended(&self, op: &Op, how: &str) -> Result<()> {
         self.record(op, how)
     }
@@ -701,21 +803,21 @@ impl Ops {
             }
             Op::Scale { target, to, .. } => {
                 let patch = Patch::Merge(scale_patch(&target.uid, *to));
-                let call = api.patch_scale(&target.name, &params, &patch);
-                within(API_TIMEOUT, call).await.map(|_| None)
+                let made = api.patch_scale(&target.name, &params, &patch);
+                within(API_TIMEOUT, made).await.map(|_| None)
             }
             Op::DeletePod { name, uid, .. } => {
                 let params = delete_params(uid, dry_run);
-                let call = api.delete(name, &params);
-                within(API_TIMEOUT, call).await.map(|_| None)
+                let made = within(API_TIMEOUT, api.delete(name, &params)).await;
+                made.map(|_| None)
             }
             // Only ever tried: what is sent of a drain is a `Cordon` and the evictions.
             Op::Drain { node, uid } => {
-                let params = PatchParams {
+                let tried = PatchParams {
                     dry_run: true,
                     ..params
                 };
-                patch_cordon(&api, node, cordon_patch(uid, true), &params).await
+                patch_cordon(&api, node, cordon_patch(uid, true), &tried).await
             }
             Op::Evict { pod, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
@@ -723,6 +825,7 @@ impl Ops {
                 let call = pods.evict(&pod.name, &params);
                 within(API_TIMEOUT, call).await.map(|_| None)
             }
+            Op::Exec { .. } => Err(kube::Error::Service("a shell is not sent".into())),
             Op::Cordon { node, uid, cordon } => {
                 patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
             }
@@ -1028,8 +1131,34 @@ enum Refusal {
     NoAnswer(String),
 }
 
+// Which verb a WebSocket needs depends on the server's version.
+fn no_shell(op: &Op, err: kube::Error) -> Refusal {
+    let lacks = |verb: &&str| matches!(&err, kube::Error::Api(status) if status.message.contains(&format!("cannot {verb} resource")));
+    let verb = [op.right(), "get"].into_iter().find(lacks);
+    match verb {
+        Some(verb) => Refusal::NotAllowed(format!(
+            "Not allowed: your user needs {verb} on {}.",
+            op.resource()
+        )),
+        None => {
+            use kube::Error::{Api, UpgradeConnection};
+            let answered = matches!(&err, Api(_) | UpgradeConnection(_));
+            let text = Failure::from_error(&err.into()).text;
+            // The node may still start it after we stopped waiting.
+            if answered {
+                Refusal::Rejected(text)
+            } else {
+                Refusal::NoAnswer(text)
+            }
+        }
+    }
+}
+
 // A webhook refuses with a 403 too, and then the permission is not what is missing.
 fn refusal(op: &Op, err: kube::Error) -> Refusal {
+    if matches!(op, Op::Exec { .. }) {
+        return no_shell(op, err);
+    }
     const REFUSED: std::ops::Range<u16> = 400..500;
     let answered = matches!(&err, kube::Error::Api(status) if REFUSED.contains(&status.code));
     let failed = matches!(&err, kube::Error::Api(status) if status.code >= REFUSED.end);
@@ -1286,6 +1415,92 @@ pub mod tests {
         "annotations":{"deployment.kubernetes.io/revision":"1"}},
         "spec":{"template":{"metadata":{"labels":{"app":"web","pod-template-hash":"5f"}},
         "spec":{"containers":[{"name":"c","image":"b:1"}]}}}}"#;
+
+    fn exec() -> Op {
+        Op::Exec {
+            namespace: "lab".into(),
+            pod: "web-1".into(),
+            uid: "u-1".into(),
+            container: "c".into(),
+            command: vec!["sh".into()],
+        }
+    }
+
+    // What `open_shell` said, the audit lines and the requests.
+    fn refused_shell(
+        name: &str,
+        code: u16,
+        body: &'static str,
+    ) -> (String, Vec<String>, Vec<String>) {
+        const POD: &str = r#"{"metadata":{"name":"web-1","uid":"u-1"}}"#;
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(move |request| match request.contains("/exec?") {
+            true => (code, body),
+            false if code == 0 => (200, body),
+            false => (200, POD),
+        });
+        let path = scratch(name);
+        let ops = Arc::new(ops(&runtime, &url, AuditLog::new(Some(path.clone()))));
+        let Err(outcome) = runtime.block_on(ops.open_shell(&exec())).unwrap() else {
+            panic!("a shell opened");
+        };
+        assert!(!outcome.ok);
+        let lines = outcomes(&path);
+        clean(&path);
+        (outcome.message, lines, requests.try_iter().collect())
+    }
+
+    #[test]
+    fn a_shell_asks_for_the_pod_and_its_exec_only_and_names_the_missing_right() {
+        const NO: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden",
+            "message":"pods \"web-1\" is forbidden: User \"u\" cannot VERB resource \"pods/exec\" in API group \"\" in the namespace \"lab\"","code":403}"#;
+        for verb in ["create", "get"] {
+            let body = Box::leak(NO.replace("VERB", verb).into_boxed_str());
+            let (said, lines, requests) = refused_shell(&format!("shell-{verb}"), 403, body);
+            let text = format!("Not allowed: your user needs {verb} on pods/exec.");
+            assert_eq!(said, text);
+            assert_eq!(lines, ["sending", &text]);
+            assert_eq!(requests.len(), 2, "{requests:?}");
+            assert!(requests[0].starts_with("GET /api/v1/namespaces/lab/pods/web-1 "));
+            let asked = &requests[1];
+            assert!(asked.contains("/pods/web-1/exec?"), "{asked}");
+            for part in ["container=c", "command=sh", "tty=true", "stdin=true"] {
+                assert!(asked.contains(part), "no {part}: {asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_does_not_open_in_a_pod_made_anew_and_a_failure_is_no_change() {
+        let other = r#"{"metadata":{"name":"web-1","uid":"u-2"}}"#;
+        let (said, lines, requests) = refused_shell("shell-anew", 0, other);
+        assert!(
+            said.starts_with("lab/web-1 was deleted and made again"),
+            "{said}"
+        );
+        assert_eq!(lines, ["sending".to_owned(), format!("refused: {said}")]);
+        assert_eq!(requests.len(), 1);
+        let broken = r#"{"kind":"Status","status":"Failure","message":"no node","code":500}"#;
+        let (said, ..) = refused_shell("shell-500", 500, broken);
+        assert_eq!(said, "Not done.\nno node");
+    }
+
+    #[test]
+    fn a_shell_that_got_no_answer_may_have_started() {
+        let late =
+            kube::Error::Service(Box::new(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        let said = outcome(&exec(), Err(late)).message;
+        assert!(
+            said.starts_with("No answer. It may have been done;"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_shell_shows_the_kubectl_command_with_the_flags_before_the_dashes() {
+        let shown = exec().kubectl().to_string();
+        assert_eq!(shown, "kubectl exec -it web-1 -n lab -c c -- sh");
+    }
 
     fn undo(to: Option<GoBack>) -> Op {
         let target = op().workload().unwrap().clone();
