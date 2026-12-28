@@ -2516,11 +2516,35 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A difference too large for the table (more than 4 million pairs of lines) is shown as all removed, then all added. It is right, only longer.
     - Tests of the box before that this box changes on purpose: `how_the_edit_ended_is_said_until_the_next_key` expected `lab/web: k8rs cannot send an edit yet, so nothing was changed.` for a changed file; now that opens the dialog, tested by `a_changed_object_is_tried_and_sent_only_by_enter`. `m_opens_the_object_in_the_editor_and_nothing_of_it_is_left` waited for that sentence and an empty directory; now it waits for the changes, one directory while they are shown and none after `Esc`.
 
-- [ ] Approve a pending CSR
+- [x] Approve a pending CSR
   - Uses: `csr_rows` (Phase 5); `Ops`; `Confirm` with `needs_name: true`
   - Produces: `Op::ApproveCsr { name: String, uid: String }` through `patch_approval`, started from the Certificates report. The consequence: "signs a certificate for `<spec.username>` (groups …) with signer `<signerName>`; that identity can use the cluster until it expires."
   - Approving `k8rs-pending` on `kind-k8rs` is allowed, although it cannot be taken back; no other request. The choice was left to Claude (user, 2026-12-28). A pending request expires after a day: run `scripts/cluster.sh seed-extra` first, and at the end delete `k8rs-pending` and seed it again.
   - Acceptance, with writes enabled: `k8rs-pending` shows `Approved,Issued` in `kubectl --context kind-k8rs get csr`, and an audit line is written
+  - security-reviewer
+  - The box and the approved mockup took `spec.username` for the user of the certificate. Tried on kind: `k8rs-pending` was sent by `kubernetes-admin`, and its certificate is for `CN=k8rs-pending` without a group. The user and the groups are in the request itself, so the dialog reads them there; a group such as `kubeadm:cluster-admins` in someone else's request would have stayed unseen.
+  - Tried on kind v1.37.0, dry-run: the approval honours `dryRun=All`, and refuses another uid (`metadata.uid … field is immutable`).
+  - Found by the code and the security review, all fixed, each with a test that failed first:
+    - x509-parser drops what follows an element it does not know: an empty set in the subject hid the groups after it. The request is read by a strict reader of our own now.
+    - a second common name, or one with a wrong tag, was shown in place of the one that is signed
+    - the host names and addresses in the request were not shown; of two values in one list the wrong one was
+    - names with blank letters, or with `, ` in them, looked like others; a long signer or sender lost its end
+  - Decided by recommendation (unattended run), user to review:
+    - Whose certificate it is. Options: (a) `spec.username` and its groups, as in the box and the mockup; (b) the user and groups inside the request, with the sender in a row `Sent by`. Taken: (b): (a) would be false. The mockup in `docs/screens.md` changed.
+    - A request that k8rs cannot show whole (unreadable, two users, anything besides user, groups and host names, more than five rows). Options: (a) show what is known with a warning; (b) refuse it here and point to `kubectl describe csr`. Taken: (b): an approval cannot be taken back. A subject with a country or a unit (`C=`, `OU=`) is refused too.
+    - Host names and addresses. Options: (a) refuse every request that has some; (b) a row `Names`. Taken: (b): every kubelet-serving request has them.
+    - The sentence. Options: (a) one for all signers; (b) one for client certificates, one for kubelet-serving, one that leaves the use to an unknown signer. Taken: (b): only the first two are known to k8rs.
+    - A decision of someone else between the read and the call. Options: (a) only the uid is sent; (b) the `resourceVersion` too. Taken: (b): a refusal must not be overwritten.
+    - The reason written into the request is `K8rsApprove`, with the message `This CSR was approved by k8rs.`, as kubectl writes `KubectlApprove`.
+    - No empty row between `Sent by` and `Context`, so that the box fits 80×24.
+    - The rights: Kubernetes needs `patch` on `certificatesigningrequests/approval` and `approve` on the signer; the message for the first names it, for the second it is the server's own.
+
+- [ ] Approve a CSR: usages, lifetime and the audit line (from the code review of "Approve a pending CSR", 2026-12-29)
+  - The dialog does not say the usages and the lifetime a request asks for (`spec.usages`, `spec.expirationSeconds`): `cert sign` for ten years looks like a client certificate for an hour. It matters for a signer that k8rs does not know.
+  - The audit line names only the request, and Kubernetes removes approved requests after a while: it should also say for whom the certificate is and which signer.
+  - Uses: `Approval` (`src/approve.rs`), `Ops::record`
+  - The dialog is full at 80×24 with the longest names, so the new row counts against `NAME_ROWS`.
+  - Acceptance: a unit test for each, and a dry-run of `k8rs-pending` that is cancelled; `docs/screens.md` shows the row
   - security-reviewer
 
 - [ ] Leaving k8rs does not wait for a disk that hangs

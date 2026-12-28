@@ -8,7 +8,7 @@ use crate::k8s::{Mark, ShellCommand, Summary, bounded, items, named_command, pla
 use crate::ui::format_age;
 
 const NOT_KNOWN: &str = "–";
-const CLIENT_SIGNER: &str = "kubernetes.io/kube-apiserver-client";
+pub const CLIENT_SIGNER: &str = "kubernetes.io/kube-apiserver-client";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CsrState {
@@ -23,6 +23,7 @@ pub enum CsrState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CsrRow {
     pub name: String,
+    pub uid: Option<String>,
     pub requester: String,
     pub signer: String,
     pub created: Option<Timestamp>,
@@ -54,7 +55,7 @@ struct Verdict {
 
 // --- START FEATURE: certificate-report ---
 // Signing requests, the kubeconfig's certificates and those of cert-manager. No Secret is read.
-fn csr_state(csr: &CertificateSigningRequest) -> (CsrState, String) {
+pub fn csr_state(csr: &CertificateSigningRequest) -> (CsrState, String) {
     let status = csr.status.as_ref();
     let conditions = status.and_then(|s| s.conditions.as_deref());
     let has = |kind: &str| {
@@ -89,6 +90,7 @@ fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
     let (state, condition) = csr_state(csr);
     CsrRow {
         name: bounded(csr.metadata.name.as_deref().unwrap_or_default()),
+        uid: csr.metadata.uid.clone(),
         requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
         signer: bounded(&csr.spec.signer_name),
         created: csr.metadata.creation_timestamp.as_ref().map(|t| t.0),

@@ -481,6 +481,7 @@ mod tests {
         let c = a.confirm.as_ref().unwrap();
         let changes = Changes::of(Workload::Deployment, &many(0), &many(100)).unwrap();
         let checked = Checked {
+            approval: None,
             changes: changes.filter(|_| allowed),
             plan: None,
             undo: None,

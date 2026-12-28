@@ -6,9 +6,9 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_cordon,
-    offers_delete, offers_drain, offers_forward, offers_restart, offers_scale, offers_shell,
-    offers_undo, offers_writes, selected_subject, table_len, takes_undo,
+    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_approve,
+    offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart, offers_scale,
+    offers_shell, offers_undo, offers_writes, selected_subject, table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -75,6 +75,7 @@ const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const CORDON: (&str, &str) = ("o", "cordon");
 const UNCORDON: (&str, &str) = ("o", "uncordon");
 const DRAIN: (&str, &str) = ("i", "drain");
+const APPROVE: (&str, &str) = ("a", "approve the request");
 const SHELL: (&str, &str) = ("e", "shell");
 const FORWARD: (&str, &str) = ("w", "forward a port");
 const INTO_POD: (&str, &str) = ("e · w", "shell · forward a port");
@@ -229,6 +230,7 @@ fn tab_keys(app: &App) -> Keys {
             let mut keys = vec![("← →", "previous / next report")];
             let pods = rows && app.report == Report::Drain;
             keys.extend(pods.then_some(("Enter", "open the pods of the node")));
+            keys.extend(offers_approve(app).then_some(APPROVE));
             keys
         }
         Tab::Overview | Tab::Nodes | Tab::Problems => vec![],

@@ -106,6 +106,7 @@ list protects a context: writes stay off there until you type its name.
 | `w` | forward a port of it to this computer, or stop that | a running pod |
 | `o` | cordon / uncordon | a node |
 | `i` | drain | a node |
+| `a` | approve the certificate request | a pending request in Analysis, Certificates |
 
 In a dialog `Enter` confirms and `Esc` cancels.
 
@@ -122,7 +123,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
   - [x] Exec
   - [x] Port-forward
   - [x] Edit
-  - [ ] Approve a certificate request
+  - [x] Approve a certificate request
 - [ ] Phase 7: Find and move around (search, sort, label filter)
 - [ ] Phase 8: Log time window, copy, CronJob actions
 - [ ] Phase 9: Several kubeconfigs at once

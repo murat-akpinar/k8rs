@@ -4068,19 +4068,19 @@ A context switch and quitting close every forward without a word; the audit log 
 
 ### Approve a CSR (`a`)
 
-In the Certificates report, on a pending request.
+In the Certificates report, on a pending request. **Changed 2026-12-29 in an unattended run, user to review:** the first drawing named the user who sent the request as the one the certificate is for. It is for the user and the groups in the request itself, which the sender chose.
 
 ```text
 ╭─ Approve · CSR · k8rs-pending ───────────────────────────────────────╮
 │                                                                      │
-│  Signs a client certificate for kubernetes-admin. Whoever holds it   │
-│  can use the cluster as that user until it expires, and it cannot be │
+│  Signs a client certificate for k8rs-pending. Whoever holds it can   │
+│  use the cluster as that user until it expires, and it cannot be     │
 │  taken back.                                                         │
 │                                                                      │
-│  User     kubernetes-admin                                           │
-│  Groups   system:masters, system:authenticated                       │
+│  User     k8rs-pending                                               │
+│  Groups   none                                                       │
 │  Signer   kubernetes.io/kube-apiserver-client                        │
-│                                                                      │
+│  Sent by  kubernetes-admin                                           │
 │  Context  kind-k8rs                                                  │
 │                                                                      │
 │  ✓ Dry-run passed: Kubernetes would accept this.                     │
@@ -4090,6 +4090,14 @@ In the Certificates report, on a pending request.
 │                                                                      │
 ╰───────────────────────────────────────────────────────── esc cancel ─╯
 ```
+
+- `User` and `Groups` come from the request (its common name and its organizations). A `Names` row follows when the request asks for host names, addresses or the like (`DNS worker-1, IP 172.18.0.3`; also `email`, `URI`), and always for a serving certificate (`none` without any). These and the signer are always shown whole, on at most five rows together. `Sent by` is the user who posted it; a long one keeps its end. No name in the request: `(no name)`; no group: `none`. In the sentence a long name is cut.
+- The sentence depends on the signer. `kubernetes.io/kube-apiserver-client` and `kubernetes.io/kube-apiserver-client-kubelet`: as drawn. `kubernetes.io/kubelet-serving`: `Signs a serving certificate for system:node:worker-1. Whoever holds it can pose as each of the names below until it expires, and it cannot be taken back.` Any other: `Lets the signer below issue a certificate for <user>. What it can be used for is up to that signer, and it cannot be taken back.`
+- A request that cannot be read, that names two users or anything besides a user and groups, that carries anything besides extensions, or whose names cannot be shown whole and as they are, is not approved here: `× k8rs cannot say for whom this certificate would be, so nothing was changed.` and under it `The request in it could not be read.` or `It holds something that k8rs cannot show whole.`, then `kubectl describe csr shows more.`
+- Decided meanwhile: `× k8rs-pending does not wait for an approval any more: it is Denied.` (or what kubectl shows under CONDITION). Changed between the read and the call: `× Not done.` and `k8rs-pending changed at the same moment. Close this and try again.`
+- Without the right: `× You may not do this: 403, patch certificatesigningrequests/approval.` Without the right for that signer the server's own reason stands under `Dry-run rejected…`.
+- Status line: `✓ k8rs-pending was approved`. The row then says what the signer did with it.
+- Key line, only on a request that waits: `←/→ report   j/k move   a approve   ? help   q quit`.
 
 ### Edit (`m`): the changes before they are sent
 

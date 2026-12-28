@@ -12,6 +12,7 @@ use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
 };
+use crate::approve::{Approval, NAME_ROOM, NAME_ROWS};
 use crate::evict::End;
 use crate::k8s::{Mark, bounded};
 use crate::ops::{ObjectRef, Op, Target};
@@ -27,6 +28,7 @@ const UNCORDON: &str = "⏎ uncordon";
 const DRAIN: &str = "⏎ drain";
 const OPEN: &str = "⏎ open";
 const FORWARD: &str = "⏎ forward";
+const APPROVE: &str = "⏎ approve";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const SHELL_WARNING: &str = "What you do in there changes the running container, and k8rs does not check it. The audit log records only the start and the end.";
 const GOING_ON: &str = "◌";
@@ -38,6 +40,7 @@ const SENTENCE_ROWS: usize = 4;
 const REASON_ROWS: usize = 3;
 const CONTEXT_ROWS: usize = 2;
 const IMAGES: usize = 3;
+const REQUEST: &str = "CertificateSigningRequest";
 const POD_NAME_MAX: usize = 60;
 // Leaves the pod's sentence two rows when the name stands whole under it.
 const OWNER_NAME_MAX: usize = 38;
@@ -74,6 +77,7 @@ fn enter(c: &Confirm) -> &'static str {
         Op::Drain { .. } | Op::Evict { .. } => DRAIN,
         Op::Exec { .. } => OPEN,
         Op::PortForward { .. } => FORWARD,
+        Op::ApproveCsr { .. } => APPROVE,
     }
 }
 
@@ -176,7 +180,11 @@ fn whole_name(object: &ObjectRef) -> String {
 }
 
 fn title(verb: &str, object: &ObjectRef) -> String {
-    format!("{verb} · {} · {}", object.kind(), whole_name(object))
+    let kind = match object.kind() {
+        REQUEST => "CSR",
+        kind => kind,
+    };
+    format!("{verb} · {kind} · {}", whole_name(object))
 }
 
 fn title_cuts(verb: &str, object: &ObjectRef) -> bool {
@@ -219,12 +227,29 @@ fn name_input(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
         let kind = match c.op {
             Op::DeletePod { .. } => "pod",
             Op::Drain { .. } => "node",
+            Op::ApproveCsr { .. } => "request",
             _ => object.kind(),
         };
         let how = format!("Type the {kind}'s name to {} it.", c.op.verb());
         rows.extend(labelled("", &[how.as_str()], t));
     }
     rows
+}
+
+fn approval_rows(approval: &Approval, t: &Theme) -> Vec<Line<'static>> {
+    let rows = [
+        ("User", Some(&approval.user)),
+        ("Groups", Some(&approval.groups)),
+        ("Names", approval.names.as_ref()),
+        ("Signer", Some(&approval.signer)),
+    ];
+    let sender = undo::fit_start(&approval.requester, NAME_ROOM);
+    let rows = rows
+        .into_iter()
+        .filter_map(|(label, text)| Some((label, text?)));
+    rows.flat_map(|(label, text)| name_rows(label, text, NAME_ROWS, t))
+        .chain(labelled("Sent by", &[sender.as_str()], t))
+        .collect()
 }
 
 fn verb(c: &Confirm) -> &'static str {
@@ -245,6 +270,7 @@ fn verb(c: &Confirm) -> &'static str {
         Op::Drain { .. } | Op::Evict { .. } => "Drain",
         Op::Exec { .. } => "Shell",
         Op::PortForward { .. } => forward::VERB,
+        Op::ApproveCsr { .. } => "Approve",
     }
 }
 
@@ -316,6 +342,7 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
     let warnings = warnings(app, c).iter().flat_map(rows).collect();
     add_part(&mut lines, warnings);
+    lines.extend(c.approval.iter().flat_map(|a| approval_rows(a, t)));
     lines.extend(object);
     let context = shown_name(&app.raw_context);
     lines.extend(name_rows("Context", &context, CONTEXT_ROWS, t));
@@ -442,6 +469,7 @@ pub(super) mod tests {
             owner: None,
             plan: None,
             ports: None,
+            approval: None,
             edit: None,
             replica_sets: Ok(std::collections::HashMap::new()),
             id: 1,
@@ -1204,6 +1232,131 @@ pub(super) mod tests {
             rows.join("\n")
         );
         assert!(rows[22].contains("$ kubectl delete pod crash -n lab"));
+    }
+
+    fn approving(name: &str, user: &str, groups: &str) -> App {
+        let passed = answered(true, "Dry-run passed: Kubernetes would accept this.");
+        let mut a = dialog(passed);
+        a.tab = Tab::Analysis;
+        let c = a.confirm.as_mut().unwrap();
+        c.op = Op::ApproveCsr {
+            name: name.into(),
+            uid: "u".into(),
+        };
+        c.needs_name = true;
+        let signer = crate::cert_report::CLIENT_SIGNER;
+        c.consequence = Some(crate::approve::consequence(signer, user));
+        c.approval = Some(Box::new(crate::approve::Approval {
+            user: user.into(),
+            groups: groups.into(),
+            names: None,
+            signer: signer.into(),
+            requester: "kubernetes-admin".into(),
+        }));
+        a
+    }
+
+    #[test]
+    fn an_approval_is_drawn_as_in_the_mockup() {
+        let mut a = approving("k8rs-pending", "k8rs-pending", "none");
+        a.confirm.as_mut().unwrap().typed = "k8rs-pen".into();
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &a);
+            let left = usize::from(w - 72) / 2;
+            let inside = |r: &String| r.chars().skip(left).take(72).collect::<String>();
+            let rows: Vec<String> = rows.iter().map(inside).collect();
+            let top = rows
+                .iter()
+                .position(|r| r.starts_with("╭─ Approve"))
+                .unwrap();
+            assert_eq!(
+                rows[top..top + 18],
+                [
+                    "╭─ Approve · CSR · k8rs-pending ───────────────────────────────────────╮",
+                    "│                                                                      │",
+                    "│  Signs a client certificate for k8rs-pending. Whoever holds it can   │",
+                    "│  use the cluster as that user until it expires, and it cannot be     │",
+                    "│  taken back.                                                         │",
+                    "│                                                                      │",
+                    "│  User     k8rs-pending                                               │",
+                    "│  Groups   none                                                       │",
+                    "│  Signer   kubernetes.io/kube-apiserver-client                        │",
+                    "│  Sent by  kubernetes-admin                                           │",
+                    "│  Context  kind-k8rs                                                  │",
+                    "│                                                                      │",
+                    "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+                    "│                                                                      │",
+                    "│  Name     k8rs-pen▏                                                  │",
+                    "│           Type the request's name to approve it.                     │",
+                    "│                                                                      │",
+                    "╰───────────────────────────────────────────────────────── esc cancel ─╯",
+                ],
+                "{}",
+                rows.join("\n")
+            );
+        }
+        assert!(screen(80, 24, &a)[22].contains("$ kubectl certificate approve k8rs-pending"));
+        let c = a.confirm.as_mut().unwrap();
+        c.typed = "k8rs-pending".into();
+        let rows = screen(80, 24, &a).join("\n");
+        assert!(rows.contains("⏎ approve   esc cancel ─╯"), "{rows}");
+        // Letters are no keys while the name is asked for next.
+        let c = a.confirm.as_mut().unwrap();
+        (c.stage, c.needs_name) = (Stage::Asking, false);
+        assert_eq!(screen(80, 24, &a)[23].trim_end(), "  esc cancel");
+    }
+
+    #[test]
+    fn every_name_the_certificate_would_have_is_shown_also_with_the_longest_texts() {
+        use crate::approve::{NAME_ROOM, NAME_ROWS};
+        let name = format!("{}end", "n".repeat(250));
+        let whole =
+            |start: &str, rows: usize| format!("{start}{}!", "x".repeat(NAME_ROOM * rows - 2));
+        let mut a = approving(&name, &whole("U", 1), &whole("G", 1));
+        a.confirm.as_mut().unwrap().approval.as_mut().unwrap().names =
+            Some(whole("N", NAME_ROWS - 3));
+        let account = format!("system:serviceaccount:{}:builder", "n".repeat(60));
+        a.confirm
+            .as_mut()
+            .unwrap()
+            .approval
+            .as_mut()
+            .unwrap()
+            .requester = account;
+        a.raw_context = "c".repeat(253);
+        a.confirm.as_mut().unwrap().typed = "n".repeat(200);
+        let rows = screen(80, 24, &a);
+        let all = rows.join("\n");
+        assert_eq!(text_of("User", &rows), whole("U", 1), "{all}");
+        assert_eq!(text_of("Groups", &rows), whole("G", 1), "{all}");
+        assert_eq!(text_of("Names", &rows), whole("N", 2), "{all}");
+        for part in [
+            "Signer ",
+            "Sent by  …",
+            ":builder ",
+            "end ",
+            "✓ Dry-run",
+            "Type the request's name",
+            "esc cancel ─╯",
+        ] {
+            assert!(all.contains(part), "{part}: {all}");
+        }
+    }
+
+    #[test]
+    fn a_sender_one_letter_too_long_keeps_its_end() {
+        let mut a = approving("k8rs-pending", "jane", "none");
+        let account = format!("system:serviceaccount:{}:builder", "n".repeat(28));
+        a.confirm
+            .as_mut()
+            .unwrap()
+            .approval
+            .as_mut()
+            .unwrap()
+            .requester = account;
+        let rows = screen(80, 24, &a);
+        let kept = format!("…stem:serviceaccount:{}:builder", "n".repeat(28));
+        assert_eq!(text_of("Sent by", &rows), kept);
     }
 
     fn of_web() -> Option<crate::owner::Owner> {

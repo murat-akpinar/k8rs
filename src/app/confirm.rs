@@ -9,8 +9,10 @@ use super::forward::{PortInput, forward_opened, port_key};
 use super::guard::{ask_for_writes, offers_writes, type_name, write_ops};
 use super::logs::selected_pod;
 use super::owner::read_of;
+use super::reports::waiting_request;
 use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
+use crate::approve::Approval;
 use crate::delete::warnings;
 use crate::drain::takes_pods;
 use crate::evict::{Drained, Plan, Progress};
@@ -57,6 +59,8 @@ pub struct Confirm {
     // What stands behind the pod that would be deleted, once it was read.
     pub owner: Option<Owner>,
     pub plan: Option<Plan>,
+    // Of a certificate request only.
+    pub approval: Option<Box<Approval>>,
     // Of a port-forward only.
     pub ports: Option<PortInput>,
     // Of an edit only.
@@ -79,7 +83,10 @@ impl Confirm {
 
     // Letters are no keys then, `q` and `?` too: the name is typed now, or is asked for next.
     pub fn takes_letters(&self) -> bool {
-        let asks_for_name = matches!(self.op, Op::DeletePod { .. } | Op::Drain { .. });
+        let asks_for_name = matches!(
+            self.op,
+            Op::DeletePod { .. } | Op::Drain { .. } | Op::ApproveCsr { .. }
+        );
         self.has_input() || self.ports.is_some() || (asks_for_name && self.stage == Stage::Asking)
     }
 
@@ -416,6 +423,21 @@ pub fn drain_key(app: &mut App) {
     }
 }
 
+fn selected_approval(app: &App) -> Option<Op> {
+    let (name, uid) = waiting_request(app)?;
+    Some(Op::ApproveCsr { name, uid })
+}
+
+pub fn offers_approve(app: &App) -> bool {
+    offers_writes(app) && selected_approval(app).is_some()
+}
+
+pub fn approve_key(app: &mut App) {
+    if let Some(op) = selected_approval(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
 // From the nodes as they are now.
 pub fn drain_warnings(app: &App, c: &Confirm) -> Vec<String> {
     let Some(plan) = &c.plan else {
@@ -542,6 +564,7 @@ fn open_dialog(app: &mut App, op: Op, pod: Option<String>) -> u64 {
         owner: None,
         plan: None,
         ports: None,
+        approval: None,
         edit: None,
     });
     id
@@ -699,6 +722,7 @@ fn checked(app: &mut App, id: u64, checked: Checked) {
         c.replica_sets = checked.replica_sets;
         c.owner = checked.owner;
         c.plan = checked.plan;
+        c.approval = checked.approval;
         if let Some(edit) = &mut c.edit {
             edit.changes = checked.changes;
         }
@@ -846,6 +870,7 @@ mod tests {
 
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            approval: None,
             changes: None,
             owner: None,
             undo: None,
@@ -1363,6 +1388,7 @@ mod tests {
 
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
+            approval: None,
             changes: None,
             plan: None,
             undo: None,

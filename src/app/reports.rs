@@ -5,9 +5,10 @@ use k8s_openapi::api::core::v1::Node;
 use k8s_openapi::api::networking::v1::Ingress;
 use ratatui::crossterm::event::KeyCode;
 
+use super::confirm::approve_key;
 use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::{CapacityRow, capacity_report};
-use crate::cert_report::{CertRow, cert_rows};
+use crate::cert_report::{CertRow, CsrState, cert_rows};
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{
     ApiFailure, CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, KindUpdate, PDBS, PVCS,
@@ -337,6 +338,21 @@ fn drain_keys(app: &App) -> Vec<String> {
     }
 }
 
+// The raw name and the uid of the selected request, while nobody has decided on it. The row's own
+// name is cut and cleaned.
+pub(super) fn waiting_request(app: &App) -> Option<(String, String)> {
+    if app.tab != Tab::Analysis || app.report != Report::Certificates {
+        return None;
+    }
+    let CertRow::Csr(row) = app.certificates.get(app.selected)? else {
+        return None;
+    };
+    let uid = row.uid.clone().filter(|_| row.state == CsrState::Pending)?;
+    let mut csrs = rows_of(app.reports.csrs.state(CSRS)).iter();
+    let csr = csrs.find(|c| c.metadata.uid.as_ref() == Some(&uid))?;
+    Some((csr.metadata.name.clone()?, uid))
+}
+
 pub fn close_node(app: &mut App) {
     let open = app.drain.open.take();
     let mut nodes = app.drain.nodes.iter();
@@ -379,6 +395,7 @@ pub fn analysis_key(app: &mut App, code: KeyCode) {
         Char('j' | 'k' | 'g' | 'G') | Down | Up => table_key(app, code, len),
         // The pods of a node are a view: nothing else works until it is closed.
         _ if app.drain.open.is_some() => {}
+        Char('a') => approve_key(app),
         Left => step_report(app, -1),
         Right => step_report(app, 1),
         Enter if app.report != Report::Drain => {}

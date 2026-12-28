@@ -31,9 +31,9 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
-    login_text, number, offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart,
-    offers_scale, offers_shell, offers_undo, restart_owner, selected_subject, shown_status,
-    undo_offer,
+    login_text, number, offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward,
+    offers_restart, offers_scale, offers_shell, offers_undo, restart_owner, selected_subject,
+    shown_status, undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -711,6 +711,8 @@ const UNDO_HINT: &str = "u go back";
 const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
 const DRAIN_HINT: &str = "i drain";
+const APPROVE_HINT: &str = "a approve";
+const MOVE_HINT: &str = "j/k move";
 const DETAIL_HINT: &str = "⏎ detail";
 
 // The write keys of the row, after its read keys.
@@ -757,6 +759,11 @@ fn hints(app: &App) -> Vec<&'static str> {
     };
     if let Some(at) = hints.iter().position(|h| *h == DETAIL_HINT) {
         hints.splice(at + 1..at + 1, write_hints(app));
+    }
+    if let Some(at) = hints.iter().position(|h| *h == MOVE_HINT)
+        && offers_approve(app)
+    {
+        hints.insert(at + 1, APPROVE_HINT);
     }
     // First, so a narrow line does not drop it.
     if has_unreadable(app) && on_table(app) && !hints.contains(&RETRY_HINT) {
@@ -2818,6 +2825,159 @@ mod tests {
                 "$ kubectl config view --minify ",
             ],
         );
+    }
+
+    // `waits` is one that nobody decided on; the raw name of `odd` has a character the row drops.
+    fn on_requests() -> App {
+        let csr = |name: &str, uid: Option<&str>, conditions: &[&str]| {
+            let conditions: Vec<_> = conditions
+                .iter()
+                .map(|kind| json!({"type": kind, "status": "True"}))
+                .collect();
+            let csr = from_value(json!({"metadata": {"name": name, "uid": uid},
+                "spec": {"request": "", "username": "helpdesk",
+                    "signerName": "kubernetes.io/kube-apiserver-client"},
+                "status": {"conditions": conditions}}))
+            .unwrap();
+            crate::k8s::slim_csr(&csr)
+        };
+        let list = csrs(KindUpdate::Listed(vec![
+            csr("odd\u{1b}", Some("u-odd"), &[]),
+            csr("no-uid", None, &[]),
+            csr("waits", Some("u-waits"), &[]),
+            csr("approved", Some("u-approved"), &["Approved"]),
+        ]));
+        let mut app = on_certificates([list, not_installed()]);
+        crate::app::give_ops(&mut app);
+        app
+    }
+
+    fn select(app: &mut App, name: &str) {
+        let at = app
+            .certificates
+            .iter()
+            .position(|r| r.title() == format!("CSR · {name}"));
+        app.selected = at.unwrap();
+    }
+
+    #[test]
+    fn a_asks_about_the_waiting_request_of_the_row_and_about_nothing_else() {
+        for (name, opens) in [
+            ("waits", Some(("waits", "u-waits"))),
+            ("odd", Some(("odd\u{1b}", "u-odd"))),
+            ("no-uid", None),
+            ("approved", None),
+        ] {
+            let mut app = on_requests();
+            select(&mut app, name);
+            press(&mut app, 'a');
+            let asked = app.op_requests.first().map(|r| r.op.clone());
+            let op = opens.map(|(name, uid)| crate::ops::Op::ApproveCsr {
+                name: name.into(),
+                uid: uid.into(),
+            });
+            assert_eq!(asked, op, "{name}");
+        }
+        let mut app = on_requests();
+        let last = app.certificates.len() - 1;
+        app.selected = app
+            .certificates
+            .iter()
+            .position(|r| r.title().starts_with("kubeconfig"))
+            .unwrap_or(last);
+        press(&mut app, 'a');
+        assert!(app.confirm.is_none(), "a certificate of the kubeconfig");
+        let mut app = on_requests();
+        select(&mut app, "waits");
+        app.read_only = true;
+        press(&mut app, 'a');
+        assert!(app.confirm.is_none(), "read-only");
+        // The same row number in another report is no request.
+        let mut app = on_requests();
+        select(&mut app, "waits");
+        app.report = crate::app::Report::Versions;
+        press(&mut app, 'a');
+        assert!(app.confirm.is_none(), "another report");
+    }
+
+    #[test]
+    fn an_approval_goes_out_only_after_the_name_is_typed() {
+        use crate::app::{OpAnswer, Step, apply_op, saw_confirm};
+        let mut app = on_requests();
+        select(&mut app, "waits");
+        press(&mut app, 'a');
+        press(&mut app, 'q');
+        assert!(!app.quit, "the name is asked for next");
+        let approval = crate::approve::Approval {
+            user: "jane".into(),
+            groups: "devs".into(),
+            names: None,
+            signer: "s".into(),
+            requester: "helpdesk".into(),
+        };
+        let checked = crate::ops::Checked {
+            replica_sets: Ok(Default::default()),
+            consequence: Some("c".into()),
+            owner: None,
+            undo: None,
+            needs_name: true,
+            plan: None,
+            approval: Some(Box::new(approval)),
+            changes: None,
+            verdict: crate::ops::Verdict {
+                allowed: true,
+                message: "m".into(),
+            },
+        };
+        apply_op(&mut app, 1, OpAnswer::Checked(Ok(checked)));
+        saw_confirm(&mut app, true);
+        both_show(
+            &app,
+            &["User     jane ", "Groups   devs ", "Sent by  helpdesk "],
+        );
+        let steps = |app: &App| app.op_requests.iter().map(|r| r.step).collect::<Vec<_>>();
+        for (typed, sent) in [
+            ("wait", vec![Step::Check]),
+            ("s", vec![Step::Check, Step::Send]),
+        ] {
+            typed.chars().for_each(|c| press(&mut app, c));
+            enter(&mut app);
+            assert_eq!(steps(&app), sent, "{typed}");
+        }
+        let mut app = on_requests();
+        select(&mut app, "waits");
+        app.marks = crate::marks::Marks::of(&[app.raw_context.as_str()]);
+        press(&mut app, 'a');
+        assert!(app.confirm.is_none() && app.name_prompt.is_some());
+    }
+
+    #[test]
+    fn the_approve_key_is_named_only_on_a_request_that_waits() {
+        let mut app = on_requests();
+        for (name, named) in [("waits", true), ("approved", false)] {
+            select(&mut app, name);
+            for (w, h, keys) in [
+                (
+                    120,
+                    36,
+                    "  ←/→ report   j/k move   a approve   ? help   q quit",
+                ),
+                (80, 24, "  ←/→ report  j/k move  a approve  ? help  q quit"),
+            ] {
+                let line = screen(w, h, &app).pop().unwrap();
+                assert_eq!(line.trim_end() == keys, named, "{line}");
+                press(&mut app, '?');
+                let help = screen(w, h, &app).join("\n");
+                assert_eq!(
+                    help.contains("a                 approve the request"),
+                    named
+                );
+                press(&mut app, '?');
+            }
+        }
+        select(&mut app, "waits");
+        app.read_only = true;
+        assert!(!screen(120, 36, &app).join("\n").contains("a approve"));
     }
 
     #[test]

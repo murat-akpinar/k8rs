@@ -103,6 +103,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `w` | bir portunu bu bilgisayara yönlendir veya bunu durdur | çalışan bir pod |
 | `o` | cordon / uncordon | bir node |
 | `i` | drain | bir node |
+| `a` | sertifika isteğini onayla | Analysis, Certificates'ta bekleyen bir istek |
 
 Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 
@@ -119,7 +120,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
   - [x] Exec
   - [x] Port-forward
   - [x] Düzenleme (edit)
-  - [ ] Sertifika isteği onaylama
+  - [x] Sertifika isteği onaylama
 - [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
 - [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [ ] Faz 9: Aynı anda birden fazla kubeconfig

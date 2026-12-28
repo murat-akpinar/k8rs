@@ -236,6 +236,7 @@ mod tests {
     fn answer_with(a: &mut App, allowed: bool, needs_name: bool) {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
+            approval: None,
             changes: None,
             plan: None,
             undo: None,

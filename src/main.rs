@@ -1,4 +1,5 @@
 mod app;
+mod approve;
 mod audit;
 mod capacity;
 mod cert_report;

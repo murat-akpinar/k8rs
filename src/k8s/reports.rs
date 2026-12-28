@@ -268,6 +268,7 @@ pub fn slim_csr(csr: &CertificateSigningRequest) -> CertificateSigningRequest {
     let conditions = status.and_then(|s| s.conditions.as_ref());
     CertificateSigningRequest {
         metadata: ObjectMeta {
+            uid: csr.metadata.uid.clone(),
             creation_timestamp: csr.metadata.creation_timestamp.clone(),
             ..name_only(&csr.metadata)
         },

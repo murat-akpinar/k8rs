@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::certificates::v1::{
+    CertificateSigningRequest, CertificateSigningRequestCondition,
+};
 use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -23,6 +26,7 @@ use kube::{Api, Client};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
+use crate::approve::{Approval, approval};
 use crate::audit::{AuditEntry, AuditLog};
 use crate::changes::{Changes, first_pod, settings, told};
 use crate::delete;
@@ -181,6 +185,11 @@ pub enum Op {
         remote: u16,
         local: u16,
     },
+    // What the request asks for never changes under one uid.
+    ApproveCsr {
+        name: String,
+        uid: String,
+    },
     // One pod of a drain of `node`.
     Evict {
         node: String,
@@ -308,6 +317,12 @@ impl Op {
                 name: node,
                 uid,
             },
+            Self::ApproveCsr { name, uid } => ObjectRef {
+                resource: ApiResource::erase::<CertificateSigningRequest>(&()),
+                namespace: None,
+                name,
+                uid,
+            },
         }
     }
 
@@ -325,6 +340,7 @@ impl Op {
             Self::Evict { .. } => "evict",
             Self::Exec { .. } => "open",
             Self::PortForward { .. } => "forward",
+            Self::ApproveCsr { .. } => "approve",
         }
     }
 
@@ -341,6 +357,7 @@ impl Op {
             | Self::PortForward { .. } => self.verb().into(),
             Self::Evict { .. } => "eviction".into(),
             Self::Exec { .. } => "shell".into(),
+            Self::ApproveCsr { .. } => "approval".into(),
         }
     }
 
@@ -352,6 +369,7 @@ impl Op {
                 format!("{name} goes back to revision {}", to.revision)
             }
             Self::DeletePod { .. } => format!("{name} was deleted"),
+            Self::ApproveCsr { .. } => format!("{name} was approved"),
             Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
             Self::PortForward { remote, local, .. } => {
@@ -378,6 +396,7 @@ impl Op {
             Self::Evict { .. } => format!("{resource}/eviction"),
             Self::Exec { .. } => format!("{resource}/exec"),
             Self::PortForward { .. } => format!("{resource}/portforward"),
+            Self::ApproveCsr { .. } => format!("{resource}/approval"),
             _ => resource,
         }
     }
@@ -409,6 +428,7 @@ impl Op {
             }
             Self::Replace { target, .. } => (target.kind.edit_command(), ShellCommand::default()),
             Self::DeletePod { .. } => ("kubectl delete pod", ShellCommand::default()),
+            Self::ApproveCsr { .. } => ("kubectl certificate approve", ShellCommand::default()),
             Self::Cordon { cordon: true, .. } => ("kubectl cordon", ShellCommand::default()),
             Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
             Self::Drain { .. } | Self::Evict { .. } => {
@@ -461,6 +481,8 @@ pub struct Checked {
     pub needs_name: bool,
     // What a drain would do, also when it is refused.
     pub plan: Option<Plan>,
+    // Whose certificate an approval would sign.
+    pub approval: Option<Box<Approval>>,
     // What an edit changes, once Kubernetes would take it.
     pub changes: Option<Changes>,
     pub verdict: Verdict,
@@ -473,14 +495,15 @@ struct Told {
     owner: Option<Owner>,
     // With the change that does it.
     undo: Option<(GoBack, Value)>,
-    // What an edit sends.
-    edit: Option<Value>,
+    // What an edit or an approval sends.
+    body: Option<Value>,
+    approval: Option<Approval>,
 }
 
 impl Told {
     fn patch(&self) -> Option<&Value> {
         let undo = self.undo.as_ref().map(|(_, patch)| patch);
-        undo.or(self.edit.as_ref())
+        undo.or(self.body.as_ref())
     }
 
     fn undo(&self) -> Option<&GoBack> {
@@ -601,6 +624,7 @@ impl Ops {
             needs_name: told.as_ref().is_some_and(|told| told.needs_name),
             owner: told.as_ref().and_then(|told| told.owner.clone()),
             undo: told.as_ref().and_then(Told::undo).cloned().map(Box::new),
+            approval: told.as_ref().and_then(|t| t.approval.clone()).map(Box::new),
             consequence: told.map(|told| told.text),
             plan: None,
             changes: None,
@@ -636,6 +660,7 @@ impl Ops {
             undo: None,
             needs_name: false,
             plan: None,
+            approval: None,
             changes,
             verdict,
         })
@@ -720,6 +745,7 @@ impl Ops {
             undo: None,
             needs_name: true,
             plan,
+            approval: None,
             changes: None,
             verdict,
         })
@@ -750,6 +776,10 @@ impl Ops {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
                 evicting(&read(pods, &chosen).await?)
             }
+            Op::ApproveCsr { .. } => {
+                let requests = Api::<CertificateSigningRequest>::all(self.client.clone());
+                approving(&read(requests, &chosen).await?)
+            }
             Op::Exec { namespace, .. } | Op::PortForward { namespace, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
                 read(pods, &chosen).await?;
@@ -766,7 +796,7 @@ impl Ops {
             Op::Replace { .. } => {
                 let (_, body) = self.start_of_edit(op).await?;
                 Ok(Told {
-                    edit: Some(body),
+                    body: Some(body),
                     ..Told::default()
                 })
             }
@@ -1038,7 +1068,7 @@ impl Ops {
     async fn send(
         &self,
         op: &Op,
-        // What the read before it made, for an undo and an edit.
+        // What the read before it made, for an undo, an edit and an approval.
         found: Option<&Value>,
         dry_run: bool,
     ) -> kube::Result<Option<u64>> {
@@ -1077,6 +1107,7 @@ impl Ops {
                 patch_cordon(&api, node, cordon_patch(uid, true), &tried).await
             }
             Op::Evict { pod, .. } => self.evict(pod, dry_run).await.map(|()| None),
+            Op::ApproveCsr { name, .. } => patch_approval(&self.client, name, found, &params).await,
             Op::Exec { .. } | Op::PortForward { .. } => Err(kube::Error::Service(NO_CALL.into())),
             Op::Cordon { node, uid, cordon } => {
                 patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
@@ -1160,6 +1191,34 @@ fn evicting(pod: &Pod) -> Result<Told, String> {
         return Err("nothing would start it again now.".into());
     }
     Ok(Told::default())
+}
+
+// Beside the conditions it has, and only while it is as it was read: a refusal of someone else in
+// between is not overwritten.
+fn approving(csr: &CertificateSigningRequest) -> Result<Told, String> {
+    let (text, seen) = approval(csr)?;
+    let status = csr.status.as_ref();
+    let mut conditions = status
+        .and_then(|s| s.conditions.clone())
+        .unwrap_or_default();
+    conditions.push(CertificateSigningRequestCondition {
+        type_: "Approved".into(),
+        status: "True".into(),
+        reason: Some("K8rsApprove".into()),
+        message: Some("This CSR was approved by k8rs.".into()),
+        ..CertificateSigningRequestCondition::default()
+    });
+    let meta = &csr.metadata;
+    Ok(Told {
+        text,
+        needs_name: true,
+        approval: Some(seen),
+        body: Some(json!({
+            "metadata": { "uid": meta.uid, "resourceVersion": meta.resource_version },
+            "status": { "conditions": conditions },
+        })),
+        ..Told::default()
+    })
 }
 
 fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
@@ -1277,6 +1336,22 @@ async fn patch_cordon(
 ) -> kube::Result<Option<u64>> {
     let patch = Patch::Merge(patch);
     within(API_TIMEOUT, api.patch(node, params, &patch)).await?;
+    Ok(None)
+}
+
+async fn patch_approval(
+    client: &Client,
+    name: &str,
+    patch: Option<&Value>,
+    params: &PatchParams,
+) -> kube::Result<Option<u64>> {
+    // Only a read gives one.
+    let Some(patch) = patch else {
+        return Err(kube::Error::Service("nothing was read to approve".into()));
+    };
+    let requests = Api::<CertificateSigningRequest>::all(client.clone());
+    let patch = Patch::Merge(patch);
+    within(API_TIMEOUT, requests.patch_approval(name, params, &patch)).await?;
     Ok(None)
 }
 
@@ -1502,7 +1577,7 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
         return Refusal::Rejected(made_anew(&op.object()));
     }
     let conflict = matches!(&err, kube::Error::Api(status) if status.code == CONFLICT);
-    if conflict && matches!(op, Op::RolloutUndo { .. }) {
+    if conflict && matches!(op, Op::RolloutUndo { .. } | Op::ApproveCsr { .. }) {
         return Refusal::Rejected(format!(
             "{} changed at the same moment. Close this and try again.",
             op.object().label()
@@ -2858,6 +2933,137 @@ pub mod tests {
             ]
         );
         clean(&path);
+    }
+
+    fn approve() -> Op {
+        Op::ApproveCsr {
+            name: "jane-laptop".into(),
+            uid: "u-1".into(),
+        }
+    }
+
+    // As the server gives it: the request is its PEM text in base64.
+    fn waiting(uid: &str, conditions: Value) -> &'static str {
+        use k8s_openapi::ByteString;
+        let pem = include_bytes!("../tests/fixtures/csrs/jane.pem");
+        let object = json!({
+            "metadata": {"name": "jane-laptop", "uid": uid, "resourceVersion": "7"},
+            "spec": {"request": ByteString(pem.to_vec()), "username": "helpdesk",
+                "signerName": "kubernetes.io/kube-apiserver-client"},
+            "status": {"conditions": conditions}});
+        Box::leak(object.to_string().into_boxed_str())
+    }
+
+    #[test]
+    fn an_approval_is_tried_then_sent_for_exactly_the_request_that_was_read() {
+        let runtime = Runtime::new().unwrap();
+        // One that k8rs does not know stays.
+        let other = json!([{"type": "Seen", "status": "True"}]);
+        let (url, requests) = stub(200, waiting("u-1", other));
+        let path = scratch("approve");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&approve())).unwrap();
+        assert_eq!(
+            checked.verdict.message,
+            "Dry-run passed: Kubernetes would accept this."
+        );
+        assert!(checked.verdict.allowed && checked.needs_name);
+        assert!(
+            checked
+                .consequence
+                .unwrap()
+                .starts_with("Signs a client certificate for jane.")
+        );
+        let seen = checked.approval.unwrap();
+        assert_eq!(
+            (seen.user.as_str(), seen.requester.as_str()),
+            ("jane", "helpdesk")
+        );
+        assert!(runtime.block_on(ops.apply(&approve())).unwrap().ok);
+        let sent: Vec<String> = requests.try_iter().collect();
+        let writes: Vec<&String> = sent.iter().filter(|r| !r.starts_with("GET ")).collect();
+        let [tried, sent] = writes[..] else {
+            panic!("{sent:?}");
+        };
+        let at =
+            "PATCH /apis/certificates.k8s.io/v1/certificatesigningrequests/jane-laptop/approval?";
+        for request in [tried, sent] {
+            assert!(request.starts_with(at), "{request}");
+            let (_, body) = request.split_once('\n').unwrap();
+            let body: Value = k8s_openapi::serde_json::from_str(body).unwrap();
+            assert_eq!(
+                body["metadata"],
+                json!({"uid": "u-1", "resourceVersion": "7"})
+            );
+            let conditions = body["status"]["conditions"].as_array().unwrap();
+            let kinds: Vec<&Value> = conditions.iter().map(|c| &c["type"]).collect();
+            assert_eq!(kinds, ["Seen", "Approved"]);
+            assert_eq!(conditions[1]["status"], "True");
+            assert_eq!(conditions[1]["reason"], "K8rsApprove");
+        }
+        assert!(tried.contains("dryRun=All") && !sent.contains("dryRun"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line =
+            "\tCertificateSigningRequest\tjane-laptop\tkubectl certificate approve jane-laptop\t";
+        assert!(text.contains(line), "{text}");
+        let passed = "dry-run: Dry-run passed: Kubernetes would accept this.";
+        assert_eq!(outcomes(&path), [passed, "sending", "Done."]);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_request_made_anew_or_decided_by_someone_else_is_never_approved() {
+        let denied = json!([{"type": "Denied", "status": "True"}]);
+        for (body, says) in [
+            (
+                waiting("u-2", json!([])),
+                "jane-laptop was deleted and made again since you chose it. \
+                 Close this and choose it again.",
+            ),
+            (
+                waiting("u-1", denied),
+                "jane-laptop does not wait for an approval any more: it is Denied.",
+            ),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, body);
+            let path = scratch("approve-anew");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let checked = runtime.block_on(ops.check(&approve())).unwrap();
+            assert_eq!(
+                (checked.verdict.allowed, checked.verdict.message.as_str()),
+                (false, says)
+            );
+            let outcome = runtime.block_on(ops.apply(&approve())).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            let refused = format!("refused: {says}");
+            assert_eq!(outcomes(&path), [&refused, "sending", &refused]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_refused_approval_names_the_right_the_signer_or_the_change() {
+        let right = r#"certificatesigningrequests.certificates.k8s.io "jane-laptop" is forbidden: User "u" cannot patch resource "certificatesigningrequests/approval" in API group "certificates.k8s.io" at the cluster scope"#;
+        let signer = r#"certificatesigningrequests.certificates.k8s.io "jane-laptop" is forbidden: user not permitted to approve requests with signerName "example.com/s""#;
+        let changed =
+            "the object has been modified; please apply your changes to the latest version";
+        for (err, says) in [
+            (
+                api_error(403, right),
+                "You may not do this: 403, patch certificatesigningrequests/approval.".to_owned(),
+            ),
+            (api_error(403, signer), format!("Not done.\n{signer}")),
+            (
+                api_error(409, changed),
+                "Not done.\njane-laptop changed at the same moment. Close this and try again."
+                    .into(),
+            ),
+        ] {
+            assert_eq!(outcome(&approve(), Err(err)).message, says);
+        }
+        assert_eq!(approve().accepted(), "jane-laptop was approved");
     }
 
     #[test]
