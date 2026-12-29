@@ -324,7 +324,7 @@ pub fn report_keys(app: &App) -> Vec<String> {
         Report::Capacity => app.capacity.iter().map(|n| n.node.clone()).collect(),
         Report::Waste => app.waste.iter().map(WasteRow::key).collect(),
         Report::Versions => app.versions.iter().map(|n| n.node.clone()).collect(),
-        Report::Certificates => app.certificates.iter().map(CertRow::title).collect(),
+        Report::Certificates => app.certificates.iter().map(CertRow::key).collect(),
     }
 }
 

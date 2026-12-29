@@ -298,6 +298,7 @@
 - Do not offer the previous run of a container in back-off
 - Do not offer the run on screen as the previous one after a restart
 - Show the list command when a name was changed for the screen
+- Keep rows apart whose names look the same on screen
 
 ### Maintenance
 

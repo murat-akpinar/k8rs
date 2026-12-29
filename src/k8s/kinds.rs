@@ -455,8 +455,35 @@ pub(super) fn mark_deleted(row: &mut TableRow, meta: &ObjectMeta) {
     }
 }
 
+// What tells an object from the others on screen: its name, and the uid too when the name was
+// changed and could be another one's. Not always the uid: one made anew keeps the selection.
+pub fn row_key(shown: String, name_changed: bool, uid: Option<&str>) -> String {
+    match uid.filter(|_| name_changed) {
+        Some(uid) => format!("{shown}\0{uid}"),
+        None => shown,
+    }
+}
+
+impl TableRow {
+    pub fn key(&self) -> String {
+        let namespace = self.namespace.as_deref().unwrap_or_default();
+        let shown = format!("{namespace}/{}", self.name);
+        row_key(shown, self.name_changed, self.uid.as_deref())
+    }
+
+    // The same as `key`, without a copy: it is compared with every row on every update.
+    pub fn is_same(&self, other: &TableRow) -> bool {
+        self.identity() == other.identity()
+    }
+
+    fn identity(&self) -> (Option<&str>, &str, Option<&str>) {
+        let uid = self.uid.as_deref().filter(|_| self.name_changed);
+        (self.namespace.as_deref(), &self.name, uid)
+    }
+}
+
 pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
-    (a.sort, &a.namespace, &a.name).cmp(&(b.sort, &b.namespace, &b.name))
+    (a.sort, a.identity()).cmp(&(b.sort, b.identity()))
 }
 // --- END FEATURE: kind-rows ---
 

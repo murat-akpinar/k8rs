@@ -157,8 +157,7 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
     keeping_selection(app, |app| {
         // An event that repeats moves in the order, so its old row is not where the new one goes.
         if let KindUpdate::Applied(row) | KindUpdate::Deleted(row) = &update {
-            let same = |r: &TableRow| (&r.namespace, &r.name) == (&row.namespace, &row.name);
-            app.resources.rows.retain(|r| !same(r));
+            app.resources.rows.retain(|r| !r.is_same(row));
         }
         let r = &mut app.resources;
         apply_watched(&mut r.rows, &mut r.error, update, row_order);

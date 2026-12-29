@@ -585,13 +585,7 @@ fn row_keys(app: &App) -> Vec<(String, String)> {
             .collect(),
         Tab::Resources => visible_rows(&app.resources)
             .iter()
-            .map(|r| {
-                plain(format!(
-                    "{}/{}",
-                    r.namespace.as_deref().unwrap_or_default(),
-                    r.name
-                ))
-            })
+            .map(|r| plain(r.key()))
             .collect(),
         Tab::Analysis => report_keys(app).into_iter().map(plain).collect(),
         Tab::Overview => vec![],
@@ -4040,6 +4034,79 @@ mod tests {
             (row_names(&a), a.selected),
             (["aaa", "api", "web"].to_vec(), 2)
         );
+    }
+
+    // The hidden character is taken out for the screen, so both read `good`.
+    const LOOKALIKES: [&str; 3] = ["good", "good\u{200b}", "good\u{2060}"];
+
+    #[test]
+    fn roles_that_look_the_same_stay_apart() {
+        let role = |name: &str| {
+            let value = serde_json::json!({"metadata": {"name": name, "uid": format!("uid of {name}")},
+                "rules": []});
+            crate::k8s::row_of::<crate::k8s::ClusterRoleRow>(
+                &serde_json::from_value(value).unwrap(),
+            )
+        };
+        let uid = |name: &str| Some(format!("uid of {name}"));
+        for kept in LOOKALIKES {
+            let mut a = resources();
+            let id = a.resources.id;
+            apply_kind(&mut a, id, KindUpdate::Listed(LOOKALIKES.map(role).into()));
+            let at = |a: &App| a.resources.rows.iter().position(|r| r.uid == uid(kept));
+            let selected = |a: &App| a.resources.rows[a.selected].uid.clone();
+            a.selected = at(&a).unwrap();
+            let gone = LOOKALIKES.into_iter().filter(|n| *n != kept);
+            for name in gone.clone() {
+                apply_kind(&mut a, id, KindUpdate::Applied(role(name)));
+                assert_eq!((a.resources.rows.len(), selected(&a)), (3, uid(kept)));
+            }
+            let turned = LOOKALIKES.iter().rev().map(|n| role(n)).collect();
+            apply_kind(&mut a, id, KindUpdate::Listed(turned));
+            assert_eq!(selected(&a), uid(kept), "a new list");
+            for (left, name) in [2, 1].into_iter().zip(gone) {
+                apply_kind(&mut a, id, KindUpdate::Deleted(role(name)));
+                assert_eq!((a.resources.rows.len(), selected(&a)), (left, uid(kept)));
+            }
+        }
+    }
+
+    #[test]
+    fn requests_that_look_the_same_stay_apart() {
+        let csr = |name: &str| -> k8s_openapi::api::certificates::v1::CertificateSigningRequest {
+            let value = serde_json::json!({"metadata": {"name": name, "uid": format!("uid of {name}")},
+                "spec": {"request": "", "signerName": "s"}});
+            serde_json::from_value(value).unwrap()
+        };
+        let send = |a: &mut App, update| {
+            let id = a.reports.id;
+            apply_reports(a, id, ReportUpdate::Csrs(Box::new(update)));
+            refresh_reports(a);
+        };
+        let selected = |a: &App| match &a.certificates[a.selected] {
+            crate::cert_report::CertRow::Csr(row) => row.uid.clone(),
+            _ => None,
+        };
+        for kept in LOOKALIKES {
+            let mut a = on_drain();
+            for _ in 0..4 {
+                press(&mut a, KeyCode::Right);
+            }
+            apply_loaded(&mut a, loaded_with(None));
+            let id = a.reports.id;
+            let none = ReportUpdate::Certificates(Box::new(KindUpdate::Listed(vec![])));
+            apply_reports(&mut a, id, none);
+            send(&mut a, KindUpdate::Listed(LOOKALIKES.map(csr).into()));
+            let uid = Some(format!("uid of {kept}"));
+            while selected(&a) != uid {
+                press(&mut a, KeyCode::Char('j'));
+            }
+            let gone = LOOKALIKES.into_iter().filter(|n| *n != kept);
+            for (left, name) in [2, 1].into_iter().zip(gone) {
+                send(&mut a, KindUpdate::Deleted(csr(name)));
+                assert_eq!((a.certificates.len(), selected(&a)), (left, uid.clone()));
+            }
+        }
     }
 
     #[test]

@@ -3738,7 +3738,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Found while building: of the tables of Resources none has the fault. A Role or a binding opens no describe or YAML view (`has_yaml`), so its line is always the list; a test pins that.
   - Acceptance: a failing test first, with a request and a ClusterRole named `good\u200b`
 
-- [ ] Two rows whose names look the same are one row to the table
+- [x] Two rows whose names look the same are one row to the table
   - Why: found by the security review of the box "Copy the name of the selected object", read in the code, not tried. `apply_kind` (`src/app/resources.rs`), `row_keys` (`src/app.rs`) and `CertRow::title` (`src/cert_report.rs`) tell rows apart by the cleaned name. A change or a deletion of the ClusterRole `good\u200b` would also take away the row of `good`, and a new list can move the selection from one to the other.
   - Acceptance: a failing test first: both roles are listed, one is deleted, the other stays and stays selected; the same for two requests
 

@@ -68,7 +68,7 @@ pub use ingresses::{IngressClassRow, IngressRow};
 pub use jobs::{CronJobRow, JobRow, slim_job};
 pub use kinds::{
     KINDS, KindEntry, KindGroup, KindId, KindRow, Mark, TableRow, columns, has_describe, has_yaml,
-    row_of, row_order,
+    row_key, row_of, row_order,
 };
 pub use label_filter::{RowFilter, filtered_list};
 #[cfg(test)]

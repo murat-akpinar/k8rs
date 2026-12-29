@@ -4,7 +4,9 @@ use kube::api::DynamicObject;
 
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
-use crate::k8s::{Mark, ShellCommand, Summary, bounded, items, named_command, plain, text_at};
+use crate::k8s::{
+    Mark, ShellCommand, Summary, bounded, items, named_command, plain, row_key, text_at,
+};
 use crate::ui::format_age;
 
 const NOT_KNOWN: &str = "–";
@@ -281,6 +283,13 @@ impl CertRow {
 
     pub fn title(&self) -> String {
         format!("{} · {}", self.source(), self.name())
+    }
+
+    pub fn key(&self) -> String {
+        match self {
+            CertRow::Csr(csr) => row_key(self.title(), csr.name_changed, csr.uid.as_deref()),
+            _ => self.title(),
+        }
     }
 
     pub fn mark(&self, now: Timestamp) -> Mark {
