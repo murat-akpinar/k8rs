@@ -81,11 +81,10 @@ impl End {
 
     fn text(&self, op: &Op) -> String {
         let name = op.object().label();
-        let (container, program) = match op {
-            Op::Exec {
-                container, command, ..
-            } => (bounded(container), command.first().map_or("", |c| c)),
-            _ => (String::new(), ""),
+        let container = container_of(op);
+        let program = match op {
+            Op::Exec { command, .. } => command.first().map_or("", |c| c),
+            _ => "",
         };
         match self {
             Self::Exited => format!("The shell in {name} ended."),
@@ -112,7 +111,7 @@ impl End {
 // every path, also when it is dropped unopened, and never what was typed.
 pub struct Shell {
     ops: Arc<Ops>,
-    op: Op,
+    pub op: Op,
     process: AttachedProcess,
     input: Option<WriteHalf<SimplexStream>>,
     output: Option<ReadHalf<SimplexStream>>,
@@ -214,32 +213,12 @@ impl Shell {
         self.end(end)
     }
 
-    fn left_in(&self) -> Option<String> {
-        match &self.op {
-            Op::Exec { container, .. } if self.left => Some(bounded(container)),
-            _ => None,
-        }
-    }
-
-    // That a sh may be left comes first, because one row of the status may cut the rest off.
-    fn said(&self, end: &End) -> String {
-        let text = end.text(&self.op);
-        match self.left_in() {
-            Some(container) => format!("A sh may be left in the container {container}. {text}"),
-            None => text,
-        }
-    }
-
     // The line in the audit log, and what the user reads.
     pub fn end(mut self, end: &End) -> Over {
         self.told = true;
-        let text = self.said(end);
-        let left = self.left_in();
-        let mark = left.as_ref().map_or(end.mark(), |_| Mark::Warn);
-        let left = left.map(|container| {
-            let name = self.op.object().label();
-            format!("a sh may be left in the container {container} of {name}")
-        });
+        let text = said(&self.op, end, self.left);
+        let left = self.left.then(|| left_in(&self.op));
+        let mark = if self.left { Mark::Warn } else { end.mark() };
         match self.ops.ended(&self.op, &text) {
             Ok(()) => Over {
                 mark,
@@ -257,6 +236,34 @@ impl Shell {
     }
 }
 
+fn container_of(op: &Op) -> String {
+    match op {
+        Op::Exec { container, .. } => bounded(container),
+        _ => String::new(),
+    }
+}
+
+// For the terminal, when k8rs is left.
+pub fn left_in(op: &Op) -> String {
+    let (container, name) = (container_of(op), op.object().label());
+    format!("a sh may be left in the container {container} of {name}")
+}
+
+// That a sh may be left comes first, because one row of the status may cut the rest off.
+fn said(op: &Op, end: &End, left: bool) -> String {
+    let text = end.text(op);
+    if left {
+        let container = container_of(op);
+        return format!("A sh may be left in the container {container}. {text}");
+    }
+    text
+}
+
+// What the user reads of a shell whose end panicked, so nothing is known of its sh.
+pub fn crashed(op: &Op) -> (Mark, String) {
+    (Mark::Warn, said(op, &End::Crashed, true))
+}
+
 impl Drop for Shell {
     fn drop(&mut self) {
         if !self.told {
@@ -266,7 +273,7 @@ impl Drop for Shell {
                 End::NotOpened
             };
             // Nobody is left to tell when the log takes no line.
-            let _ = self.ops.ended(&self.op, &self.said(&end));
+            let _ = self.ops.ended(&self.op, &said(&self.op, &end, self.left));
         }
     }
 }
@@ -528,7 +535,11 @@ pub mod tests {
 
     // Its pod never says that the shell ended.
     pub fn open_deaf(name: &str) -> Try {
-        open(name, Pod::Silent)
+        open_deaf_on_slow_disk(name, Duration::ZERO)
+    }
+
+    pub fn open_deaf_on_slow_disk(name: &str, stall: Duration) -> Try {
+        open_with(name, Pod::Silent, stall)
     }
 
     fn open_with(name: &str, does: Pod, stall: Duration) -> Try {

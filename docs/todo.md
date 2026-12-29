@@ -2737,11 +2737,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A 101 whose headers a proxy changed counts as "may have started" too (found by the security review): the exec was taken by then.
   - Tried on kind v1.37.0: SIGTERM while `sleep 300` ran in the shell gave `k8rs: a sh may be left in the container c of lab/chatty`, and the `sh` was still there (killed afterwards); with an idle shell nothing was said and no `sh` was left. A connection that breaks and a gateway's answer were only tried in tests.
 
-- [ ] A shell that may be left is named also when the audit log hangs (from the security review of the box above, 2026-12-29)
+- [x] A shell that may be left is named also when the audit log hangs (from the security review of the box above, 2026-12-29)
   - From reading, not reproduced. When the end of a shell is not over within the 2 s of leaving, because the disk hangs, only `the audit log may have no line for the end of a shell` (`NO_SHELL_LINE`, `src/main.rs`) is said, although its `sh` may be left too. Likely fix: name the container from the `Op` of the task (`finish_op`, `finish_shells`).
   - A panic at the end of a shell says `The shell ended: <panic>` (`begin_end`), which is not known then.
   - Needs the user's approval first: about five tests in `src/main.rs` expect the text of today, `leaving_does_not_wait_for_a_disk_that_hangs_on_the_end_of_a_shell` among them.
   - Acceptance: a test with a disk that hangs and a pod that does not react to Ctrl+D; `docs/screens.md` says it
+  - security-reviewer
+  - Approved by the user (2026-12-29): the tests of a disk that hangs and of a panic expect the container before the line that may be missing: `leaving_does_not_wait_for_a_disk_that_hangs_on_the_end_of_a_shell`, `a_shell_that_connects_too_late_has_its_line_but_a_disk_that_hangs_is_not_waited_for`, `a_shell_that_panics_is_told_as_a_line_that_may_be_missing`, `a_disk_that_hangs_on_the_end_of_an_open_shell_is_told_as_a_line_that_may_be_missing`.
+  - Reproduced with tests, and tried on kind v1.37.0 with a lease on the audit log that holds up its `open`: k8rs named the container of a shell that ran `sleep`, and its `sh` was still there (killed afterwards).
+  - Known limit: it is also said of an idle shell that did end, because the end is known only together with its line. The same try with an idle shell said it, and no `sh` was left.
+  - Decided while building, user to review: the status line after a panic. Options: (a) the sentence of the audit log, `A sh may be left in the container c. The shell in lab/web-1 was cut off: k8rs failed.`; (b) with the text of the panic. Taken: (a): the panic is said on leaving anyway.
+
+- [ ] A panic is said on leaving also when it comes late, and cleaned (from the security review of the box above, 2026-12-29)
+  - From reading, not reproduced; older than that box. `PANICS` (`src/main.rs`) is emptied before `cut_unanswered` and `end_session`, so a panic in one of these is never said. Its text is printed without `strip_control` and `bounded`; no panic of today is known to have API text in it.
+  - Acceptance: a test for each of the two
   - security-reviewer
 
 - [ ] A shell that the server says failed after it was open may be left too (from the work on the box above, 2026-12-29)

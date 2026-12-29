@@ -1086,16 +1086,21 @@ fn say_late(app: &mut App, task: &OpTask) {
 }
 
 // Ends off the event loop, because the pod and the audit log may be slow; `ShellOver` brings the end.
-fn begin_end(session: &Session, id: u64, end: impl Future<Output = Over> + Send + 'static) {
+fn begin_end(
+    session: &Session,
+    (id, op): (u64, Op),
+    end: impl Future<Output = Over> + Send + 'static,
+) {
     let tx = session.tx.clone();
     let running = session.runtime.spawn(end);
     let handle = session.runtime.spawn(async move {
         let ended = running.await;
-        let told = shell_line(ended.as_ref().ok());
+        let told = shell_line(&op, ended.as_ref().ok());
         // Also after a panic, or `in_shell` would wait for nothing.
         let (mark, text) = match ended {
             Ok(over) => (over.mark, over.text),
-            Err(err) => (Mark::Error, format!("The shell ended: {err}")),
+            // The panic itself is said on leaving, by `add_panic_hook`.
+            Err(_) => shell::crashed(&op),
         };
         let _ = tx.send(Msg::ShellOver(id, mark, text, told.is_some()));
         told
@@ -1111,10 +1116,10 @@ fn begin_end(session: &Session, id: u64, end: impl Future<Output = Over> + Send 
 }
 
 // What to say on leaving about the end of a shell: where it may be left, and that its line is
-// missing. Without an `Over` neither is known.
-fn shell_line(over: Option<&Over>) -> Option<String> {
+// missing. Without an `Over` neither is known, so both are said.
+fn shell_line(op: &Op, over: Option<&Over>) -> Option<String> {
     let Some(over) = over else {
-        return Some(NO_SHELL_LINE.to_owned());
+        return Some(format!("{}\n{NO_SHELL_LINE}", shell::left_in(op)));
     };
     let lost = over.lost.as_ref();
     let lost = lost.map(|why| format!("the audit log has no line for the end of a shell: {why}"));
@@ -1169,16 +1174,17 @@ fn finish_shells(session: &Session, limit: Duration) -> Vec<String> {
     let shells = std::mem::take(&mut *lock(&session.shells));
     // On tasks of their own: a disk that hangs would hold up the timeout too.
     let give_up = |(_, shell): (u64, Shell)| {
+        let op = shell.op.clone();
         let end = async { shell.give_up(&End::NotOpened).await };
-        session.runtime.spawn(end)
+        (op, session.runtime.spawn(end))
     };
     let ends: Vec<_> = shells.into_iter().map(give_up).collect();
     let mut told = Vec::new();
     session.runtime.block_on(async {
         let by = tokio::time::Instant::now() + limit;
-        for end in ends {
+        for (op, end) in ends {
             let over = tokio::time::timeout_at(by, end).await;
-            told.extend(shell_line(over.ok().and_then(Result::ok).as_ref()));
+            told.extend(shell_line(&op, over.ok().and_then(Result::ok).as_ref()));
         }
     });
     told
@@ -1199,7 +1205,7 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop | Step::Refuse, Err(_)) => {}
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
                 (_, Ok(text)) => told.extend(text),
-                (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
+                (_, Err(_)) if task.ends => told.extend(shell_line(&task.asked.0, None)),
                 (Step::Send, Err(_)) => {
                     let op = &task.asked.0;
                     let says = no_answer_yet(op);
@@ -2376,7 +2382,7 @@ fn end_left_shells(session: &Session) {
         .extract_if(.., |(id, _)| is_left(session, *id))
         .collect();
     for (id, shell) in left {
-        begin_end(session, id, async move {
+        begin_end(session, (id, shell.op.clone()), async move {
             shell.give_up(&End::ContextLeft).await
         });
     }
@@ -2425,7 +2431,9 @@ fn give_shell(
         }
     };
     if let Some((id, shell)) = shell {
-        begin_end(session, id, async { shell.give_up(&End::HalfKey).await });
+        begin_end(session, (id, shell.op.clone()), async {
+            shell.give_up(&End::HalfKey).await
+        });
     }
     ran.unwrap_or(Ok(()))
 }
@@ -2503,7 +2511,9 @@ fn in_shell(
     (id, mut shell): (u64, Shell),
 ) -> std::io::Result<()> {
     let Ok(keys) = tty::keys() else {
-        begin_end(session, id, async { shell.give_up(&End::NotOpened).await });
+        begin_end(session, (id, shell.op.clone()), async {
+            shell.give_up(&End::NotOpened).await
+        });
         return Ok(());
     };
     if let Err(err) = enable_raw_mode() {
@@ -2511,7 +2521,7 @@ fn in_shell(
         return Err(err);
     }
     let (halt, stop) = watch::channel(false);
-    begin_end(session, id, async move {
+    begin_end(session, (id, shell.op.clone()), async move {
         let end = shell.run(keys, tokio::io::stdout(), stop).await;
         shell.end(&end)
     });
@@ -2684,7 +2694,8 @@ mod tests {
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
-        CONNECTS, Pod as FakePod, keys, op as shell_op, open_deaf, open_on_slow_disk, pod,
+        CONNECTS, Pod as FakePod, keys, op as shell_op, open_deaf, open_deaf_on_slow_disk,
+        open_on_slow_disk, pod,
     };
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -4015,6 +4026,13 @@ mod tests {
 
     const HANGS: Duration = Duration::from_secs(3);
     const AT_ONCE: Duration = Duration::from_millis(1500);
+    const LEFT_WITHOUT_A_LINE: &str = "a sh may be left in the container c of lab/web-1\n\
+        the audit log may have no line for the end of a shell";
+
+    fn running_shell(session: &Session) {
+        running(session, Step::Send, async { None });
+        session.op_tasks.borrow_mut()[0].asked.0 = shell_op();
+    }
 
     #[test]
     fn leaving_does_not_wait_for_a_disk_that_hangs_on_a_cancel() {
@@ -4049,10 +4067,34 @@ mod tests {
         end_session(session, Duration::from_millis(50));
         let took = start.elapsed();
         assert!(took < AT_ONCE, "leaving took {took:?}");
-        let says = "the audit log may have no line for the end of a shell";
+        let says = LEFT_WITHOUT_A_LINE;
         assert_eq!(told.as_deref(), Some(says));
         wait_for_line(&t.log, "\tThe shell did not open.\n");
         clean(&t.log);
+    }
+
+    // Neither the pod nor the disk reacts, whether the shell had the terminal or never got it.
+    #[test]
+    fn a_shell_that_does_not_end_is_said_to_stay_in_its_container_also_when_the_disk_hangs() {
+        for ran in [false, true] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let t = open_deaf_on_slow_disk(&format!("deaf-hangs-{ran}"), HANGS);
+            if ran {
+                running_shell(&session);
+                begin_end(&session, (1, shell_op()), async {
+                    t.shell.give_up(&End::Stopped).await
+                });
+            } else {
+                lock(&session.shells).push((1, t.shell));
+            }
+            // Longer than the pod has to react to Ctrl+D.
+            let told = leave_ops(&mut app, &session, Duration::from_millis(1300));
+            assert_eq!(told.as_deref(), Some(LEFT_WITHOUT_A_LINE), "ran: {ran}");
+            assert_eq!(end_session(session, Duration::from_millis(50)), None);
+            wait_for_line(&t.log, "\tA sh may be left in the container c. The shell ");
+            clean(&t.log);
+        }
     }
 
     // Its pod does not react to Ctrl+D, and the audit log takes its line or not.
@@ -4090,11 +4132,11 @@ mod tests {
         let session = Session { tx, ..session() };
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
         let t = open_deaf("deaf-signal");
-        running(&session, Step::Send, async { None });
+        running_shell(&session);
         let mut shell = t.shell;
         let (_hand, keys) = keys();
         let (_halt, stop) = watch::channel(true);
-        begin_end(&session, 1, async move {
+        begin_end(&session, (1, shell_op()), async move {
             let end = shell.run(keys, tokio::io::sink(), stop).await;
             shell.end(&end)
         });
@@ -4120,7 +4162,7 @@ mod tests {
             let told = end_session(session, Duration::from_secs(1));
             let took = start.elapsed();
             assert!(took < AT_ONCE, "{name}: leaving took {took:?}");
-            let says = "the audit log may have no line for the end of a shell";
+            let says = LEFT_WITHOUT_A_LINE;
             assert_eq!(told.as_deref(), (stall == HANGS).then_some(says), "{name}");
             if stall < HANGS {
                 assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
@@ -4531,10 +4573,10 @@ mod tests {
                 if refused {
                     refuse_lines(&t.log);
                 }
-                running(&session, Step::Send, async { None });
+                running_shell(&session);
                 let (_hand, keys) = keys();
                 let (_halt, stop) = watch::channel(true);
-                begin_end(&session, 1, async move {
+                begin_end(&session, (1, shell_op()), async move {
                     let end = t.shell.run(keys, tokio::io::sink(), stop).await;
                     t.shell.end(&end)
                 });
@@ -4559,13 +4601,20 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let session = Session { tx, ..session() };
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
-        running(&session, Step::Send, async { None });
-        begin_end(&session, 1, async { panic!("on purpose") });
+        running_shell(&session);
+        begin_end(&session, (1, shell_op()), async { panic!("on purpose") });
         let over = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         apply_msg(&mut app, &session, over);
+        let status = app.status.as_ref().unwrap();
+        let shown = "A sh may be left in the container c. \
+            The shell in lab/web-1 was cut off: k8rs failed.";
+        assert_eq!(
+            (status.mark, status.text.as_str()),
+            (Some(Mark::Warn), shown)
+        );
         forget_shown_op(&session);
         let told = leave_ops(&mut app, &session, Duration::from_secs(5));
-        let says = "the audit log may have no line for the end of a shell";
+        let says = LEFT_WITHOUT_A_LINE;
         assert_eq!(told.as_deref(), Some(says));
     }
 
@@ -4573,10 +4622,12 @@ mod tests {
     fn a_disk_that_hangs_on_the_end_of_an_open_shell_is_told_as_a_line_that_may_be_missing() {
         let session = session();
         let t = open_on_slow_disk("ran-hangs", HANGS);
-        running(&session, Step::Send, async { None });
-        begin_end(&session, 1, async { t.shell.give_up(&End::Stopped).await });
+        running_shell(&session);
+        begin_end(&session, (1, shell_op()), async {
+            t.shell.give_up(&End::Stopped).await
+        });
         let told = finish_op(&session, Duration::from_millis(500));
-        let says = "the audit log may have no line for the end of a shell";
+        let says = LEFT_WITHOUT_A_LINE;
         assert_eq!(told.as_deref(), Some(says));
         wait_for_line(&t.log, "ended with k8rs.\n");
         clean(&t.log);
