@@ -2749,12 +2749,14 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test for each of the two
   - security-reviewer
 
-- [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
+- [x] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
   - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
   - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
-  - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
+  - Approved by the user (2026-12-29): `connect_slowly` expected the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expected nothing from `end_session`. `a_shell_without_an_answer_on_leaving_is_said_to_stay_in_its_container` moved with them: the same sentence, now from `end_session`.
   - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
   - security-reviewer
+  - Reproduced with tests. An answer that comes in that time (`Not done.` and the reason) is said in place of the sentence.
+  - Found by the code review and fixed: the sentence is printed as soon as the connect is cut, not after the last waits, which Ctrl+C may end. Only tried in tests, not on kind.
 
 - [x] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
   - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.

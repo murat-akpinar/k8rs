@@ -290,8 +290,8 @@ struct Session {
     // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
     // them alone: their audit lines have to be written.
     op_tasks: RefCell<Vec<OpTask>>,
-    // The writes that leaving did not wait for any longer; a shell among them may still connect.
-    unanswered: RefCell<Vec<JoinHandle<Option<String>>>>,
+    // The writes that leaving did not wait for any longer.
+    unanswered: RefCell<Vec<Unanswered>>,
     // Connected and waiting for the terminal, oldest first, by the dialog's id. Not in the message:
     // leaving k8rs still has to end them.
     shells: Arc<WaitingShells>,
@@ -332,6 +332,12 @@ struct OpTask {
 }
 
 type Late = Option<(Mark, String)>;
+
+struct Unanswered {
+    handle: JoinHandle<Option<String>>,
+    // Of a shell what to say when it is cut: it may still connect, and is ended then.
+    says: Option<String>,
+}
 
 // The watches of the open describe view; aborting them ends the forwarders too.
 struct DescribeTask {
@@ -1195,8 +1201,19 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (_, Ok(text)) => told.extend(text),
                 (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
                 (Step::Send, Err(_)) => {
-                    session.unanswered.borrow_mut().push(task.handle);
-                    told.push(no_answer_yet(&task.asked.0));
+                    let op = &task.asked.0;
+                    let says = no_answer_yet(op);
+                    let says = if matches!(op, Op::Exec { .. }) {
+                        Some(says)
+                    } else {
+                        told.push(says);
+                        None
+                    };
+                    let handle = task.handle;
+                    session
+                        .unanswered
+                        .borrow_mut()
+                        .push(Unanswered { handle, says });
                 }
             }
         }
@@ -1924,23 +1941,32 @@ fn init_terminal() -> std::io::Result<DefaultTerminal> {
     ratatui::Terminal::new(CrosstermBackend::new(std::io::stdout()))
 }
 
-// Before the last look for shells, so that none connects after it and stays in its container.
-fn cut_unanswered(session: &Session) {
+// Before the last look for shells, so that none connects after it and stays in its container. Gives
+// what is still to say of them: nothing of one that connected, because it is ended then.
+fn cut_unanswered(session: &Session) -> Vec<String> {
     let tasks = session.unanswered.take();
-    tasks.iter().for_each(JoinHandle::abort);
+    tasks.iter().for_each(|task| task.handle.abort());
     session.runtime.block_on(async {
-        // One that is held up by a disk stops when the runtime does.
-        let over = futures::future::join_all(tasks);
-        let _ = tokio::time::timeout(RUNTIME_EXIT_LIMIT, over).await;
-    });
+        let by = tokio::time::Instant::now() + RUNTIME_EXIT_LIMIT;
+        let mut told = Vec::new();
+        for Unanswered { handle, says } in tasks {
+            // One that is held up by a disk stops when the runtime does.
+            let over = tokio::time::timeout_at(by, handle).await;
+            told.extend(says.and_then(|says| match over {
+                Ok(Ok(answer)) => answer,
+                _ => Some(says),
+            }));
+        }
+        told
+    })
 }
 
 // Dropping the runtime would wait for a login program. The rest writes to the disk too, so it has a
 // thread of its own.
 fn end_session(session: Session, limit: Duration) -> Option<String> {
     let by = Instant::now() + limit;
-    cut_unanswered(&session);
-    let told = finish_shells(&session, limit);
+    let mut told = cut_unanswered(&session);
+    told.extend(finish_shells(&session, limit));
     session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
     let logins = (session.logins, session.cluster);
     let (tx, ended) = mpsc::channel::<()>();
@@ -1973,6 +1999,10 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             }
             let panics = PANICS.lock().map(|mut all| std::mem::take(&mut *all));
             for text in panics.unwrap_or_default() {
+                print_error(&text);
+            }
+            // Not with what `end_session` says: Ctrl+C may end its waits, and this with them.
+            for text in cut_unanswered(&session) {
                 print_error(&text);
             }
             if let Some(text) = end_session(session, OP_EXIT_LIMIT) {
@@ -4106,11 +4136,13 @@ mod tests {
         give_ops_at(app, &session.runtime, &url, audit);
         let (id, op, step) = (1, shell_op(), Step::Send);
         begin_op(app, session, OpRequest { id, op, step });
-        let told = leave_ops(app, session, Duration::from_millis(50)).unwrap_or_default();
-        let says = "no answer yet about the shell of lab/web-1.";
-        assert!(told.starts_with(says), "{told}");
+        // Not known yet: it may still connect, and is ended then.
+        assert_eq!(leave_ops(app, session, Duration::from_millis(50)), None);
         typed
     }
+
+    const NO_ANSWER_OF_SHELL: &str = "no answer yet about the shell of lab/web-1. \
+        A sh may be left in the container c: it runs no command and ends with the container";
 
     #[test]
     fn a_write_without_an_answer_is_named_and_the_container_of_a_shell_is_cleaned() {
@@ -4137,12 +4169,30 @@ mod tests {
         let (id, op, step) = (1, shell_op(), Step::Send);
         begin_op(&app, &session, OpRequest { id, op, step });
         let told = leave_ops(&mut app, &session, Duration::from_millis(50));
-        let says = "no answer yet about the shell of lab/web-1. \
-            A sh may be left in the container c: it runs no command and ends with the container";
-        assert_eq!(told.as_deref(), Some(says));
-        assert_eq!(end_session(session, Duration::from_secs(5)), None);
+        assert_eq!(told, None);
+        let told = end_session(session, Duration::from_secs(5));
+        assert_eq!(told.as_deref(), Some(NO_ANSWER_OF_SHELL));
         assert_eq!(outcomes(&log), ["sending"]);
         clean(&log);
+    }
+
+    // It is known by the time k8rs ends that nothing was started.
+    #[test]
+    fn the_answer_of_a_shell_that_comes_while_leaving_is_said_in_place_of_no_answer() {
+        let session = session();
+        let said = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Some("the shell of lab/web-1: Not done. no node".to_owned())
+        };
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        running(&session, Step::Send, said);
+        session.op_tasks.borrow_mut()[0].asked.0 = shell_op();
+        let limit = Duration::from_millis(50);
+        assert_eq!(leave_ops(&mut app, &session, limit), None);
+        thread::sleep(Duration::from_millis(400));
+        let told = end_session(session, Duration::from_secs(5));
+        let says = "the shell of lab/web-1: Not done. no node";
+        assert_eq!(told.as_deref(), Some(says));
     }
 
     // While a mark is saved, for example.
@@ -4176,7 +4226,8 @@ mod tests {
         let typed = connect_slowly(&session, &mut app, &log);
         let t = open_on_slow_disk("shell-last-look", 2 * CONNECTS);
         lock(&session.shells).push((2, t.shell));
-        assert_eq!(end_session(session, Duration::from_secs(5)), None);
+        let told = end_session(session, Duration::from_secs(5));
+        assert_eq!(told.as_deref(), Some(NO_ANSWER_OF_SHELL));
         assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
         assert_eq!(outcomes(&log), ["sending"], "it connected");
         assert_eq!(typed.try_iter().count(), 0);
