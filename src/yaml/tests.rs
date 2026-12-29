@@ -463,12 +463,14 @@ fn a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed() {
     let doc = yaml_doc::<DynamicObject, false>(&mixed);
     let all = text(&doc);
     assert!(doc.hidden && !all.contains(SECRET), "{all}");
-    assert!(all.contains("team: core"), "{all}");
+    assert!(all.contains("team: <hidden · v reveals>"), "{all}");
+    assert!(all.contains("a: b"), "a label is no annotation: {all}");
     let open = text(&yaml_doc::<DynamicObject, true>(&mixed));
     assert!(
         open.contains(LAST_APPLIED) && open.contains(SECRET),
         "{open}"
     );
+    assert!(open.contains("team: core"), "{open}");
 
     let only = text(&yaml_doc::<DynamicObject, false>(&gateway(
         json!({LAST_APPLIED: SECRET}),
@@ -476,7 +478,7 @@ fn a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed() {
     assert!(!only.contains("annotations"), "{only}");
     assert!(only.contains("a: b"), "{only}");
 
-    for harmless in [json!({"team": "core"}), json!({}), json!(["x"])] {
+    for harmless in [json!({}), json!(["x"])] {
         assert!(!yaml_doc::<DynamicObject, false>(&gateway(harmless)).hidden);
     }
 }

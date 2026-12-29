@@ -2738,12 +2738,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
   - security-reviewer
 
-- [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
+- [x] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
   - A Gateway controller copies them to the Service it makes, where the same values are hidden until `v` now; the Gateway's own YAML still shows them.
-  - Uses: `drop_infrastructure_annotations` (`src/yaml.rs`), `HIDDEN`
-  - Needs the user's approval first: the test `a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed` (`src/yaml/tests.rs`) expects `team: core` to be visible, and that would change to `team: <hidden · v reveals>`.
+  - Uses: `hide_infrastructure_annotations` (`src/yaml.rs`), `HIDDEN`
+  - Approved by the user (2026-12-29): the test `a_copy_in_a_gateways_infrastructure_annotations_is_hidden_until_revealed` (`src/yaml/tests.rs`) expected `team: core` to be visible, and now expects `team: <hidden · v reveals>`.
   - Acceptance: a unit test with a made-up value, hidden, and shown after `v`; `docs/screens.md` says it
   - security-reviewer
+
+- [ ] Decide: hide the values of a Gateway's own `metadata.annotations` too? (from the security review of the box above, 2026-12-29)
+  - They are visible, because `HIDES_ANNOTATIONS` is false for `DynamicObject`. Istio is said to copy them to the Service it makes when `spec.infrastructure` sets none; from memory, check it in Istio's docs or source first.
+  - Ask the user: it changes what is shown of a Gateway, a GatewayClass and an HTTPRoute, which share the type.
+  - Acceptance: the user's answer; if yes, a unit test as in the box above and `docs/screens.md`
 
 - [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
   - Only with the user present, never in an unattended run: it reads the raw kubeconfig and signs a `system:masters` certificate.
