@@ -2839,7 +2839,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Keys: `ring` 0.17.14, already in the lock file through rustls, makes a P-256 key (`EcdsaKeyPair::generate_pkcs8`), but it would become a direct dependency, and the CSR itself needs a crate such as `rcgen` or hand-written DER.
     - Taken (user, 2026-12-29): not built. It only helps while the old certificate is valid and the user may approve CSRs, and k8rs would have to write a private key and the kubeconfig; `kubeadm certs renew admin.conf` does it on kubeadm.
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - with writes enabled, paste a `tui-snapshot` against kind of every dialog (confirm, typed name, rejected dry-run) and of the port-forward header
     - in a `--read-only` run, no write key hint is shown
@@ -2848,10 +2848,28 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
     - the audit log has a line for every operation run in this phase
     - `security-reviewer` covers the whole phase, with `src/ops.rs` and `src/audit.rs` named explicitly
+  - Found by `security-reviewer` and `code-review`, both fixed with a test first: a shell could open in a pod made anew under the same name, because the pod was read before the exec only; a dry-run in the next context waited for a drain whose context was left; a refused write without its audit line was not said on leaving.
+  - Decision (user, 2026-12-29): a drain whose context is left (by a new login) stops before its next pod. Before, it went on unseen and could not be stopped.
+  - Known and kept (the edit box above): a status change between the read and the PUT of an edit is still a conflict.
+  - The live drain ran on a temporary two-node cluster `k8rs-drain`, deleted afterwards (user, 2026-12-29), because `kind-k8rs` has one node.
 
 ## Phase 7: Find and move around (read-only)
 
 Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-12-28.
+
+- [ ] One place that says what leaving a context does to each write (user, 2026-12-29)
+  - Why: about ten fixes of Phase 6 were of this kind (a shell, a forward, a drain or an answer that went on after its context was left).
+  - Uses: `Op`, `leave_context`, `halt_drains`, `end_forwards`, `end_left_shells`, `say_late` (`src/main.rs`)
+  - Produces: a `match` over every `Op` without a wildcard arm that says what leaving does to it (goes on and its answer is said, stops, is ended), used by `leave_context`, so a new `Op` does not compile until it is decided
+  - Acceptance: one test goes through every `Op` and checks it; no behaviour changes, and no existing test changes
+
+- [ ] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)
+  - Why: exec and port-forward go by the pod's name; the port-forward read the uid afterwards, the shell did not until the Phase 6 closure.
+  - Uses: `Ops::exec`, `Ops::port_forward`, `Ops::tunnel`, `Ops::open_shell` (`src/ops.rs`)
+  - Produces: one helper that connects and then reads the uid; `clippy.toml` or the module's visibility keeps `Api::exec` and `Api::portforward` out of every other function (`src/ops.rs` allows `disallowed_methods` as a whole today, so check first which of the two works)
+  - `open_forward` makes a first connection without the read; decide whether it takes the helper too
+  - Acceptance: a unit test per caller with a pod made anew after the connection; no text changes
+  - security-reviewer
 
 - [x] What does k9s have that k8rs does not? (compared 2026-12-25)
   - Read: the README of k9s v0.60.0, the key bindings in its view sources, and its issues about write operations. `tmp/reference/PRIOR-ART.md` holds the earlier reading of its issues (2026-08-14).
