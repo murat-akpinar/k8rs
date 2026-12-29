@@ -193,7 +193,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 4: Logs, describe, YAML and the Resources tab
 - [x] Phase 5: Analysis reports
 - [x] Phase 6: Write operations, shell and port-forward
-- [ ] Phase 7: Find and move around (search, sort, label filter)
+- [x] Phase 7: Find and move around (search, sort, label filter)
 - [ ] Phase 8: Log time window, copy, CronJob actions
 - [ ] Phase 9: Several kubeconfigs at once
 

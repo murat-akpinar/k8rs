@@ -196,7 +196,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 - [x] Faz 4: Log, describe, YAML ve Resources sekmesi
 - [x] Faz 5: Analysis raporları
 - [x] Faz 6: Yazma işlemleri, kabuk ve port yönlendirme
-- [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
+- [x] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
 - [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [ ] Faz 9: Aynı anda birden fazla kubeconfig
 

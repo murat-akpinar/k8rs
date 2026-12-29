@@ -3375,7 +3375,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A dialog that will ask for a name but has no input yet (the dry-run is running). Options: (a) `q  quit`, as nothing is typed; (b) `Ctrl+C  quit`. Taken: (b): `q` is dropped there, so that a name typed early does not quit.
     - What the screen says. Options: (a) only the key that quits; (b) also why, or that `Esc` closes the input. Taken: (a), as while a write runs.
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - no write was added: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing; `git diff <last closure commit>..HEAD -- Cargo.toml Cargo.lock` is empty, or each change has a decision
     - on `kind-k8rs`, `dummy-value-k8rs` is searched for in the describe and the YAML view of `lab/app-settings`: no match until `v`, and none after hiding again
@@ -3386,6 +3386,15 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - the built-in `code-review` over the phase diff; every new screen compared with `docs/screens.md` at 120×36 and 80×24; recurring kinds of findings grouped (CLAUDE.md, End of phase)
     - the Phase 7 line of the roadmap is ticked in `README.md` and `README_TR.md`; both key tables have `n` `N`, `b`, `P` and `:`
   - Commit title: `chore: close phase 7`; no tag and no release
+  - Tests for every way each of these is undone (2026-12-29):
+    - search: `a_log_search_goes_through_its_matches_and_each_esc_undoes_one_step`, `esc_in_the_search_prompt_clears_it_and_a_new_view_starts_without_a_search`, `another_read_keeps_the_text_and_drops_the_current_line`; `a_describe_search_goes_through_its_matches_and_each_esc_undoes_one_step`, `a_describe_that_changes_under_a_search_drops_the_mark_and_n_goes_on_from_there`; `a_yaml_search_goes_through_its_matches_and_each_esc_undoes_one_step`, `a_yaml_search_finds_a_hidden_value_only_while_it_is_shown`
+    - filters: `the_node_filter_narrows_the_rows_and_both_esc_clear_only_it`, `a_label_text_narrows_pods_and_nodes_and_both_esc_undo_it`, `a_label_text_narrows_the_rows_of_a_kind_and_both_esc_undo_it`, `a_context_switch_drops_the_label_filters`, `a_kind_a_group_and_a_context_change_drop_the_label_filter`, `the_filter_prompt_opens_only_where_resources_has_a_table_and_esc_clears_a_kept_filter`
+    - sort: `b_sorts_by_restarts_then_by_age_then_by_name_again_from_the_first_row`, `the_sort_stays_with_the_filter_and_when_the_tab_or_the_namespace_changes`
+    - pods of an object: `esc_goes_back_to_the_same_kind_filter_and_row_and_keeps_the_rows`, `a_tab_key_and_a_context_switch_end_it`, `if_the_object_is_gone_the_nearest_row_is_selected`, `the_ways_out_lead_back_to_the_same_node_and_its_filter`
+    - the `:` box: `esc_enter_and_a_context_switch_close_the_box`
+  - Tried on `kind-k8rs` (2026-12-29) at 80×24 and 120×36: `dummy-value-k8rs` gives no match in describe and in YAML until `v`, and none after hiding again; with a filter, a sort and the pods of an object on, `Delete` names the highlighted pod; `o` and `i` name the filtered node, but the cluster has one node, so only the tests show that another node is not taken; every dialog was closed with `Esc`; the `$` lines gave as many rows as the screen (kubectl sorts the oldest and the fewest restarts first, k8rs the other way round, as designed).
+  - Line coverage without `ui` and `theme` 97.5% (measured one box before the end); `cargo deny check` clean; no dependency changed. `security-reviewer`: PASS, before the last box; the diff of that box was read afterwards. The built-in `code-review` over the phase diff found nothing important, also before the last box, which had its own.
+  - Recurring kind: 6 of the 8 fixes were a key that was taken, or named, in a state where it cannot work or its input is not drawn (`/`, `n`, the row keys, `q` in a small window twice; the lost row after a retry is next to it). Proposal, the user decides: one test that goes through all states and keys and checks that a key is named in the key line or the help only when `handle_key` does something with it, and the other way round.
 
 ## Phase 8: Logs, copy and CronJob actions
 
