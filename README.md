@@ -159,7 +159,7 @@ list protects a context: writes stay off there until you type its name.
 | `y` | YAML | Nodes, Pods, Problems, most kinds in Resources |
 | `←` `→` | previous / next kind or report | Resources, Analysis |
 | `Shift+←` `Shift+→` | previous / next group | Resources |
-| `/` | search; `n` `N` next / previous match | log and describe view |
+| `/` | search; `n` `N` next / previous match | log, describe and YAML view |
 | `f` | follow on / off | log view |
 | `p` | previous run on / off | log view |
 | `c` | pick a container | log view |

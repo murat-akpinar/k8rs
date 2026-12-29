@@ -236,7 +236,7 @@ fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
     let t = &app.theme;
     match (&app.yaml, &app.describe, &app.log) {
         _ if app.help || app.name_prompt.is_some() => draw_keys(frame, keys, &hints(app), t),
-        (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
+        (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(app, view), t),
         (None, Some(view), _) => draw_keys(frame, keys, &describe::hints(app, view), t),
         (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
         (None, None, None) => draw_keys(frame, keys, &hints(app), t),
@@ -497,25 +497,17 @@ fn match_start(text: &str, first: &Range<usize>, width: usize) -> usize {
     start
 }
 
-// `text` as `fit_text` cuts it, with each match of the search marked. Whole letters are marked: an
-// accent in a span of its own would be lost.
-pub(crate) fn marked_line(
-    text: &str,
-    query: &str,
-    width: usize,
+// `part`, which starts at byte `at` of the text the ranges count in, with those ranges marked.
+// Whole letters are marked: an accent in a span of its own would be lost.
+fn marked_spans(
+    part: &str,
+    mut at: usize,
+    ranges: &[Range<usize>],
     style: Style,
     t: &Theme,
-) -> Line<'static> {
-    let ranges = match_ranges(text, query);
-    let Some(first) = ranges.first() else {
-        return Line::styled(fit_text(text, width), style);
-    };
-    let start = match_start(text, first, width);
-    let before = if start > 0 { "…" } else { "" };
-    let shown = fit_text(&text[start..], width - before.chars().count());
-    let mut spans: Vec<(String, bool)> = vec![(before.to_owned(), false)];
-    let mut at = start;
-    for letter in Span::raw(shown.as_str()).styled_graphemes(Style::default()) {
+) -> Vec<Span<'static>> {
+    let mut spans: Vec<(String, bool)> = Vec::new();
+    for letter in Span::raw(part).styled_graphemes(Style::default()) {
         let end = at + letter.symbol.len();
         let marked = ranges
             .iter()
@@ -535,7 +527,27 @@ pub(crate) fn marked_line(
         };
         Span::styled(part, style)
     });
-    Line::from_iter(styled)
+    styled.collect()
+}
+
+// `text` as `fit_text` cuts it, with each match of the search marked.
+pub(crate) fn marked_line(
+    text: &str,
+    query: &str,
+    width: usize,
+    style: Style,
+    t: &Theme,
+) -> Line<'static> {
+    let ranges = match_ranges(text, query);
+    let Some(first) = ranges.first() else {
+        return Line::styled(fit_text(text, width), style);
+    };
+    let start = match_start(text, first, width);
+    let before = if start > 0 { "…" } else { "" };
+    let shown = fit_text(&text[start..], width - before.chars().count());
+    let before = (start > 0).then(|| Span::styled(before, style));
+    let spans = marked_spans(&shown, start, &ranges, style, t);
+    Line::from_iter(before.into_iter().chain(spans))
 }
 
 const SEARCH_HINTS: [&str; 4] = [
@@ -5700,5 +5712,318 @@ mod tests {
         let late = crate::yaml::yaml_doc::<_, true>(&pod_with_env());
         crate::app::apply_yaml(&mut app, id, crate::k8s::KindUpdate::Listed(vec![late]));
         assert!(app.yaml.is_none());
+    }
+
+    const HIDDEN_VALUE: &str = "dummy-value-k8rs";
+    const NOT_SEARCHED: &str = "no match · hidden values are not searched";
+
+    fn on_yaml(doc: crate::yaml::YamlDoc) -> App {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'y');
+        feed_doc(&mut app, doc);
+        app
+    }
+
+    fn feed_doc(app: &mut App, doc: crate::yaml::YamlDoc) {
+        let id = app.yaml.as_ref().unwrap().id;
+        crate::app::apply_yaml(app, id, crate::k8s::KindUpdate::Listed(vec![doc]));
+    }
+
+    fn on_lines(lines: &[&str]) -> App {
+        on_yaml(crate::yaml::YamlDoc {
+            lines: lines.iter().map(|l| crate::yaml::YamlLine::of(l)).collect(),
+            hidden: false,
+        })
+    }
+
+    // The text of each body row that has the background of a match.
+    fn marked_rows(app: &App) -> Vec<(u16, String)> {
+        let mut terminal = Terminal::new(TestBackend::new(app.width, 24)).unwrap();
+        terminal.draw(|f| draw(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let marked = |y: u16| -> String {
+            (0..app.width)
+                .filter(|&x| Some(buf[(x, y)].bg) == app.theme.selected.bg)
+                .map(|x| buf[(x, y)].symbol())
+                .collect()
+        };
+        let rows = (4..20).map(|y| (y, marked(y)));
+        rows.filter(|(_, text)| !text.is_empty()).collect()
+    }
+
+    // An object with `value` in a place the YAML view hides: hidden, and revealed.
+    type HiddenPlace = fn(&str) -> [crate::yaml::YamlDoc; 2];
+
+    fn both<K: crate::yaml::Shown>(object: &K) -> [crate::yaml::YamlDoc; 2] {
+        [
+            crate::yaml::yaml_doc::<_, false>(object),
+            crate::yaml::yaml_doc::<_, true>(object),
+        ]
+    }
+
+    const HIDDEN_PLACES: [HiddenPlace; 4] = [
+        |value| {
+            let mut pod = pod_with_env();
+            let env = pod.spec.as_mut().unwrap().containers[0].env.as_mut();
+            env.unwrap()[0].value = Some(value.into());
+            both(&pod)
+        },
+        |value| {
+            let mut pod = fixture_pod("crash");
+            pod.spec.as_mut().unwrap().containers[0].command =
+                Some(vec!["sh".into(), value.into()]);
+            both(&pod)
+        },
+        |value| {
+            let map: k8s_openapi::api::core::v1::ConfigMap =
+                from_value(json!({"metadata": {"name": "m"}, "data": {"greeting": value}}))
+                    .unwrap();
+            both(&map)
+        },
+        |value| {
+            let ingress: k8s_openapi::api::networking::v1::Ingress = from_value(
+                json!({"metadata": {"name": "i", "annotations": {"example.com/auth": value}}}),
+            )
+            .unwrap();
+            both(&ingress)
+        },
+    ];
+
+    #[test]
+    fn a_yaml_search_finds_a_hidden_value_only_while_it_is_shown() {
+        use ratatui::crossterm::event::KeyCode::Enter;
+        for (i, place) in HIDDEN_PLACES.iter().enumerate() {
+            let [hidden, shown] = place(HIDDEN_VALUE);
+            let mut app = on_yaml(hidden);
+            keys(&mut app, "/NAME: ");
+            assert!(current_row(&app).is_some(), "{i}: the rest is searched");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+            keys(&mut app, &format!("/{HIDDEN_VALUE}"));
+            push(&mut app, Enter);
+            let nothing = format!(" / {HIDDEN_VALUE}   {NOT_SEARCHED}");
+            assert_eq!(prompt_row(&app), nothing, "{i}");
+            assert!(current_row(&app).is_none() && marked_rows(&app).is_empty());
+
+            press(&mut app, 'v');
+            assert_eq!(
+                prompt_row(&app),
+                nothing,
+                "{i}: the values are on their way"
+            );
+            let id = app.yaml.as_ref().unwrap().id;
+            let lost = crate::k8s::KindUpdate::Failed(crate::k8s::Failure {
+                kind: ApiFailure::Denied,
+                text: "forbidden".into(),
+            });
+            crate::app::apply_yaml(&mut app, id, lost);
+            assert_eq!(prompt_row(&app), nothing, "{i}: the values never came");
+            feed_doc(&mut app, shown);
+            assert_eq!(prompt_row(&app), format!(" / {HIDDEN_VALUE}   1 line"));
+            assert_eq!(current_row(&app), None, "{i}: v drops the current line");
+            press(&mut app, 'n');
+            assert!(current_row(&app).unwrap().contains(HIDDEN_VALUE), "{i}");
+            assert_eq!(prompt_row(&app), format!(" / {HIDDEN_VALUE}   1 of 1 line"));
+            keys(&mut app, "/q");
+            assert!(prompt_row(&app).ends_with("k8rsq█   no match"), "{i}");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Backspace);
+            push(&mut app, Enter);
+
+            press(&mut app, 'v');
+            for key in ['n', 'N', '/'] {
+                assert_eq!(prompt_row(&app), format!(" / {HIDDEN_VALUE}"), "{i}");
+                assert!(current_row(&app).is_none() && marked_rows(&app).is_empty());
+                press(&mut app, key);
+            }
+            assert!(!app.typing, "nothing to search yet");
+            let [hidden, _] = place(HIDDEN_VALUE);
+            feed_doc(&mut app, hidden);
+            for key in ['n', 'N', 'k'] {
+                assert_eq!(prompt_row(&app), nothing, "{i}");
+                assert!(current_row(&app).is_none() && marked_rows(&app).is_empty());
+                press(&mut app, key);
+            }
+        }
+    }
+
+    #[test]
+    fn the_screen_of_a_yaml_search_tells_nothing_about_a_hidden_value() {
+        const OTHER: &str = "qummy-value-k8rs";
+        // Typed letter by letter, a part of the text can match what is shown and move the window.
+        let after = |value: &str, typed: &str, place: &HiddenPlace, paste: bool| {
+            let [hidden, _] = place(value);
+            let mut app = on_yaml(hidden);
+            press(&mut app, 'j');
+            press(&mut app, '/');
+            if paste {
+                crate::app::handle_paste(&mut app, typed);
+            } else {
+                keys(&mut app, typed);
+            }
+            let typing = screen(80, 24, &app).join("\n");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            press(&mut app, 'n');
+            assert!(typing.contains(typed), "{typing}");
+            typing + &screen(80, 24, &app).join("\n")
+        };
+        for place in &HIDDEN_PLACES {
+            let right = after(HIDDEN_VALUE, HIDDEN_VALUE, place, true);
+            let wrong = after(HIDDEN_VALUE, OTHER, place, true);
+            assert_eq!(right.replace(HIDDEN_VALUE, OTHER), wrong);
+            // Letter by letter, the screen does not depend on the value.
+            for end in 1..=HIDDEN_VALUE.len() {
+                let typed = &HIDDEN_VALUE[..end];
+                assert_eq!(
+                    after(HIDDEN_VALUE, typed, place, false),
+                    after(OTHER, typed, place, false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_yaml_search_goes_through_its_matches_and_each_esc_undoes_one_step() {
+        use ratatui::crossterm::event::KeyCode::{Down, Enter, Esc, Up};
+        let mut app = on_yaml(config_doc("tick 1\ntock\ntick 2\ntick 3".into()));
+        let v_and_search =
+            "  v reveal values   / search   j/k scroll   g/G top / bottom   esc close   ";
+        let line = screen(120, 24, &app)[23].clone();
+        assert!(line.starts_with(v_and_search), "{line}");
+        keys(&mut app, "/TICK");
+        assert_eq!(prompt_row(&app), " / TICK█   1 of 3 lines");
+        assert_eq!(current_row(&app).as_deref(), Some("tick 1"));
+        let rows = screen(80, 24, &app);
+        assert!(rows[20].contains(" esc clear ─╯"), "{}", rows[20]);
+        assert_eq!(
+            rows[23].trim_end(),
+            "  type to search  ⏎ keep  esc clear  ↑↓ previous / next"
+        );
+        push(&mut app, Down);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 2"));
+        push(&mut app, Up);
+        push(&mut app, Up);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 3"));
+        push(&mut app, Enter);
+        let rows = screen(120, 24, &app);
+        assert!(rows[20].contains(" esc clear search ─╯"), "{}", rows[20]);
+        assert_eq!(
+            rows[23].trim_end(),
+            "  n/N next / previous   v reveal values   / search   j/k scroll   g/G top / bottom   esc clear search   ? help   q quit"
+        );
+        assert!(rows[22].contains("$ kubectl get pod crash -n lab -o yaml "));
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 1"));
+        press(&mut app, 'N');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 3"));
+        press(&mut app, '/');
+        press(&mut app, 'v');
+        assert!(app.typing && app.yaml.as_ref().is_some_and(|v| !v.reveal));
+        assert_eq!(prompt_row(&app), format!(" / TICKv█   {NOT_SEARCHED}"));
+        push(&mut app, Esc);
+        assert!(app.yaml.is_some() && !app.typing);
+        assert!(!body_of(&app).join("").contains(" / "));
+        keys(&mut app, "/tock");
+        push(&mut app, Enter);
+        push(&mut app, Esc);
+        assert!(app.yaml.is_some(), "the first Esc only clears");
+        assert!(current_row(&app).is_none() && marked_rows(&app).is_empty());
+        push(&mut app, Esc);
+        assert!(app.yaml.is_none());
+        press(&mut app, 'y');
+        assert!(app.yaml.as_ref().unwrap().search.text.is_empty());
+    }
+
+    #[test]
+    fn a_yaml_search_waits_for_its_text_and_leaves_the_list_under_it_alone() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let mut app = on_logs(&["bad-image", "crash", "web"], 24);
+        app.selected = 1;
+        press(&mut app, 'y');
+        press(&mut app, '/');
+        assert!(!app.typing, "nothing has arrived yet");
+        assert!(!screen(120, 24, &app)[23].contains("/ search"));
+        let mut pod = fixture_pod("web");
+        pod.spec.as_mut().unwrap().containers[0].command = None;
+        assert!(pod.spec.as_ref().unwrap().containers[0].env.is_none());
+        feed_yaml(&mut app, &pod, false);
+        press(&mut app, '/');
+        crate::app::handle_paste(&mut app, "zz\nz");
+        assert_eq!(prompt_row(&app), " / zzz█   no match", "nothing is hidden");
+        assert!(app.filter.is_empty() && app.selected == 1);
+        push(&mut app, Enter);
+        push(&mut app, Esc);
+        push(&mut app, Esc);
+        assert!(app.yaml.is_none() && app.selected == 1);
+    }
+
+    #[test]
+    fn a_match_in_a_wrapped_yaml_line_is_shown_at_the_row_it_starts_in() {
+        // At 80 columns the rows of the line hold 71, 72, 72 … letters of the value, at 120 they
+        // hold 111, 112 …
+        let on = |before: usize| {
+            let value = format!("{}needle{}", "x".repeat(before), "y".repeat(3_000));
+            on_lines(&["data:", &format!("  a: {value}"), "end:"])
+        };
+        let marked = |app: &App| {
+            let rows = screen(app.width, 24, app);
+            rows.iter().position(|r| r.starts_with("│▶"))
+        };
+        let needle = |row: u16| vec![(row, "needle".to_owned())];
+
+        let mut app = on(71 + 72 + 5);
+        app.width = 80;
+        press(&mut app, 'G');
+        keys(&mut app, "/needle");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!((marked(&app), marked_rows(&app)), (Some(7), needle(7)));
+        app.width = 120;
+        assert_eq!((marked(&app), marked_rows(&app)), (Some(6), needle(6)));
+        app.width = 80;
+        assert_eq!((marked(&app), marked_rows(&app)), (Some(7), needle(7)));
+
+        let mut far = on(71 + 72 * 30 + 5);
+        far.width = 80;
+        keys(&mut far, "/needle");
+        assert_eq!(marked(&far), Some(4 + 7), "the middle of 15 rows");
+        assert_eq!(marked_rows(&far), needle(11));
+
+        let mut split = on(71 + 72 - 2);
+        split.width = 80;
+        keys(&mut split, "/needle");
+        assert_eq!(marked(&split), Some(6));
+        let halves = vec![(6, "ne".to_owned()), (7, "edle".to_owned())];
+        assert_eq!(marked_rows(&split), halves);
+    }
+
+    #[test]
+    fn a_yaml_match_that_starts_above_the_window_is_not_the_first_one_below_its_top() {
+        let long = format!("needle{}", "x".repeat(2_000));
+        let mut app = on_lines(&[&long, "needle 2"]);
+        app.width = 80;
+        press(&mut app, 'j');
+        keys(&mut app, "/needle");
+        assert_eq!(current_row(&app).as_deref(), Some("needle 2"));
+        push(&mut app, ratatui::crossterm::event::KeyCode::Up);
+        assert!(current_row(&app).unwrap().starts_with("needlexxx"));
+    }
+
+    #[test]
+    fn a_match_across_the_colon_of_a_yaml_key_is_marked_and_the_cut_part_is_not_searched() {
+        let mut app = on_lines(&["data:", "  app.json: tick"]);
+        keys(&mut app, "/json: ti");
+        assert_eq!(marked_rows(&app), [(5, "json: ti".to_owned())]);
+        for query in ["needle", "cut here"] {
+            let mut long = on_lines(&[&format!("{}needle", "x".repeat(5_000))]);
+            keys(&mut long, &format!("/{query}"));
+            assert_eq!(prompt_row(&long), format!(" / {query}█   no match"));
+        }
+    }
+
+    #[test]
+    fn help_over_yaml_names_the_search_once_there_is_text() {
+        let mut app = on_yaml(config_doc("tick".into()));
+        assert_eq!(help_group(&mut app).1, ["Esc", "v", "/"]);
+        keys(&mut app, "/tick");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(help_group(&mut app).1, ["Esc", "v", "/", "n · N"]);
     }
 }

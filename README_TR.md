@@ -162,7 +162,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `y` | YAML | Nodes, Pods, Problems, Resources'taki çoğu tür |
 | `←` `→` | önceki / sonraki tür veya rapor | Resources, Analysis |
 | `Shift+←` `Shift+→` | önceki / sonraki grup | Resources |
-| `/` | ara; `n` `N` sonraki / önceki eşleşme | log ve describe görünümü |
+| `/` | ara; `n` `N` sonraki / önceki eşleşme | log, describe ve YAML görünümü |
 | `f` | canlı takip aç / kapat | log görünümü |
 | `p` | önceki çalışma aç / kapat | log görünümü |
 | `c` | konteyner seç | log görünümü |

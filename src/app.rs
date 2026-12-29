@@ -104,8 +104,8 @@ pub use search::{match_ranges, matching_lines};
 pub use shell::{ShellPick, offers_shell, shell_over};
 use shell::{shell_key, shell_pick_key};
 pub use yaml::{
-    CONTINUED, YamlRequest, YamlView, apply_yaml, hard_wrap, row_count, yaml_indent, yaml_max_top,
-    yaml_rows, yaml_top, yaml_width,
+    CONTINUED, YamlRequest, YamlView, apply_yaml, hard_wrap, row_count, yaml_indent,
+    yaml_match_row, yaml_max_top, yaml_rows, yaml_top, yaml_width,
 };
 use yaml::{close_yaml, open_yaml, yaml_key};
 
@@ -706,11 +706,12 @@ fn close(app: &mut App) {
 // The text the `/` prompt edits: the search of an open view, the object names of Resources, the
 // Pods filter elsewhere.
 fn filter_mut(app: &mut App) -> &mut String {
-    match (&mut app.describe, &mut app.log, app.tab) {
-        (Some(view), _, _) => &mut view.search.text,
-        (None, Some(view), _) => &mut view.search.text,
-        (None, None, Tab::Resources) => &mut app.resources.row_filter,
-        (None, None, _) => &mut app.filter,
+    match (&mut app.yaml, &mut app.describe, &mut app.log, app.tab) {
+        (Some(view), _, _, _) => &mut view.search.text,
+        (None, Some(view), _, _) => &mut view.search.text,
+        (None, None, Some(view), _) => &mut view.search.text,
+        (None, None, None, Tab::Resources) => &mut app.resources.row_filter,
+        (None, None, None, _) => &mut app.filter,
     }
 }
 

@@ -2983,7 +2983,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - "The whole message" of an event is what k8rs keeps of it: the first line, at most 400 characters (`slim_event`, `src/k8s/events.rs`, a memory limit older than this box). `docs/screens.md` says so. The other option, to keep more, changes that limit for up to 1000 events and is the box "Say in describe when an event's message was cut".
     - The key line of a kept search is `n/N next / previous`, `j/k scroll`, `g/G top / bottom`, `esc clear search`, `/ search`. At 80 columns the last two do not fit and are left out; the bottom border always names `esc clear search`.
 
-- [ ] Search in the YAML view, which never matches a hidden value
+- [x] Search in the YAML view, which never matches a hidden value
   - Why: a search that said "1 match" for a hidden value would give the value away, one letter at a time.
   - Uses: the search parts of the log box; `YamlView`, `yaml_rows`, `row_count`, `line_at`, `yaml_key`, `restart` (`src/app/yaml.rs`); `YamlDoc.hidden`, `YamlLine` (`src/yaml.rs`); `yaml_lines`, `window` (`src/ui/yaml.rs`)
   - Produces: `YamlView.search: Search`
@@ -2998,6 +2998,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: tests for each key, both `Esc`, a match in the third row of a wrapped line, a resize with a kept search
   - Acceptance: `tui-snapshot` of `lab/app-settings`: `dummy` before `v`, after it, and hidden again
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - The note `hidden values are not searched` stays after `v` until the document with the values has arrived (`YamlView.has_values`), or for good when it cannot be read. This box says it depends on `doc.hidden` and `reveal` only; then the prompt said a plain `no match` for values that had not been searched. It still never depends on a value.
+    - A long line counts as one, as in a log: `n` goes to the next line, not to the next match in the same line, and `▶` stands at its first match (or one stop per match: but then the count is no longer of lines).
+    - While typing, a long line whose match starts above the window is passed over for the next one (or jump back up to it: but "from the top of the window down" is the rule in a log).
+    - Between the second `v` and the hidden document the prompt shows the text without a note, and `/` does nothing (or `no match`: but nothing was searched).
+    - Hiding again keeps the place in the text, as before this box, so the window can still stand near a match that `n` went to (or go to the top: but then everyone who hides the values loses their place). The values were on screen by then, and a search in the hidden view gives nothing more.
+    - At 80 columns the key line of an object with hidden values has no room for `esc close`; the bottom border names it (or leave out `/ search`: but then nothing on screen names the new key).
+  - Measured 2026-12-29 in a release build, a 1.5 MB object in lines of 4 KB, 80×24: a draw with a search takes 15 ms for ASCII and 42 ms for Cyrillic text (14 and 32 ms without one), a jump with `n` 7 and 27 ms. Under the 50 ms of the log box, so no list of matches is kept.
 
 - [ ] Filter the nodes by name
   - Why: `docs/screens.md:136` says "Nodes later, when clusters have many".

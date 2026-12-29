@@ -124,6 +124,8 @@ fn help(app: &App) -> Help {
         let hidden = view.doc.as_ref().is_some_and(|d| d.hidden);
         let mut own = vec![CLOSE_VIEW];
         own.extend(hidden.then_some(("v", "show / hide values")));
+        own.extend((!view.lines().is_empty()).then_some(SEARCH));
+        own.extend((!view.search.text.is_empty()).then_some(MATCHES));
         over(vec![SCROLL, HELP], "In a YAML view", own)
     } else if let Some(view) = app.log.as_ref().filter(|v| v.picker.is_none()) {
         over(vec![SCROLL, HELP], "In a log view", log_keys(app, view))

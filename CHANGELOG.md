@@ -167,6 +167,7 @@
 - Hide the annotation values in a Gateway's infrastructure
 - Search in an open log
 - Search in the describe view
+- Search in the YAML view
 
 ### Fixes
 

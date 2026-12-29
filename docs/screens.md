@@ -134,8 +134,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
 | `/` | filter by name; in Resources, by object name | Pods, Resources (Nodes later, when clusters have many) |
-| `/` | search the text, or change the search text | log view with lines, describe view once the object is there |
-| `n` `N` | next / previous line with a match | log or describe view with a search |
+| `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
+| `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
@@ -949,7 +949,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `In a node's pods` | `Esc` back to the nodes |
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view · `/` search, once there is text · `n · N` next / previous match, with a search |
-| `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
+| `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden · `/` search, once there is text · `n · N` next / previous match, with a search |
 | `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
 | `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect |
 
@@ -3094,7 +3094,7 @@ Stream ended by a dropped connection, with the dropped-lines counter and `r resu
 
 #### Search (`/`)
 
-**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The parts are written for all three views; the log and the describe view have them now.
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The parts are the same in all three views: log, describe and YAML.
 
 - **Plain text, not a pattern;** case is ignored. A line counts once, however often it matches: `3 of 12 lines`, `12 lines` while no line is current, `1 line`, `no match`.
 - **While typing** the first match from the top of the window down is current; without one the search starts again at the top. A match on screen does not scroll the view, any other is put in the middle. `↑` `↓` go to the previous / next match, `Enter` keeps the search, `Esc` clears it.
@@ -3597,6 +3597,12 @@ The object as `kubectl get … -o yaml` prints it (without `managedFields`, as k
 - **Long lines** (user, 2026-12-24). A line wider than the view goes on in the rows below, so `j` and `G` reach its end. Each of those rows starts at the line's own indentation (at most half the width) with a muted `↪`, so it is not taken for a new YAML line. The scrollbar counts screen rows.
 - **Cut lines.** A line over 4 KiB ends there, and a muted row under it says how much is shown: `↪ … cut here: 4 KiB of 37 KiB shown`, the total rounded up. The `$` line prints the whole value.
 - Secrets are not listed by k8rs at all, so their data never reaches this view.
+- **Search** (`/`, drawn 2026-12-29 in an unattended run, not yet seen by the user). As in a log (see "Search" under Logs), with these differences:
+  - Only the text of the view is searched, so a hidden value is never found. Without a match the prompt says so whenever values are hidden: `no match · hidden values are not searched`. It says it for every text, so it tells nothing about a value.
+  - `v` keeps the search text and drops the current line. After it the values are searched once they have arrived; until then the prompt still says that they are not. After the second `v` nothing is searched until the hidden text is there.
+  - A long line counts once. `▶` stands at the row in which its first match starts, and that row is brought on screen; a match over two rows is marked in both. The part of a line over 4 KiB that is cut is not searched, nor is the row that says so.
+  - `/` does nothing until the object has arrived.
+  - **Key line:** `/ search` stands before `j/k scroll`. A kept search puts `n/N next / previous` first and says `esc clear search`. At 80 columns the key line with `v` has no room for `esc`; the bottom border always names it.
 
 YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is left out:
 
@@ -3636,7 +3642,7 @@ YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is le
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod api -n demo -o yaml                                                                    kubectl parity
-  v reveal values   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  v reveal values   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24:
@@ -3665,7 +3671,7 @@ The same at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod api -n demo -o yaml                            kubectl parity
-  v reveal values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  v reveal values  / search  j/k scroll  g/G top / bottom  ? help  q quit
 ```
 
 YAML scrolled to the env section of `kube-system/kindnet-447qh`, 120×36. The two plain values are hidden; the `valueFrom` ones are shown:
@@ -3706,7 +3712,7 @@ YAML scrolled to the env section of `kube-system/kindnet-447qh`, 120×36. The tw
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod kindnet-447qh -n kube-system -o yaml                                                   kubectl parity
-  v reveal values   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  v reveal values   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24:
@@ -3735,7 +3741,7 @@ The same at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod kindnet-447qh -n kube-system -o yaml           kubectl parity
-  v reveal values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  v reveal values  / search  j/k scroll  g/G top / bottom  ? help  q quit
 ```
 
 After `v`, at 80×24:
@@ -3764,7 +3770,7 @@ After `v`, at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pod kindnet-447qh -n kube-system -o yaml           kubectl parity
-  v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  v hide values  / search  j/k scroll  g/G top / bottom  ? help  q quit
 ```
 
 A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the same with longer rows):
@@ -3793,7 +3799,147 @@ A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the s
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get configmap long-cut -n lab -o yaml                  kubectl parity
-  v hide values  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  v hide values  / search  j/k scroll  g/G top / bottom  ? help  q quit
+```
+
+A search for a hidden value (`/ dummy` on `lab/app-settings`), while typing, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ ConfigMap · lab/app-settings · YAML ───────────────────────────────────────────────────────────────── values hidden ╮
+│ apiVersion: v1                                                                                                       │
+│ kind: ConfigMap                                                                                                      │
+│ data:                                                                                                                │
+│   greeting: <hidden · v reveals>                                                                                     │
+│ metadata:                                                                                                            │
+│   creationTimestamp: "2026-12-24T17:26:24Z"                                                                          │
+│   name: app-settings                                                                                                 │
+│   namespace: lab                                                                                                     │
+│   resourceVersion: "429243"                                                                                          │
+│   uid: 57008ed3-8626-4c26-900d-6755c72a6d7d                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ / dummy█   no match · hidden values are not searched                                                                 │
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get configmap app-settings -n lab -o yaml                                                     kubectl parity
+  type to search   ⏎ keep   esc clear   ↑↓ previous / next
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ ConfigMap · lab/app-settings · YAML ───────────────────────── values hidden ╮
+│ apiVersion: v1                                                               │
+│ kind: ConfigMap                                                              │
+│ data:                                                                        │
+│   greeting: <hidden · v reveals>                                             │
+│ metadata:                                                                    │
+│   creationTimestamp: "2026-12-24T17:26:24Z"                                  │
+│   name: app-settings                                                         │
+│   namespace: lab                                                             │
+│   resourceVersion: "429243"                                                  │
+│   uid: 57008ed3-8626-4c26-900d-6755c72a6d7d                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ / dummy█   no match · hidden values are not searched                         │
+╰────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get configmap app-settings -n lab -o yaml             kubectl parity
+  type to search  ⏎ keep  esc clear  ↑↓ previous / next
+```
+
+The same search kept, after `v` and `n`, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ ConfigMap · lab/app-settings · YAML ────────────────────────────────────────────────────────────────── values shown ╮
+│ apiVersion: v1                                                                                                       │
+│ kind: ConfigMap                                                                                                      │
+│ data:                                                                                                                │
+│▶  greeting: dummy-value-k8rs                                                                                         │
+│ metadata:                                                                                                            │
+│   annotations:                                                                                                       │
+│     kubectl.kubernetes.io/last-applied-configuration: |                                                              │
+│       {"apiVersion":"v1","data":{"greeting":"dummy-value-k8rs"},"kind":"ConfigMap","metadata":{"annotations":{},"nam │
+│       ↪ e":"app-settings","namespace":"lab"}}                                                                        │
+│   creationTimestamp: "2026-12-24T17:26:24Z"                                                                          │
+│   name: app-settings                                                                                                 │
+│   namespace: lab                                                                                                     │
+│   resourceVersion: "429243"                                                                                          │
+│   uid: 57008ed3-8626-4c26-900d-6755c72a6d7d                                                                          │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ / dummy   1 of 2 lines                                                                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get configmap app-settings -n lab -o yaml                                                     kubectl parity
+  n/N next / previous   v hide values   / search   j/k scroll   g/G top / bottom   esc clear search   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ ConfigMap · lab/app-settings · YAML ────────────────────────── values shown ╮
+│ apiVersion: v1                                                               │
+│ kind: ConfigMap                                                              │
+│ data:                                                                        │
+│▶  greeting: dummy-value-k8rs                                                 │
+│ metadata:                                                                    │
+│   annotations:                                                               │
+│     kubectl.kubernetes.io/last-applied-configuration: |                      │
+│       {"apiVersion":"v1","data":{"greeting":"dummy-value-k8rs"},"kind":"Conf │
+│       ↪ igMap","metadata":{"annotations":{},"name":"app-settings","namespace │
+│       ↪ ":"lab"}}                                                            │
+│   creationTimestamp: "2026-12-24T17:26:24Z"                                  │
+│   name: app-settings                                                         │
+│   namespace: lab                                                             │
+│   resourceVersion: "429243"                                                  │
+│   uid: 57008ed3-8626-4c26-900d-6755c72a6d7d                                  │
+│ / dummy   1 of 2 lines                                                       │
+╰─────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get configmap app-settings -n lab -o yaml             kubectl parity
+  n/N next / previous  v hide values  / search  j/k scroll  ? help  q quit
 ```
 
 ## Write dialogs (Phase 6)

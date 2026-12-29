@@ -3,6 +3,7 @@ use std::ops::Range;
 use super::App;
 use super::describe::step_describe;
 use super::logs::{go_to_match, keep_top, log_rows};
+use super::yaml::step_yaml;
 
 // --- START FEATURE: search-view ---
 #[derive(Default)]
@@ -67,11 +68,11 @@ pub fn next_match(matches: &[u64], from: u64, forward: bool) -> Option<u64> {
 }
 
 // The numbers of the lines that have a match.
-pub fn matching_lines(texts: &[String], query: &str) -> Vec<u64> {
+pub fn matching_lines(texts: impl IntoIterator<Item = impl AsRef<str>>, query: &str) -> Vec<u64> {
     let finds = finder(query);
     let numbered = (0..).zip(texts);
     numbered
-        .filter(|(_, text)| finds(text))
+        .filter(|(_, text)| finds(text.as_ref()))
         .map(|(n, _)| n)
         .collect()
 }
@@ -88,6 +89,9 @@ pub(super) fn step_from(line: Option<u64>, first: u64, forward: bool) -> u64 {
 
 // The search of the open view; none while a list is open over it.
 pub fn open_search(app: &mut App) -> Option<&mut Search> {
+    if let Some(view) = app.yaml.as_mut() {
+        return Some(&mut view.search);
+    }
     if let Some(view) = app.describe.as_mut() {
         return Some(&mut view.search);
     }
@@ -97,8 +101,10 @@ pub fn open_search(app: &mut App) -> Option<&mut Search> {
 
 // Whether the last row of the open view is the prompt's.
 pub(super) fn has_prompt(app: &App) -> bool {
-    let describe = app.describe.as_ref().map(|v| &v.search);
-    let search = describe.or(app.log.as_ref().map(|v| &v.search));
+    let yaml = app.yaml.as_ref().map(|v| &v.search);
+    let search = yaml
+        .or(app.describe.as_ref().map(|v| &v.search))
+        .or(app.log.as_ref().map(|v| &v.search));
     search.is_some_and(|s| app.typing || !s.text.is_empty())
 }
 
@@ -132,6 +138,9 @@ pub(super) fn find_from_top(app: &mut App) {
 }
 
 pub(super) fn step_match(app: &mut App, forward: bool) {
+    if app.yaml.is_some() {
+        return step_yaml(app, forward);
+    }
     if app.describe.is_some() {
         return step_describe(app, forward);
     }
