@@ -3993,11 +3993,19 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - From the security review: the refused eviction of these tests was built a third time; now one test helper, `held`. No expectation of an older test changed.
   - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): a budget `lab/good needs x` over `db-0`, made for this and deleted by name. The dry-run of an eviction gives the cause `The disruption budget good needs x needs 1 healthy pods and has 1 currently`, as in the test. Not tried live: the other sentence, which the server gives only for a moment, and the text in k8rs itself.
 
-- [ ] A refused eviction does not name its budget for the server's other sentences
+- [x] A refused eviction does not name its budget for the server's other sentences
   - Why: found by the security review of the box above, older than it. The server also says `The disruption budget X does not allow evicting pods currently`, alone or with `: …`, ` because it failed sync: …` or ` (reason): …` behind it (`pkg/registry/core/pod/storage/eviction.go`, v1.37.0, lines 434 to 459, read 2026-12-30). `held_by` (`src/ops.rs`) knows only ` needs ` and ` is still being `, so the text is the general one, without the budget. When X or the free text behind it has ` needs ` in it, a wrong name is told. Display only.
   - How: the text behind this end is free, so the last end of all is not always the right one. Lines 434 and 442 may come with another code or cause; read there which of them reach `held_by`.
   - Acceptance: a failing test first for each sentence that reaches it, one of them with ` needs ` in the free text and one with a budget `good needs x`; the two sentences known today stay as they are
   - security-reviewer
+  - Which sentences reach `held_by`, read in `eviction.go` v1.37.0: the three of the 429 (plain, ` because it failed sync: …`, ` (reason): …`). Lines 434 and 442 are a 403, so they do not; their message is `poddisruptionbudget.policy "X" is forbidden: …`, which k8rs shows as it is, with the budget in it. A test pins that. v1.24.0, v1.28.0, v1.32.0 and v1.35.0 have no other wording.
+  - How it reads now: a name counts only when all that follows it is one of the server's sentences, not when a word of it is found.
+  - From the security review, fixed here: the first version of this reading searched the whole text at every space, so a budget name of 360 KB took 68 s (debug build). Now each space looks only at the words behind it; a test holds it under 1 s.
+  - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): a pod `lab/k8rs-held` and a budget `lab/good needs x` over it, made for this and deleted by name. The dry-run of an eviction gives the cause `The disruption budget good needs x does not allow evicting pods currently`, as in the test. Not tried live: the two sentences with free text behind them, and the text in k8rs itself.
+  - Decided by recommendation (unattended run), user to review:
+    - A sentence that can be read in two ways, such as `a does not allow evicting pods currently (b): c needs 2 healthy pods and has 2 currently`. Options: take the first name, take the last, or name none. Taken: none, the general text; a wrong name is worse than no name.
+    - The reason of the server (`failed sync: …`). Options: show it behind the budget, or only name the budget as for the other sentences. Taken: only the name, as the box asks.
+    - The two sentences of the 403. Options: the text `the budget … allows no eviction now.`, or the server's own. Taken: the server's own; it names the budget and says what is wrong with it.
 
 - [ ] The test of a forward that was asked for before its context was left fails now and then
   - Why: `a_forward_that_was_asked_for_before_the_context_was_left_does_not_stay_open` (`src/main.rs`) failed once at the Phase 8 closure, under `cargo llvm-cov`, at the bind of the old port after `ForwardOver`. It passed in every other run: 20 times alone, and with the whole suite each time after that.

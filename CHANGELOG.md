@@ -311,6 +311,7 @@
 - Write out the hidden characters of a requester in the Certificates report
 - Write out the hidden characters of a budget name
 - Name a budget in full when its name reads like the sentence
+- Name the budget in every sentence of a refused eviction
 
 ### Maintenance
 

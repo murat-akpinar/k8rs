@@ -1751,19 +1751,46 @@ fn without_object(text: &str) -> &str {
     rests.next().map_or(text, |(_, rest)| rest)
 }
 
-// The server names the budget only in a cause: "The disruption budget web needs 2 healthy pods and
-// has 2 currently".
+// What the server says behind the name of a budget that holds a pod (`eviction.go`, v1.37.0).
+// Asked at every space of a text without a limit, so no step may search all of `rest`.
+fn holds_a_pod(rest: &str) -> bool {
+    let counts = || {
+        let (needed, rest) = rest.strip_prefix(" needs ")?.split_once(' ')?;
+        needed.parse::<i32>().ok()?;
+        let now = rest.strip_prefix("healthy pods and has ")?;
+        Some(now.strip_suffix(" currently")?.parse::<i32>().is_ok())
+    };
+    let closed = || {
+        let why = rest.strip_prefix(" does not allow evicting pods currently")?;
+        // The server allows no space in a reason.
+        let reason = why.strip_prefix(" (").and_then(|why| why.split_once(' '));
+        let reason = reason.is_some_and(|(reason, _)| reason.ends_with("):"));
+        Some(why.is_empty() || reason || why.starts_with(" because it failed sync: "))
+    };
+    rest == " is still being processed by the server."
+        || counts().unwrap_or(false)
+        || closed().unwrap_or(false)
+}
+
+// The name and the reason behind it are free text, and both can read like the sentence itself.
+// None when it can be read in two ways: no name is better than a wrong one.
+fn budget_in(sentence: &str) -> Option<&str> {
+    let named = sentence.strip_prefix("The disruption budget ")?;
+    let spaces = named.match_indices(' ').map(|(at, _)| named.split_at(at));
+    let mut names = spaces.filter(|(_, rest)| holds_a_pod(rest));
+    let (name, _) = names.next()?;
+    names.next().is_none().then_some(name)
+}
+
+// The server names the budget only in a cause. The budgets it forbids with a 403 are in its message.
 fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     let (Op::Evict { pod, .. }, kube::Error::Api(status)) = (op, err) else {
         return None;
     };
     let mut causes = status.details.iter().flat_map(|d| &d.causes);
     let cause = causes.find(|c| status.code == TOO_MANY && c.reason == "DisruptionBudget")?;
-    let named = cause.message.strip_prefix("The disruption budget ")?;
-    let ends = [" needs ", " is still being "];
-    // The last one: the name itself can hold either.
-    let end = ends.iter().filter_map(|end| named.rfind(end)).max()?;
-    let budget = object_label(&pod.namespace, &name_on_screen(&named[..end]));
+    let name = name_on_screen(budget_in(&cause.message)?);
+    let budget = object_label(&pod.namespace, &name);
     Some(format!("the budget {budget} allows no eviction now."))
 }
 
@@ -4500,6 +4527,95 @@ pub mod tests {
             let says = format!("Not done.\nthe budget {budget} allows no eviction now.");
             assert_eq!(outcome(&evict(), Err(held(cause))).message, says, "{cause}");
         }
+    }
+
+    #[test]
+    fn a_refused_eviction_names_its_budget_in_the_other_sentences_of_the_server() {
+        for (cause, budget) in [
+            ("web does not allow evicting pods currently", "web"),
+            (
+                "web does not allow evicting pods currently because it failed sync: \
+                 found no controller ref for pod \"db-0\"",
+                "web",
+            ),
+            (
+                "web does not allow evicting pods currently (Paused): the team needs 2 days",
+                "web",
+            ),
+            (
+                "web does not allow evicting pods currently because it failed sync: \
+                 the scale is still being read and needs a retry",
+                "web",
+            ),
+            (
+                "good needs x does not allow evicting pods currently",
+                "good needs x",
+            ),
+            (
+                "good needs x does not allow evicting pods currently (Paused): it needs 2 days",
+                "good needs x",
+            ),
+            (
+                "a does not allow evicting pods currently does not allow evicting pods currently",
+                "a does not allow evicting pods currently",
+            ),
+            (
+                "good needs needs 2 healthy pods and has 2 currently",
+                "good needs",
+            ),
+        ] {
+            let says = format!("Not done.\nthe budget shop/{budget} allows no eviction now.");
+            let err = held(&format!("The disruption budget {cause}"));
+            assert_eq!(outcome(&evict(), Err(err)).message, says, "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_refused_eviction_names_no_budget_when_its_sentence_can_be_read_in_two_ways() {
+        for cause in [
+            "a does not allow evicting pods currently (b): c needs 2 healthy pods and has 2 currently",
+            "a does not allow evicting pods currently (b): c is still being processed by the server.",
+            "a does not allow evicting pods currently because it failed sync: \
+             b does not allow evicting pods currently",
+        ] {
+            let says =
+                "Not done.\nCannot evict pod as it would violate the pod's disruption budget.";
+            let err = held(&format!("The disruption budget {cause}"));
+            assert_eq!(outcome(&evict(), Err(err)).message, says, "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_budget_name_that_reads_like_the_sentence_is_read_at_once() {
+        for (part, end) in [
+            (" needs", " needs 2 healthy pods and has 2 currently"),
+            (
+                " does not allow evicting pods currently (",
+                " needs 2 healthy pods and has 2 currently",
+            ),
+        ] {
+            let name = format!("x{}", part.repeat(60_000));
+            let sentence = format!("The disruption budget {name}{end}");
+            let start = std::time::Instant::now();
+            assert!(budget_in(&sentence) == Some(name.as_str()), "{part}");
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(1), "{part}: {took:?}");
+        }
+    }
+
+    // These come as a 403, and the message itself names the budget.
+    #[test]
+    fn an_eviction_that_a_broken_budget_forbids_keeps_the_text_of_the_server() {
+        let text =
+            r#"poddisruptionbudget.policy "web" is forbidden: pdb disruptions allowed is negative"#;
+        let body = json!({"status": "Failure", "code": 403, "reason": "Forbidden", "message": text,
+            "details": {"name": "web", "causes": [{"reason": "DisruptionBudget", "message":
+                "The disruption budget web does not allow evicting pods currently: pdb disruptions allowed is negative"}]}});
+        let err = kube::Error::Api(Box::new(k8s_openapi::serde_json::from_value(body).unwrap()));
+        assert_eq!(
+            outcome(&evict(), Err(err)).message,
+            format!("Not done.\n{text}")
+        );
     }
 
     #[test]
