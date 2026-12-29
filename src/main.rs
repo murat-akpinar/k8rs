@@ -2884,6 +2884,7 @@ mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::drain::PodRef;
+    use crate::forward::tests::free_port;
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
@@ -3806,11 +3807,6 @@ mod tests {
             remote: 80,
             local,
         }
-    }
-
-    fn free_port() -> u16 {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
     }
 
     // The event loop may be busy with a shell or an editor: the port does not wait for it.

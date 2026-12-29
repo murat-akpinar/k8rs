@@ -247,7 +247,7 @@ async fn relay(
 // --- END FEATURE: port-forward ---
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::audit::AuditLog;
     use crate::evict::Halt;
@@ -255,7 +255,7 @@ mod tests {
     use crate::ops::tests::{clean, ops, outcomes, scratch};
     use crate::shell::tests::{accept, frame, say};
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener as Listener, TcpStream as Client};
+    use std::net::{TcpListener as Listener, TcpStream as Client, UdpSocket};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -378,9 +378,17 @@ mod tests {
         url
     }
 
-    fn free_port() -> u16 {
-        let listener = Listener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
+    // The system gives no port of this range to a socket that asks for any. The UDP socket stays
+    // until the process ends and keeps the same port from every other test, also of another run.
+    pub fn free_port() -> u16 {
+        let free = |port: &u16| {
+            let Ok(held) = UdpSocket::bind(("127.0.0.1", *port)) else {
+                return false;
+            };
+            std::mem::forget(held);
+            Listener::bind(("127.0.0.1", *port)).is_ok()
+        };
+        (20_000..30_000).find(free).expect("no free port")
     }
 
     fn to_web(local: u16) -> Op {
@@ -644,7 +652,8 @@ mod tests {
         assert!(Client::connect(("127.0.0.1", local)).is_err(), "closed");
 
         let (said, _) = refused("anew-open", Pod::NewAfter(0), local);
-        assert!(said.starts_with("lab/web-1 was deleted and made again"));
+        let anew = "lab/web-1 was deleted and made again";
+        assert!(said.starts_with(anew), "{said}");
     }
 
     #[test]

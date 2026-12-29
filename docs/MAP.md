@@ -204,3 +204,4 @@ Look here before writing something new. If something already does the job, don't
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |
 | pasted text: `handle_paste`, the only way in; a new text input takes a paste only if it is added there | src/app.rs |
 | tests: a function's time grows linearly with its input, two sizes compared instead of a fixed limit (`assert_linear`) | src/k8s.rs |
+| tests: a local port that nothing else takes before the test opens it (`free_port`); never bind port 0 and give it back | src/forward.rs |

@@ -2871,10 +2871,11 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided by the user (2026-12-29): the check looks at the stop again before its dry-run; what the test expects stays. The cause above was confirmed by measuring: read, dry-run and the call were in one poll.
   - Acceptance: no failure in 5000 runs under the same load
 
-- [ ] A test of a port-forward does not fail when its free port is taken meanwhile (from the box above, 2026-12-29)
+- [x] A test of a port-forward does not fail when its free port is taken meanwhile (from the box above, 2026-12-29)
   - `what_stands_in_the_way_is_said_before_anything_opens` (`src/forward.rs`) failed once in a full run while another full run was going, and about 1 in 100 times with 12 copies at once, with and without the change of the box above.
   - Likely cause: `free_port` gives a port back before the test opens it, and another process takes it: 7 of the 21 failures printed "Port N is already in use". The 8 that failed at "was deleted and made again" do not print what was said; print it first.
   - Uses: `free_port`, once in `src/forward.rs` and once in `src/main.rs`; the callers of both have the same gap
+  - Cause confirmed (2026-12-29): all 427 failures in 4800 runs were a taken port, also those at "was deleted and made again". `free_port` now picks below the ports the system hands out and holds the UDP port of the same number until the process ends; one helper for both files. After it: 0 in 3000 runs.
   - Acceptance: what the test expects stays; no failure in 1000 runs with 12 copies at once
 
 - [ ] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)

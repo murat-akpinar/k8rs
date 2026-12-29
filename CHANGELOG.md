@@ -289,6 +289,7 @@
 - Compare two sizes instead of a fixed limit in the linear-time tests
 - Compare two sizes in the huge-message test of hide_queries
 - Measure the two sizes of assert_linear in turns
+- Hold the free port of a port-forward test until the test is over
 
 ## 0.1.0 — 2026-12-13
 
