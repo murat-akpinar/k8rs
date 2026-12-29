@@ -2,7 +2,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
     App, Tab, clamp_selection, filter_rows, keeping_selection, moved, open_describe, open_picker,
-    open_pods_of, open_yaml, table_key,
+    open_pods_of, open_yaml, selected_key, table_key,
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, ServicePods, TableRow,
@@ -22,6 +22,8 @@ pub struct Resources {
     pub error: Option<Failure>,
     // A retry timer is running for `id`; a second failure must not start another.
     pub retry_pending: bool,
+    // The selected row when the same list was asked for again, until its first answer.
+    pub wanted_row: Option<(String, String)>,
 }
 
 pub struct KindRequest {
@@ -41,6 +43,7 @@ impl Default for Resources {
             listed: false,
             error: None,
             retry_pending: false,
+            wanted_row: None,
         }
     }
 }
@@ -95,8 +98,19 @@ pub fn request_kind(app: &mut App) {
     let r = &mut app.resources;
     r.rows.clear();
     r.listed = false;
+    r.wanted_row = None;
     ask_for_kind(app);
     clamp_selection(app);
+}
+
+// The same list after a failure: its selected row is selected again when the answer has it.
+fn ask_again(app: &mut App) {
+    let lost = app.lost_row.as_ref().map(|(key, _)| key.clone());
+    let wanted = lost
+        .or_else(|| selected_key(app))
+        .or_else(|| app.resources.wanted_row.take());
+    request_kind(app);
+    app.resources.wanted_row = wanted;
 }
 
 // The same kind once more; its rows stay until the answer.
@@ -137,6 +151,9 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
     }
     let listed = matches!(update, KindUpdate::Listed(_));
     let first = listed && !app.resources.listed;
+    if first && let Some(key) = app.resources.wanted_row.take() {
+        app.lost_row.get_or_insert((key, false));
+    }
     keeping_selection(app, |app| {
         // An event that repeats moves in the order, so its old row is not where the new one goes.
         if let KindUpdate::Applied(row) | KindUpdate::Deleted(row) = &update {
@@ -169,7 +186,7 @@ pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool 
 pub fn retry_kind(app: &mut App, id: u64) {
     let r = &mut app.resources;
     if app.tab == Tab::Resources && r.id == id && r.retry_pending {
-        request_kind(app);
+        ask_again(app);
     }
 }
 
@@ -224,7 +241,7 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
         KeyCode::Left => step(app, -1),
         KeyCode::Right => step(app, 1),
         KeyCode::Char('/') if !failed => app.typing = true,
-        KeyCode::Char('r') if failed => request_kind(app),
+        KeyCode::Char('r') if failed => ask_again(app),
         // The rows are kept but not drawn.
         KeyCode::Enter
         | KeyCode::Up

@@ -3341,11 +3341,19 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
       - `r_does_not_leave_a_retry_behind_in_describe_yaml_or_the_picker` opens with a load and takes it away before `r`, because `r` asks for a retry only without one.
     - The key does nothing and says nothing, as `/` does (or a line that says why: the block on screen already says that the cluster is not connected).
 
-- [ ] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
+- [x] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
   - Why: `request_kind` (`src/app/resources.rs`) clears the rows, so after `r` or the retry after 30 s the first row is selected. Seen on `kind-k8rs`: `kube-system/coredns` was selected, the connection was cut and came back, and `d` opened `demo/web`.
   - Uses: `request_kind`, `retry_kind` (`src/app/resources.rs`), `keeping_selection`, `lost_row` (`src/app.rs`)
   - Proposed: `r` and the timer remember the row and select it again when the list has it; another kind, tab, namespace or filter forgets it, and so does a moving key. `lost_row` cannot be used as it is: any update while the list loads drops it unless a view is open.
   - Acceptance: a failing test first, for `r` and for the timer: the row is selected again, also when an update of another watch comes in between; the first row when it is gone; each way of forgetting it has a test. The sentence on `r` in `docs/screens.md` (In-table states) is changed
+  - Checked (2026-12-29) on `kind-k8rs` through a local proxy that was stopped and started, on Deployments with `kube-system/coredns` selected: it was selected again after `r` (80×24) and after the timer (120×36), and `d` opened it. The other three failures, Events, and each way of forgetting are covered by tests only.
+  - Decided by recommendation (unattended run), user to review:
+    - Where the row is kept. Options: (a) in `lost_row`, with an exception while the list loads; (b) in a field of its own, `Resources.wanted_row`, given to `lost_row` when the first list comes. Taken: (b): the updates of the other watches do not touch it, and another kind or context drops it with the rest of `Resources`.
+    - The row is gone from the new list. Options: (a) the first row for every kind; (b) the first row, but the newest for Events. Taken: (b): Events always open at the newest.
+    - The retry fails too. Options: (a) forget the row; (b) keep it until a list comes. Taken: (b): a cut of more than 30 s needs several retries.
+    - A moving key on the failure itself. Options: (a) it forgets the row; (b) it does nothing, as before. Taken: (b): no key moves there. While the list loads it forgets the row.
+    - A filter changed on the failure. Options: (a) come back to the first of the old rows; (b) forget the row, and drop the old rows that nobody sees. Taken: (b): the user never chose that row; Events would open at the oldest.
+    - The detail popup of an event. Options: (a) open it again with its row; (b) leave it closed, as before. Taken: (b): the box asks for the row only.
 
 - [ ] "Terminal too small" does not offer `q` while a write runs (from the test of Phase 6, 2026-12-29)
   - Why: `too_small` (`src/ui.rs`) always draws `q  quit`, but `q` does nothing while a dialog is `Sending` or `Draining` (`is_running`, `src/app/confirm.rs`). Seen on a kind cluster at 70×20 during a drain.

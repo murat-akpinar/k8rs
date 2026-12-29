@@ -279,6 +279,7 @@
 - Let the row keys do nothing where Resources has no table
 - Open no filter prompt before the first load on Pods and Resources
 - Open no namespace picker before the first load on Pods and Resources
+- Keep the selected row of Resources over a retry
 
 ### Maintenance
 

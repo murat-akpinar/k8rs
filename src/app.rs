@@ -596,13 +596,16 @@ fn view_open(app: &App) -> bool {
     app.log.is_some() || app.describe.is_some() || app.yaml.is_some()
 }
 
+fn selected_key(app: &App) -> Option<(String, String)> {
+    row_keys(app).into_iter().nth(app.selected)
+}
+
 fn keeping_selection(app: &mut App, change: impl FnOnce(&mut App)) {
     let detail = app.detail;
-    let selected = |app: &App| row_keys(app).into_iter().nth(app.selected);
     let before = app
         .lost_row
         .take()
-        .or_else(|| selected(app).map(|key| (key, detail)));
+        .or_else(|| selected_key(app).map(|key| (key, detail)));
     change(app);
     if let Some((key, detail)) = before {
         let keys = row_keys(app);
@@ -805,6 +808,12 @@ fn set_filter(app: &mut App, change: impl FnOnce(&mut String)) {
         find_from_top(app);
     } else {
         app.selected = 0;
+        app.resources.wanted_row = None;
+        // The rows kept under a failure are not seen: the first one is not a choice to come back to.
+        if app.tab == Tab::Resources && kind_failed(&app.resources) {
+            app.resources.rows.clear();
+            app.resources.listed = false;
+        }
     }
 }
 
@@ -816,6 +825,7 @@ fn step_filtered(app: &mut App, by: isize) {
         return;
     }
     app.selected = moved(app.selected, table_len(app), by);
+    app.resources.wanted_row = None;
 }
 
 fn filter_key(app: &mut App, code: KeyCode) {
@@ -946,6 +956,12 @@ fn open_picker(app: &mut App) {
 }
 
 fn table_key(app: &mut App, code: KeyCode, len: usize) {
+    if matches!(
+        code,
+        KeyCode::Up | KeyCode::Down | KeyCode::Char('j' | 'k' | 'g' | 'G')
+    ) {
+        app.resources.wanted_row = None;
+    }
     match code {
         KeyCode::Char('j') | KeyCode::Down => app.selected = moved(app.selected, len, 1),
         KeyCode::Char('k') | KeyCode::Up => app.selected = moved(app.selected, len, -1),
@@ -975,6 +991,7 @@ fn go_to(app: &mut App, tab: Tab) {
         close_reports(app);
     }
     app.pods_of = None;
+    app.resources.wanted_row = None;
     app.drain.stale |= tab == Tab::Overview;
     (app.tab, app.selected) = (tab, 0);
     resume_view(app);
@@ -4225,6 +4242,239 @@ mod tests {
             press(&mut a, KeyCode::Char('d'));
             assert_eq!(open_views(&a), (true, false, false), "{:?}: back", kind());
         }
+    }
+
+    fn named_rows(names: &[&str]) -> KindUpdate<TableRow> {
+        KindUpdate::Listed(names.iter().map(|n| table_row("lab", n)).collect())
+    }
+
+    fn list(a: &mut App, names: &[&str]) {
+        let id = a.resources.id;
+        apply_kind(a, id, named_rows(names));
+    }
+
+    fn fail_kind(a: &mut App) {
+        let id = a.resources.id;
+        apply_kind(a, id, KindUpdate::Failed(failure(ApiFailure::Unreachable)));
+    }
+
+    fn selected_row(a: &App) -> &str {
+        &visible_rows(&a.resources)[a.selected].name
+    }
+
+    type Named = (&'static str, fn(&mut App));
+
+    const RETRIES: [Named; 2] = [
+        ("r", |a| press(a, KeyCode::Char('r'))),
+        ("timer", |a| {
+            let id = a.resources.id;
+            retry_kind(a, id);
+        }),
+    ];
+
+    // `b` of `a b c` is selected, the list failed, and it is asked for again.
+    fn retried(id: KindId, retry: fn(&mut App)) -> App {
+        let mut a = failed_after_list(id, ApiFailure::Unreachable);
+        retry(&mut a);
+        assert!(a.kind_request.take().is_some() && a.resources.rows.is_empty());
+        a
+    }
+
+    #[test]
+    fn a_retry_selects_the_same_row_again() {
+        for (why, retry) in RETRIES {
+            for id in [KindId::Deployment, KindId::Event] {
+                let mut a = retried(id, retry);
+                list(&mut a, &["0", "a", "b", "c"]);
+                assert_eq!(selected_row(&a), "b", "{why} {id:?}");
+            }
+
+            let mut a = retried(KindId::Deployment, retry);
+            apply_pods(&mut a, KindUpdate::Listed(vec![]));
+            apply_nodes(&mut a, KindUpdate::Listed(vec![]));
+            refresh_problems(&mut a, Timestamp::UNIX_EPOCH);
+            list(&mut a, &["0", "a", "b", "c"]);
+            assert_eq!(selected_row(&a), "b", "{why}: after other updates");
+
+            let mut a = retried(KindId::Deployment, retry);
+            fail_kind(&mut a);
+            retry(&mut a);
+            list(&mut a, &["0", "a", "b", "c"]);
+            assert_eq!(selected_row(&a), "b", "{why}: the second retry");
+        }
+    }
+
+    #[test]
+    fn a_retry_starts_at_the_first_row_when_the_selected_one_is_gone() {
+        for (why, retry) in RETRIES {
+            let mut a = retried(KindId::Deployment, retry);
+            list(&mut a, &["0", "a", "c"]);
+            assert_eq!(selected_row(&a), "0", "{why}");
+            list(&mut a, &["0", "a", "b", "c"]);
+            assert_eq!(selected_row(&a), "0", "{why}: it came back too late");
+
+            let mut a = retried(KindId::Event, retry);
+            list(&mut a, &["0", "a", "c"]);
+            assert_eq!(selected_row(&a), "c", "{why}: events open at the newest");
+
+            let mut a = retried(KindId::Deployment, retry);
+            list(&mut a, &[]);
+            assert_eq!(a.selected, 0, "{why}: an empty list");
+        }
+    }
+
+    #[test]
+    fn a_retry_under_an_open_view_comes_back_to_its_row() {
+        let open = || {
+            let mut a = connected(resources());
+            list(&mut a, &["a", "b", "c"]);
+            a.selected = 1;
+            press(&mut a, KeyCode::Char('d'));
+            assert!(a.describe.is_some());
+            a
+        };
+        let timer = RETRIES[1].1;
+        let mut a = open();
+        fail_kind(&mut a);
+        timer(&mut a);
+        list(&mut a, &["0", "a", "b", "c"]);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(selected_row(&a), "b");
+
+        let mut a = open();
+        fail_kind(&mut a);
+        timer(&mut a);
+        press(&mut a, KeyCode::Esc);
+        list(&mut a, &["0", "a", "b", "c"]);
+        assert_eq!(selected_row(&a), "b", "closed before the answer");
+
+        let mut a = open();
+        list(&mut a, &["a", "c"]);
+        fail_kind(&mut a);
+        timer(&mut a);
+        list(&mut a, &["0", "a", "b", "c"]);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(selected_row(&a), "b", "it was gone before the failure");
+    }
+
+    #[test]
+    fn what_the_user_does_while_a_retry_loads_forgets_the_row() {
+        let do_it: [Named; 13] = [
+            ("another kind and back", |a| {
+                press(a, KeyCode::Right);
+                press(a, KeyCode::Left);
+            }),
+            ("another group and back", |a| {
+                shift(a, KeyCode::Right);
+                shift(a, KeyCode::Left);
+            }),
+            ("another tab and back", |a| {
+                press(a, KeyCode::Char('3'));
+                press(a, KeyCode::Char('6'));
+            }),
+            ("a namespace", |a| {
+                press(a, KeyCode::Char('n'));
+                press(a, KeyCode::Enter);
+            }),
+            ("a filter", |a| {
+                press(a, KeyCode::Char('/'));
+                press(a, KeyCode::Char('b'));
+                press(a, KeyCode::Backspace);
+                press(a, KeyCode::Enter);
+            }),
+            ("an arrow in the filter prompt", |a| {
+                press(a, KeyCode::Char('/'));
+                press(a, KeyCode::Up);
+                press(a, KeyCode::Enter);
+            }),
+            ("j", |a| press(a, KeyCode::Char('j'))),
+            ("k", |a| press(a, KeyCode::Char('k'))),
+            ("g", |a| press(a, KeyCode::Char('g'))),
+            ("G", |a| press(a, KeyCode::Char('G'))),
+            ("down", |a| press(a, KeyCode::Down)),
+            ("up", |a| press(a, KeyCode::Up)),
+            ("another context", |a| {
+                reset_for_context(a, "other".into());
+                *a = connected(std::mem::replace(a, app()));
+                resume_view(a);
+            }),
+        ];
+        for (retry_by, retry) in RETRIES {
+            for (why, act) in do_it {
+                let mut a = retried(KindId::Deployment, retry);
+                act(&mut a);
+                list(&mut a, &["0", "a", "b", "c"]);
+                assert_eq!(selected_row(&a), "0", "{retry_by}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn esc_on_a_kept_filter_while_a_retry_loads_forgets_the_row() {
+        for (why, retry) in RETRIES {
+            let mut a = failed_after_list(KindId::Deployment, ApiFailure::Unreachable);
+            (a.resources.row_filter, a.selected) = ("b".into(), 0);
+            retry(&mut a);
+            list(&mut a, &["0b", "a", "b"]);
+            assert_eq!(selected_row(&a), "b", "{why}: the filter stays");
+
+            fail_kind(&mut a);
+            retry(&mut a);
+            press(&mut a, KeyCode::Esc);
+            list(&mut a, &["0b", "a", "b"]);
+            assert_eq!(selected_row(&a), "0b", "{why}");
+        }
+    }
+
+    #[test]
+    fn a_filter_changed_on_a_failure_forgets_the_row() {
+        let ways: [Named; 2] = [
+            ("esc on a kept filter", |a| press(a, KeyCode::Esc)),
+            ("text in an open prompt", |a| {
+                a.typing = true;
+                press(a, KeyCode::Backspace);
+                press(a, KeyCode::Enter);
+            }),
+        ];
+        for (retry_by, retry) in RETRIES {
+            for (why, change) in ways {
+                for (id, want) in [(KindId::Deployment, "0"), (KindId::Event, "c")] {
+                    let mut a = failed_after_list(id, ApiFailure::Unreachable);
+                    (a.resources.row_filter, a.selected) = ("b".into(), 0);
+                    change(&mut a);
+                    retry(&mut a);
+                    list(&mut a, &["0", "a", "b", "c"]);
+                    assert_eq!(selected_row(&a), want, "{retry_by}: {why} {id:?}");
+                }
+            }
+        }
+        let mut a = failed_after_list(KindId::Event, ApiFailure::Unreachable);
+        a.resources.row_filter = "b".into();
+        press(&mut a, KeyCode::Esc);
+        list(&mut a, &["0", "a", "b", "c"]);
+        assert_eq!(selected_row(&a), "c", "the same watch lists again");
+    }
+
+    #[test]
+    fn a_late_list_of_resources_does_not_move_the_selection_of_another_tab() {
+        let mut a = retried(KindId::Deployment, RETRIES[0].1);
+        press(&mut a, KeyCode::Char('3'));
+        a.pods = ["a", "b", "c"].map(|name| pod("lab", name)).into();
+        a.selected = 2;
+        list(&mut a, &["a", "b"]);
+        assert_eq!((a.selected, a.lost_row.is_none()), (2, true));
+    }
+
+    #[test]
+    fn keys_that_do_nothing_on_a_failure_do_not_forget_the_row() {
+        let mut a = retried(KindId::Deployment, RETRIES[0].1);
+        fail_kind(&mut a);
+        for key in ['j', 'k', 'g', 'G'] {
+            press(&mut a, KeyCode::Char(key));
+        }
+        press(&mut a, KeyCode::Char('r'));
+        list(&mut a, &["0", "a", "b"]);
+        assert_eq!(selected_row(&a), "b");
     }
 
     #[test]
