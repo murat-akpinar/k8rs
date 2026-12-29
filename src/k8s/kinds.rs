@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
@@ -15,6 +16,7 @@ use super::gateway::GatewayKind;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
+use super::label_filter::bounded_labels;
 use super::network_policies::NetworkPolicyRow;
 use super::services::{PodSelector, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow};
@@ -63,6 +65,8 @@ pub struct TableRow {
     pub sort: Option<Timestamp>,
     // The whole text a row's popup shows, where the kind has one.
     pub detail: Option<String>,
+    // For the label filter only, never drawn.
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,6 +421,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         ages: row.ages(),
         sort: row.sort(),
         detail: row.detail(),
+        labels: BTreeMap::new(),
     }
 }
 
@@ -425,6 +430,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
     row.uid.clone_from(&obj.meta().uid);
+    row.labels = bounded_labels(obj.meta().labels.as_ref());
     mark_deleted(&mut row, obj.meta());
     row
 }

@@ -152,7 +152,7 @@ list protects a context: writes stay off there until you type its name.
 
 | Key | Action | Where |
 |---|---|---|
-| `/` | filter by name, or by label in Nodes and Pods (`app=web`) | Nodes, Pods, Resources |
+| `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources |
 | `n` | pick a namespace, or all | Pods, Resources |
 | `l` | logs | a pod in Pods or Problems |
 | `d` | describe | Nodes, Pods, Problems, most kinds in Resources |

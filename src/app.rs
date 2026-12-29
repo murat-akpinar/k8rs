@@ -13,7 +13,7 @@ use crate::cert_report::CertRow;
 use crate::forward::End;
 use crate::k8s::{
     Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData,
-    RowFilter, TableRow, apply_update, apply_watched, bounded, by_key, name_matches, strip_control,
+    RowFilter, TableRow, apply_update, apply_watched, bounded, by_key, strip_control,
     trim_events_keeping,
 };
 use crate::marks::Marks;
@@ -323,8 +323,9 @@ fn numbered(c: char) -> Option<Tab> {
 }
 
 pub fn filter_rows<'a>(rows: &'a [TableRow], query: &str) -> Vec<&'a TableRow> {
+    let filter = RowFilter::of(query);
     rows.iter()
-        .filter(|r| name_matches(&r.name, query))
+        .filter(|r| filter.takes(&r.name, &r.labels))
         .collect()
 }
 
@@ -918,7 +919,10 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::k8s::{ApiFailure, Clashes, KINDS, KindId, KindLoaded, ReportUpdate, bounded};
+    use crate::k8s::{
+        ApiFailure, Clashes, DeploymentRow, EventListRow, GatewayKind, KINDS, KindId, KindLoaded,
+        ReportUpdate, bounded, gateway_row, row_of,
+    };
     use crate::theme::{Flavour, theme};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::KeyEventState;
@@ -2472,13 +2476,6 @@ mod tests {
     }
 
     #[test]
-    fn name_matches_the_name_only_ignoring_case() {
-        assert!(name_matches("web-7d4", "Web"));
-        assert!(!name_matches("web-7d4", "lab"));
-        assert!(name_matches("web-7d4", ""));
-    }
-
-    #[test]
     fn filter_rows_match_the_name_only() {
         let row = |ns: &str, name: &str| TableRow {
             namespace: Some(ns.into()),
@@ -3450,6 +3447,117 @@ mod tests {
             assert_ne!(a.resources.kind, KindId::Deployment);
             assert_eq!(a.resources.row_filter, "");
         }
+    }
+
+    // `api` without labels, `web-1` and `web-2` with app=web, read as objects of the kind.
+    fn labelled_rows(kind: KindId) -> App {
+        let mut a = connected(app());
+        a.tab = Tab::Resources;
+        resources::select_kind(&mut a, kind);
+        let web = || serde_json::json!({"app": "web"});
+        let object = |name: &str, labels| {
+            serde_json::json!({"involvedObject": {},
+                "metadata": {"name": name, "namespace": "demo", "labels": labels}})
+        };
+        let objects = [
+            object("api", serde_json::json!({})),
+            object("web-1", web()),
+            object("web-2", web()),
+        ];
+        let rows = objects.map(|o| match kind {
+            KindId::Gateway => {
+                gateway_row(GatewayKind::Gateway, &serde_json::from_value(o).unwrap())
+            }
+            KindId::Event => row_of::<EventListRow>(&serde_json::from_value(o).unwrap()),
+            _ => row_of::<DeploymentRow>(&serde_json::from_value(o).unwrap()),
+        });
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(rows.into()));
+        a
+    }
+
+    fn row_filter_typed(kind: KindId, text: &str) -> App {
+        let mut a = labelled_rows(kind);
+        press(&mut a, KeyCode::Char('/'));
+        type_text(&mut a, text);
+        a
+    }
+
+    fn shown(a: &App) -> Vec<&str> {
+        let rows = visible_rows(&a.resources);
+        rows.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    const LABELLED_KINDS: [KindId; 3] = [KindId::Deployment, KindId::Event, KindId::Gateway];
+
+    #[test]
+    fn a_label_text_narrows_the_rows_of_a_kind_and_both_esc_undo_it() {
+        for kind in LABELLED_KINDS {
+            for (text, want) in [
+                ("app=web", &["web-1", "web-2"][..]),
+                ("app!=web", &["api"]),
+                ("app=we", &[]),
+                ("=web", &[]),
+                ("WEB-2", &["web-2"]),
+            ] {
+                let mut a = row_filter_typed(kind, text);
+                assert_eq!(shown(&a), want, "{kind:?} {text}");
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((a.typing, shown(&a).len()), (false, 3), "{kind:?} {text}");
+
+                let mut a = row_filter_typed(kind, text);
+                press(&mut a, KeyCode::Enter);
+                assert_eq!(shown(&a), want, "{kind:?} {text}");
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((shown(&a).len(), a.selected), (3, 0), "{kind:?} {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_a_group_and_a_context_change_drop_the_label_filter() {
+        for modifiers in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            let mut a = row_filter_typed(KindId::Deployment, "app=web");
+            press(&mut a, KeyCode::Enter);
+            handle_key(&mut a, KeyEvent::new(KeyCode::Right, modifiers));
+            assert_ne!(a.resources.kind, KindId::Deployment);
+            assert_eq!(a.resources.row_filter, "");
+            resources::select_kind(&mut a, KindId::Deployment);
+            assert_eq!(a.resources.row_filter, "", "nor does it come back");
+        }
+        let mut a = row_filter_typed(KindId::Deployment, "app=web");
+        reset_for_context(&mut a, "other".into());
+        assert_eq!(a.resources.row_filter, "");
+    }
+
+    #[test]
+    fn d_opens_the_row_a_label_filter_left_on_screen() {
+        let mut a = row_filter_typed(KindId::Deployment, "app=web");
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('d'));
+        let title = subject_of(&a).map(|s| s.title());
+        assert_eq!(title.as_deref(), Some("Deployment · demo/web-2"));
+    }
+
+    #[test]
+    fn a_row_that_loses_its_label_leaves_the_filtered_table() {
+        let mut a = row_filter_typed(KindId::Deployment, "app=web");
+        press(&mut a, KeyCode::Down);
+        let db = serde_json::json!({"metadata":
+            {"name": "web-2", "namespace": "demo", "labels": {"app": "db"}}});
+        let db = row_of::<DeploymentRow>(&serde_json::from_value(db).unwrap());
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Applied(db));
+        assert_eq!((shown(&a), a.selected), (vec!["web-1"], 0));
+    }
+
+    // An RBAC name may hold a `=`, which makes the text a label.
+    #[test]
+    fn a_name_with_an_equals_sign_is_found_by_its_other_parts() {
+        let rows = [table_row("lab", "team=web")];
+        assert_eq!(filter_rows(&rows, "team=web").len(), 0);
+        assert_eq!(filter_rows(&rows, "team").len(), 1);
     }
 
     #[test]

@@ -795,7 +795,7 @@ mod tests {
     use crate::app::{
         Tab, apply_kind, apply_owner, apply_pods, handle_key, refresh_owner, reset_for_context,
     };
-    use crate::k8s::{KindUpdate, TableRow};
+    use crate::k8s::{DeploymentRow, KindUpdate, TableRow, row_of};
     use crate::marks::Marks;
     use crate::owner::Standing;
     use crate::theme::{Flavour, theme};
@@ -1407,6 +1407,26 @@ mod tests {
             let asked = a.confirm.map(|c| c.op.object().name.to_owned());
             assert_eq!(asked.as_deref(), Some("web"), "popup {detail}");
         }
+    }
+
+    #[test]
+    fn restart_acts_on_the_workload_a_label_filter_left_on_screen() {
+        let mut a = app(Tab::Resources);
+        let rows = ["api", "db", "web"].map(|name| {
+            let object = json!({"metadata": {"name": name, "namespace": "lab",
+                "uid": format!("u-{name}"), "labels": {"app": name}}});
+            row_of::<DeploymentRow>(&from_value(object).unwrap())
+        });
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(rows.into()));
+        press(&mut a, KeyCode::Char('/'));
+        for c in "app=web".chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('t'));
+        let asked = a.confirm.map(|c| c.op.object().name.to_owned());
+        assert_eq!(asked.as_deref(), Some("web"));
     }
 
     fn can_delete() -> OpAnswer {

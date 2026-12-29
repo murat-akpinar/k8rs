@@ -3067,7 +3067,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - While typing, a text longer than the row is cut at its start, in every `/` prompt (or at its end as before: the letters being typed were then hidden, which two labels reach at 80 columns).
     - The help popup still says `filter by name`: only "Name the new keys" may change the tests that hold it. Both READMEs and `docs/screens.md` name labels.
 
-- [ ] Filter the Resources tables by label
+- [x] Filter the Resources tables by label
   - Uses: `RowFilter`, `filtered_list` (box above); `filter_rows`, `visible_rows`, `row_of` (`src/k8s/kinds.rs:423`), `gateway_row` (`src/k8s/gateway.rs:500`), `message`, `command` (`src/ui/resources.rs`)
   - Produces: `TableRow.labels: BTreeMap<String, String>`, set in `row_of` and `gateway_row`, never drawn, keys and values through `bounded` as in the box above
   - Keys: none new.
@@ -3075,6 +3075,10 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Edge cases: Events are filtered like every other kind: their rows are made from the whole object (`row_of::<EventListRow>`, `src/main.rs:1367`). `slim_event`, which drops the labels, is only used for the describe view and the Problems store (`src/main.rs:492`, 1585). An RBAC name may hold `=`: such a name can then only be found by its other parts.
   - Acceptance: a failing test first for one built-in kind, an event with a label and one Gateway API kind; the older `filter_rows` tests stay; undone by `Esc`, a kind change and a group change with a label text
   - Acceptance: compared live with `kubectl get deployments -A -l …` and `kubectl get services -A -l …`; `tui-snapshot` of one
+  - Decided by recommendation (unattended run), user to review:
+    - Two labels, a `!=` and an unfinished text read as on Pods: `No row matches a=b,c!=d.`, `Write a label as key=value.` (or one sentence for all: wrong for a `!=`).
+    - A name without a match keeps its one line, `No name contains "zzz".`, without `esc  clear the filter` (or the lines of Pods for both: this box is about labels, and `No row name contains` reads worse).
+    - An unfinished text on Events keeps `--sort-by` before `| grep`, as a name does (or no `--sort-by`: then the rows would come in another order).
 
 - [ ] Sort the pods by restarts or age
   - Why: "what restarts most" and "what is new" are the two questions a long pod list is read for.
@@ -3197,6 +3201,12 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
   - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
   - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
+
+- [ ] Show the `/` prompt in Resources (from the work on "Filter the Resources tables by label", 2026-12-29)
+  - Why: Pods and Nodes draw the typed text with its cursor in the last row and count `4 of 33 match`; Resources shows it only in the `$` line, which writes labels the short way. A comma or space at the end of `app=web,` is typed but seen nowhere, and nothing says that a label can be typed.
+  - Uses: `draw_filter_prompt` (`src/ui.rs`), `draw_table_pane`, `draw_rows`, `kind_title` (`src/ui/resources.rs`)
+  - Ask the user first: the prompt takes one row of the table at 80×24, where the summary is already below it (proposed: draw it as on Pods, only while a filter is typed or kept), and the title counts `1 of 4 match`.
+  - Acceptance: a failing test first at 80×24 and 120×36: the prompt while typing and after `Enter`, gone after `Esc`; the note of hidden columns and the last row stay visible; `docs/screens.md` drawn in the same commit
 
 - [ ] Name the new keys in the key line and the help popup
   - **Needs the user** before the commit: it changes what older tests expect (CLAUDE.md, Workflow 2). No other box waits for it, only the closure.

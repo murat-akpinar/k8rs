@@ -10,15 +10,15 @@ use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap}
 use super::failure::{NO_LOGIN, retrying};
 use super::pods::draw_picker;
 use super::{
-    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, popup_block,
-    selectable_table, tab_row, titled_block,
+    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, no_match_lines,
+    popup_block, selectable_table, tab_row, titled_block,
 };
 use crate::app::{
     App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
 };
 use crate::k8s::{
-    Fact, KindEntry, KindId, KindLoaded, Mark, ShellCommand, TableRow, columns, filtered_command,
-    has_describe, has_yaml, pods_mark, with_pods,
+    Fact, KindEntry, KindId, KindLoaded, Mark, RowFilter, ShellCommand, TableRow, columns,
+    filtered_list, has_describe, has_yaml, pods_mark, with_pods,
 };
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -150,18 +150,24 @@ fn cell_style(t: &Theme, head: &str, cell: &str, mark: Mark) -> Style {
     }
 }
 
-fn message(r: &Resources, entry: &KindEntry, scope: Option<&str>) -> Option<String> {
+fn message(r: &Resources, entry: &KindEntry, scope: Option<&str>) -> Option<Vec<(String, bool)>> {
+    let one = |text| Some(vec![(text, true)]);
     match kind_state(r) {
-        None => return Some(format!("◌ Loading {}…", entry.kubectl)),
+        None => return one(format!("◌ Loading {}…", entry.kubectl)),
         Some(KindLoaded::Ready(_)) if visible_rows(r).is_empty() => {}
         _ => return None,
     }
-    Some(match (r.row_filter.as_str(), entry.namespaced, scope) {
+    one(match (r.row_filter.as_str(), entry.namespaced, scope) {
         ("", true, Some(ns)) => format!("No {} in namespace {ns}.", entry.kubectl),
         ("", true, None) => format!("No {} in any namespace.", entry.kubectl),
         ("", false, _) => format!("No {} in this cluster.", entry.kubectl),
+        (filter, ..) if by_label(filter) => return Some(no_match_lines("row", filter)),
         (filter, ..) => format!("No name contains \"{filter}\"."),
     })
+}
+
+fn by_label(filter: &str) -> bool {
+    !matches!(RowFilter::of(filter), RowFilter::Name(_))
 }
 
 fn scope_phrase(entry: &KindEntry, scope: Option<&str>) -> String {
@@ -212,9 +218,13 @@ pub(super) fn command(app: &App) -> ShellCommand {
             };
             let base = ShellCommand::from("kubectl get")
                 .word(kind.kubectl)
-                .join(&scope_args(kind, scope))
-                .then(sort);
-            filtered_command(base, &r.row_filter)
+                .join(&scope_args(kind, scope));
+            match RowFilter::of(&r.row_filter) {
+                RowFilter::Labels(_) => filtered_list(base, &r.row_filter).then(sort),
+                RowFilter::Name(_) | RowFilter::Unfinished => {
+                    filtered_list(base.then(sort), &r.row_filter)
+                }
+            }
         }
     }
 }
@@ -445,8 +455,8 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     if let Some((_, lines)) = &blocked {
         return draw_state_block(frame, inner, lines, app);
     }
-    if let Some(text) = message(r, kind, app.scope.as_deref()) {
-        return draw_message(frame, inner, &[(text, true)], t);
+    if let Some(lines) = message(r, kind, app.scope.as_deref()) {
+        return draw_message(frame, inner, &lines, t);
     }
     draw_rows(frame, area, inner, app, &rows);
 }
@@ -1497,6 +1507,58 @@ mod tests {
             a.resources.row_filter = filter.into();
             assert_eq!(command(&a), format!("kubectl get deployments -A | {grep}"));
         }
+    }
+
+    #[test]
+    fn a_label_filter_is_an_l_flag_in_the_dollar_line() {
+        for (kind, filter, want) in [
+            (KindId::Deployment, "app=web", "deployments -A -l app=web"),
+            (KindId::Deployment, "a!=b", "deployments -A -l 'a!=b'"),
+            (KindId::StorageClass, "a=b", "storageclasses -l a=b"),
+            (
+                KindId::Event,
+                "app=web",
+                "events -A -l app=web --sort-by=.lastTimestamp",
+            ),
+            (
+                KindId::Event,
+                "web",
+                "events -A --sort-by=.lastTimestamp | grep -i web",
+            ),
+            (
+                KindId::Event,
+                "=web",
+                "events -A --sort-by=.lastTimestamp | grep -i '=web'",
+            ),
+        ] {
+            let mut a = loaded(vec![]);
+            a.resources.kind = kind;
+            a.resources.row_filter = filter.into();
+            assert_eq!(command(&a), format!("kubectl get {want}"));
+        }
+    }
+
+    #[test]
+    fn a_label_filter_without_a_row_says_what_it_looked_for() {
+        let whole = "A label needs its whole value: app=web.";
+        for (filter, main, hint) in [
+            ("app=we", "No row has the label app=we.", true),
+            ("app=we,a!=b", "No row matches app=we,a!=b.", true),
+            ("=web", "Write a label as key=value.", false),
+        ] {
+            let mut a = loaded(vec![row("lab", "web", &["1/1"])]);
+            a.resources.row_filter = filter.into();
+            for (w, h) in [(80, 24), (120, 36)] {
+                let lines = screen(w, h, &a);
+                assert!(contains(&lines, main), "{lines:#?}");
+                assert_eq!(contains(&lines, whole), hint, "{lines:#?}");
+                assert!(contains(&lines, "esc  clear the filter"), "{lines:#?}");
+            }
+        }
+        let mut a = loaded(vec![row("lab", "web", &["1/1"])]);
+        a.resources.row_filter = "zzz".into();
+        let lines = screen(80, 24, &a);
+        assert!(contains(&lines, "No name contains \"zzz\"."), "{lines:#?}");
     }
 
     #[test]

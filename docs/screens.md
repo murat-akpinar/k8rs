@@ -133,7 +133,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
-| `/` | filter by name, or by label in Nodes and Pods (`app=web`); in Resources, by object name | Nodes, Pods, Resources |
+| `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
@@ -2147,7 +2147,7 @@ A kind has its sub-tab only once its box has landed; there are no "coming soon" 
 ### Rules
 
 - **One watch.** Only the selected kind is watched; moving to another kind drops the old watch. The sub-tabs show no counts.
-- **Filter.** `/` filters the object names with `name_matches`; a kind or group change drops the filter.
+- **Filter.** `/` filters by object name, or by label with a `=`, as on Pods (Filter by label); a kind or group change drops the filter. On Events the labels are those of the event, not of its object. An RBAC name may hold a `=`: such a name is found by its other parts only.
 - **Title.** `Kind · short · scope · count`, where scope is `all namespaces`, `namespace shop`, or `cluster-wide`. A cluster-scoped kind ignores `n` and has no `ns` in the header. For a namespaced kind with one namespace chosen, the header says `ns shop`, as on Pods.
 - **Columns.** Those of `kubectl get <kind> -A`, in kubectl's order. Columns that do not fit are hidden from the right, but `AGE` is always kept; a `→` line under the rows names every hidden column and that a wider terminal shows them. Each kind box adds only its own columns, states and `$` line.
 - **Key line.** `←/→ kind` and `⇧←/→ group` first, then the keys of the row, only the detail keys the kind has, `? help  q quit` last; a hint that does not fit is dropped as under Sub-tabs.
@@ -2200,6 +2200,35 @@ In-table state **loading**, 80×24:
 ```
 
 **Empty** is drawn above (IngressClasses).
+
+**No row has the label** (drawn 2026-12-29 in an unattended run, not yet seen by the user), 80×24. `=web` reads `Write a label as key=value.` in its place, and the `$` line then keeps `| grep`. For Events `-l` stands before `--sort-by`: `$ kubectl get events -A -l app=web --sort-by=.lastTimestamp`.
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Workloads   Network   Storage   Config   Access   Events
+ ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
+╭─ Deployments · deploy · all namespaces · 0 ──────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                         No row has the label app=we.                         │
+│                    A label needs its whole value: app=web.                   │
+│                                                                              │
+│                             esc  clear the filter                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get deployments -A -l app=we                          kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
 
 **Denied (403)**: the block names the verb and the resource; the rest of the app keeps working, so the header stays connected. 80×24:
 

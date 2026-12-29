@@ -4,7 +4,7 @@ use kube::core::{Expression, Selector, SelectorExt};
 
 use super::{ShellCommand, bounded, filtered_command};
 
-pub fn name_matches(name: &str, query: &str) -> bool {
+fn name_matches(name: &str, query: &str) -> bool {
     name.to_lowercase().contains(&query.to_lowercase())
 }
 
@@ -81,6 +81,13 @@ pub(super) fn bounded_labels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_matches_the_name_only_ignoring_case() {
+        assert!(name_matches("web-7d4", "Web"));
+        assert!(!name_matches("web-7d4", "lab"));
+        assert!(name_matches("web-7d4", ""));
+    }
 
     fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         let owned = |(k, v): &(&str, &str)| ((*k).to_owned(), (*v).to_owned());

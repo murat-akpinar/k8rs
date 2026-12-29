@@ -155,7 +155,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 
 | Tuş | İşlem | Nerede |
 |---|---|---|
-| `/` | ada göre, Nodes ve Pods içinde etikete göre de (`app=web`) filtrele | Nodes, Pods, Resources |
+| `/` | ada ya da etikete göre (`app=web`) filtrele | Nodes, Pods, Resources |
 | `n` | namespace seç veya hepsi | Pods, Resources |
 | `l` | loglar | Pods veya Problems'taki bir pod |
 | `d` | describe | Nodes, Pods, Problems, Resources'taki çoğu tür |

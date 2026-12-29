@@ -4,6 +4,7 @@ use kube::core::DynamicObject;
 use kube::{Api, Client};
 
 use super::kinds::{Mark, TableRow, mark_deleted};
+use super::label_filter::bounded_labels;
 use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
@@ -514,6 +515,7 @@ pub fn gateway_row(kind: GatewayKind, obj: &DynamicObject) -> TableRow {
         mark,
         summary: plain(&text, &facts),
         cells,
+        labels: bounded_labels(obj.metadata.labels.as_ref()),
         ..TableRow::default()
     };
     mark_deleted(&mut row, &obj.metadata);

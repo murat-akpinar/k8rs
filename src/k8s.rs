@@ -68,7 +68,7 @@ pub use kinds::{
     KINDS, KindEntry, KindGroup, KindId, KindRow, Mark, TableRow, columns, has_describe, has_yaml,
     row_of, row_order,
 };
-pub use label_filter::{RowFilter, filtered_list, name_matches};
+pub use label_filter::{RowFilter, filtered_list};
 pub use logs::{
     LOG_LINE_MAX, LOG_TAIL, LogBuffer, LogSpec, LogTarget, RunState, Signal, cut_line,
     default_container, log_targets, stream_logs,
