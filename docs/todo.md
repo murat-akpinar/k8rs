@@ -4033,9 +4033,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - How `the_port_of_a_forward_that_was_left…` gets rid of the other programs. Options: try again when the port is in use, a lock that every test which starts a program takes, or a process of its own. Taken: a process of its own. Trying again would hide what it tests, and a lock is forgotten by the next test that starts a program. Without the wait it tests, it fails as often as before: 34 of 60 runs in both ways.
     - How `free_port` looks at a port. Options: listen and close as before, connect to it, or bind without listening. Taken: bind without listening; to connect would reach a stranger's program. Tried on Linux only.
 
-- [ ] The test of a port that is asked for again catches a missing wait every time (from the box above)
+- [x] The test of a port that is asked for again catches a missing wait every time (from the box above)
   - Why: with `over.closed().await` taken out of `begin_forward` (`src/main.rs`), `the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once` fails in only 34 of 60 runs, before and after the box above. It never fails without a reason.
   - Acceptance: without that wait it fails 40 of 40 times, with it it passes 40 of 40 times; what it expects stays
+  - Cause: the new step writes its audit line before it opens the port, and `record` (`src/ops.rs`) does that in `block_in_place`. Tokio may give the other tasks to another thread for that time, also with one worker, and the old forward then closes its port by luck. Read in the code, and seen in part: on a runtime of one thread that line panics with `can call blocking only when running on the multi-threaded runtime`.
+  - How it is now: before its five steps the test runs one step of a forward that was left and looks at the port in the same task, on the only worker, with no audit line between. The five steps and what they expect are the same.
+  - What showed it (2026-12-30, 4 runs at a time). Without the wait: failed 14 of 60 before the change and 40 of 40 after it, each time with `the step is over before the port is closed`. With the wait: passed 40 of 40.
+  - Decided by recommendation (unattended run), user to review:
+    - How the test sees a missing wait. Options: more steps in a row, a check in the product code that only tests use, or a look at the port right after the step. Taken: the look at the port. More steps only make luck less likely, and the product code stays as it is.
 
 - [ ] Split the functions over 50 lines (from the Phase 8 closure)
   - Measured on 04e20b4, without tests. Over the limit since this phase: `handle_key` 52 (`src/app.rs`), `send` 55 and `kubectl` 58 (`src/ops.rs`), `open_keys` 53 (`src/ui/help.rs`), `tab_hints` 51 (`src/ui.rs`). Already before it: `object` 71 (was 54) and `consequence` 56 (`src/ops.rs`), `drain_report` 52 and `drain_rows` 54 (`src/drain.rs`), `start` 54, `begin_op` 53 and `apply_msg` 51 (`src/main.rs`), `draw` 52 (`src/ui.rs`)

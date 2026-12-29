@@ -394,7 +394,7 @@ pub mod tests {
     }
 
     // It never listens there itself: a copy of that listener (see `comes_free`) would take the port.
-    fn is_free(port: u16) -> bool {
+    pub fn is_free(port: u16) -> bool {
         let socket = TcpSocket::new_v4().unwrap();
         socket.set_reuseaddr(true).unwrap();
         socket.bind((Ipv4Addr::LOCALHOST, port).into()).is_ok()

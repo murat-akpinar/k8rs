@@ -2949,7 +2949,7 @@ mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::drain::PodRef;
-    use crate::forward::tests::{comes_free, free_port};
+    use crate::forward::tests::{comes_free, free_port, is_free};
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
@@ -4383,6 +4383,22 @@ mod tests {
 
     const ALONE: &str = "K8RS_TEST_ALONE";
 
+    // Whether the port is free the moment the step of a forward that was left is over. The step and
+    // this look are one task on the only thread, so the forward cannot close it in between.
+    fn is_free_after_its_step(app: &App, runtime: &Runtime, local: u16) -> bool {
+        let ops = write_ops(app).unwrap();
+        let step = runtime.spawn(async move {
+            let (tx, _rx) = mpsc::channel();
+            let (_halt, halted) = watch::channel(Halt::Go);
+            let (forwards, left) = (ForwardTasks::default(), AtomicU64::new(1));
+            let to = (&forwards, &left, &tx);
+            let refused = begin_forward(&ops, &forward_to(local), (1, &halted), to).await;
+            assert!(refused.is_none(), "it did not open");
+            is_free(local)
+        });
+        runtime.block_on(step).unwrap()
+    }
+
     // It waits for the step of the old one, whose port must be free by then.
     #[test]
     fn the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once() {
@@ -4403,9 +4419,12 @@ mod tests {
         let log = scratch("forward-again");
         let local = free_port();
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let audit = || audit::AuditLog::new(Some(log.clone()));
+        give_ops_at(&mut app, &session.runtime, &url, audit());
+        let free = is_free_after_its_step(&app, &session.runtime, local);
+        assert!(free, "the step is over before the port is closed");
         for id in 1..=5 {
-            let audit = audit::AuditLog::new(Some(log.clone()));
-            give_ops_at(&mut app, &session.runtime, &url, audit);
+            give_ops_at(&mut app, &session.runtime, &url, audit());
             app.confirm_ids = id;
             let (op, step) = (forward_to(local), Step::Send);
             begin_op(&app, &session, OpRequest { id, op, step });
