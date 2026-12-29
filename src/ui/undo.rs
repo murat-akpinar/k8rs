@@ -16,7 +16,7 @@ const REST: &str = "Everything else in the pod template goes back as well.";
 const OTHERS: &str = "Other settings of the template differ.";
 
 // The end stays: that is where two versions of an image differ.
-pub(super) fn fit_start(text: &str, room: usize) -> String {
+pub fn fit_start(text: &str, room: usize) -> String {
     let rows = hard_wrap(text, room, room);
     if rows.len() < 2 {
         return text.to_owned();

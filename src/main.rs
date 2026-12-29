@@ -83,8 +83,8 @@ use crate::app::{
     apply_version, apply_yaml, cancel_confirm, connect_ops, forward_failed, forward_over,
     handle_key, handle_paste, open_contexts, ops_for, refresh_follow, refresh_forwards,
     refresh_owner, refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view,
-    retry_kind, retry_version, saw_confirm, saw_status, shell_over, wake_in, wants_retry,
-    wants_version_retry,
+    retry_kind, retry_version, saw_confirm, saw_status, say, shell_over, shown_name, wake_in,
+    wants_retry, wants_version_retry, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, MarkRequest, edit_over, edit_refused, give_back, lose_login,
@@ -196,6 +196,9 @@ const MODE_LOST: &str = "The settings of the terminal could not be put back.";
 const HALF_KEY: &str = "The editor did not open: a key was half read. Press m again.";
 const NO_SHELL_LINE: &str = "the audit log may have no line for the end of a shell";
 const NO_FORWARD_LINE: &str = "the audit log may have no line for the end of a forward";
+
+// The outcome behind it needs the rest of the row.
+const LATE_CONTEXT_MAX: usize = 24;
 
 const READER_STOP_TRIES: u32 = 10;
 const READER_STOP_WAIT: Duration = Duration::from_millis(50);
@@ -313,8 +316,8 @@ type ForwardTasks = Mutex<Vec<ForwardTask>>;
 struct OpTask {
     id: u64,
     step: Step,
-    // What to say when it has no answer by then.
-    no_answer: String,
+    // With the context it is for, as `App.raw_context` names it.
+    asked: (Op, String),
     handle: JoinHandle<Option<String>>,
     // Closes when this step is over; the next one waits for it.
     over: Option<oneshot::Receiver<()>>,
@@ -324,8 +327,11 @@ struct OpTask {
     halt: Option<watch::Sender<Halt>>,
     // A shell that is open or ends: leaving waits only for the line of its end.
     ends: bool,
-    answered: bool,
+    // Once it was read, with what to say of it without its dialog.
+    answered: Option<Late>,
 }
+
+type Late = Option<(Mark, String)>;
 
 // The watches of the open describe view; aborting them ends the forwarders too.
 struct DescribeTask {
@@ -760,7 +766,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let before = tasks.last_mut().and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
     check.inspect(|check| check.cut.abort());
-    let (tx, no_answer) = (session.tx.clone(), no_answer_yet(&op));
+    let (tx, asked) = (session.tx.clone(), (op.clone(), app.raw_context.clone()));
     let (halt, halted) = watch::channel(Halt::Go);
     let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
@@ -787,13 +793,13 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     tasks.push(OpTask {
         id,
         step,
-        no_answer,
+        asked,
         handle,
         over: Some(over),
         cut,
         halt: Some(halt),
         ends: false,
-        answered: false,
+        answered: None,
     });
 }
 
@@ -1020,10 +1026,57 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
         OpAnswer::Cancelled(_) => Step::Cancel,
         OpAnswer::Refused(_) => Step::Refuse,
     };
-    for task in session.op_tasks.borrow_mut().iter_mut() {
-        task.answered |= over && (task.id, task.step) == (id, step);
+    let mut tasks = session.op_tasks.borrow_mut();
+    for task in tasks.iter_mut().filter(|t| (t.id, t.step) == (id, step)) {
+        if over {
+            task.answered = Some(late_answer(&answer, &task.asked.0));
+        }
+        if is_left(session, id) {
+            say_late(app, task);
+        }
     }
-    apply_op(app, id, answer);
+    if !is_left(session, id) {
+        apply_op(app, id, answer);
+    }
+}
+
+// What the dialog would have said of a write. The reset of a context switch takes the dialog away,
+// and a line that was not drawn yet.
+fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
+    let mark = match answer {
+        // An opened forward is closed without a word.
+        OpAnswer::Sent(Ok(outcome)) if outcome.ok && matches!(op, Op::PortForward { .. }) => {
+            return None;
+        }
+        OpAnswer::Refused(logged) => {
+            let why = writes_off(logged.clone()).replace('\n', " ");
+            let name = op.object().label();
+            return Some((Mark::Error, format!("the {} of {name}: {why}", op.what())));
+        }
+        OpAnswer::Sent(Ok(outcome)) if outcome.ok => {
+            let is_logged = !outcome.message.contains('\n');
+            if is_logged { Mark::Ok } else { Mark::Warn }
+        }
+        OpAnswer::Drained(drained) => match drained.headline().0 {
+            Mark::Ok if drained.unlogged.is_some() => Mark::Warn,
+            mark => mark,
+        },
+        OpAnswer::Cancelled(logged) => {
+            let why = logged.clone().err()?;
+            return Some((Mark::Warn, lost_cancels(Some(why), 1)));
+        }
+        _ => Mark::Error,
+    };
+    unseen(answer, op).map(|text| (mark, text))
+}
+
+// It names the context, because another cluster may be open by now, and long names differ at the
+// end.
+fn say_late(app: &mut App, task: &OpTask) {
+    if let Some(Some((mark, text))) = &task.answered {
+        let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
+        say(app, *mark, &format!("In {context}: {text}"));
+    }
 }
 
 // Ends off the event loop, because the pod and the audit log may be slow; `ShellOver` brings the end.
@@ -1079,7 +1132,10 @@ fn on_shell_over(
 
 // After every draw: what the screen has said is not said again on leaving.
 fn forget_shown_op(session: &Session) {
-    session.op_tasks.borrow_mut().retain(|t| !t.answered);
+    session
+        .op_tasks
+        .borrow_mut()
+        .retain(|t| t.answered.is_none());
 }
 
 fn start_ops(app: &mut App, session: &Session) {
@@ -1141,7 +1197,7 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
                 (Step::Send, Err(_)) => {
                     session.unanswered.borrow_mut().push(task.handle);
-                    told.push(task.no_answer);
+                    told.push(no_answer_yet(&task.asked.0));
                 }
             }
         }
@@ -1506,6 +1562,8 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_watchers(session);
     *session.target.borrow_mut() = name.to_owned();
     reset_for_context(app, name.to_owned());
+    let tasks = session.op_tasks.borrow();
+    tasks.iter().for_each(|task| say_late(app, task));
 }
 
 fn stop_connect(session: &Session) {
@@ -3237,13 +3295,13 @@ mod tests {
         session.op_tasks.borrow_mut().push(OpTask {
             id: 1,
             step,
-            no_answer: no_answer_yet(&restart_web(1, step).op),
+            asked: (restart_web(1, step).op, "dev".into()),
             handle,
             over: None,
             cut,
             halt: None,
             ends: false,
-            answered: false,
+            answered: None,
         });
     }
 
@@ -3675,6 +3733,167 @@ mod tests {
         apply_msg(&mut app, &session, Msg::Op(1, Box::new(sent())));
         forget_shown_op(&session);
         assert_eq!(finish_op(&session, Duration::from_millis(50)), None);
+    }
+
+    fn answer(ok: bool, message: &str) -> OpAnswer {
+        OpAnswer::Sent(Ok(ops::Outcome {
+            ok,
+            template: None,
+            message: message.into(),
+        }))
+    }
+
+    // A restart of dialog 1 that is on its way, with its dialog open.
+    fn restarting() -> (Session, App) {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        give_ops(&mut app);
+        begin_op(&app, &session, restart_web(1, Step::Send));
+        (session, app)
+    }
+
+    fn told(app: &App) -> Option<(Option<Mark>, &str)> {
+        app.status.as_ref().map(|s| (s.mark, s.text.as_str()))
+    }
+
+    #[test]
+    fn the_answer_of_a_write_whose_context_was_left_is_said() {
+        let no_line = "The audit log has no line for this result: disk full";
+        let not_logged = "In dev: the restart of lab/web was not sent: \
+            the audit log cannot be written: disk full";
+        let cases = [
+            (
+                answer(false, "Not allowed: your user needs patch on deployments."),
+                Mark::Error,
+                "In dev: the restart of lab/web: Not allowed: your user needs patch on deployments.",
+            ),
+            (
+                answer(true, &format!("Done.\n{no_line}")),
+                Mark::Warn,
+                "In dev: the restart of lab/web: Done. \
+                 The audit log has no line for this result: disk full",
+            ),
+            (
+                answer(true, "Done."),
+                Mark::Ok,
+                "In dev: the restart of lab/web: Done.",
+            ),
+            (
+                OpAnswer::Sent(Err("disk full".into())),
+                Mark::Error,
+                not_logged,
+            ),
+        ];
+        for (answer, mark, says) in cases {
+            let (session, mut app) = restarting();
+            leave_context(&mut app, &session, "other");
+            apply_msg(&mut app, &session, Msg::Op(1, Box::new(answer)));
+            assert_eq!(told(&app), Some((Some(mark), says)));
+        }
+    }
+
+    fn drained(end: evict::End, unlogged: Option<&str>) -> OpAnswer {
+        OpAnswer::Drained(evict::Drained {
+            node: "n1".into(),
+            end,
+            evicted: 1,
+            total: 1,
+            removed: 0,
+            left: vec![],
+            of_daemonsets: 0,
+            of_the_node: 0,
+            unlogged: unlogged.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn what_a_left_context_says_of_an_answer_depends_on_the_write() {
+        let drain = Op::Drain {
+            node: "n1".into(),
+            uid: "u".into(),
+        };
+        let done = "the drain of n1: n1 is drained: 1 pod evicted.";
+        let unlogged = format!("{done} No line.");
+        let all = |end, unlogged| late_answer(&drained(end, unlogged), &drain);
+        assert_eq!(all(evict::End::Done, None), Some((Mark::Ok, done.into())));
+        let warned = all(evict::End::Done, Some("No line."));
+        assert_eq!(warned, Some((Mark::Warn, unlogged)));
+        let refused = evict::End::Refused(None, "no".into());
+        let mark = all(refused, Some("No line.")).map(|(mark, _)| mark);
+        assert_eq!(mark, Some(Mark::Error), "worse than a missing line");
+
+        let restart = restart_web(1, Step::Send).op;
+        let off = late_answer(&OpAnswer::Refused(Err("disk full".into())), &restart);
+        let says = "the restart of lab/web: Not sent: writes are off in this context now. \
+            The audit log has no line for this: disk full";
+        assert_eq!(off, Some((Mark::Error, says.into())));
+
+        let forward = forward_to(8080);
+        assert_eq!(late_answer(&answer(true, "Done."), &forward), None);
+        let refused = late_answer(&answer(false, "Not done."), &forward);
+        let says = "the forward of lab/web-1: Not done.";
+        assert_eq!(refused, Some((Mark::Error, says.into())));
+        let refused = late_answer(&answer(false, "Not allowed."), &shell_op());
+        let says = "the shell of lab/web-1: Not allowed.";
+        assert_eq!(refused, Some((Mark::Error, says.into())));
+    }
+
+    #[test]
+    fn a_cancel_without_a_line_is_said_once_after_its_context_was_left() {
+        let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
+        app.confirm_ids = 1;
+        running(&session, Step::Cancel, async { None });
+        leave_context(&mut app, &session, "other");
+        let lost = OpAnswer::Cancelled(Err("disk full".into()));
+        apply_msg(&mut app, &session, Msg::Op(1, Box::new(lost)));
+        let says = "In dev: the audit log has no line for the cancel: disk full";
+        assert_eq!(told(&app), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn a_cancel_without_a_line_that_no_frame_has_shown_is_said_after_the_switch() {
+        let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
+        app.confirm_ids = 1;
+        running(&session, Step::Cancel, async { None });
+        let lost = OpAnswer::Cancelled(Err("disk full".into()));
+        apply_msg(&mut app, &session, Msg::Op(1, Box::new(lost)));
+        leave_context(&mut app, &session, "other");
+        let says = "In dev: the audit log has no line for the cancel: disk full";
+        assert_eq!(told(&app), Some((Some(Mark::Warn), says)));
+    }
+
+    #[test]
+    fn a_long_context_name_leaves_room_for_the_answer_and_brings_no_control_character() {
+        let (session, mut app) = restarting();
+        session.op_tasks.borrow_mut()[0].asked.1 = format!("{}\u{1b}[31m/prod", "b".repeat(200));
+        leave_context(&mut app, &session, "other");
+        let refused = Msg::Op(1, Box::new(answer(false, "Not done.")));
+        apply_msg(&mut app, &session, refused);
+        let text = app.status.unwrap().text;
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.starts_with("In …b"), "{text}");
+        // Where the names of clusters differ.
+        let end = "/prod: the restart of lab/web: Not done.";
+        assert!(text.ends_with(end), "{text}");
+        assert!(text.chars().count() < 70, "{text}");
+    }
+
+    // It was read in the same batch as the key or the login that left the context.
+    #[test]
+    fn an_answer_that_no_frame_has_shown_is_said_after_the_context_was_left() {
+        let (session, mut app) = restarting();
+        let refused = Msg::Op(1, Box::new(answer(false, "Not done.")));
+        apply_msg(&mut app, &session, refused);
+        let says = "In dev: the restart of lab/web: Not done.";
+        // The second one is left before a frame too.
+        for name in ["other", "third"] {
+            leave_context(&mut app, &session, name);
+            assert_eq!(told(&app), Some((Some(Mark::Error), says)), "{name}");
+        }
+        forget_shown_op(&session);
+        leave_context(&mut app, &session, "dev");
+        assert_eq!(told(&app), None, "it was on the screen");
     }
 
     #[test]

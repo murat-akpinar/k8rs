@@ -184,7 +184,7 @@ enum Goal {
 
 // A line that was not drawn yet is not lost to a newer one: both are said, or it stays alone when the
 // newer one only says that something is going on.
-pub(super) fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
+pub fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
     let unread = app.status.as_ref().filter(|s| !s.seen && s.mark.is_some());
     let (mark, text) = match (unread, mark.into()) {
         (None, mark) => (mark, text.to_owned()),
@@ -765,7 +765,7 @@ pub fn apply_op(app: &mut App, id: u64, answer: OpAnswer) {
     }
 }
 
-fn writes_off(logged: Result<(), String>) -> String {
+pub fn writes_off(logged: Result<(), String>) -> String {
     let lost = |why| format!("{WRITES_OFF}\nThe audit log has no line for this: {why}");
     logged.map_or_else(lost, |()| WRITES_OFF.into())
 }

@@ -2705,12 +2705,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Whether the end is said. Options: (a) without a word, only in the audit log; (b) on the status line, as for a shell. Taken: (a): `docs/screens.md` already says that a context switch closes every forward without a word, and this one never had a row. The sentence there now names a new login and a forward that still opens too.
     - When it ends. Options: (a) as soon as it has opened; (b) its opening is cancelled when the context is left. Taken: (a), as the box suggests: a context switch leaves the steps of writes alone. The local port stays taken until the old cluster answers or the call times out; nothing of a client goes through it.
 
-- [ ] The answer of a write whose context was left is said (from the security review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
+- [x] The answer of a write whose context was left is said (from the security review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
   - From reading, not reproduced; older than that box. `apply_op` drops an answer when the dialog with its id is gone, and `on_op` counts it as answered, so leaving does not tell it either: a restart that failed, a shell that was refused, or a result without an audit line.
   - Reproduce it first with a test. Likely fix: say it on the status line with the sentence of `unseen` (`src/main.rs`).
   - Ask the user for the text, and whether a success is said too.
   - Acceptance: a test for a refusal and one for a missing audit line, both after the context was left.
   - security-reviewer
+  - Reproduced with a test: nothing was said. Each step in `Session.op_tasks` now keeps its `Op` and its context; `late_answer` makes the sentence and `say_late` puts it on the status line.
+  - Found while fixing, with a test that failed first: an answer read just before the switch, in the same batch, was lost too, because the reset takes its dialog or line away before a frame. `leave_context` says it after the reset.
+  - Found by the reviews and fixed here, each with a test that failed first: a long context name was cut at its end, where the names of clusters differ; the line of a failed cancel was lost in the same way.
+  - Not seen live: tried on kind v1.37.0 with a proxy that held the PATCH for 6 s and took the login directory away. The dialog stayed and showed the refusal, because during `◌ Sending…` no key works and a lost login waits for `r`. Only an `r` just before the write can leave the context while it is sent, so this is proven by tests only. Nothing was written to the cluster.
+  - Decided by recommendation (unattended run), user to review:
+    - The text. Options: (a) the sentence of `unseen` alone; (b) the same with the context in front: `× In dev: the restart of lab/web: Not done.`; (c) the context only when another one is open now. Taken: (b): lab/web may exist in the new cluster too, and one form is easier to know again. The price is width: with long names an 80 column row cuts the reason off, and the mark and the audit log still say how it ended.
+    - Whether a success is said. Options: (a) only failures and missing audit lines; (b) a success too. Taken: (b): the dialog went away at `◌ Sending…`, so silence would leave open whether it was done. Not for a port-forward that opened: the switch closes it without a word, as `docs/screens.md` says.
+    - The line of a failed cancel after a switch. Options: (a) as before; (b) with the context in front, like the others. Taken: (b).
+    - A long context name. Options: (a) cut at the end, as in the header; (b) cut at the start, 24 characters stay. Taken: (b): `…cluster/prod` and `…cluster/staging` differ only there.
 
 - [ ] A shell that may be left in the container is named at its other ends too (from the work on "A shell that may be left in the container is named while k8rs stays open too", 2026-12-29)
   - From reading, not reproduced; older than that box. Three places in `src/shell.rs` and `src/main.rs`:

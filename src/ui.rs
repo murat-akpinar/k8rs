@@ -53,6 +53,7 @@ use problems::draw_problems;
 pub use problems::wrap;
 use resources::draw_resources;
 use scale::draw_scale;
+pub use undo::fit_start;
 use yaml::draw_yaml;
 
 const MIN_WIDTH: u16 = 80;

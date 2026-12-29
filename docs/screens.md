@@ -4314,6 +4314,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | that read finds nothing to restart, scale or edit, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` (or `scale`, `edit`) · `× web-1-x: owner unknown: you may not get replicasets (403)` |
 | a write key on a context with a name clash | `× Writes are off: two kubeconfig files use the same name (x shows which)` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
+| the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped by you after 1 of 2 pods. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
 | other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 
@@ -4322,7 +4323,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 - The pods of a ReplicaSet that a Deployment adopted are counted too. Which ones it has is read when the dialog opens (`list replicasets`, 2 s at most); without an answer only the ReplicaSets named after the Deployment are known.
 - While a rollout goes on, a Deployment may keep pods above its number (`maxSurge`); a scale down does not wait for the ones that are not ready. A restart that replaces nothing by itself (`OnDelete`, no pods) keeps its `accepted` line.
 - `accepted` stands until the first progress. A line that has to be read first, such as a missing audit line, stands over the progress until the next key.
-- One line at a time: a new operation replaces the older one's line. A context switch clears it.
+- One line at a time: a new operation replaces the older one's line. A context switch clears it, except the answer of a write that was not on the screen yet: it is said after the switch, with the context it is for (added 2026-12-29 in an unattended run, user to review). A context name longer than 24 characters loses its beginning there (`In …56789012:cluster/prod: `). A port-forward that opened is not said, because the switch closes it.
 - Two results that come together, before either was on the screen, stand in one line, the older first; a `✓` keeps the mark of the older one (approved by the user 2026-12-26): `× The audit log has no line for the cancel: disk full. web-1-x: owner unknown: …`
 
 ### Keys on a pod: the popup

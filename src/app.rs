@@ -41,8 +41,8 @@ use confirm::{Act, clear_status, confirm_key, cordon_key, delete_key, drain_key,
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
     delete_warnings, drain_warnings, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_restart, offers_scale, offers_undo, restart_owner, saw_confirm, saw_status, takes_undo,
-    undo_offer,
+    offers_restart, offers_scale, offers_undo, restart_owner, saw_confirm, saw_status, say,
+    takes_undo, undo_offer, writes_off,
 };
 use contexts::contexts_key;
 pub use contexts::{
