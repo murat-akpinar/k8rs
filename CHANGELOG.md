@@ -59,6 +59,7 @@
 - Record that k8rs does not renew the kubeconfig certificate
 - Correct the shell and forward keys in four mockups
 - Add a box for the tests of a write whose answer is lost
+- Update both READMEs and record a new demo gif
 
 ### Features
 

@@ -22,7 +22,7 @@ while you use it.
 > **Alpha.** v1 is being built. k8rs changes your cluster only when you confirm it;
 > with `--read-only` it never does.
 
-![k8rs: Overview, Nodes and Pods tabs](docs/demo.gif)
+![k8rs: Overview, Pods with a filter, Problems, a pod's describe view, Analysis, Resources and the confirmation before a restart](docs/demo.gif)
 
 ## v1 scope
 - **Overview:** context, Kubernetes version, ready/total nodes, pods by phase, cluster creation date.
@@ -32,7 +32,9 @@ while you use it.
 - **Problems:** what is broken and why, in plain words.
 - **Analysis:** reports on drain safety, capacity, waste, versions and certificates.
 - **Resources:** workloads, network, storage, config, access and events, one table per kind.
-- **Changes:** restart, scale, undo, edit, delete a pod, cordon and drain, each after a confirmation and written to an audit log.
+- **A closer look:** logs, describe with events, and YAML of the selected object; in the YAML, values that may be secret stay hidden until you press `v`.
+- **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain and approve a certificate request, each after a confirmation and written to an audit log.
+- **Into a pod:** a shell in a container, and a port of the pod on this computer; both are written to the audit log too.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
 
 ## Build
@@ -116,14 +118,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 3: Problems page
 - [x] Phase 4: Logs, describe, YAML and the Resources tab
 - [x] Phase 5: Analysis reports
-- [ ] Phase 6: Write operations
-  - [x] Restart, scale and undo
-  - [x] Delete a pod
-  - [x] Cordon and drain
-  - [x] Exec
-  - [x] Port-forward
-  - [x] Edit
-  - [x] Approve a certificate request
+- [x] Phase 6: Write operations, shell and port-forward
 - [ ] Phase 7: Find and move around (search, sort, label filter)
 - [ ] Phase 8: Log time window, copy, CronJob actions
 - [ ] Phase 9: Several kubeconfigs at once

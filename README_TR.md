@@ -21,6 +21,8 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 > **Alfa.** v1 yapım aşamasında. k8rs kümenizi yalnızca siz onaylayınca değiştirir;
 > `--read-only` ile hiçbir zaman değiştirmez.
 
+![k8rs: Overview, filtreli Pods, Problems, bir pod'un describe görünümü, Analysis, Resources ve yeniden başlatmadan önceki onay penceresi](docs/demo.gif)
+
 ## v1 kapsamı
 - **Overview:** context, Kubernetes sürümü, hazır/toplam node sayısı, faza göre pod sayıları, kümenin oluşturulma tarihi.
 - **Sertifikalar:** kubeconfig'teki küme CA'sının ve istemci sertifikasının kalan günü; yeşil, sarı ya da kırmızı.
@@ -29,7 +31,9 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 - **Problems:** neyin neden bozuk olduğu, sade bir dille.
 - **Analysis:** drain güvenliği, kapasite, israf, sürüm ve sertifika raporları.
 - **Resources:** iş yükleri, ağ, depolama, ayarlar, erişim ve olaylar; her tür için bir tablo.
-- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon ve drain; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
+- **Yakından bakma:** seçili nesnenin logları, olaylarıyla birlikte describe çıktısı ve YAML'ı; YAML'da gizli olabilecek değerler siz `v` tuşuna basana kadar gizli kalır.
+- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon, drain ve sertifika isteği onaylama; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
+- **Pod'un içine:** bir konteynerde kabuk ve pod'un bir portunu bu bilgisayara yönlendirme; ikisi de denetim günlüğüne yazılır.
 - **Öğretme:** alt satır her zaman eşdeğer `kubectl` komutunu gösterir.
 
 ## Derleme
@@ -113,14 +117,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 - [x] Faz 3: Problems sayfası
 - [x] Faz 4: Log, describe, YAML ve Resources sekmesi
 - [x] Faz 5: Analysis raporları
-- [ ] Faz 6: Yazma işlemleri
-  - [x] Yeniden başlatma, ölçekleme ve geri alma
-  - [x] Pod silme
-  - [x] Cordon ve drain
-  - [x] Exec
-  - [x] Port-forward
-  - [x] Düzenleme (edit)
-  - [x] Sertifika isteği onaylama
+- [x] Faz 6: Yazma işlemleri, kabuk ve port yönlendirme
 - [ ] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
 - [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [ ] Faz 9: Aynı anda birden fazla kubeconfig
