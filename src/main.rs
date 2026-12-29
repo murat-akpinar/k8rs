@@ -110,7 +110,7 @@ use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target, current_object};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
 use crate::rules::POD_EVENTS;
-use crate::shell::{End, Shell};
+use crate::shell::{End, Over, Shell};
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
 
@@ -232,7 +232,8 @@ enum Msg {
     // How it ended, with the epoch it started in; nothing when k8rs has to go.
     Edited(u64, Box<(EditStart, Option<Ended>)>),
     // How it ended, with its sentence.
-    ShellOver(u64, Mark, String),
+    // With whether there is something to say about its audit line on leaving.
+    ShellOver(u64, Mark, String, bool),
     // The same of a port-forward, by its dialog's id.
     ForwardOver(u64, Mark, String),
     // Why one of its connections failed.
@@ -315,6 +316,8 @@ struct OpTask {
     cut: AbortHandle,
     // Ends a drain before its next pod.
     halt: Option<watch::Sender<Halt>>,
+    // A shell that is open or ends: leaving waits only for the line of its end.
+    ends: bool,
     answered: bool,
 }
 
@@ -784,6 +787,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         over: Some(over),
         cut,
         halt: Some(halt),
+        ends: false,
         answered: false,
     });
 }
@@ -1001,32 +1005,53 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
 }
 
 // Ends off the event loop, because the pod and the audit log may be slow; `ShellOver` brings the end.
-fn begin_end(
-    session: &Session,
-    id: u64,
-    end: impl Future<Output = (Mark, String)> + Send + 'static,
-) {
+fn begin_end(session: &Session, id: u64, end: impl Future<Output = Over> + Send + 'static) {
     let tx = session.tx.clone();
     let running = session.runtime.spawn(end);
     let handle = session.runtime.spawn(async move {
+        let ended = running.await;
+        let told = shell_line(ended.as_ref().ok());
         // Also after a panic, or `in_shell` would wait for nothing.
-        let crashed = |err| (Mark::Error, format!("The shell ended: {err}"));
-        let (mark, text) = running.await.unwrap_or_else(crashed);
-        let _ = tx.send(Msg::ShellOver(id, mark, text));
-        None
+        let (mark, text) = match ended {
+            Ok(over) => (over.mark, over.text),
+            Err(err) => (Mark::Error, format!("The shell ended: {err}")),
+        };
+        let _ = tx.send(Msg::ShellOver(id, mark, text, told.is_some()));
+        told
     });
     // Leaving waits for it in place of the task that connected.
     for task in session.op_tasks.borrow_mut().iter_mut() {
         if (task.id, task.step) == (id, Step::Send) {
             task.handle = handle;
+            task.ends = true;
             break;
         }
     }
 }
 
-fn on_shell_over(app: &mut App, session: &Session, id: u64, mark: Mark, text: &str) {
+// What to say on leaving about the line for the end of a shell. Without an `Over` it is not known.
+fn shell_line(over: Option<&Over>) -> Option<String> {
+    match over {
+        Some(over) => {
+            let why = over.lost.as_ref()?;
+            Some(format!(
+                "the audit log has no line for the end of a shell: {why}"
+            ))
+        }
+        None => Some(NO_SHELL_LINE.to_owned()),
+    }
+}
+
+// What is said on leaving stays until then: one row of the status may cut it off.
+fn on_shell_over(
+    app: &mut App,
+    session: &Session,
+    id: u64,
+    (mark, text): (Mark, &str),
+    lost: bool,
+) {
     let mut tasks = session.op_tasks.borrow_mut();
-    tasks.retain(|t| (t.id, t.step) != (id, Step::Send));
+    tasks.retain(|t| lost || (t.id, t.step) != (id, Step::Send));
     shell_over(app, mark, text);
 }
 
@@ -1056,8 +1081,8 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
         let end = async { shell.give_up(&End::NotOpened).await };
         let end = session.runtime.spawn(end);
         let wait = async { tokio::time::timeout(limit, end).await };
-        let late = session.runtime.block_on(wait).is_err();
-        told.extend(late.then(|| NO_SHELL_LINE.to_owned()));
+        let over = session.runtime.block_on(wait).ok().and_then(Result::ok);
+        told.extend(shell_line(over.as_ref()));
     }
     told.extend(finish_forwards(session, limit));
     (!told.is_empty()).then(|| told.join("\n"))
@@ -1078,6 +1103,7 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop | Step::Refuse, Err(_)) => {}
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
                 (_, Ok(text)) => told.extend(text),
+                (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
                 (Step::Send, Err(_)) => told.push(format!(
                     "no answer yet about the {} of {}. It may have been done; check it before you try again",
                     task.what, task.label
@@ -1796,13 +1822,13 @@ fn end_session(session: Session, limit: Duration) -> Option<String> {
     let shell = lock(&session.shell).take();
     let late = shell.is_some();
     let logins = (session.logins, session.cluster);
-    let (busy, over) = mpsc::channel::<()>();
+    let (tx, ended) = mpsc::channel();
     thread::spawn(move || {
-        drop((logins, shell));
-        drop(busy);
+        drop(logins);
+        let _ = tx.send(shell.map(|(_, shell)| shell.end(&End::NotOpened)));
     });
-    let hangs = over.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-    (hangs && late).then(|| NO_SHELL_LINE.to_owned())
+    let over = ended.recv_timeout(limit).ok().flatten();
+    late.then(|| shell_line(over.as_ref())).flatten()
 }
 
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
@@ -2112,7 +2138,9 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             let (start, ended) = *over;
             edit_over(app, start, epoch == session.epoch.get(), ended);
         }
-        Msg::ShellOver(id, mark, text) => on_shell_over(app, session, id, mark, &text),
+        Msg::ShellOver(id, mark, text, lost) => {
+            on_shell_over(app, session, id, (mark, &text), lost);
+        }
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
         Msg::Contexts(read) if app.contexts_loading => {
             open_contexts(app, read, &session.target.borrow());
@@ -2464,7 +2492,7 @@ mod tests {
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes};
-    use crate::shell::tests::open_on_slow_disk;
+    use crate::shell::tests::{keys, open_on_slow_disk};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -3107,6 +3135,7 @@ mod tests {
             over: None,
             cut,
             halt: None,
+            ends: false,
             answered: false,
         });
     }
@@ -3600,6 +3629,126 @@ mod tests {
             wait_for_line(&t.log, "\tThe shell did not open.\n");
             clean(&t.log);
         }
+    }
+
+    // Nothing can be written to a directory, so the lines after `sending` are refused.
+    fn refuse_lines(log: &Path) {
+        std::fs::remove_file(log).unwrap();
+        std::fs::create_dir(log).unwrap();
+    }
+
+    // Whether the reason is there, once and alone, exactly when the line was refused.
+    fn assert_told_once(told: Option<&str>, refused: bool, name: &str) {
+        let says = "the audit log has no line for the end of a shell: could not open ";
+        let named = told.is_some_and(|text| text.starts_with(says) && text.lines().count() == 1);
+        assert_eq!(named, refused, "{name}: {told:?}");
+        assert_eq!(told.is_some(), refused, "{name}: {told:?}");
+    }
+
+    fn remove_log(log: &Path, refused: bool) {
+        if refused {
+            std::fs::remove_dir(log).unwrap();
+            std::fs::remove_dir(log.parent().unwrap()).unwrap();
+        } else {
+            clean(log);
+        }
+    }
+
+    #[test]
+    fn a_shell_that_never_opened_and_has_no_line_is_told_on_leaving() {
+        type Leave = fn(Session) -> Option<String>;
+        let limit = Duration::from_secs(5);
+        let before: Leave = |session| {
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+            assert_eq!(end_session(session, Duration::from_secs(5)), None);
+            told
+        };
+        let too_late: Leave = |session| end_session(session, Duration::from_secs(5));
+        for (name, leave) in [("before", before), ("too-late", too_late)] {
+            for refused in [true, false] {
+                let session = session();
+                let t = open_on_slow_disk(&format!("lost-{name}-{refused}"), Duration::ZERO);
+                if refused {
+                    refuse_lines(&t.log);
+                }
+                *lock(&session.shell) = Some((1, t.shell));
+                let start = Instant::now();
+                let told = leave(session);
+                assert!(start.elapsed() < limit, "{name}");
+                assert_told_once(told.as_deref(), refused, name);
+                remove_log(&t.log, refused);
+            }
+        }
+    }
+
+    // Also when it was drawn: one row of the status cuts the reason off.
+    #[test]
+    fn an_open_shell_that_ends_without_a_line_is_told_on_leaving() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Seen {
+            Unread,
+            Undrawn,
+            Drawn,
+        }
+        for seen in [Seen::Unread, Seen::Undrawn, Seen::Drawn] {
+            for refused in [true, false] {
+                let (tx, rx) = mpsc::channel();
+                let session = Session { tx, ..session() };
+                let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+                let mut t = open_on_slow_disk(&format!("ran-{seen:?}-{refused}"), Duration::ZERO);
+                if refused {
+                    refuse_lines(&t.log);
+                }
+                running(&session, Step::Send, async { None });
+                let (_hand, keys) = keys();
+                let (_halt, stop) = watch::channel(true);
+                begin_end(&session, 1, async move {
+                    let end = t.shell.run(keys, tokio::io::sink(), stop).await;
+                    t.shell.end(&end)
+                });
+                let over = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                if seen != Seen::Unread {
+                    apply_msg(&mut app, &session, over);
+                }
+                if seen == Seen::Drawn {
+                    forget_shown_op(&session);
+                    assert_eq!(session.op_tasks.borrow().is_empty(), !refused);
+                }
+                let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+                let name = format!("{seen:?}");
+                assert_told_once(told.as_deref(), refused, &name);
+                remove_log(&t.log, refused);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shell_that_panics_is_told_as_a_line_that_may_be_missing() {
+        let (tx, rx) = mpsc::channel();
+        let session = Session { tx, ..session() };
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        running(&session, Step::Send, async { None });
+        begin_end(&session, 1, async { panic!("on purpose") });
+        let over = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        apply_msg(&mut app, &session, over);
+        forget_shown_op(&session);
+        let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+        let says = "the audit log may have no line for the end of a shell";
+        assert_eq!(told.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_disk_that_hangs_on_the_end_of_an_open_shell_is_told_as_a_line_that_may_be_missing() {
+        let session = session();
+        let t = open_on_slow_disk("ran-hangs", HANGS);
+        running(&session, Step::Send, async { None });
+        begin_end(&session, 1, async { t.shell.give_up(&End::Stopped).await });
+        let told = finish_op(&session, Duration::from_millis(500));
+        let says = "the audit log may have no line for the end of a shell";
+        assert_eq!(told.as_deref(), Some(says));
+        wait_for_line(&t.log, "ended with k8rs.\n");
+        clean(&t.log);
     }
 
     #[test]

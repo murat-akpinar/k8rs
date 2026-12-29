@@ -115,6 +115,13 @@ pub struct Shell {
     told: bool,
 }
 
+pub struct Over {
+    pub mark: Mark,
+    pub text: String,
+    // Why the audit log took no line; the mark is a warning for other ends too.
+    pub lost: Option<String>,
+}
+
 impl Shell {
     pub fn new(ops: Arc<Ops>, op: Op, mut process: AttachedProcess) -> Self {
         Self {
@@ -181,18 +188,26 @@ impl Shell {
     }
 
     // Connected, but it never gets the terminal.
-    pub async fn give_up(mut self, end: &End) -> (Mark, String) {
+    pub async fn give_up(mut self, end: &End) -> Over {
         self.close().await;
         self.end(end)
     }
 
     // The line in the audit log, and what the user reads.
-    pub fn end(mut self, end: &End) -> (Mark, String) {
+    pub fn end(mut self, end: &End) -> Over {
         self.told = true;
         let text = end.text(&self.op);
         match self.ops.ended(&self.op, &text) {
-            Ok(()) => (end.mark(), text),
-            Err(err) => (Mark::Warn, format!("{text} {}", no_line(&err))),
+            Ok(()) => Over {
+                mark: end.mark(),
+                text,
+                lost: None,
+            },
+            Err(err) => Over {
+                mark: Mark::Warn,
+                text: format!("{text} {}", no_line(&err)),
+                lost: Some(bounded(&format!("{err:#}"))),
+            },
         }
     }
 }
@@ -471,7 +486,7 @@ pub mod tests {
     }
 
     // Keys as from a terminal; what is written into the other end is typed.
-    fn keys() -> (UnixStream, File) {
+    pub fn keys() -> (UnixStream, File) {
         let (hand, keys) = UnixStream::pair().unwrap();
         keys.set_nonblocking(true).unwrap();
         (hand, File::from(OwnedFd::from(keys)))
@@ -489,7 +504,7 @@ pub mod tests {
         assert_eq!(end, End::Exited);
         let typed: Vec<u8> = t.typed.try_iter().flatten().collect();
         assert_eq!(typed, b"ls\x04");
-        let (mark, text) = t.shell.end(&end);
+        let Over { mark, text, .. } = t.shell.end(&end);
         assert_eq!(
             (mark, text.as_str()),
             (Mark::Ok, "The shell in lab/web-1 ended.")
@@ -519,7 +534,7 @@ pub mod tests {
     #[test]
     fn a_shell_that_is_given_up_is_told_to_end() {
         let t = open("give-up", Pod::EndsAtCtrlD);
-        let (_, text) = t.runtime.block_on(t.shell.give_up(&End::HalfKey));
+        let Over { text, .. } = t.runtime.block_on(t.shell.give_up(&End::HalfKey));
         assert!(text.starts_with("The shell did not open: a key was half read."));
         assert_eq!(t.typed.try_iter().flatten().collect::<Vec<_>>(), [21, 4]);
         assert_eq!(outcomes(&t.log).len(), 2);

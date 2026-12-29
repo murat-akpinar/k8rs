@@ -2603,10 +2603,21 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - What is said when the line of a shell's end was not written in time. Options: (a) nothing; (b) `the audit log may have no line for the end of a shell`, like a forward. Taken: (b): a missing line is never silent.
     - How long leaving waits for a shell that connected too late. Options: (a) not at all, its line is lost; (b) up to 2 s, as for the other lines. Taken: (b): on a disk that is only slow the line is written.
 
-- [ ] A shell's end that the audit log refuses is told on leaving
+- [x] A shell's end that the audit log refuses is told on leaving
   - Found by the security review of "Leaving k8rs does not wait for a disk that hangs", from reading, not reproduced; older than that box. A line that hangs is named, but one that fails at once (disk full, no rights) is not: `leave_ops` and `end_session` (`src/main.rs`) drop the reason, `Drop for Shell` (`src/shell.rs`) ignores it, and `begin_end` gives nothing to say when SIGTERM ends an open shell. When that last line hangs, `finish_op` says `no answer yet about …` and not that the line may be missing.
   - Reproduce it first with a test. The mark cannot tell a written line from a lost one: `End::NotOpened` is a warning either way.
   - Acceptance: a test for each of the three ways, with a log that fails after `sending`; the reason is named once. With a line that was written nothing is said.
+  - security-reviewer
+  - Tried on kind v1.37.0: a shell in a pod of `demo/web`, its log made unwritable, then SIGTERM: the reason stood once on stderr. With a log that could be written: nothing, and the line was there. No shell stayed in the pod.
+  - Decided by recommendation (unattended run), user to review:
+    - The words. Options: (a) the whole sentence of the end, as for a forward; (b) `the audit log has no line for the end of a shell: <reason>`, as for a cancel. Taken: (b): whoever leaves knows that the shell ended; only the missing line is news.
+    - A lost line that the status line already showed. Options: (a) not said again, as for a cancel; (b) said on leaving too; (c) the missing line first in the status line. Taken: (b): one row of 80 columns cuts the reason off, so (a) could lose it, and (c) would cut off how the shell ended.
+    - When the last line of a shell hangs. Options: (a) `no answer yet about …`; (b) `the audit log may have no line for the end of a shell`. Taken: (b): nothing else is still open.
+
+- [ ] A shell that cannot get the terminal back is ended by `leave_ops`
+  - Found by the security review of "A shell's end that the audit log refuses is told on leaving", from reading, not reproduced; older than that box. When `enable_raw_mode` fails in `in_shell` (`src/main.rs`), it puts the shell back into `session.shell`. If `hand_over` then fails too, `give_shell` writes its own empty `shell` over it. The shell is dropped on the main thread: a refused line is not told, a disk that hangs holds up leaving without a limit, and the shell may stay in the container.
+  - Reproduce it first with a test. Likely fix: put it back only when there is one.
+  - Acceptance: a test where both fail: the shell is still in `session.shell`, and `leave_ops` ends it.
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)

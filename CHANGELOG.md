@@ -227,6 +227,7 @@
 - Do not quit on a name typed while its dry-run is asked
 - Create the list of protected contexts for the user only
 - Leave k8rs without waiting for a disk that hangs
+- Say on leaving when the audit log has no line for the end of a shell
 
 ### Maintenance
 
