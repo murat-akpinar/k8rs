@@ -65,6 +65,7 @@
 - Say that k8rs is still being developed in both READMEs
 - Plan the boxes of phase 7
 - Record the decisions on the open boxes of phase 7
+- Record the approval for the setup of a paste test
 
 ### Features
 

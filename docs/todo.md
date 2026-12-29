@@ -3296,7 +3296,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 
 - [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
   - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
-  - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
+  - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one. Approved by the user (2026-12-29): the setup of this test gets a load; what it expects stays the same.
   - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
 
 - [ ] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
