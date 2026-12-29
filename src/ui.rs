@@ -5431,6 +5431,64 @@ mod tests {
     }
 
     #[test]
+    fn a_log_that_is_refused_later_keeps_its_lines_and_names_the_reason_until_it_is_read_again() {
+        let refused = |kind: ApiFailure| {
+            let mut app = on_logs(&["crash"], 24);
+            press(&mut app, 'l');
+            feed(&mut app, crate::app::LogEvent::Lines(lines_of("old", 3)));
+            let text = "too many requests".into();
+            feed(
+                &mut app,
+                crate::app::LogEvent::Refused(Failure { kind, text }),
+            );
+            app.log_request = None;
+            app
+        };
+        let mut app = refused(ApiFailure::Denied);
+        let text = screen(80, 24, &app).join("\n");
+        let line = "── stream ended: you may not read this log any more (get pods/log) ──";
+        assert!(text.contains(line) && text.contains("old"), "{text}");
+        assert!(!text.contains("r resume"), "{text}");
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+
+        let mut app = refused(ApiFailure::Other("too many requests".into()));
+        let text = screen(80, 24, &app).join("\n");
+        let line = "── stream ended: too many requests · r resume ──";
+        assert!(text.contains(line), "{text}");
+        press(&mut app, 'r');
+        assert!(app.log_request.is_some());
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 1)));
+        feed(&mut app, reset());
+        let text = screen(80, 24, &app).join("\n");
+        assert!(text.contains("stream ended: the connection"), "{text}");
+    }
+
+    #[test]
+    fn a_long_refusal_shows_its_cause_and_the_key_and_not_the_address_it_asked() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("old", 3)));
+        let url = format!("https://10.0.0.5:10250/containerLogs/{}", "x".repeat(90));
+        let cause = "dial tcp 10.0.0.5:10250: connect: connection refused";
+        let text = format!("Get \"{url}\": {cause}");
+        let kind = ApiFailure::Other(text.clone());
+        feed(
+            &mut app,
+            crate::app::LogEvent::Refused(Failure { kind, text }),
+        );
+        let wide = screen(120, 36, &app).join("\n");
+        let line = format!("── stream ended: {cause} · r resume ──");
+        assert!(wide.contains(&line), "{wide}");
+        let narrow = screen(80, 24, &app).join("\n");
+        assert!(
+            narrow.contains("── stream ended: dial tcp 10.0.0.5:10250"),
+            "{narrow}"
+        );
+        assert!(narrow.contains("… · r resume ──"), "{narrow}");
+    }
+
+    #[test]
     fn a_container_that_never_ran_says_so_and_asks_for_nothing() {
         let mut app = on_logs(&["bad-image"], 24);
         press(&mut app, 'l');

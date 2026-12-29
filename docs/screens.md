@@ -3383,6 +3383,7 @@ Opens on the pod's default container: the first regular container, or, while the
 
   A dropped connection and a deleted pod end it with the lines below. With no container followed there is no closing line.
 
+- **Quiet stream.** A followed log that brings nothing for 295 s is opened again without a word and stays `● following`.
 - **Stream ended.** The last line of the body says why, and offers `r resume` only where resuming can work:
 
 | Reason | Last line | `r` |
@@ -3390,6 +3391,8 @@ Opens on the pod's default container: the first regular container, or, while the
 | the container exited | `── stream ended: the container exited with code 1 · r resume ──` | yes (the container may have restarted) |
 | the container restarted | `── stream ended: the container restarted · r resume ──` | yes |
 | the connection dropped | `── stream ended: the connection to the API server dropped · r resume ──` | yes |
+| the server refused to go on with a 403 | `── stream ended: you may not read this log any more (get pods/log) ──` | no |
+| the server refused for another reason | `── stream ended: <its reason> · r resume ──` | yes |
 | the pod was deleted | `── stream ended: the pod was deleted ──` | no |
 | the previous run is over | `── end of the previous run: the container exited with code 1 ──` | no |
 

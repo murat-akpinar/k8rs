@@ -121,6 +121,12 @@ impl Failure {
         self.kind == ApiFailure::Unreadable
     }
 
+    // The server refused, or there was no login to ask with; not a connection that failed or broke.
+    pub fn is_refusal(err: &anyhow::Error) -> bool {
+        let kube = err.chain().find_map(|e| e.downcast_ref::<kube::Error>());
+        kube.is_some_and(|e| classify(e) != ApiFailure::Unreachable)
+    }
+
     pub fn from_error(err: &anyhow::Error) -> Self {
         let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
             let text = error_text(err);

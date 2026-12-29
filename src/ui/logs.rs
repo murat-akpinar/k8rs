@@ -290,7 +290,15 @@ fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, b
     ]
 }
 
-fn end_note(app: &App, view: &LogView) -> Option<String> {
+// A node that cannot be reached is named after the long address the API server asked for.
+fn without_address(reason: &str) -> &str {
+    let address = reason.strip_prefix("Get \"");
+    address
+        .and_then(|rest| rest.split_once("\": "))
+        .map_or(reason, |(_, cause)| cause)
+}
+
+fn end_note(app: &App, view: &LogView, width: usize) -> Option<String> {
     if view.previous && !view.broke {
         let code = exit_code(view.target()).map_or(String::new(), |c| format!(" with code {c}"));
         return Some(format!(
@@ -303,7 +311,9 @@ fn end_note(app: &App, view: &LogView) -> Option<String> {
     } else {
         ""
     };
-    Some(format!("── stream ended: {}{resume} ──", reason.text()))
+    let note = |why: &str| format!("── stream ended: {why}{resume} ──");
+    let room = width.saturating_sub(note("").chars().count());
+    Some(note(&fit_text(without_address(&reason.text()), room)))
 }
 
 fn reading_text(view: &LogView) -> String {
@@ -320,7 +330,7 @@ fn window(app: &App, view: &LogView, rows: usize, width: usize) -> Vec<Line<'sta
     let LogState::Ready(buffer) = &view.state else {
         return Vec::new();
     };
-    let note = end_note(app, view).map(|n| Line::styled(fit_text(&n, width), t.muted));
+    let note = end_note(app, view, width).map(|n| Line::styled(fit_text(&n, width), t.muted));
     let row = |(text, origin): (&String, &Origin)| {
         let mut before = String::new();
         if view.stamps {

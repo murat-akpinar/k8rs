@@ -3544,10 +3544,11 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - security-reviewer
   - `tui-snapshot` of the picker and of three streams at both sizes
 
-- [ ] Log view: a quiet container is followed for longer than five minutes
+- [x] Log view: a quiet container is followed for longer than five minutes
   - Why: found while reviewing the box above and seen on `lab/with-volume` (2026-12-29): a followed container that prints nothing for 295 s ends with "the connection to the API server dropped", because the followed log uses the watch client and its `WATCH_READ_TIMEOUT` (`src/k8s.rs`). With all containers one quiet sidecar cuts off the others every five minutes.
   - Uses: `watch_config`, `WATCH_READ_TIMEOUT` (`src/k8s.rs`); `stream_logs` (`src/k8s/logs.rs`); `begin_log` (`src/main.rs`)
   - Decide first, with the user: how a dead connection is still noticed (every call has a timeout, `reliability.md`). Either the stream is opened again from its last line without a word, or the followed log gets a client of its own with TCP keepalive instead of the read timeout.
+  - Decided (2026-12-29): opened again without a word (decision 025). A refusal then shows its own reason (`docs/screens.md`, approved by the user 2026-12-29).
   - Acceptance: a failing test first with a fake server and a short timeout: a stream that is quiet for longer goes on, its next line comes, and no line comes twice
   - Acceptance: a server that is gone is still noticed
   - Acceptance (manual, `kind-k8rs`): `lab/with-volume` still says `● following` after six minutes
@@ -3555,6 +3556,11 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 - [ ] Log view: a single container in back-off has stopped, its connection did not drop
   - Why: between a crash and the next start the container is `Waiting`, so `end_reason` (`src/app/logs.rs`) says `Dropped`. `all_ended` already reads the last state (`last_exit`).
   - Acceptance: a failing test first: followed, ended, now `CrashLoopBackOff` with the same restart count: `the container exited with code N`
+
+- [ ] Log view: a running container without a line is not said to have exited
+  - Why: seen on `lab/with-volume` (2026-12-29): the container runs and is followed, but it restarted before, so `empty_text` (`src/ui/logs.rs`) says "c has printed nothing in its last run (exit code 255)." The code is that of the run before.
+  - Acceptance: a failing test first: running, with a last exit: `c has not printed anything yet.`; one in back-off keeps the text with its exit code
+  - `tui-snapshot` of `lab/with-volume`
 
 - [ ] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.

@@ -92,6 +92,7 @@ Kept under `docs/decisions/`. Current list:
 - 022-editor-terminal.md — `stty`, `ps` and a SIGINT handler around the editor, no new package (by recommendation 2026-12-29, user to review)
 - 023-cronjob-writes.md — suspend, resume and run now for a CronJob, keys `z` and `h`; adds to 014 (accepted 2026-12-29)
 - 024-clipboard.md — copy with OSC 52, `crossterm` 0.29 as a direct dependency with `osc52`; keys `C` and `Y` (accepted 2026-12-29)
+- 025-quiet-log.md — a followed log that is quiet for 295 s is opened again from its newest line; adds to 011 (accepted 2026-12-29)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

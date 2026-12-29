@@ -223,7 +223,8 @@ enum Msg {
     // It cannot be let run again on this connection.
     LoginGone(u64),
     LogSignal(u64, Signal),
-    LogEnd(u64, Box<Result<(), Failure>>),
+    // The last tells that the server refused, not that the connection broke.
+    LogEnd(u64, Box<Result<(), Failure>>, bool),
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
     Owner(u64, Result<Owner, String>),
@@ -432,10 +433,10 @@ fn begin_log(session: &Session, request: LogRequest) {
                 stream_logs(&client, &spec, &sink, notify).await
             });
         }
-        let result = first_failure(reads)
-            .await
-            .map_err(|err| Failure::from_error(&err));
-        let _ = tx.send(Msg::LogEnd(id, Box::new(result)));
+        let result = first_failure(reads).await;
+        let refused = result.as_ref().is_err_and(Failure::is_refusal);
+        let result = result.map_err(|err| Failure::from_error(&err));
+        let _ = tx.send(Msg::LogEnd(id, Box::new(result), refused));
     });
     *session.log_task.borrow_mut() = Some(LogTask { id, handle, sink });
 }
@@ -2348,9 +2349,13 @@ fn apply_log_msg(app: &mut App, session: &Session, msg: Msg) {
         Msg::LogSignal(id, Signal::Lines) => {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
         }
-        Msg::LogEnd(id, result) => {
+        Msg::LogEnd(id, result, refused) => {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
-            apply_log(app, id, LogEvent::End(*result));
+            let end = match *result {
+                Err(failure) if refused => LogEvent::Refused(failure),
+                result => LogEvent::End(result),
+            };
+            apply_log(app, id, end);
         }
         _ => {}
     }
@@ -2387,7 +2392,7 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
         Msg::Describe(id, event) if Some(*id) == describe => event.failure(),
         Msg::Yaml(id, update) if Some(*id) == yaml => update.failure(),
         Msg::Follow(id, update) if Some(*id) == follow => update.failure(),
-        Msg::LogEnd(id, result) if Some(*id) == log => result.as_ref().as_ref().err(),
+        Msg::LogEnd(id, result, _) if Some(*id) == log => result.as_ref().as_ref().err(),
         _ => None,
     }
 }
@@ -3033,12 +3038,19 @@ mod tests {
 
     // All containers of a pod picked in the log view, with the reads of it begun.
     fn all_logs(url: &str, containers: &[&str]) -> (App, Session, mpsc::Receiver<Msg>) {
+        all_logs_with(kube::Config::new(url.parse().unwrap()), containers)
+    }
+
+    fn all_logs_with(
+        config: kube::Config,
+        containers: &[&str],
+    ) -> (App, Session, mpsc::Receiver<Msg>) {
         let mut session = session();
         let (tx, rx) = mpsc::channel();
         session.tx = tx;
         let client = {
             let _guard = session.runtime.enter();
-            kube::Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap()
+            kube::Client::try_from(config).unwrap()
         };
         let mut to = cluster(&session, false);
         (to.client, to.watch_client) = (client.clone(), client);
@@ -3122,6 +3134,54 @@ mod tests {
         let mut all = all_logs(&url, &FOLLOWED);
         until(&mut all, |v| matches!(v.state, app::LogState::Failed(_)));
         assert!(!all.0.log.as_ref().unwrap().can_retry());
+    }
+
+    // How a followed log ends that was quiet for a while and is then answered with `code`.
+    fn end_after_silence(code: u16) -> (String, bool) {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let (url, _asked) = log_server(move |request, stream| {
+            if !request.contains("/log?") {
+                let pod = k8s::pod_of(&["web run"]);
+                let list = k8s_openapi::serde_json::json!({"metadata": {}, "items": [pod]});
+                let list = list.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{list}",
+                    list.len()
+                );
+                return;
+            }
+            if asked.fetch_add(1, Ordering::Relaxed) == 0 {
+                let _ = write!(stream, "{LOG_OPEN}{}", chunk("2026-12-29T10:15:03Z line\n"));
+                let _ = stream.read(&mut [0]);
+                return;
+            }
+            let body = format!(
+                r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no\u001b more","reason":"X","code":{code}}}"#
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let mut config = kube::Config::new(url.parse().unwrap());
+        (config.read_timeout, config.default_retry) = (Some(Duration::from_millis(500)), false);
+        let mut one = all_logs_with(config, &["web run"]);
+        until(&mut one, |v| v.ended);
+        let (app, ..) = &one;
+        let view = app.log.as_ref().unwrap();
+        assert!(has_line(view, "line"));
+        let reason = app::end_reason(app, view).unwrap();
+        (reason.text(), reason.can_resume())
+    }
+
+    #[test]
+    fn a_quiet_log_that_is_refused_when_opened_again_says_why() {
+        let denied = "you may not read this log any more (get pods/log)";
+        assert_eq!(end_after_silence(403), (denied.into(), false));
+        assert_eq!(end_after_silence(503), ("no more".into(), true));
+        assert_eq!(end_after_silence(401), ("no more".into(), true));
     }
 
     #[test]

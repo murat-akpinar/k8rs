@@ -25,9 +25,11 @@ pub enum LogEvent {
     Open,
     Lines(LogBuffer),
     End(Result<(), Failure>),
+    // The server gave no log, which can also happen when a quiet one is opened again.
+    Refused(Failure),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EndReason {
     PodDeleted,
     Restarted,
@@ -35,15 +37,18 @@ pub enum EndReason {
     Dropped,
     AllStopped,
     OneRestarted,
+    Denied,
+    Refused(String),
 }
 
 impl EndReason {
-    // A deleted pod has nothing left to read; every other end may be followed by a new run.
-    pub fn can_resume(self) -> bool {
-        self != Self::PodDeleted
+    // A deleted pod has nothing left to read and a 403 does not fix itself; every other end may be
+    // followed by a new run.
+    pub fn can_resume(&self) -> bool {
+        !matches!(self, Self::PodDeleted | Self::Denied)
     }
 
-    pub fn text(self) -> String {
+    pub fn text(&self) -> String {
         match self {
             Self::PodDeleted => "the pod was deleted".into(),
             Self::Restarted => "the container restarted".into(),
@@ -51,6 +56,8 @@ impl EndReason {
             Self::Dropped => "the connection to the API server dropped".into(),
             Self::AllStopped => "every container has stopped".into(),
             Self::OneRestarted => "a container restarted".into(),
+            Self::Denied => "you may not read this log any more (get pods/log)".into(),
+            Self::Refused(why) => why.clone(),
         }
     }
 }
@@ -118,6 +125,8 @@ pub struct LogView {
     pub ended: bool,
     // The stream failed in the middle, which is a dropped connection whatever the pod says.
     pub broke: bool,
+    // Why it broke, when the server refused to go on.
+    pub refused: Option<Failure>,
     pub search: Search,
     // The lines the search finds, numbered as `Search.line`. Kept, because looking through a full
     // buffer can take over 0.1 s, too long for each draw.
@@ -199,6 +208,7 @@ impl LogView {
             since: self.window.seconds(),
             tail: self.tail(),
             source,
+            run: self.targets[source].run.clone(),
         }
     }
 
@@ -272,6 +282,7 @@ impl LogView {
         let readable = self.readable();
         self.live = readable.iter().any(|&source| self.is_live(source));
         (self.follow, self.ended, self.broke) = (true, false, false);
+        self.refused = None;
         let mut specs = readable.into_iter().map(|source| self.spec(source));
         let Some(spec) = specs.next() else {
             self.state = LogState::NotStarted;
@@ -303,7 +314,11 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
         return Some(EndReason::PodDeleted);
     };
     if view.broke {
-        return Some(EndReason::Dropped);
+        return Some(match &view.refused {
+            Some(f) if f.kind == ApiFailure::Denied => EndReason::Denied,
+            Some(f) => EndReason::Refused(f.text.clone()),
+            None => EndReason::Dropped,
+        });
     }
     if view.all {
         return Some(all_ended(view, &log_targets(pod)));
@@ -413,6 +428,7 @@ pub fn open_log(app: &mut App) {
         follow: true,
         ended: false,
         broke: false,
+        refused: None,
         search: Search::default(),
         matches: Vec::new(),
         stamps: false,
@@ -454,7 +470,13 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
         {
             (view.ended, view.broke) = (true, true);
         }
-        LogEvent::End(Err(failure)) => view.state = LogState::Failed(failure),
+        LogEvent::Refused(failure) if matches!(&view.state, LogState::Ready(b) if !view.all || !b.is_empty()) =>
+        {
+            (view.ended, view.broke, view.refused) = (true, true, Some(failure));
+        }
+        LogEvent::End(Err(failure)) | LogEvent::Refused(failure) => {
+            view.state = LogState::Failed(failure);
+        }
     }
 }
 
@@ -489,7 +511,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
     let can_resume = app
         .log
         .as_ref()
-        .is_some_and(|v| end_reason(app, v).is_some_and(EndReason::can_resume));
+        .is_some_and(|v| end_reason(app, v).is_some_and(|r| r.can_resume()));
     let can_window = app.log.as_ref().is_some_and(|v| offers_window(app, v));
     let Some(view) = app.log.as_mut() else { return };
     if let Some(at) = view.picker {

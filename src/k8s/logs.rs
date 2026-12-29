@@ -1,14 +1,17 @@
+use std::error::Error;
 use std::io;
+use std::iter::successors;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use futures::io::{AsyncBufRead, AsyncBufReadExt};
 use k8s_openapi::api::core::v1::{Container, ContainerState, ContainerStatus, Pod};
 use k8s_openapi::jiff::Timestamp;
-use kube::api::LogParams;
+use kube::api::{ListParams, LogParams};
 use kube::{Api, Client};
 
-use super::{bounded, strip_control};
+use super::{API_TIMEOUT, bounded, strip_control, within};
 
 pub const LOG_TAIL: i64 = 1000;
 pub const LOG_LINE_MAX: usize = 4096;
@@ -173,6 +176,7 @@ pub struct LogSpec {
     pub since: Option<i64>,
     pub tail: i64,
     pub source: usize,
+    pub run: Option<String>,
 }
 
 pub enum Signal {
@@ -180,36 +184,71 @@ pub enum Signal {
     Lines,
 }
 
-// --- START FEATURE: stream-logs ---
-// Lines go into a bounded sink, not one message each: a container that floods can cost the
-// sink its oldest lines, never the memory. `notify(Lines)` fires only when the sink was empty,
-// so at most one wake-up is pending however fast the lines come.
-pub async fn stream_logs(
-    client: &Client,
-    spec: &LogSpec,
-    sink: &Mutex<LogBuffer>,
-    notify: impl Fn(Signal),
-) -> Result<()> {
-    let params = LogParams {
+// The first read of a container, or one that goes on from the newest line of the reads before it.
+// `open_for` is the time since the first: the server counts a window back from each request.
+fn log_params(spec: &LogSpec, newest: Option<Timestamp>, open_for: Duration) -> LogParams {
+    let first = newest.is_none();
+    let open_for = i64::try_from(open_for.as_secs()).unwrap_or(i64::MAX);
+    let since = spec.since.map(|s| s.saturating_add(open_for));
+    LogParams {
         container: Some(spec.container.clone()),
         previous: spec.previous,
         follow: spec.follow,
-        tail_lines: Some(spec.tail),
-        since_seconds: spec.since,
+        tail_lines: first.then_some(spec.tail),
+        since_seconds: since.filter(|_| first),
+        since_time: newest,
         timestamps: true,
         ..LogParams::default()
-    };
-    let api: Api<Pod> = Api::namespaced(client.clone(), &spec.namespace);
-    let stream = api.log_stream(&spec.pod, &params).await?;
-    if spec.follow {
-        notify(Signal::Open);
     }
+}
+
+fn is_timeout(err: &io::Error) -> bool {
+    successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
+        .filter_map(|e| e.downcast_ref::<io::Error>())
+        .any(|e| e.kind() == io::ErrorKind::TimedOut)
+}
+
+// A connection can be dead for minutes before it is noticed. A run that began meanwhile must not
+// pass for the one on screen. A list, because the rows need that permission already.
+async fn is_same_run(api: &Api<Pod>, spec: &LogSpec) -> kube::Result<bool> {
+    let only = ListParams::default().fields(&format!("metadata.name={}", spec.pod));
+    let pods = match within(API_TIMEOUT, api.list(&only)).await {
+        // The log is a permission of its own, and its answer names that one.
+        Err(kube::Error::Api(status)) if status.code == 403 => return Ok(true),
+        pods => pods?,
+    };
+    let targets = pods.items.first().map(log_targets).unwrap_or_default();
+    let now = targets.into_iter().find(|t| t.name == spec.container);
+    Ok(now.is_some_and(|t| t.run == spec.run))
+}
+
+// What the reads of one container have brought so far.
+#[derive(Default)]
+struct Progress {
+    newest: Option<Timestamp>,
+    // A line came without a time, so a new read could not tell which lines are old.
+    unstamped: bool,
+}
+
+async fn read_into(
+    stream: impl AsyncBufRead + Unpin,
+    source: usize,
+    sink: &Mutex<LogBuffer>,
+    progress: &mut Progress,
+    notify: &impl Fn(Signal),
+) -> io::Result<()> {
+    let seen = progress.newest;
     read_lines(stream, |line| {
         let (at, text) = split_stamp(line);
+        // The server goes back to the whole second. A line after the silence is always newer.
+        if at.is_some() && at <= seen {
+            return;
+        }
+        progress.newest = progress.newest.max(at);
+        progress.unstamped |= at.is_none();
         let first = {
             let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
             let first = sink.is_empty();
-            let source = spec.source;
             sink.push_from(text, Origin { at, source });
             first
         };
@@ -218,7 +257,40 @@ pub async fn stream_logs(
         }
     })
     .await
-    .context("the log stream broke")
+}
+
+// --- START FEATURE: stream-logs ---
+// Lines go into a bounded sink: a flood costs its oldest lines, never the memory. `notify(Lines)`
+// fires only when the sink was empty, so at most one wake-up is pending. A followed stream that was
+// quiet for the client's read timeout is opened again; only a server that is gone fails that (025).
+pub async fn stream_logs(
+    client: &Client,
+    spec: &LogSpec,
+    sink: &Mutex<LogBuffer>,
+    notify: impl Fn(Signal),
+) -> Result<()> {
+    let api: Api<Pod> = Api::namespaced(client.clone(), &spec.namespace);
+    let mut progress = Progress::default();
+    // Not `Instant`, which stands still while the computer sleeps.
+    let began = SystemTime::now();
+    let mut stream = api
+        .log_stream(&spec.pod, &log_params(spec, None, Duration::ZERO))
+        .await?;
+    if spec.follow {
+        notify(Signal::Open);
+    }
+    loop {
+        match read_into(stream, spec.source, sink, &mut progress, &notify).await {
+            Err(err) if spec.follow && !progress.unstamped && is_timeout(&err) => {}
+            read => return read.context("the log stream broke"),
+        }
+        if !is_same_run(&api, spec).await? {
+            return Ok(());
+        }
+        let open_for = began.elapsed().unwrap_or_default();
+        let params = log_params(spec, progress.newest, open_for);
+        stream = api.log_stream(&spec.pod, &params).await?;
+    }
 }
 // --- END FEATURE: stream-logs ---
 
@@ -237,6 +309,8 @@ pub struct LogTarget {
     pub reason: Option<String>,
     pub restarts: i32,
     pub last_exit: Option<i32>,
+    // The id of its run: another one after a restart, and in a pod made again.
+    pub run: Option<String>,
 }
 
 impl LogTarget {
@@ -275,6 +349,7 @@ fn target(spec: &Container, statuses: &[ContainerStatus], init: bool) -> LogTarg
         last_exit: status
             .and_then(|s| s.last_state.as_ref()?.terminated.as_ref())
             .map(|t| t.exit_code),
+        run: status.and_then(|s| s.container_id.as_deref()).map(bounded),
     }
 }
 
@@ -338,6 +413,7 @@ pub fn pod_of(containers: &[&str]) -> Pod {
 mod tests {
     use super::*;
     use futures::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn lines_of(bytes: &[u8]) -> Vec<String> {
         let mut out = Vec::new();
@@ -544,6 +620,7 @@ mod tests {
             since,
             tail: 700,
             source: 2,
+            run: None,
         };
         let sink = Mutex::new(LogBuffer::default());
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -565,6 +642,217 @@ mod tests {
         let (request, _) = read_from_stub(None);
         assert!(!request.contains("since"), "{request}");
         assert!(request.contains("tailLines=700"), "{request}");
+    }
+
+    const QUIET: Duration = Duration::from_millis(300);
+
+    struct Followed {
+        requests: Vec<String>,
+        lines: Vec<String>,
+        opened: usize,
+        result: Result<()>,
+    }
+
+    // The pod `web`, with the id of the run that `app` is in; without one the pod is gone.
+    fn pod_list(run: &str) -> String {
+        let pod = format!(
+            r#"{{"metadata":{{"name":"web"}},"spec":{{"containers":[{{"name":"app"}}]}},"status":{{
+            "containerStatuses":[{{"name":"app","restartCount":1,"image":"i","imageID":"","ready":true,
+            "containerID":"containerd://{run}","state":{{"running":{{}}}}}}]}}}}"#
+        );
+        let pod = if run.is_empty() { "" } else { &pod };
+        let body =
+            format!(r#"{{"kind":"PodList","apiVersion":"v1","metadata":{{}},"items":[{pod}]}}"#);
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn followed(since: Option<i64>) -> LogSpec {
+        LogSpec {
+            namespace: "lab".into(),
+            pod: "web".into(),
+            container: "app".into(),
+            previous: false,
+            follow: true,
+            since,
+            tail: 700,
+            source: 0,
+            run: Some("containerd://a".into()),
+        }
+    }
+
+    // A followed read whose client gives up after QUIET. Each connection gets the next answer and
+    // stays open; after the last one the server is gone.
+    fn follow_from_stub(
+        since: Option<i64>,
+        run_now: &'static str,
+        answers: Vec<String>,
+    ) -> Followed {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, requests) = std::sync::mpsc::channel();
+        let _held = std::thread::spawn(move || {
+            let mut open = Vec::new();
+            let mut answers = answers.into_iter().peekable();
+            while answers.peek().is_some() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let head = lines.map_while(Result::ok).take_while(|l| !l.is_empty());
+                let asked = head.collect::<Vec<_>>()[0].clone();
+                if asked.contains("/log?") {
+                    tx.send(asked).unwrap();
+                    let answer = answers.next().unwrap();
+                    stream.write_all(answer.as_bytes()).unwrap();
+                    open.push(stream);
+                } else {
+                    assert!(asked.contains("/namespaces/lab/pods?"), "{asked}");
+                    assert!(asked.contains("metadata.name%3Dweb"), "{asked}");
+                    let list = match run_now {
+                        "denied" => DENIED.into(),
+                        run => pod_list(run),
+                    };
+                    stream.write_all(list.as_bytes()).unwrap();
+                }
+            }
+            open
+        });
+        let spec = followed(since);
+        let (sink, opened) = (Mutex::new(LogBuffer::default()), AtomicUsize::new(0));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(async {
+            let mut config = kube::Config::new(url.parse().unwrap());
+            (config.read_timeout, config.default_retry) = (Some(QUIET), false);
+            let client = Client::try_from(config).unwrap();
+            let notify = |signal| {
+                if matches!(signal, Signal::Open) {
+                    opened.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            let read = stream_logs(&client, &spec, &sink, notify);
+            tokio::time::timeout(Duration::from_secs(10), read)
+                .await
+                .expect("the read ends")
+        });
+        Followed {
+            requests: requests.try_iter().collect(),
+            lines: sink.into_inner().unwrap().lines().to_vec(),
+            opened: opened.into_inner(),
+            result,
+        }
+    }
+
+    const OPEN: &str = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    const OVER: &str = "0\r\n\r\n";
+
+    fn chunk(lines: &[&str]) -> String {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        format!("{:x}\r\n{text}\r\n", text.len())
+    }
+
+    #[test]
+    fn a_quiet_stream_goes_on_from_its_last_line_and_repeats_none() {
+        let old = [
+            "2026-12-29T10:15:03.1Z one",
+            "2026-12-29T10:15:03.5Z two",
+            "2026-12-29T10:15:03.5Z three",
+        ];
+        let new = chunk(&["2026-12-29T10:20:09.25Z four"]);
+        let got = follow_from_stub(
+            Some(300),
+            "a",
+            vec![
+                format!("{OPEN}{}", chunk(&old)),
+                format!("{OPEN}{}{new}{OVER}", chunk(&old)),
+            ],
+        );
+        assert!(got.result.is_ok(), "{:?}", got.result);
+        assert_eq!(got.lines, ["one", "two", "three", "four"]);
+        assert_eq!((got.requests.len(), got.opened), (2, 1));
+        // Whole seconds: the API takes no finer time.
+        let again = &got.requests[1];
+        assert!(
+            again.contains("sinceTime=2026-12-29T10%3A15%3A03Z"),
+            "{again}"
+        );
+        for limit in ["sinceSeconds", "tailLines"] {
+            assert!(!again.contains(limit), "{again}");
+        }
+    }
+
+    #[test]
+    fn a_stream_quiet_from_the_start_is_asked_for_as_before() {
+        let first = chunk(&["2026-12-29T10:15:03Z first"]);
+        let got = follow_from_stub(
+            Some(300),
+            "a",
+            vec![OPEN.into(), OPEN.into(), format!("{OPEN}{first}{OVER}")],
+        );
+        assert!(got.result.is_ok(), "{:?}", got.result);
+        assert_eq!(got.lines, ["first"]);
+        assert_eq!((got.requests.len(), got.opened), (3, 1));
+        assert_eq!(got.requests[0], got.requests[2]);
+    }
+
+    // The last answer is held back: a request for it would leave lines of another run.
+    #[test]
+    fn another_run_or_a_deleted_pod_ends_a_quiet_stream() {
+        let line = |text| chunk(&[text]);
+        for now in ["b", ""] {
+            let old = format!("{OPEN}{}", line("2026-12-29T10:15:03Z old run"));
+            let new = format!("{OPEN}{}{OVER}", line("2026-12-29T10:18:00Z new run"));
+            let got = follow_from_stub(None, now, vec![old, new]);
+            assert_eq!(got.lines, ["old run"], "{now}");
+            assert!(got.result.is_ok(), "{:?}", got.result);
+        }
+    }
+
+    const DENIED: &str = "HTTP/1.1 403 X\r\ncontent-type: application/json\r\n\
+        content-length: 85\r\nconnection: close\r\n\r\n\
+        {\"kind\":\"Status\",\"apiVersion\":\"v1\",\"status\":\"Failure\",\"message\":\"pods no\",\"code\":403}";
+
+    // The log is another permission, so its own answer counts.
+    #[test]
+    fn a_pod_that_may_not_be_listed_leaves_the_log_going() {
+        let line = |text| chunk(&[text]);
+        let old = format!("{OPEN}{}", line("2026-12-29T10:15:03Z one"));
+        let new = format!("{OPEN}{}{OVER}", line("2026-12-29T10:20:09Z two"));
+        let got = follow_from_stub(None, "denied", vec![old, new]);
+        assert!(got.result.is_ok(), "{:?}", got.result);
+        assert_eq!(got.lines, ["one", "two"]);
+    }
+
+    #[test]
+    fn lines_without_a_stamp_are_not_asked_for_twice() {
+        let plain = format!("{OPEN}{}", chunk(&["no stamp"]));
+        let got = follow_from_stub(None, "a", vec![plain.clone(), format!("{plain}{OVER}")]);
+        assert_eq!(got.lines, ["no stamp"]);
+        assert!(got.result.is_err());
+    }
+
+    #[test]
+    fn a_window_reaches_back_to_where_it_began() {
+        let mut spec = followed(Some(300));
+        assert_eq!(
+            log_params(&spec, None, Duration::ZERO).since_seconds,
+            Some(300)
+        );
+        let hour = Duration::from_secs(3600);
+        assert_eq!(log_params(&spec, None, hour).since_seconds, Some(3900));
+        spec.since = None;
+        assert_eq!(log_params(&spec, None, hour).since_seconds, None);
+    }
+
+    #[test]
+    fn a_server_that_is_gone_or_silent_after_a_quiet_stream_is_noticed() {
+        for answers in [vec![OPEN], vec![OPEN, ""]] {
+            let asked = answers.len();
+            let got = follow_from_stub(None, "a", answers.into_iter().map(String::from).collect());
+            assert!(got.result.is_err());
+            assert_eq!(got.requests.len(), asked);
+        }
     }
 
     #[test]
