@@ -44,12 +44,14 @@ These views only read; writes are under "v2 write scope". Metrics stay out: Capa
   clipboard, never a revealed value.
 
 ## v2 write scope
-Decision 014. Every write asks first and is recorded in the audit log.
+Decisions 014 and 023. Every write asks first and is recorded in the audit log.
 - Workloads: works when restart, scale, rollout undo and edit change the selected workload, and
   the change shows in kubectl.
 - Pods: works when delete, exec and port-forward act on the selected pod.
 - Nodes: works when cordon, uncordon and drain act on the selected node, and a drain that
   cannot finish says why.
+- CronJobs: works when suspend and resume change `spec.suspend` of the selected CronJob, and run now
+  creates one Job that belongs to it; both show in kubectl.
 - Certificates: works when a pending CSR can be approved from the Certificates report.
 - Safety: works when `--read-only` leaves no way to write, and a marked context starts with
   writes off.

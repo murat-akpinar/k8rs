@@ -25,12 +25,15 @@ pub const APPLY: &str = "⏎ apply";
 const DELETE: &str = "⏎ delete";
 const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
+const SUSPEND: &str = "⏎ suspend";
+const RESUME: &str = "⏎ resume";
 const DRAIN: &str = "⏎ drain";
 const OPEN: &str = "⏎ open";
 const FORWARD: &str = "⏎ forward";
 const APPROVE: &str = "⏎ approve";
 const ASKING: &str = "Asking Kubernetes whether it would accept this (dry-run)…";
 const SHELL_WARNING: &str = "What you do in there changes the running container, and k8rs does not check it. The audit log records only the start and the end.";
+const MISSED_START: &str = "A start it missed while it was suspended may happen right away.";
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
 const MARK_WIDTH: usize = 2;
@@ -76,6 +79,8 @@ fn enter(c: &Confirm) -> &'static str {
         Op::DeletePod { .. } => DELETE,
         Op::Cordon { cordon: true, .. } => CORDON,
         Op::Cordon { cordon: false, .. } => UNCORDON,
+        Op::Suspend { suspend: true, .. } => SUSPEND,
+        Op::Suspend { suspend: false, .. } => RESUME,
         Op::Drain { .. } | Op::Evict { .. } => DRAIN,
         Op::Exec { .. } => OPEN,
         Op::PortForward { .. } => FORWARD,
@@ -280,6 +285,8 @@ fn verb(c: &Confirm) -> &'static str {
         Op::DeletePod { .. } => "Delete",
         Op::Cordon { cordon: true, .. } => "Close to new pods",
         Op::Cordon { cordon: false, .. } => "Open to new pods",
+        Op::Suspend { suspend: true, .. } => "Suspend",
+        Op::Suspend { suspend: false, .. } => "Resume",
         Op::Drain { .. } | Op::Evict { .. } => "Drain",
         Op::Exec { .. } => "Shell",
         Op::PortForward { .. } => forward::VERB,
@@ -299,6 +306,9 @@ fn warnings(app: &App, c: &Confirm) -> Vec<String> {
     let mut all = delete_warnings(app, c);
     all.extend(drain_warnings(app, c));
     all.extend(shell);
+    // It belongs to the sentence above it, so it comes and goes with that.
+    let resumes = matches!(c.op, Op::Suspend { suspend: false, .. }) && c.consequence.is_some();
+    all.extend(resumes.then(|| MISSED_START.into()));
     all
 }
 
@@ -1725,6 +1735,115 @@ pub(super) mod tests {
                 press(&mut a, '?');
                 assert!(!screen(120, 36, &a).join("\n").contains(help));
                 press(&mut a, '?');
+            }
+        }
+    }
+
+    // Resources, on the CronJob lab/tick, with the answer to `z` when there is one.
+    fn on_tick(suspended: bool, consequence: Option<&str>) -> App {
+        let passed = answered(true, "Dry-run passed: Kubernetes would accept this.");
+        let mut a = dialog(passed);
+        a.resources.kind = crate::k8s::KindId::CronJob;
+        let row = &mut a.resources.rows[0];
+        (row.name, row.suspended) = ("tick".into(), Some(suspended));
+        let Some(consequence) = consequence else {
+            a.confirm = None;
+            return a;
+        };
+        let c = a.confirm.as_mut().unwrap();
+        c.op = Op::Suspend {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u".into(),
+            suspend: !suspended,
+            told: Some(consequence.into()),
+        };
+        c.consequence = Some(consequence.into());
+        a
+    }
+
+    #[test]
+    fn a_suspension_and_a_resumption_are_drawn_as_in_the_mockups() {
+        let suspension: &[&str] = &[
+            "╭─ Suspend · CronJob · lab/tick ───────────────────────────────────────╮",
+            "│                                                                      │",
+            "│  lab/tick starts no new Jobs until it is resumed. Jobs that are      │",
+            "│  running go on.                                                      │",
+            "│                                                                      │",
+            "│  Context  kind-k8rs                                                  │",
+            "│                                                                      │",
+            "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+            "│                                                                      │",
+            "╰───────────────────────────────────────────── ⏎ suspend   esc cancel ─╯",
+        ];
+        let resumption: &[&str] = &[
+            "╭─ Resume · CronJob · lab/tick ────────────────────────────────────────╮",
+            "│                                                                      │",
+            "│  lab/tick starts Jobs by its schedule again: * * * * *.              │",
+            "│                                                                      │",
+            "│  ◷ A start it missed while it was suspended may happen right away.   │",
+            "│                                                                      │",
+            "│  Context  kind-k8rs                                                  │",
+            "│                                                                      │",
+            "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+            "│                                                                      │",
+            "╰────────────────────────────────────────────── ⏎ resume   esc cancel ─╯",
+        ];
+        let no_new =
+            "lab/tick starts no new Jobs until it is resumed. Jobs that are running go on.";
+        let again = "lab/tick starts Jobs by its schedule again: * * * * *.";
+        for (suspended, says, drawn) in [(false, no_new, suspension), (true, again, resumption)] {
+            for (w, h, left) in [(80, 24, 4), (120, 36, 24)] {
+                let rows = screen(w, h, &on_tick(suspended, Some(says)));
+                let cut = |r: &String| r.chars().skip(left).take(72).collect::<String>();
+                let all: Vec<String> = rows.iter().map(cut).collect();
+                let from = all
+                    .iter()
+                    .position(|r| r.starts_with("╭─ ") && r.contains("CronJob · "));
+                let from = from.unwrap_or_else(|| panic!("{}", rows.join("\n")));
+                assert_eq!(all[from..from + drawn.len()], *drawn, "{}", rows.join("\n"));
+                let command = format!(
+                    r#" $ kubectl patch cronjob tick -n lab -p '{{"spec":{{"suspend":{}}}}}' "#,
+                    !suspended
+                );
+                assert!(
+                    rows[usize::from(h) - 2].starts_with(&command),
+                    "{}",
+                    rows.join("\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_resumption_warns_of_a_missed_start_only_beside_what_it_does() {
+        let mut a = on_tick(true, None);
+        let confirm = |stage| dialog(stage).confirm;
+        for stage in [Stage::Asking, answered(false, "lab/tick is not suspended.")] {
+            a.confirm = confirm(stage);
+            let c = a.confirm.as_mut().unwrap();
+            c.op = on_tick(true, Some("")).confirm.unwrap().op;
+            c.consequence = None;
+            for (w, h) in [(80, 24), (120, 36)] {
+                let all = screen(w, h, &a).join("\n");
+                assert!(all.contains("Resume · CronJob · lab/tick"), "{all}");
+                assert!(!all.contains("A start it missed"), "{all}");
+            }
+        }
+    }
+
+    #[test]
+    fn z_is_named_after_what_it_would_do_and_only_where_it_works() {
+        for (suspended, key) in [(false, "z suspend"), (true, "z resume")] {
+            for (w, h) in [(80, 24), (120, 36)] {
+                let mut a = on_tick(suspended, None);
+                let line = |a: &App| screen(w, h, a)[usize::from(h) - 1].clone();
+                assert!(line(&a).contains(key), "{}", line(&a));
+                a.read_only = true;
+                assert!(!line(&a).contains(" z "), "{}", line(&a));
+                a.read_only = false;
+                a.name_clash = true;
+                assert!(!line(&a).contains(" z "), "{}", line(&a));
             }
         }
     }

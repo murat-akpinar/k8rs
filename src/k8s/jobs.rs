@@ -232,6 +232,9 @@ impl KindRow for CronJobRow {
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::cronjob(obj, self)
     }
+    fn suspended(&self) -> Option<bool> {
+        Some(self.suspend == "True")
+    }
 }
 // --- END FEATURE: cronjob-row ---
 
@@ -393,5 +396,21 @@ mod tests {
         let mut j = Job::default();
         j.metadata.namespace = Some("la\x1bb".into());
         assert_eq!(row_of::<JobRow>(&j).namespace.as_deref(), Some("lab"));
+    }
+
+    #[test]
+    fn a_cronjob_row_says_whether_it_is_suspended_and_another_kind_nothing() {
+        for (suspend, cell, wanted) in [
+            (json!(true), "True", true),
+            (json!(false), "False", false),
+            (json!(null), "<unset>", false),
+        ] {
+            let obj: CronJob = from_value(json!({"metadata": {"name": "c"}, "spec": {
+                "schedule": "* * * * *", "suspend": suspend, "jobTemplate": {}}}))
+            .unwrap();
+            let row = row_of::<CronJobRow>(&obj);
+            assert_eq!((row.cells[2].as_str(), row.suspended), (cell, Some(wanted)));
+        }
+        assert_eq!(row_of::<JobRow>(&Job::default()).suspended, None);
     }
 }

@@ -5,6 +5,7 @@ mod capacity;
 mod cert_report;
 mod certs;
 mod changes;
+mod cronjob;
 mod delete;
 mod describe;
 mod drain;
@@ -1008,6 +1009,7 @@ fn on_leave(op: &Op) -> OnLeave {
         | Op::Replace { .. }
         | Op::DeletePod { .. }
         | Op::Cordon { .. }
+        | Op::Suspend { .. }
         | Op::ApproveCsr { .. } => OnLeave::GoesOn,
         Op::Drain { .. } | Op::Evict { .. } => OnLeave::Stops,
         Op::Exec { .. } | Op::PortForward { .. } => OnLeave::Ends,
@@ -4080,7 +4082,7 @@ mod tests {
         }
     }
 
-    fn ops_that_go_on() -> [Op; 7] {
+    fn ops_that_go_on() -> [Op; 8] {
         let restart = restart_web(1, Step::Send).op;
         let target = || restart.workload().unwrap().clone();
         let edited = || Edited(serde_json::json!({}).into());
@@ -4116,7 +4118,23 @@ mod tests {
             uid: "u".into(),
             approval: None,
         };
-        [restart.clone(), undo, scale, edit, delete, cordon, approve]
+        let suspend = Op::Suspend {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u".into(),
+            suspend: true,
+            told: None,
+        };
+        [
+            restart.clone(),
+            undo,
+            scale,
+            edit,
+            delete,
+            cordon,
+            suspend,
+            approve,
+        ]
     }
 
     // Each write with the halt it gets when its context is left, and whether its success is said.

@@ -43,7 +43,7 @@ Arayüzün dili İngilizcedir.
 - **Analysis:** drain güvenliği, kapasite, israf, sürüm ve sertifika raporları.
 - **Resources:** iş yükleri, ağ, depolama, ayarlar, erişim ve olaylar; her tür için bir tablo.
 - **Yakından bakma:** seçili nesnenin logları, olaylarıyla birlikte describe çıktısı ve YAML'ı; YAML'da gizli olabilecek değerler siz `v` tuşuna basana kadar gizli kalır.
-- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon, drain ve sertifika isteği onaylama; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
+- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon, drain, CronJob'u askıya alma ve sertifika isteği onaylama; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
 - **Pod'un içine:** bir konteynerde kabuk ve pod'un bir portunu bu bilgisayara yönlendirme; ikisi de denetim günlüğüne yazılır.
 - **Öğretme:** alt satır her zaman eşdeğer `kubectl` komutunu gösterir.
 
@@ -193,6 +193,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `o` | cordon / uncordon | bir node |
 | `i` | drain | bir node |
 | `a` | sertifika isteğini onayla | Analysis, Certificates'ta bekleyen bir istek |
+| `z` | askıya al / sürdür | bir CronJob |
 
 Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 

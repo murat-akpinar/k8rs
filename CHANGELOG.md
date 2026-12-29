@@ -190,6 +190,7 @@
 - Show the lines of all containers in the order of their time
 - Copy the $ command to the terminal's clipboard with C
 - Copy the name of the selected object with Y
+- Suspend and resume a CronJob
 
 ### Fixes
 

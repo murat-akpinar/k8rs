@@ -178,6 +178,7 @@ For Phase 6, not offered under `--read-only`, and final since decision 014 (user
 | `w` | port-forward; again to stop it | a pod |
 | `m` | edit | Deployments, StatefulSets, DaemonSets; a pod: its owner |
 | `a` | approve CSR | Analysis, Certificates, on a pending request |
+| `z` | suspend / resume (decision 023) | a CronJob, from the table only |
 
 "A pod" is a pod row in Pods or Problems, or its open popup; "a node" is a row in Nodes, or its open popup. In the context picker `p` protects a context or removes the protection. In every dialog `Enter` confirms and `Esc` cancels.
 
@@ -4793,6 +4794,10 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Cordon | No new pods are placed on worker-2. The pods that run there stay. Kubernetes calls this cordon. |
 | Uncordon (user, 2026-12-26) | worker-2 takes new pods again. Pods that left it do not come back by themselves. Kubernetes calls this uncordon. |
 | Cordon or uncordon, somebody else did it already (user, 2026-12-26) | `×` worker-2 is already closed to new pods. · `×` worker-2 already takes new pods. (checked before the dry-run and again before the write; nothing is sent) |
+| Suspend (user, 2026-12-29) | lab/tick starts no new Jobs until it is resumed. Jobs that are running go on. |
+| Resume (user, 2026-12-29) | lab/tick starts Jobs by its schedule again: * * * * *. · with a time zone: … * * * * *, in Europe/Berlin. · then `◷` A start it missed while it was suspended may happen right away. |
+| Suspend or resume, somebody else did it already (user, 2026-12-29) | `×` lab/tick is already suspended. · `×` lab/tick is not suspended. · on its way out: `×` lab/tick is already being deleted. (checked before the dry-run and again before the write; nothing is sent) |
+| Resume, the schedule or its time zone changed since the dialog was accepted (user, 2026-12-29) | `×` lab/tick would now do something else than it says above, so it was not sent. Close this and press z again. |
 
 A restart that replaces pods while the app stays up ends with `Nothing else about lab/web changes.` The sentence comes from a read of the object when the dialog opens; until it answers only the context and `◌ Asking Kubernetes…` are there. A long context name takes a second row; a longer one keeps its end after `…`.
 
@@ -4989,6 +4994,41 @@ On a node that is closed (user, 2026-12-26):
 ```
 
 The key line and the help then say `o uncordon`. The dialog keeps the question it opened with, also when the node changes behind it.
+
+### Suspend and resume a CronJob (`z`)
+
+Approved by the user 2026-12-29 (decision 023). On a CronJob in Resources, from the table only.
+
+```text
+╭─ Suspend · CronJob · lab/tick ───────────────────────────────────────╮
+│                                                                      │
+│  lab/tick starts no new Jobs until it is resumed. Jobs that are      │
+│  running go on.                                                      │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ suspend   esc cancel ─╯
+```
+
+On one that is suspended:
+
+```text
+╭─ Resume · CronJob · lab/tick ────────────────────────────────────────╮
+│                                                                      │
+│  lab/tick starts Jobs by its schedule again: * * * * *.              │
+│                                                                      │
+│  ◷ A start it missed while it was suspended may happen right away.   │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰────────────────────────────────────────────── ⏎ resume   esc cancel ─╯
+```
+
+The `$` line is `kubectl patch cronjob tick -n lab -p '{"spec":{"suspend":true}}'`, or `false`. The key line says `z suspend` or `z resume`, only while the key works. The row that was selected decides which of the two it is, and the dialog keeps its question when the CronJob changes behind it.
 
 ### Drain (`i`)
 
@@ -5453,7 +5493,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | on the terminal, when k8rs is left before the audit line of a refused write is known (user, 2026-12-29) | `the audit log may have no line for the refused restart of lab/web` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped after 1 of 2 pods: its connection was left. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
-| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` |
+| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 | `C`, `Y` | `· Sent to your terminal to copy: kubectl get pods -A` · longer than 4096 bytes: `· Not copied: the text is longer than 4096 bytes.` · a name of 400 characters or more, which may be cut: `· Not copied: the name is too long.` · a name with anything but ASCII letters, digits and `. _ : @ + = , -`, or with a first `-` or `=`, because it is pasted behind a command (requests and roles take nearly any character): `· Not copied: this name is not safe to paste.` · the terminal cannot be written to: `× Not copied: <reason>` |
 

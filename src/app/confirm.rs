@@ -16,7 +16,7 @@ use crate::delete::warnings;
 use crate::drain::takes_pods;
 use crate::evict::{Drained, Plan, Progress};
 use crate::follow::Before;
-use crate::k8s::{KindId, KindLoaded, Mark, bounded, cordoned};
+use crate::k8s::{KindId, KindLoaded, Mark, TableRow, bounded, cordoned};
 use crate::ops::{Checked, Op, Outcome, Target, Verdict, Workload};
 use crate::owner::{
     Before as Version, Owner, PodOwner, ReplicaSetRef, ReplicaSets, Standing, owner_of,
@@ -182,6 +182,11 @@ enum Goal {
     Behind(ReplicaSetRef),
 }
 
+// The first may end with its full stop already.
+fn two_sentences(first: &str, then: &str) -> String {
+    format!("{}. {then}", first.strip_suffix('.').unwrap_or(first))
+}
+
 // A line that was not drawn yet is not lost to a newer one: both are said, or it stays alone when the
 // newer one only says that something is going on.
 pub fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
@@ -194,7 +199,7 @@ pub fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
                 Mark::Ok | Mark::None => old.mark,
                 _ => Some(new),
             };
-            (mark, format!("{}. {text}", old.text))
+            (mark, two_sentences(&old.text, text))
         }
     };
     app.status = Some(Status {
@@ -230,13 +235,16 @@ fn workload(kind: KindId) -> Option<Workload> {
     }
 }
 
-fn selected_workload(app: &App) -> Option<Target> {
-    // After a failure the rows are kept but not drawn.
+// Of the Resources table. After a failure the rows are kept but not drawn.
+fn selected_row(app: &App) -> Option<&TableRow> {
     let Some(KindLoaded::Ready(_)) = kind_state(&app.resources) else {
         return None;
     };
-    let rows = visible_rows(&app.resources);
-    let row = rows.get(app.selected)?;
+    visible_rows(&app.resources).get(app.selected).copied()
+}
+
+fn selected_workload(app: &App) -> Option<Target> {
+    let row = selected_row(app)?;
     Some(Target {
         kind: workload(app.resources.kind)?,
         namespace: row.namespace.clone()?,
@@ -402,6 +410,33 @@ fn selected_node(app: &App) -> Option<(String, String, bool)> {
 
 pub fn cordon_key(app: &mut App) {
     if let Some(op) = selected_cordon(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
+// What `z` would do to the selected CronJob: suspend it (`true`) or resume it.
+pub fn offers_suspend(app: &App) -> Option<bool> {
+    match selected_suspension(app).filter(|_| offers_writes(app))? {
+        Op::Suspend { suspend, .. } => Some(suspend),
+        _ => None,
+    }
+}
+
+// The row on the screen decides which of the two it is; the dialog keeps it.
+fn selected_suspension(app: &App) -> Option<Op> {
+    app.overview.as_ref()?;
+    let row = selected_row(app).filter(|_| app.tab == Tab::Resources)?;
+    Some(Op::Suspend {
+        suspend: !row.suspended?,
+        namespace: row.namespace.clone()?,
+        name: row.name.clone(),
+        uid: row.uid.clone()?,
+        told: None,
+    })
+}
+
+pub fn suspend_key(app: &mut App) {
+    if let Some(op) = selected_suspension(app).filter(|_| may_write(app)) {
         open_confirm(app, op, None);
     }
 }
@@ -711,7 +746,9 @@ fn refuse(app: &mut App, id: u64, message: String) {
 fn checked(app: &mut App, id: u64, checked: Checked) {
     if let Some(c) = app.confirm.as_mut().filter(|c| c.id == id) {
         match &mut c.op {
-            Op::RolloutRestart { told, .. } => told.clone_from(&checked.consequence),
+            Op::RolloutRestart { told, .. } | Op::Suspend { told, .. } => {
+                told.clone_from(&checked.consequence)
+            }
             Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
             Op::ApproveCsr { approval, .. } => *approval = checked.approval,
             Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
@@ -784,7 +821,7 @@ fn done(app: &mut App, id: u64, outcome: &Outcome) {
     let text = c.op.accepted();
     match outcome.message.split_once('\n') {
         None => say(app, Mark::Ok, &text),
-        Some((_, more)) => say(app, Mark::Warn, &format!("{text}. {more}")),
+        Some((_, more)) => say(app, Mark::Warn, &two_sentences(&text, more)),
     }
     follow(app, c, text, outcome.template);
 }
@@ -797,12 +834,12 @@ mod tests {
     use crate::app::{
         Tab, apply_kind, apply_owner, apply_pods, handle_key, refresh_owner, reset_for_context,
     };
-    use crate::k8s::{DeploymentRow, KindUpdate, TableRow, row_of};
+    use crate::k8s::{CronJobRow, DeploymentRow, KindUpdate, row_of};
     use crate::marks::Marks;
     use crate::owner::Standing;
     use crate::theme::{Flavour, theme};
     use k8s_openapi::api::core::v1::Pod;
-    use k8s_openapi::serde_json::{from_value, json};
+    use k8s_openapi::serde_json::{Value, from_value, json};
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
     fn press(a: &mut App, code: KeyCode) {
@@ -2088,6 +2125,148 @@ mod tests {
         a.marks = Marks::of(&["dev"]);
         press(&mut a, KeyCode::Char('o'));
         assert!(a.confirm.is_none() && a.name_prompt.is_some());
+    }
+
+    fn cronjob(suspend: Value) -> TableRow {
+        let obj = json!({"metadata": {"name": "tick", "namespace": "lab", "uid": "u-tick"},
+            "spec": {"schedule": "* * * * *", "suspend": suspend, "jobTemplate": {}}});
+        row_of::<CronJobRow>(&from_value(obj).unwrap())
+    }
+
+    // Resources, on the CronJob lab/tick.
+    fn on_cronjob(suspend: Value) -> App {
+        let mut a = app(Tab::Resources);
+        a.resources.kind = KindId::CronJob;
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Listed(vec![cronjob(suspend)]));
+        a
+    }
+
+    fn suspend_op(suspend: bool, told: Option<&str>) -> Op {
+        Op::Suspend {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u-tick".into(),
+            suspend,
+            told: told.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn z_resumes_a_suspended_cronjob_and_suspends_any_other() {
+        for (now, suspend) in [
+            (json!(true), false),
+            (json!(false), true),
+            (json!(null), true),
+        ] {
+            let mut a = on_cronjob(now);
+            press(&mut a, KeyCode::Char('z'));
+            let (op, step) = (suspend_op(suspend, None), Step::Check);
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+            assert_eq!(offers_suspend(&a), Some(suspend));
+        }
+    }
+
+    #[test]
+    fn a_cronjob_that_changes_under_the_dialog_does_not_turn_the_question_around() {
+        let mut a = on_cronjob(json!(false));
+        press(&mut a, KeyCode::Char('z'));
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        let id = a.resources.id;
+        apply_kind(&mut a, id, KindUpdate::Applied(cronjob(json!(true))));
+        assert_eq!(offers_suspend(&a), Some(false));
+        press(&mut a, KeyCode::Enter);
+        let (op, step) = (suspend_op(true, Some("c")), Step::Send);
+        assert_eq!(a.op_requests.last(), Some(&OpRequest { id: 1, op, step }));
+        apply_op(&mut a, 1, sent_ok());
+        assert_eq!(status(&a), Some((Some(Mark::Ok), "lab/tick is suspended.")));
+        assert!(a.follow.is_none() && a.confirm.is_none());
+    }
+
+    #[test]
+    fn a_suspension_without_its_audit_line_ends_its_sentence_once() {
+        let mut a = on_cronjob(json!(false));
+        press(&mut a, KeyCode::Char('z'));
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Enter);
+        apply_op(&mut a, 1, sent(true, "Done.\nno line"));
+        say(&mut a, Mark::Ok, "more");
+        let says = "lab/tick is suspended. no line. more";
+        assert_eq!(status(&a), Some((Some(Mark::Warn), says)));
+        a.status = None;
+        say(&mut a, Mark::Ok, "lab/tick starts Jobs again.");
+        say(&mut a, Mark::Ok, "more");
+        let says = "lab/tick starts Jobs again. more";
+        assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
+    }
+
+    #[test]
+    fn esc_cancels_a_suspension() {
+        let mut a = on_cronjob(json!(false));
+        press(&mut a, KeyCode::Char('z'));
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_none());
+        assert_eq!(steps(&mut a), [Step::Check, Step::Cancel]);
+    }
+
+    #[test]
+    fn z_does_nothing_without_a_cronjob_on_the_screen() {
+        let mut empty = on_cronjob(json!(false));
+        let id = empty.resources.id;
+        apply_kind(&mut empty, id, KindUpdate::Listed(vec![]));
+        let mut failed = on_cronjob(json!(false));
+        let refused = crate::k8s::Failure::from_error(&anyhow::anyhow!("refused"));
+        apply_kind(&mut failed, id, KindUpdate::Failed(refused));
+        assert!(!failed.resources.rows.is_empty());
+        let mut unread = on_cronjob(json!(false));
+        unread.overview = None;
+        let mut elsewhere = on_cronjob(json!(false));
+        elsewhere.tab = Tab::Overview;
+        let mut filtered = on_cronjob(json!(false));
+        filtered.resources.row_filter = "zzz".into();
+        for mut a in [
+            empty,
+            failed,
+            unread,
+            elsewhere,
+            filtered,
+            on_web(),
+            on_node(false),
+        ] {
+            assert_eq!(offers_suspend(&a), None);
+            press(&mut a, KeyCode::Char('z'));
+            assert!(a.confirm.is_none() && a.op_requests.is_empty() && a.status.is_none());
+        }
+    }
+
+    #[test]
+    fn z_works_from_the_table_only() {
+        for key in ['d', 'y', '?', 'n'] {
+            let mut a = on_cronjob(json!(false));
+            press(&mut a, KeyCode::Char(key));
+            press(&mut a, KeyCode::Char('z'));
+            assert!(a.confirm.is_none() && a.op_requests.is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn z_goes_through_the_same_guards_as_the_other_writes() {
+        let mut a = on_cronjob(json!(false));
+        a.read_only = true;
+        press(&mut a, KeyCode::Char('z'));
+        assert!(a.confirm.is_none() && a.status.is_none() && offers_suspend(&a).is_none());
+        a.read_only = false;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Char('z'));
+        assert!(a.confirm.is_none() && a.status.is_some() && offers_suspend(&a).is_none());
+        a.name_clash = false;
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Char('z'));
+        assert!(a.confirm.is_none() && a.name_prompt.is_some() && a.op_requests.is_empty());
     }
 
     // Nodes, on `n1`, with the question about its two pods accepted and its name typed.

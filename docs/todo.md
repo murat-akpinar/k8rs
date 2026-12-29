@@ -6,7 +6,7 @@ Rules:
 - A box that builds on or is used by other boxes says so: `Uses:` names and signatures it relies on, `Produces:` the ones it creates. Each box starts in a fresh session, so this is how it learns its neighbours' names.
 - **The last box of every phase is the security and test closure.** It cannot be skipped; the next phase doesn't start until it passes.
 - Acceptance commands are bash; run them with the Bash tool.
-- Phases 1 to 5 are read-only. From Phase 6 on, only the writes of decision 014 are allowed, and only in `src/ops.rs`.
+- Phases 1 to 5 are read-only. From Phase 6 on, only the writes of decisions 014 and 023 are allowed, and only in `src/ops.rs`.
 - `README.md` and `README_TR.md` list the keys and the phases. A box that adds or changes a key updates the key tables, and one that finishes a roadmap line ticks it, in the same commit (user, 2026-12-28).
 - Decision files take the next free number in the order they are written (user, 2026-12-13); `NNN` in a box means that number.
 
@@ -3785,7 +3785,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - What it looks like. Options: the rule of the approval dialog, or that of the audit log, which doubles every backslash. Taken: that of the dialog (`name_on_screen`, now shared), so the report and the dialog show the same name and `CORP\jane` stays as kubectl shows it.
     - A name too long for its row. Options: `(hidden characters)` before it, as in the dialog, or only the cut at the end that every text of this box has. Taken: the cut. The `…` says that the name goes on, the room depends on the window, and the dialog, where the approval is given, has the mark. Over 400 characters the end is dropped before the row is drawn, as before. What it leaves open, found by the code review: at 80 columns the sentence has room for about 50 characters of the name, so two long names that differ only by a hidden character at the end read the same there, both with `…`.
 
-- [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
+- [x] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)
   - Produces:
     - `src/k8s/kinds.rs`: `KindRow::suspended(&self) -> Option<bool>` (default `None`), `TableRow.suspended: Option<bool>`; a CronJob without `spec.suspend` is `Some(false)`
@@ -3835,6 +3835,17 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual, `kind-k8rs` only): resume `lab/tick`, see its next Job, suspend it again; `kubectl get cronjob tick -n lab` shows both. Try what happens to a missed start with and without `startingDeadlineSeconds`; the `◷` sentence follows what was seen. `lab/tick` is suspended again at the end.
   - security-reviewer
   - `tui-snapshot` of both dialogs at both sizes
+  - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): `lab/tick` has no `startingDeadlineSeconds` and had missed starts. Resumed at second 20, it started the missed Job in that same second, then the next one at second 0. It is suspended again and both Jobs were deleted by name.
+  - Not tried: a missed start with `startingDeadlineSeconds`. The command that would have made CronJobs for it was not permitted in the unattended run. The sentence says "may", so it does not promise a start; the try is now a line of the closure box.
+  - From the code review: the `◷` row is there only beside the sentence it belongs to, not while Kubernetes is asked and not after a refusal; a CronJob that is being deleted is refused.
+  - `.claude/rules/kubernetes.md` was not changed: its line waits for the user's approval of that change.
+  - Decided by recommendation (unattended run), user to review:
+    - A CronJob that is being deleted, which the box did not name. Options: refuse it with the sentence of a pod, `× lab/tick is already being deleted.`; or let the patch through. Taken: refuse, in both directions. Otherwise k8rs would say that it starts Jobs again.
+    - What the lines about a write whose context was left call it. Options: `suspend` and `resume`, as for `cordon`; or nouns. Taken: `the suspension of lab/tick` and `the resumption of lab/tick`, as for `deletion` and `approval`.
+    - The full stop of the approved status lines, which most others do not have. Options: drop it, or keep the approved text. Taken: keep it; when another sentence follows, only one full stop is written.
+    - The place of `z` in the key line. Options: before or after the other write keys. Taken: last of them; no other write key works on a CronJob.
+    - A schedule over 400 characters, seen by the security review: the dialog cuts it without a `…`, and a change after the cut is not noticed before sending. Options: refuse it, mark the cut, or leave it. Taken: leave it. No real schedule is that long (every minute written out is 169 characters), and `z` takes a resume back.
+    - The start of both READMEs. Options: only the key tables, or its list of changes too. Taken: both.
 
 - [ ] CronJob: run now (user, 2026-12-25; https://github.com/derailed/k9s/issues/2767)
   - Why: k8rs creates an object for the first time, so what is sent has to be what kubectl sends.
@@ -3930,6 +3941,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `dummy-value-k8rs` revealed with `v`: `C` and `Y` in that view do not send it (`tmux show-buffer`)
     - each of these has a test for every way it is undone: time stamps, the time window, all containers. List the test names here.
     - each `$` line of the phase was run once on `kind-k8rs`: logs with `--timestamps`, `--since` and `--all-containers`, the patch in both directions, and `create job --from`
+    - a start missed while suspended is tried on a CronJob with `startingDeadlineSeconds`, once shorter and once longer than the time since that start; the `◷` sentence of the resume dialog still holds (left open by "CronJob: suspend and resume")
     - `lab/tick` is suspended again, and the Jobs made by hand are deleted by name
     - `security-reviewer` covers the whole phase, with these named: `src/ops.rs`, `src/audit.rs`, `src/cronjob.rs`, `src/app/copy.rs`, `src/k8s/logs.rs`, `begin_log` and `write_copy` in `src/main.rs`
     - the built-in `code-review` over the phase diff:

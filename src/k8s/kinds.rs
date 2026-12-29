@@ -71,6 +71,8 @@ pub struct TableRow {
     pub sort: Option<Timestamp>,
     // The whole text a row's popup shows, where the kind has one.
     pub detail: Option<String>,
+    // Of a CronJob: whether it starts no Jobs now.
+    pub suspended: Option<bool>,
     // For the label filter only, never drawn.
     pub labels: BTreeMap<String, String>,
 }
@@ -369,6 +371,9 @@ pub trait KindRow: Sized {
     fn detail(&self) -> Option<String> {
         None
     }
+    fn suspended(&self) -> Option<bool> {
+        None
+    }
 }
 
 pub fn columns(id: KindId) -> &'static [&'static str] {
@@ -432,6 +437,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         ages: row.ages(),
         sort: row.sort(),
         detail: row.detail(),
+        suspended: row.suspended(),
         labels: BTreeMap::new(),
     }
 }

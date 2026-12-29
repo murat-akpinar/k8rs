@@ -36,9 +36,9 @@ use ratatui::widgets::{
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_undo,
-    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
-    undo_offer, visible_nodes,
+    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_suspend,
+    offers_undo, pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status,
+    table_len, undo_offer, visible_nodes,
 };
 use crate::k8s::{
     RowFilter, ShellCommand, filtered_list, is_ambiguous, named_command, strip_control,
@@ -939,6 +939,8 @@ const EDIT_HINT: &str = "m edit";
 const UNDO_HINT: &str = "u go back";
 const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
+const SUSPEND_HINT: &str = "z suspend";
+const RESUME_HINT: &str = "z resume";
 const DRAIN_HINT: &str = "i drain";
 const APPROVE_HINT: &str = "a approve";
 const MOVE_HINT: &str = "j/k move";
@@ -952,6 +954,8 @@ const PODS_HINT: &str = "P pods";
 fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
     let restart = offers_restart(app).then_some(RESTART_HINT);
     let cordon = offers_cordon(app).map(|cordon| if cordon { CORDON_HINT } else { UNCORDON_HINT });
+    let suspend =
+        offers_suspend(app).map(|suspend| if suspend { SUSPEND_HINT } else { RESUME_HINT });
     let shell = offers_shell(app).then_some(SHELL_HINT);
     shell
         .into_iter()
@@ -962,6 +966,7 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
         .chain(cordon)
         .chain(offers_drain(app).then_some(DRAIN_HINT))
         .chain(offers_forward(app).then_some(FORWARD_HINT))
+        .chain(suspend)
 }
 
 fn hints(app: &App) -> Vec<&'static str> {

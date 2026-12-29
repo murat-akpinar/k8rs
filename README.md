@@ -41,7 +41,7 @@ while you use it.
 - **Analysis:** reports on drain safety, capacity, waste, versions and certificates.
 - **Resources:** workloads, network, storage, config, access and events, one table per kind.
 - **A closer look:** logs, describe with events, and YAML of the selected object; in the YAML, values that may be secret stay hidden until you press `v`.
-- **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain and approve a certificate request, each after a confirmation and written to an audit log.
+- **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain, suspend a CronJob and approve a certificate request, each after a confirmation and written to an audit log.
 - **Into a pod:** a shell in a container, and a port of the pod on this computer; both are written to the audit log too.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
 
@@ -190,6 +190,7 @@ list protects a context: writes stay off there until you type its name.
 | `o` | cordon / uncordon | a node |
 | `i` | drain | a node |
 | `a` | approve the certificate request | a pending request in Analysis, Certificates |
+| `z` | suspend / resume | a CronJob |
 
 In a dialog `Enter` confirms and `Esc` cancels.
 

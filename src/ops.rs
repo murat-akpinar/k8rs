@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
+use k8s_openapi::api::batch::v1::CronJob;
 use k8s_openapi::api::certificates::v1::{
     CertificateSigningRequest, CertificateSigningRequestCondition,
 };
@@ -30,6 +31,7 @@ use tokio::sync::watch;
 use crate::approve::{Approval, approval};
 use crate::audit::{AuditEntry, AuditLog, escape_hidden};
 use crate::changes::{Changes, first_pod, settings, told};
+use crate::cronjob::suspending;
 use crate::delete;
 use crate::drain::{NodeDrain, PodRef, would_be_lost};
 use crate::evict::{Halt, Plan, unless_quit};
@@ -162,6 +164,16 @@ pub enum Op {
         uid: String,
         // `false` opens it again.
         cordon: bool,
+    },
+    // The row the user saw decides which of the two it is.
+    Suspend {
+        namespace: String,
+        name: String,
+        uid: String,
+        // `false` resumes it.
+        suspend: bool,
+        // What the dialog said, as for a restart: the schedule may be another one by now.
+        told: Option<String>,
     },
     // Never sent as one call: `evict::drain` closes the node, then evicts pod by pod.
     Drain {
@@ -320,6 +332,17 @@ impl Op {
                 name: node,
                 uid,
             },
+            Self::Suspend {
+                namespace,
+                name,
+                uid,
+                ..
+            } => ObjectRef {
+                resource: ApiResource::erase::<CronJob>(&()),
+                namespace: Some(namespace),
+                name,
+                uid,
+            },
             Self::ApproveCsr { name, uid, .. } => ObjectRef {
                 resource: ApiResource::erase::<CertificateSigningRequest>(&()),
                 namespace: None,
@@ -339,6 +362,8 @@ impl Op {
             Self::DeletePod { .. } => "delete",
             Self::Cordon { cordon: true, .. } => "cordon",
             Self::Cordon { cordon: false, .. } => "uncordon",
+            Self::Suspend { suspend: true, .. } => "suspend",
+            Self::Suspend { suspend: false, .. } => "resume",
             Self::Drain { .. } => "drain",
             Self::Evict { .. } => "evict",
             Self::Exec { .. } => "open",
@@ -366,6 +391,8 @@ impl Op {
             | Self::Cordon { .. }
             | Self::Drain { .. }
             | Self::PortForward { .. } => self.verb().into(),
+            Self::Suspend { suspend: true, .. } => "suspension".into(),
+            Self::Suspend { suspend: false, .. } => "resumption".into(),
             Self::Evict { .. } => "eviction".into(),
             Self::Exec { .. } => "shell".into(),
             Self::ApproveCsr { .. } => "approval".into(),
@@ -383,6 +410,8 @@ impl Op {
             Self::ApproveCsr { .. } => format!("{name} was approved"),
             Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
+            Self::Suspend { suspend: true, .. } => format!("{name} is suspended."),
+            Self::Suspend { suspend: false, .. } => format!("{name} starts Jobs again."),
             Self::PortForward { remote, local, .. } => {
                 format!("127.0.0.1:{local} now leads to port {remote} of {name}")
             }
@@ -444,6 +473,12 @@ impl Op {
             Self::Cordon { cordon: false, .. } => ("kubectl uncordon", ShellCommand::default()),
             Self::Drain { .. } | Self::Evict { .. } => {
                 ("kubectl drain", " --ignore-daemonsets".into())
+            }
+            Self::Suspend { suspend, .. } => {
+                let patch = json!({ "spec": { "suspend": suspend } }).to_string();
+                let flags = ShellCommand::default().namespace(object.namespace);
+                let flags = flags.then(" -p").word(&patch);
+                return named_command("kubectl patch cronjob", &[name], flags);
             }
             Self::Exec {
                 container, command, ..
@@ -512,6 +547,13 @@ struct Told {
 }
 
 impl Told {
+    fn of(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
+
     fn patch(&self) -> Option<&Value> {
         let undo = self.undo.as_ref().map(|(_, patch)| patch);
         undo.or(self.body.as_ref())
@@ -788,6 +830,14 @@ impl Ops {
                 let node = read(Api::<Node>::all(self.client.clone()), &chosen).await?;
                 cordoning(&chosen.label(), *cordon, cordoned(&node))
             }
+            Op::Suspend { suspend, .. } => {
+                let cronjob: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+                // Kubernetes starts no Jobs for it any more, whatever `spec.suspend` says.
+                if cronjob.metadata.deletion_timestamp.is_some() {
+                    return Err(format!("{} is already being deleted.", chosen.label()));
+                }
+                suspending(&chosen.label(), *suspend, &cronjob.data).map(Told::of)
+            }
             Op::Drain { .. } => {
                 let plan = self.plan(op).await?;
                 plan.refusal().map_or(Ok(()), Err)?;
@@ -810,13 +860,7 @@ impl Ops {
                 read(pods, &chosen).await?;
                 Ok(Told::default())
             }
-            Op::RolloutRestart { target, .. } => {
-                let text = consequence(target, &data().await?)?;
-                Ok(Told {
-                    text,
-                    ..Told::default()
-                })
-            }
+            Op::RolloutRestart { target, .. } => consequence(target, &data().await?).map(Told::of),
             Op::RolloutUndo { target, pod, .. } => self.going_back(target, pod.as_ref()).await,
             Op::Replace { .. } => {
                 let (_, body) = self.start_of_edit(op).await?;
@@ -1182,13 +1226,16 @@ impl Ops {
                     dry_run: true,
                     ..params
                 };
-                patch_cordon(&api, node, cordon_patch(uid, true), &tried).await
+                merge_patch(&api, node, cordon_patch(uid, true), &tried).await
             }
             Op::Evict { pod, .. } => self.evict(pod, dry_run).await.map(|()| None),
             Op::ApproveCsr { name, .. } => patch_approval(&self.client, name, found, &params).await,
             Op::Exec { .. } | Op::PortForward { .. } => Err(kube::Error::Service(NO_CALL.into())),
+            Op::Suspend {
+                name, uid, suspend, ..
+            } => merge_patch(&api, name, suspend_patch(uid, *suspend), &params).await,
             Op::Cordon { node, uid, cordon } => {
-                patch_cordon(&api, node, cordon_patch(uid, *cordon), &params).await
+                merge_patch(&api, node, cordon_patch(uid, *cordon), &params).await
             }
         }
     }
@@ -1315,10 +1362,7 @@ fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
              Kubernetes calls this uncordon."
         ),
     };
-    Ok(Told {
-        text,
-        ..Told::default()
-    })
+    Ok(Told::of(text))
 }
 
 // The version is known only after the read.
@@ -1339,6 +1383,11 @@ fn untold(op: &Op, now: &Told) -> Option<String> {
             "A restart of {} would now do something else than it says above, so it was not sent. \
              Close this and choose restart again.",
             target.label()
+        )),
+        Op::Suspend { told, .. } if told.as_ref() != Some(&now.text) => Some(format!(
+            "{} would now do something else than it says above, so it was not sent. \
+             Close this and press z again.",
+            op.object().label()
         )),
         Op::RolloutUndo { to, .. } if to.as_ref() != now.undo() => Some(GONE_ON.to_owned()),
         Op::Scale {
@@ -1368,6 +1417,10 @@ fn scale_patch(uid: &str, to: i32) -> Value {
 
 fn cordon_patch(uid: &str, cordon: bool) -> Value {
     json!({ "metadata": { "uid": uid }, "spec": { "unschedulable": cordon } })
+}
+
+fn suspend_patch(uid: &str, suspend: bool) -> Value {
+    json!({ "metadata": { "uid": uid }, "spec": { "suspend": suspend } })
 }
 
 // No grace period, so a pod keeps its own and its preStop hook runs.
@@ -1411,14 +1464,14 @@ async fn patch_undo(
     Ok(Some(rollout(target.kind, &made).template))
 }
 
-async fn patch_cordon(
+async fn merge_patch(
     api: &Api<DynamicObject>,
-    node: &str,
+    name: &str,
     patch: Value,
     params: &PatchParams,
 ) -> kube::Result<Option<u64>> {
     let patch = Patch::Merge(patch);
-    within(API_TIMEOUT, api.patch(node, params, &patch)).await?;
+    within(API_TIMEOUT, api.patch(name, params, &patch)).await?;
     Ok(None)
 }
 
@@ -3723,6 +3776,173 @@ pub mod tests {
         ] {
             let op = cordon(close);
             assert_eq!((op.verb(), op.what().as_str()), (verb, verb));
+            assert_eq!(op.accepted(), accepted);
+        }
+    }
+
+    // As it is after the check that told `says`.
+    fn suspend(suspend: bool, says: &str) -> Op {
+        Op::Suspend {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u-1".into(),
+            suspend,
+            told: Some(says.into()),
+        }
+    }
+
+    const NO_NEW_JOBS: &str =
+        "lab/tick starts no new Jobs until it is resumed. Jobs that are running go on.";
+    const BY_ITS_SCHEDULE: &str = "lab/tick starts Jobs by its schedule again: * * * * *.";
+    const RUNS: &str = r#"{"metadata":{"name":"tick","uid":"u-1"},
+        "spec":{"schedule":"* * * * *","suspend":false}}"#;
+    const SUSPENDED: &str = r#"{"metadata":{"name":"tick","uid":"u-1"},
+        "spec":{"schedule":"* * * * *","suspend":true}}"#;
+
+    #[test]
+    fn the_patch_of_a_suspension_sets_only_suspend_on_the_chosen_cronjob() {
+        for (suspend, text) in [
+            (
+                true,
+                r#"{"metadata":{"uid":"u-1"},"spec":{"suspend":true}}"#,
+            ),
+            (
+                false,
+                r#"{"metadata":{"uid":"u-1"},"spec":{"suspend":false}}"#,
+            ),
+        ] {
+            assert_eq!(suspend_patch("u-1", suspend).to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_suspension_and_a_resumption_are_tried_then_sent_and_leave_their_lines() {
+        for (stops, now, says) in [
+            (true, RUNS, NO_NEW_JOBS),
+            (false, SUSPENDED, BY_ITS_SCHEDULE),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, now);
+            let path = scratch("suspend");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let op = suspend(stops, says);
+            let checked = runtime.block_on(ops.check(&op)).unwrap();
+            assert_eq!(checked.consequence.as_deref(), Some(says));
+            assert!(checked.verdict.allowed && !checked.needs_name);
+            assert!(runtime.block_on(ops.apply(&op)).unwrap().ok);
+            ops.cancel(&op).unwrap();
+            let all: Vec<String> = requests.try_iter().collect();
+            let verbs: Vec<&str> = all.iter().filter_map(|r| r.split(' ').next()).collect();
+            assert_eq!(verbs, ["GET", "PATCH", "GET", "PATCH"]);
+            let at = "PATCH /apis/batch/v1/namespaces/lab/cronjobs/tick?";
+            assert!(all[1].starts_with(at) && all[3].starts_with(at), "{all:?}");
+            assert!(
+                all[1].contains("dryRun=All") && !all[3].contains("dryRun"),
+                "{all:?}"
+            );
+            let body = format!(r#"{{"metadata":{{"uid":"u-1"}},"spec":{{"suspend":{stops}}}}}"#);
+            assert!(
+                all[1].ends_with(&body) && all[3].ends_with(&body),
+                "{all:?}"
+            );
+            let command = format!(
+                r#"kubectl patch cronjob tick -n lab -p '{{"spec":{{"suspend":{stops}}}}}'"#
+            );
+            assert_eq!(op.kubectl(), command);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = format!("\tkind-k8rs\tlab\tCronJob\ttick\t{command}\t");
+            assert_eq!(text.matches(&line).count(), 4, "{text}");
+            let tried = "dry-run: Dry-run passed: Kubernetes would accept this.";
+            assert_eq!(outcomes(&path), [tried, "sending", "Done.", "cancelled"]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_cronjob_that_is_so_already_gone_or_made_anew_gets_no_patch() {
+        const OTHER: &str = r#"{"metadata":{"name":"tick","uid":"u-2"},"spec":{}}"#;
+        const GONE: &str = r#"{"message":"not found","code":404}"#;
+        const LEAVES: &str = r#"{"metadata":{"name":"tick","uid":"u-1",
+            "deletionTimestamp":"2026-12-29T10:00:00Z"},"spec":{"suspend":true}}"#;
+        const LEAVES_TOO: &str = r#"{"metadata":{"name":"tick","uid":"u-1",
+            "deletionTimestamp":"2026-12-29T10:00:00Z"},"spec":{}}"#;
+        let leaves = "lab/tick is already being deleted.";
+        let anew = "lab/tick was deleted and made again since you chose it. \
+                    Close this and choose it again.";
+        for (stops, code, now, says) in [
+            (true, 200, SUSPENDED, "lab/tick is already suspended."),
+            (false, 200, RUNS, "lab/tick is not suspended."),
+            (true, 200, OTHER, anew),
+            (true, 404, GONE, "lab/tick no longer exists."),
+            (false, 200, LEAVES, leaves),
+            (true, 200, LEAVES_TOO, leaves),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(code, now);
+            let path = scratch("suspend-already");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let op = suspend(stops, NO_NEW_JOBS);
+            let verdict = runtime.block_on(ops.check(&op)).unwrap().verdict;
+            assert_eq!((verdict.allowed, verdict.message.as_str()), (false, says));
+            let outcome = runtime.block_on(ops.apply(&op)).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            let refused = format!("refused: {says}");
+            assert_eq!(outcomes(&path), [&refused, "sending", &refused]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_resumption_by_another_schedule_or_never_told_is_not_sent() {
+        const HOURLY: &str = r#"{"metadata":{"name":"tick","uid":"u-1"},
+            "spec":{"schedule":"0 * * * *","suspend":true}}"#;
+        const BERLIN: &str = r#"{"metadata":{"name":"tick","uid":"u-1"},
+            "spec":{"schedule":"* * * * *","timeZone":"Europe/Berlin","suspend":true}}"#;
+        let says = "lab/tick would now do something else than it says above, so it was not sent. \
+                    Close this and press z again.";
+        let mut untold = suspend(false, "");
+        if let Op::Suspend { told, .. } = &mut untold {
+            *told = None;
+        }
+        let told = || suspend(false, BY_ITS_SCHEDULE);
+        for (op, now) in [(told(), HOURLY), (told(), BERLIN), (untold, SUSPENDED)] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = stub(200, now);
+            let path = scratch("suspend-schedule");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let outcome = runtime.block_on(ops.apply(&op)).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            assert_eq!(outcomes(&path), ["sending", &format!("refused: {says}")]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_suspension_that_is_refused_or_not_answered_says_so() {
+        let op = suspend(true, NO_NEW_JOBS);
+        let missing = r#"cronjobs.batch "tick" is forbidden: User "u" cannot patch resource "cronjobs" in API group "batch" in the namespace "lab""#;
+        let denied = "You may not do this: 403, patch cronjobs in namespace lab.";
+        assert_eq!(verdict(&op, Err(api_error(403, missing))).message, denied);
+        assert_eq!(outcome(&op, Err(api_error(403, missing))).message, denied);
+        assert_eq!(
+            verdict(&op, Err(api_error(403, "a policy says no"))).message,
+            "Dry-run rejected, so nothing was changed.\na policy says no"
+        );
+        let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        let said = outcome(&op, Err(kube::Error::Service(Box::new(late)))).message;
+        assert_eq!(said, format!("{NO_ANSWER}\ntimed out"));
+    }
+
+    #[test]
+    fn a_suspension_and_a_resumption_are_named_for_the_dialog_and_the_status_line() {
+        for (stops, verb, what, accepted) in [
+            (true, "suspend", "suspension", "lab/tick is suspended."),
+            (false, "resume", "resumption", "lab/tick starts Jobs again."),
+        ] {
+            let op = suspend(stops, "");
+            assert_eq!((op.verb(), op.what().as_str()), (verb, what));
             assert_eq!(op.accepted(), accepted);
         }
     }
