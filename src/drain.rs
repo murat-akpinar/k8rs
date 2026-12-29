@@ -4,9 +4,10 @@ use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
+use crate::audit::name_on_screen;
 use crate::k8s::{
-    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ambiguous, is_ready,
-    labels_match, plain,
+    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
+    plain,
 };
 use crate::owner::controller;
 
@@ -230,9 +231,10 @@ pub struct DrainRow {
     pub mark: Mark,
     pub drain: &'static str,
     pub why: String,
-    // The names of the budgets that hold the pod, all in its namespace; at most `NAMES_SHOWN` + 1.
+    // The names of the budgets that hold the pod, as the screen tells them, all in its namespace; at
+    // most `NAMES_SHOWN` + 1.
     pub budgets: Vec<String>,
-    // One of the first `NAMES_SHOWN` could be read as another budget's name.
+    // One of the first `NAMES_SHOWN` is not told as the API sent it, so no command can name it.
     pub budgets_changed: bool,
 }
 
@@ -283,8 +285,9 @@ fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Held> {
         for pod in blocker.pods() {
             let of_pod = held.entry(pod).or_default();
             if let Blocker::Pdb { name, .. } = blocker {
-                of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && is_ambiguous(name);
-                of_pod.budgets.push(bounded(name));
+                let told = bounded(&name_on_screen(name));
+                of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && told != *name;
+                of_pod.budgets.push(told);
             }
         }
     }
@@ -960,6 +963,48 @@ mod tests {
         assert_eq!(
             budgets_fact(&rows, Unchecked::Nothing),
             "1 pod matches more than one budget"
+        );
+    }
+
+    #[test]
+    fn a_budget_with_a_hidden_character_is_not_told_as_another_one() {
+        let named = |name: &str| {
+            let mut b = full_budget();
+            b.metadata.name = Some(name.into());
+            b
+        };
+        let row = |names: &[&str]| {
+            let budgets: Vec<_> = names.iter().map(|n| named(n)).collect();
+            let r = node_of(report(&[pod("a")], &budgets));
+            drain_rows(&r, Unchecked::Nothing).remove(0)
+        };
+        for (name, told, changed) in [
+            ("good", "good", false),
+            ("good\u{200b}", r"good\u{200b}", true),
+            // Typed out by hand: it must not read as the one above.
+            (r"good\u{200b}", r"good\\u{200b}", true),
+        ] {
+            let row = row(&[name]);
+            let why = format!("budget lab/{told} allows no eviction right now");
+            assert_eq!((row.why, row.budgets_changed), (why, changed));
+        }
+        let both = row(&["good", "good\u{200b}"]).why;
+        assert!(both.ends_with(r": lab/good, lab/good\u{200b}"), "{both}");
+    }
+
+    #[test]
+    fn budgets_that_differ_by_a_hidden_character_are_counted_apart() {
+        let held = |name: &str, of: &str| Blocker::Pdb {
+            namespace: "lab".into(),
+            name: name.into(),
+            pods: vec![pod_ref(&pod(of))],
+        };
+        let mut r = node_of(report(&[pod("a"), pod("b")], &[]));
+        r.report.blockers = vec![held("good", "a"), held("good\u{200b}", "b")];
+        assert_eq!(
+            budgets_text(&r),
+            "lab/good allows no eviction right now (1 pod) · \
+             lab/good\\u{200b} allows no eviction right now (1 pod)"
         );
     }
 

@@ -29,7 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::approve::{Approval, approval};
-use crate::audit::{AuditEntry, AuditLog, escape_hidden};
+use crate::audit::{AuditEntry, AuditLog, escape_hidden, name_on_screen};
 use crate::changes::{Changes, first_pod, settings, told};
 use crate::cronjob::{JobRun, creating, job_body, running_now, suspending};
 use crate::delete;
@@ -1762,7 +1762,7 @@ fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     let named = cause.message.strip_prefix("The disruption budget ")?;
     let ends = [" needs ", " is still being "];
     let (name, _) = ends.iter().find_map(|end| named.split_once(end))?;
-    let budget = object_label(&pod.namespace, name);
+    let budget = object_label(&pod.namespace, &name_on_screen(name));
     Some(format!("the budget {budget} allows no eviction now."))
 }
 
@@ -4436,7 +4436,7 @@ pub mod tests {
             ),
             (
                 held("The disruption budget a b\u{1b} is still being processed by the server."),
-                "Not done.\nthe budget shop/a b allows no eviction now.",
+                "Not done.\nthe budget shop/a b\\u{1b} allows no eviction now.",
             ),
             (
                 held("something else"),
@@ -4455,6 +4455,27 @@ pub mod tests {
         ] {
             assert_eq!(outcome(&evict(), Err(err)).message, says);
         }
+    }
+
+    #[test]
+    fn a_refused_eviction_writes_out_what_the_name_of_its_budget_hides() {
+        let says = |name: &str| {
+            let cause =
+                format!("The disruption budget {name} needs 2 healthy pods and has 2 currently");
+            let body = json!({"status": "Failure", "code": 429, "reason": "TooManyRequests",
+                "details": {"causes": [{"reason": "DisruptionBudget", "message": cause}]}});
+            let status = k8s_openapi::serde_json::from_value(body).unwrap();
+            outcome(&evict(), Err(kube::Error::Api(Box::new(status)))).message
+        };
+        let held =
+            |told: &str| format!("Not done.\nthe budget shop/{told} allows no eviction now.");
+        assert_eq!(says("good"), held("good"));
+        assert_eq!(says("good\u{200b}"), held(r"good\u{200b}"));
+        // 60 characters with `shop/`: whole without the hidden one, cut with it.
+        let long = "x".repeat(55);
+        assert_eq!(says(&long), held(&long));
+        let cut = format!("{}…", "x".repeat(54));
+        assert_eq!(says(&format!("{long}\u{200b}")), held(&cut));
     }
 
     #[test]

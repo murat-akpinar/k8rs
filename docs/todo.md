@@ -3963,11 +3963,31 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `Y` while the help itself is open. Options: let it copy the name of what is under the help, or nothing as today. Taken: nothing; the help only names it.
     - Found by the review: under the two-line notice of a lost login the new row did not fit at 80×24, and the help of Pods with writes was already cut there. Options: join more rows, or let the help cover the notice, as the dialogs do. Taken: cover it; no key is lost, and the notice is back when the help closes.
 
-- [ ] A budget with a hidden character in its name is told as another budget
+- [x] A budget with a hidden character in its name is told as another budget
   - Why: found by the `security-reviewer` at the Phase 8 closure, read in the code, not tried on the screen. `held_by` (`src/ops.rs`) and `blocked_why` (`src/drain.rs`) name a PodDisruptionBudget through `object_label` and `bounded`, which drop hidden characters: `good\u{200b}` blocks an eviction and the text says `lab/good`. The API server accepts such a name (server dry-run on v1.37.0, 2026-12-30). No write goes to another object, and the `$` line already lists the budgets.
   - Uses: `name_on_screen` (`src/audit.rs`), on the raw name and once only: a second call doubles the backslashes
   - Decide by recommendation: write the characters out, as for a sender in the approval dialog. A long name must still fit.
   - Acceptance: a failing test first for both places with a budget `good\u{200b}`; the text for `good` stays as it is
+  - security-reviewer
+  - Two older tests pinned the dropped character. Claude accepted the change of these two expectations in the user's place on 2026-12-30: the user had asked for the night to go on without questions. User to review.
+
+    | Test | Now | Then |
+    |---|---|---|
+    | `a_refused_eviction_names_its_budget_its_right_or_a_pod_made_anew` (`src/ops.rs`), budget `a b\u{1b}` | `the budget shop/a b allows no eviction now.` | `the budget shop/a b\u{1b} allows no eviction now.` |
+    | `a_pod_with_two_reasons_to_be_lost_counts_once_and_a_budget_does_not_count` (`src/evict.rs`), budget `db\u{1b}` | `The budgets shop/db, shop/web allow …` | `The budgets shop/db\u{1b}, shop/web allow …` |
+
+    Why: both budgets are told as another one, which is the bug of this box. The API server accepts `db\u{1b}` too (server dry-run, 2026-12-30). The raw character still never reaches the screen, so neither test got weaker.
+  - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): a budget `lab/good\u{200b}` over `db-0`, made for this and deleted by name. Drain safety says `budget lab/good\u{200b} allows no eviction r…` at 120×36 and `budget lab/good\u{200…` at 80×24. The dry-run of an eviction gives the raw name in the cause that `held_by` reads. Not tried live: the sentence of a refused eviction in k8rs itself.
+  - From the security review, not taken: a hidden character in the namespace. The API server refuses such a namespace (server dry-run).
+  - Decided by recommendation (unattended run), user to review:
+    - Where the name is written out in Drain safety. Options: only in WHY, or once where the report's rows take the raw name (`budgets_of`). Taken: the second. The `Budgets` fact and the warning of the drain dialog had the same fault, and counted `good` and `good\u{200b}` as one budget.
+    - A long name. Options: `(hidden characters)` before it, as for a sender, or the cut with `…` that every name there has. Taken: the cut. The `…` says that the name goes on, but a hidden character behind the cut is not seen.
+    - The `$` line for a budget with a typed `\u{200b}` in its name. Options: `describe pdb` with the name, or `kubectl get pdb -n lab` as for a hidden one. Taken: the second, because the row shows such a name with doubled backslashes.
+
+- [ ] A refused eviction names another budget when the name has ` needs ` in it
+  - Why: found by both reviews of the box above, older than it. `held_by` (`src/ops.rs`) cuts the server's sentence at the first ` needs ` or ` is still being `, so a budget `good needs x` is told as `shop/good`. The API server accepts that name (server dry-run on v1.37.0, 2026-12-30). Display only.
+  - How: cut at the last of the two ends (`rfind`)
+  - Acceptance: a failing test first with `good needs x`, for both sentences of the server; the other cases stay as they are
   - security-reviewer
 
 - [ ] The test of a forward that was asked for before its context was left fails now and then

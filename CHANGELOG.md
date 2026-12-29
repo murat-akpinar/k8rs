@@ -309,6 +309,7 @@
 - Treat a name with a blank letter or an outer space as a changed one
 - Write out the hidden characters of a sender in the approval dialog
 - Write out the hidden characters of a requester in the Certificates report
+- Write out the hidden characters of a budget name
 
 ### Maintenance
 

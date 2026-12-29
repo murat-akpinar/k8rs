@@ -1290,7 +1290,7 @@ mod tests {
         assert_eq!(
             plan.warnings(true),
             [
-                "The budgets shop/db, shop/web allow no eviction right now. The drain will \
+                "The budgets shop/db\\u{1b}, shop/web allow no eviction right now. The drain will \
                  probably stop there.",
                 "The budgets could not be checked: timed out. The drain stops at the first pod \
                  that one of them holds.",
