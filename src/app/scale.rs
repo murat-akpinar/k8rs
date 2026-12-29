@@ -236,6 +236,7 @@ mod tests {
         let id = a.confirm.as_ref().unwrap().id;
         let checked = Checked {
             approval: None,
+            run: None,
             changes: None,
             plan: None,
             undo: None,

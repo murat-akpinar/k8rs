@@ -3847,7 +3847,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A schedule over 400 characters, seen by the security review: the dialog cuts it without a `…`, and a change after the cut is not noticed before sending. Options: refuse it, mark the cut, or leave it. Taken: leave it. No real schedule is that long (every minute written out is 169 characters), and `z` takes a resume back.
     - The start of both READMEs. Options: only the key tables, or its list of changes too. Taken: both.
 
-- [ ] CronJob: run now (user, 2026-12-25; https://github.com/derailed/k9s/issues/2767)
+- [x] CronJob: run now (user, 2026-12-25; https://github.com/derailed/k9s/issues/2767)
   - Why: k8rs creates an object for the first time, so what is sent has to be what kubectl sends.
   - Uses: decision 023; the parts of the box above; `checked()` (`src/app/confirm.rs`), which copies answers into the op as for `approval`; `read`, `api`, `within`, `refusal`, `FIELD_MANAGER`, `CONFLICT` (`src/ops.rs`); `about` of `AuditEntry` (`src/audit.rs`)
   - Produces:
@@ -3901,6 +3901,30 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual, `kind-k8rs` only): run `lab/tick` while suspended; `kubectl get job -n lab -o yaml` has the annotation and the owner reference, the CronJob is still suspended, and the Job finishes. The Jobs made here are deleted afterwards by name.
   - security-reviewer, with `src/ops.rs` and `src/cronjob.rs` named
   - `tui-snapshot` of the dialog and the status line at both sizes
+  - Confirmed: a Job name has at most 63 characters (https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/).
+  - Tried on `kind-k8rs` (v1.37.0, 2026-12-30):
+    - `lab/tick`, run while suspended: the Job had the annotation and the owner reference and finished; the CronJob stayed suspended.
+    - Two k8rs in the same second: the second one said that the Job exists already.
+    - A Job started by hand is not in `status.active`; `docs/screens.md` names the limit.
+    - A template changed under the open dialog: nothing was sent.
+    - A Job whose owner does not exist is removed by Kubernetes, but its pod was created first. This was a Job made with an unknown owner, not a CronJob deleted between the read and the write.
+    - The Jobs and the CronJob made for this were deleted by name.
+  - Not tried live: a 403 from k8rs itself. kubectl as a user without rights gives the message that the test uses.
+  - Assumption, from the security review: Kubernetes always sets `metadata.generation` of a CronJob. A server that leaves it out in both reads would hide a change of the template.
+  - Decided by recommendation (unattended run), user to review:
+    - The end of the approved row about a suspended CronJob. Options: keep `only this Job runs`; drop it; or say what the suspension does. Taken: the third, `lab/tick is suspended and stays so: its schedule starts no Jobs.` The approved words are wrong when a Job runs already, and k8rs cannot see one that was started by hand. This changes a text the user had approved on 2026-12-29.
+    - No answer after sending, where the box says "the sentence of today". Options: that sentence, or one of its own. Taken: `No answer. The Job lab/tick-manual-101503 may have been created; look at :jobs before you try again.` "Check the list" would point at the CronJobs, where such a Job is not seen, and a second `h` gets a new name, so nothing would stop the work from running twice.
+    - The end of the row about several running Jobs, which the box leaves open. Options: `beside it` or `beside them`. Taken: `This one runs beside them.`
+    - A template that is suspended while Jobs run. Options: both rows, or only the one about the template. Taken: only that one, because this Job does not run then.
+    - A CronJob that is being deleted. Options: refuse it, or let it through. Taken: refuse, as for `z`; Kubernetes would clean the Job up at once.
+    - A CronJob without a template, which Kubernetes does not allow. Taken: refuse with `lab/tick has no template for a Job, so nothing was started.`
+    - A 409 that is not about the name, for example of a quota. Options: the sentence of the clash for every 409, or only for `AlreadyExists`. Taken: only for that; any other shows the reason of Kubernetes.
+    - A template with its own value for the annotation `cronjob.kubernetes.io/instantiate`. Options: keep it, or write `manual`. Taken: `manual`, as decision 023 says.
+    - A long Job name. Options: cut its end, as for other names, or its start. Taken: its start, because the time at the end tells such names apart.
+    - The Job in the audit log. Options: only in the `$` command, or a column of its own. Taken: a column, `Job "tick-manual-101503"`, as for an approval. It is missing while the name is not known: a refusal before the dry-run, and `Esc` while Kubernetes is asked.
+    - What the lines about a write whose context was left call it. Taken: `the manual run of lab/tick`.
+    - The key line at 80 columns has no room left for `/ filter` on CronJobs. Options: leave out `h run now`, or let the rule of today drop the filter. Taken: the rule of today; the help still names it.
+    - The fixture `tick.json` is older than the CronJob in the cluster. Options: capture both anew, or put the new uid into the old one in the test. Taken: the uid; `scripts/cluster.sh capture` now writes both together.
 
 - [ ] Name the new keys in the help popup
   - Approved for the unattended run of 2026-12-29: the user left the open questions of that night to Claude's own judgment. Claude compared the four rows of the table with the tests of a26fcd3 (they only add the new keys) and accepts them. This covers those four expectations only; any other older test that would have to change still stops the box. User to review.

@@ -27,6 +27,7 @@ const CORDON: &str = "⏎ cordon";
 const UNCORDON: &str = "⏎ uncordon";
 const SUSPEND: &str = "⏎ suspend";
 const RESUME: &str = "⏎ resume";
+const RUN_NOW: &str = "⏎ run now";
 const DRAIN: &str = "⏎ drain";
 const OPEN: &str = "⏎ open";
 const FORWARD: &str = "⏎ forward";
@@ -81,6 +82,7 @@ fn enter(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: false, .. } => UNCORDON,
         Op::Suspend { suspend: true, .. } => SUSPEND,
         Op::Suspend { suspend: false, .. } => RESUME,
+        Op::RunNow { .. } => RUN_NOW,
         Op::Drain { .. } | Op::Evict { .. } => DRAIN,
         Op::Exec { .. } => OPEN,
         Op::PortForward { .. } => FORWARD,
@@ -287,6 +289,7 @@ fn verb(c: &Confirm) -> &'static str {
         Op::Cordon { cordon: false, .. } => "Open to new pods",
         Op::Suspend { suspend: true, .. } => "Suspend",
         Op::Suspend { suspend: false, .. } => "Resume",
+        Op::RunNow { .. } => "Run now",
         Op::Drain { .. } | Op::Evict { .. } => "Drain",
         Op::Exec { .. } => "Shell",
         Op::PortForward { .. } => forward::VERB,
@@ -309,6 +312,9 @@ fn warnings(app: &App, c: &Confirm) -> Vec<String> {
     // It belongs to the sentence above it, so it comes and goes with that.
     let resumes = matches!(c.op, Op::Suspend { suspend: false, .. }) && c.consequence.is_some();
     all.extend(resumes.then(|| MISSED_START.into()));
+    if let Op::RunNow { run: Some(run), .. } = &c.op {
+        all.extend(run.warnings.iter().cloned());
+    }
     all
 }
 
@@ -1845,6 +1851,99 @@ pub(super) mod tests {
                 a.name_clash = true;
                 assert!(!line(&a).contains(" z "), "{}", line(&a));
             }
+        }
+    }
+
+    // The same CronJob after `h`, with this text and these warnings.
+    fn on_run(consequence: &str, warnings: &[&str]) -> App {
+        let mut a = on_tick(true, Some(consequence));
+        a.confirm.as_mut().unwrap().op = Op::RunNow {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u".into(),
+            run: Some(Box::new(crate::cronjob::JobRun {
+                name: "tick-manual-101503".into(),
+                generation: Some(3),
+                warnings: warnings.iter().map(|w| (*w).into()).collect(),
+            })),
+        };
+        a
+    }
+
+    #[test]
+    fn a_run_now_is_drawn_as_in_the_mockup() {
+        let drawn = [
+            "╭─ Run now · CronJob · lab/tick ───────────────────────────────────────╮",
+            "│                                                                      │",
+            "│  Kubernetes creates the Job lab/tick-manual-101503 from the          │",
+            "│  template of lab/tick. It starts right away.                         │",
+            "│                                                                      │",
+            "│  ◷ lab/tick is suspended and stays so: its schedule starts no Jobs.  │",
+            "│                                                                      │",
+            "│  Context  kind-k8rs                                                  │",
+            "│                                                                      │",
+            "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
+            "│                                                                      │",
+            "╰───────────────────────────────────────────── ⏎ run now   esc cancel ─╯",
+        ];
+        let says = "Kubernetes creates the Job lab/tick-manual-101503 from the template of \
+                    lab/tick. It starts right away.";
+        let warning = "lab/tick is suspended and stays so: its schedule starts no Jobs.";
+        let a = on_run(says, &[warning]);
+        for (w, h, left) in [(80, 24, 4), (120, 36, 24)] {
+            let rows = screen(w, h, &a);
+            let cut = |r: &String| r.chars().skip(left).take(72).collect::<String>();
+            let all: Vec<String> = rows.iter().map(cut).collect();
+            let from = all.iter().position(|r| r.starts_with("╭─ Run now"));
+            let from = from.unwrap_or_else(|| panic!("{}", rows.join("\n")));
+            assert_eq!(all[from..from + drawn.len()], drawn, "{}", rows.join("\n"));
+            let command = " $ kubectl create job tick-manual-101503 --from=cronjob/tick -n lab ";
+            assert!(
+                rows[usize::from(h) - 2].starts_with(command),
+                "{}",
+                rows.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn every_warning_of_a_run_now_fits_at_80x24() {
+        let name = "n".repeat(60);
+        let long = format!("{name} is suspended and stays so: its schedule starts no Jobs.");
+        let beside = format!("12 Jobs of {name} are running now. This one runs beside them.");
+        let says = format!(
+            "Kubernetes creates the Job {name} from the template of {name}. It starts right away."
+        );
+        let all = screen(80, 24, &on_run(&says, &[&long, &beside])).join("\n");
+        for part in [
+            "starts no Jobs.",
+            "runs beside them.",
+            "Dry-run passed",
+            "⏎ run now",
+        ] {
+            assert!(all.contains(part), "no {part} in\n{all}");
+        }
+    }
+
+    #[test]
+    fn h_is_named_after_z_and_only_where_it_works() {
+        for (w, h, gap) in [(80, 24, "  "), (120, 36, "   ")] {
+            let mut a = on_tick(true, None);
+            let line = |a: &App| screen(w, h, a)[usize::from(h) - 1].clone();
+            assert!(
+                line(&a).contains(&format!("z resume{gap}h run now")),
+                "{}",
+                line(&a)
+            );
+            a.read_only = true;
+            assert!(!line(&a).contains("run now"), "{}", line(&a));
+            a.read_only = false;
+            a.name_clash = true;
+            assert!(!line(&a).contains("run now"), "{}", line(&a));
+            a.name_clash = false;
+            a.resources.kind = crate::k8s::KindId::Job;
+            a.resources.rows[0].suspended = None;
+            assert!(!line(&a).contains("run now"), "{}", line(&a));
         }
     }
 

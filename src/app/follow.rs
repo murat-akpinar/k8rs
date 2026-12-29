@@ -382,6 +382,7 @@ mod tests {
         };
         let checked = Checked {
             approval: None,
+            run: None,
             changes: None,
             plan: None,
             undo: undo.map(Box::new),

@@ -1010,6 +1010,7 @@ fn on_leave(op: &Op) -> OnLeave {
         | Op::DeletePod { .. }
         | Op::Cordon { .. }
         | Op::Suspend { .. }
+        | Op::RunNow { .. }
         | Op::ApproveCsr { .. } => OnLeave::GoesOn,
         Op::Drain { .. } | Op::Evict { .. } => OnLeave::Stops,
         Op::Exec { .. } | Op::PortForward { .. } => OnLeave::Ends,
@@ -4082,7 +4083,7 @@ mod tests {
         }
     }
 
-    fn ops_that_go_on() -> [Op; 8] {
+    fn ops_that_go_on() -> [Op; 9] {
         let restart = restart_web(1, Step::Send).op;
         let target = || restart.workload().unwrap().clone();
         let edited = || Edited(serde_json::json!({}).into());
@@ -4125,6 +4126,12 @@ mod tests {
             suspend: true,
             told: None,
         };
+        let run = Op::RunNow {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u".into(),
+            run: None,
+        };
         [
             restart.clone(),
             undo,
@@ -4133,6 +4140,7 @@ mod tests {
             delete,
             cordon,
             suspend,
+            run,
             approve,
         ]
     }

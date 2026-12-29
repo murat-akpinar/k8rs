@@ -44,13 +44,14 @@ mod search;
 mod shell;
 mod yaml;
 use confirm::{
-    Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, suspend_key, write_key,
+    Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, run_key, suspend_key,
+    write_key,
 };
 pub use confirm::{
     Confirm, OpAnswer, OpRequest, OwnerWait, Stage, Status, Step, apply_op, cancel_confirm,
     delete_warnings, drain_warnings, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_restart, offers_scale, offers_suspend, offers_undo, restart_owner, saw_confirm,
-    saw_status, say, takes_undo, undo_offer, writes_off,
+    offers_restart, offers_run_now, offers_scale, offers_suspend, offers_undo, restart_owner,
+    saw_confirm, saw_status, say, takes_undo, undo_offer, writes_off,
 };
 use contexts::contexts_key;
 pub use contexts::{
@@ -751,6 +752,7 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
         _ if code == KeyCode::Char('e') => shell_key(app),
         _ if code == KeyCode::Char('w') => forward_key(app),
         _ if code == KeyCode::Char('z') => suspend_key(app),
+        _ if code == KeyCode::Char('h') => run_key(app),
         Tab::Nodes => node_key(app, code),
         Tab::Pods => pod_key(app, code),
         Tab::Problems => problem_key(app, code),

@@ -41,7 +41,7 @@ while you use it.
 - **Analysis:** reports on drain safety, capacity, waste, versions and certificates.
 - **Resources:** workloads, network, storage, config, access and events, one table per kind.
 - **A closer look:** logs, describe with events, and YAML of the selected object; in the YAML, values that may be secret stay hidden until you press `v`.
-- **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain, suspend a CronJob and approve a certificate request, each after a confirmation and written to an audit log.
+- **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain, suspend a CronJob or run it now, and approve a certificate request, each after a confirmation and written to an audit log.
 - **Into a pod:** a shell in a container, and a port of the pod on this computer; both are written to the audit log too.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
 
@@ -117,6 +117,8 @@ list protects a context: writes stay off there until you type its name.
 ## Safety
 - **Every change is confirmed.** The dialog says in plain words what will happen. To delete a pod,
   drain a node, approve a certificate request or make a scale that deletes disks you also type its name.
+- **Run now** starts one Job from the CronJob's template right away. What it has done cannot be taken
+  back, and k8rs never sends it a second time by itself.
 - **A dry-run comes first.** The API server checks the change before you confirm it; one it rejects
   is not sent. A drain does this for each pod, right before it evicts it. A shell and a port-forward
   have no dry-run.
@@ -191,6 +193,7 @@ list protects a context: writes stay off there until you type its name.
 | `i` | drain | a node |
 | `a` | approve the certificate request | a pending request in Analysis, Certificates |
 | `z` | suspend / resume | a CronJob |
+| `h` | run now | a CronJob |
 
 In a dialog `Enter` confirms and `Esc` cancels.
 

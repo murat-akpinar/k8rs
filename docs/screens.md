@@ -179,6 +179,7 @@ For Phase 6, not offered under `--read-only`, and final since decision 014 (user
 | `m` | edit | Deployments, StatefulSets, DaemonSets; a pod: its owner |
 | `a` | approve CSR | Analysis, Certificates, on a pending request |
 | `z` | suspend / resume (decision 023) | a CronJob, from the table only |
+| `h` | run now (decision 023) | a CronJob, from the table only |
 
 "A pod" is a pod row in Pods or Problems, or its open popup; "a node" is a row in Nodes, or its open popup. In the context picker `p` protects a context or removes the protection. In every dialog `Enter` confirms and `Esc` cancels.
 
@@ -4798,6 +4799,11 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Resume (user, 2026-12-29) | lab/tick starts Jobs by its schedule again: * * * * *. · with a time zone: … * * * * *, in Europe/Berlin. · then `◷` A start it missed while it was suspended may happen right away. |
 | Suspend or resume, somebody else did it already (user, 2026-12-29) | `×` lab/tick is already suspended. · `×` lab/tick is not suspended. · on its way out: `×` lab/tick is already being deleted. (checked before the dry-run and again before the write; nothing is sent) |
 | Resume, the schedule or its time zone changed since the dialog was accepted (user, 2026-12-29) | `×` lab/tick would now do something else than it says above, so it was not sent. Close this and press z again. |
+| Run now (user, 2026-12-29) | Kubernetes creates the Job lab/tick-manual-101503 from the template of lab/tick. It starts right away. · then, each only when it is so: `◷` lab/tick is suspended and stays so: its schedule starts no Jobs. · `◷` A Job of lab/tick is running now. This one runs beside it. · `◷` 2 Jobs of lab/tick are running now. This one runs beside them. · `◷` The template says suspend, so the Job starts no pods until it is resumed. (then without "It starts right away." and without the row about running Jobs) |
+| Run now, no answer after sending (2026-12-30, unattended run, user to review) | `×` No answer. The Job lab/tick-manual-101503 may have been created; look at :jobs before you try again. |
+| Run now, the Job's name is taken (user, 2026-12-29) | `×` There is already a Job lab/tick-manual-101503. Close this and press h again. (from the dry-run or the write; never tried again by itself) |
+| Run now, the CronJob was changed since the dialog was accepted (user, 2026-12-29) | `×` lab/tick was changed since you were asked, so nothing was started. Close this and press h again. |
+| Run now, not possible (2026-12-30, unattended run, user to review) | `×` lab/tick is already being deleted. · `×` lab/tick has no template for a Job, so nothing was started. |
 
 A restart that replaces pods while the app stays up ends with `Nothing else about lab/web changes.` The sentence comes from a read of the object when the dialog opens; until it answers only the context and `◌ Asking Kubernetes…` are there. A long context name takes a second row; a longer one keeps its end after `…`.
 
@@ -5029,6 +5035,29 @@ On one that is suspended:
 ```
 
 The `$` line is `kubectl patch cronjob tick -n lab -p '{"spec":{"suspend":true}}'`, or `false`. The key line says `z suspend` or `z resume`, only while the key works. The row that was selected decides which of the two it is, and the dialog keeps its question when the CronJob changes behind it.
+
+### Run a CronJob now (`h`)
+
+Approved by the user 2026-12-29 (decision 023), except the end of the `◷` row (2026-12-30, unattended run, user to review; it said "only this Job runs"). On a CronJob in Resources, from the table only.
+
+```text
+╭─ Run now · CronJob · lab/tick ───────────────────────────────────────╮
+│                                                                      │
+│  Kubernetes creates the Job lab/tick-manual-101503 from the          │
+│  template of lab/tick. It starts right away.                         │
+│                                                                      │
+│  ◷ lab/tick is suspended and stays so: its schedule starts no Jobs.  │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would accept this.                     │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ run now   esc cancel ─╯
+```
+
+The `$` line is `kubectl create job tick-manual-101503 --from=cronjob/tick -n lab`; until the name is known it is left out. The number is the time in UTC, and a long CronJob name is cut so that the Job's name has at most 63 characters. The key line says `h run now` after `z`, only while the key works. The table stays open afterwards.
+
+Limit: the row about running Jobs counts `status.active`, which holds only the Jobs that the schedule started. One started by hand is not in it (tried on v1.37.0), so a second `h` does not mention the first.
 
 ### Drain (`i`)
 
@@ -5493,7 +5522,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | on the terminal, when k8rs is left before the audit line of a refused write is known (user, 2026-12-29) | `the audit log may have no line for the refused restart of lab/web` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped after 1 of 2 pods: its connection was left. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
-| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.` |
+| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.` · `✓ Created the Job lab/tick-manual-101503. :jobs shows it.` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 | `C`, `Y` | `· Sent to your terminal to copy: kubectl get pods -A` · longer than 4096 bytes: `· Not copied: the text is longer than 4096 bytes.` · a name of 400 characters or more, which may be cut: `· Not copied: the name is too long.` · a name with anything but ASCII letters, digits and `. _ : @ + = , -`, or with a first `-` or `=`, because it is pasted behind a command (requests and roles take nearly any character): `· Not copied: this name is not safe to paste.` · the terminal cannot be written to: `× Not copied: <reason>` |
 

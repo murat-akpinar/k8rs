@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
-use k8s_openapi::api::batch::v1::CronJob;
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::certificates::v1::{
     CertificateSigningRequest, CertificateSigningRequestCondition,
 };
@@ -18,7 +18,7 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
-use k8s_openapi::serde_json::{Value, json, to_value};
+use k8s_openapi::serde_json::{Value, from_value, json, to_value};
 use kube::api::{
     ApiResource, AttachParams, AttachedProcess, DeleteParams, DynamicObject, EvictParams,
     ListParams, Patch, PatchParams, PostParams, Preconditions, Resource,
@@ -31,7 +31,7 @@ use tokio::sync::watch;
 use crate::approve::{Approval, approval};
 use crate::audit::{AuditEntry, AuditLog, escape_hidden};
 use crate::changes::{Changes, first_pod, settings, told};
-use crate::cronjob::suspending;
+use crate::cronjob::{JobRun, creating, job_body, running_now, suspending};
 use crate::delete;
 use crate::drain::{NodeDrain, PodRef, would_be_lost};
 use crate::evict::{Halt, Plan, unless_quit};
@@ -48,7 +48,7 @@ use crate::owner::{
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
 use crate::shell::{End, Shell};
-use crate::ui::fit_text;
+use crate::ui::{fit_start, fit_text};
 use crate::undo::{FailingPod, GoBack, choose, go_back, not_read_yet, ready, revision};
 
 // --- START FEATURE: write-gate ---
@@ -175,6 +175,14 @@ pub enum Op {
         // What the dialog said, as for a restart: the schedule may be another one by now.
         told: Option<String>,
     },
+    // Creates one Job from the CronJob's template.
+    RunNow {
+        namespace: String,
+        name: String,
+        uid: String,
+        // Known once it was read; the Job keeps that name from then on.
+        run: Option<Box<JobRun>>,
+    },
     // Never sent as one call: `evict::drain` closes the node, then evicts pod by pod.
     Drain {
         node: String,
@@ -224,6 +232,15 @@ pub struct ObjectRef<'a> {
     pub namespace: Option<&'a str>,
     pub name: &'a str,
     uid: &'a str,
+}
+
+// Such names differ at the end, so a long one keeps it.
+pub fn job_label(namespace: &str, name: &str) -> String {
+    fit_start(&bounded(&format!("{namespace}/{name}")), LABEL_MAX)
+}
+
+fn jobs() -> ApiResource {
+    ApiResource::erase::<Job>(&())
 }
 
 impl ObjectRef<'_> {
@@ -337,6 +354,12 @@ impl Op {
                 name,
                 uid,
                 ..
+            }
+            | Self::RunNow {
+                namespace,
+                name,
+                uid,
+                ..
             } => ObjectRef {
                 resource: ApiResource::erase::<CronJob>(&()),
                 namespace: Some(namespace),
@@ -364,6 +387,7 @@ impl Op {
             Self::Cordon { cordon: false, .. } => "uncordon",
             Self::Suspend { suspend: true, .. } => "suspend",
             Self::Suspend { suspend: false, .. } => "resume",
+            Self::RunNow { .. } => "run now",
             Self::Drain { .. } => "drain",
             Self::Evict { .. } => "evict",
             Self::Exec { .. } => "open",
@@ -376,6 +400,7 @@ impl Op {
     fn about(&self) -> Option<String> {
         match self {
             Self::ApproveCsr { approval, .. } => approval.as_ref().map(|a| a.about()),
+            Self::RunNow { run, .. } => run.as_ref().map(|run| format!("Job {:?}", run.name)),
             _ => None,
         }
     }
@@ -393,6 +418,7 @@ impl Op {
             | Self::PortForward { .. } => self.verb().into(),
             Self::Suspend { suspend: true, .. } => "suspension".into(),
             Self::Suspend { suspend: false, .. } => "resumption".into(),
+            Self::RunNow { .. } => "manual run".into(),
             Self::Evict { .. } => "eviction".into(),
             Self::Exec { .. } => "shell".into(),
             Self::ApproveCsr { .. } => "approval".into(),
@@ -412,6 +438,14 @@ impl Op {
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
             Self::Suspend { suspend: true, .. } => format!("{name} is suspended."),
             Self::Suspend { suspend: false, .. } => format!("{name} starts Jobs again."),
+            Self::RunNow {
+                namespace,
+                run: Some(run),
+                ..
+            } => format!(
+                "Created the Job {}. :jobs shows it.",
+                job_label(namespace, &run.name)
+            ),
             Self::PortForward { remote, local, .. } => {
                 format!("127.0.0.1:{local} now leads to port {remote} of {name}")
             }
@@ -423,7 +457,10 @@ impl Op {
     fn right(&self) -> &'static str {
         match self {
             Self::DeletePod { .. } => "delete",
-            Self::Evict { .. } | Self::Exec { .. } | Self::PortForward { .. } => "create",
+            Self::Evict { .. }
+            | Self::Exec { .. }
+            | Self::PortForward { .. }
+            | Self::RunNow { .. } => "create",
             Self::Replace { .. } => "update",
             _ => "patch",
         }
@@ -437,6 +474,7 @@ impl Op {
             Self::Exec { .. } => format!("{resource}/exec"),
             Self::PortForward { .. } => format!("{resource}/portforward"),
             Self::ApproveCsr { .. } => format!("{resource}/approval"),
+            Self::RunNow { .. } => jobs().plural,
             _ => resource,
         }
     }
@@ -479,6 +517,11 @@ impl Op {
                 let flags = ShellCommand::default().namespace(object.namespace);
                 let flags = flags.then(" -p").word(&patch);
                 return named_command("kubectl patch cronjob", &[name], flags);
+            }
+            Self::RunNow { run, .. } => {
+                let job: Vec<&str> = run.iter().map(|run| run.name.as_str()).collect();
+                let flags = ShellCommand::default().word(&format!("--from=cronjob/{name}"));
+                return named_command("kubectl create job", &job, flags.namespace(namespace));
             }
             Self::Exec {
                 container, command, ..
@@ -529,6 +572,8 @@ pub struct Checked {
     pub plan: Option<Plan>,
     // Whose certificate an approval would sign.
     pub approval: Option<Box<Approval>>,
+    // The Job that a run now would create.
+    pub run: Option<Box<JobRun>>,
     // What an edit changes, once Kubernetes would take it.
     pub changes: Option<Changes>,
     pub verdict: Verdict,
@@ -541,9 +586,10 @@ struct Told {
     owner: Option<Owner>,
     // With the change that does it.
     undo: Option<(GoBack, Value)>,
-    // What an edit or an approval sends.
+    // What an edit, an approval or a run now sends.
     body: Option<Value>,
     approval: Option<Approval>,
+    run: Option<JobRun>,
 }
 
 impl Told {
@@ -692,6 +738,7 @@ impl Ops {
             owner: told.as_ref().and_then(|told| told.owner.clone()),
             undo: told.as_ref().and_then(Told::undo).cloned().map(Box::new),
             approval: told.as_ref().and_then(|t| t.approval.clone()).map(Box::new),
+            run: told.as_ref().and_then(|t| t.run.clone()).map(Box::new),
             consequence: told.map(|told| told.text),
             plan: None,
             changes: None,
@@ -728,6 +775,7 @@ impl Ops {
             needs_name: false,
             plan: None,
             approval: None,
+            run: None,
             changes,
             verdict,
         })
@@ -813,6 +861,7 @@ impl Ops {
             needs_name: true,
             plan,
             approval: None,
+            run: None,
             changes: None,
             verdict,
         })
@@ -831,12 +880,12 @@ impl Ops {
                 cordoning(&chosen.label(), *cordon, cordoned(&node))
             }
             Op::Suspend { suspend, .. } => {
-                let cronjob: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
-                // Kubernetes starts no Jobs for it any more, whatever `spec.suspend` says.
-                if cronjob.metadata.deletion_timestamp.is_some() {
-                    return Err(format!("{} is already being deleted.", chosen.label()));
-                }
+                let cronjob = self.cronjob(&chosen).await?;
                 suspending(&chosen.label(), *suspend, &cronjob.data).map(Told::of)
+            }
+            Op::RunNow { namespace, run, .. } => {
+                let cronjob = self.cronjob(&chosen).await?;
+                starting(namespace, &chosen, run.as_deref(), &cronjob)
             }
             Op::Drain { .. } => {
                 let plan = self.plan(op).await?;
@@ -872,6 +921,15 @@ impl Ops {
             Op::Scale {
                 target, from, to, ..
             } => scaling(target, (*from, *to), &data().await?),
+        }
+    }
+
+    // One that is being deleted starts no Jobs any more.
+    async fn cronjob(&self, chosen: &ObjectRef<'_>) -> Result<DynamicObject, String> {
+        let cronjob: DynamicObject = read(api(&self.client, chosen), chosen).await?;
+        match cronjob.metadata.deletion_timestamp {
+            Some(_) => Err(format!("{} is already being deleted.", chosen.label())),
+            None => Ok(cronjob),
         }
     }
 
@@ -1190,7 +1248,7 @@ impl Ops {
     async fn send(
         &self,
         op: &Op,
-        // What the read before it made, for an undo, an edit and an approval.
+        // What the read before it made, for an undo, an edit, an approval and a run now.
         found: Option<&Value>,
         dry_run: bool,
     ) -> kube::Result<Option<u64>> {
@@ -1234,6 +1292,9 @@ impl Ops {
             Op::Suspend {
                 name, uid, suspend, ..
             } => merge_patch(&api, name, suspend_patch(uid, *suspend), &params).await,
+            Op::RunNow { namespace, .. } => {
+                create_job(&self.client, namespace, found, dry_run).await
+            }
             Op::Cordon { node, uid, cordon } => {
                 merge_patch(&api, node, cordon_patch(uid, *cordon), &params).await
             }
@@ -1365,12 +1426,33 @@ fn cordoning(node: &str, cordon: bool, closed: bool) -> Result<Told, String> {
     Ok(Told::of(text))
 }
 
-// The version is known only after the read.
+// The name is made once: a Job that was asked for keeps it.
+fn starting(
+    namespace: &str,
+    chosen: &ObjectRef<'_>,
+    asked: Option<&JobRun>,
+    cronjob: &DynamicObject,
+) -> Result<Told, String> {
+    let mut run = running_now(cronjob, Timestamp::now());
+    if let Some(asked) = asked {
+        run.name.clone_from(&asked.name);
+    }
+    let job = job_label(namespace, &run.name);
+    Ok(Told {
+        text: creating(&chosen.label(), &job, cronjob),
+        body: Some(job_body(cronjob, &run.name)?),
+        run: Some(run),
+        ..Told::default()
+    })
+}
+
+// The version, the approval and the Job are known only after the read.
 fn as_told(op: &Op, told: &Told) -> Op {
     let mut op = op.clone();
     match &mut op {
         Op::RolloutUndo { to, .. } => *to = told.undo().cloned(),
         Op::ApproveCsr { approval, .. } => *approval = told.approval.clone().map(Box::new),
+        Op::RunNow { run, .. } => *run = told.run.clone().map(Box::new),
         _ => {}
     }
     op
@@ -1389,6 +1471,13 @@ fn untold(op: &Op, now: &Told) -> Option<String> {
              Close this and press z again.",
             op.object().label()
         )),
+        Op::RunNow { run, .. } if generation(run.as_deref()) != generation(now.run.as_ref()) => {
+            Some(format!(
+                "{} was changed since you were asked, so nothing was started. \
+                 Close this and press h again.",
+                op.object().label()
+            ))
+        }
         Op::RolloutUndo { to, .. } if to.as_ref() != now.undo() => Some(GONE_ON.to_owned()),
         Op::Scale {
             disks_go: false, ..
@@ -1400,6 +1489,11 @@ fn untold(op: &Op, now: &Told) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+// Nothing when no Job was told of, which is never the same as one that was.
+fn generation(run: Option<&JobRun>) -> Option<Option<i64>> {
+    run.map(|run| run.generation)
 }
 
 // The server refuses to change a uid, so an object made anew under the same name is left alone.
@@ -1488,6 +1582,26 @@ async fn patch_approval(
     let requests = Api::<CertificateSigningRequest>::all(client.clone());
     let patch = Patch::Merge(patch);
     within(API_TIMEOUT, requests.patch_approval(name, params, &patch)).await?;
+    Ok(None)
+}
+
+async fn create_job(
+    client: &Client,
+    namespace: &str,
+    job: Option<&Value>,
+    dry_run: bool,
+) -> kube::Result<Option<u64>> {
+    // Only a read gives one.
+    let Some(job) = job else {
+        return Err(kube::Error::Service("no CronJob was read".into()));
+    };
+    let job: DynamicObject = from_value(job.clone()).map_err(kube::Error::SerdeError)?;
+    let params = PostParams {
+        dry_run,
+        field_manager: Some(FIELD_MANAGER.into()),
+    };
+    let api = Api::<DynamicObject>::namespaced_with(client.clone(), namespace, &jobs());
+    within(API_TIMEOUT, api.create(&params, &job)).await?;
     Ok(None)
 }
 
@@ -1652,6 +1766,19 @@ fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     Some(format!("the budget {budget} allows no eviction now."))
 }
 
+// Another Job has the name that was made for this one.
+fn taken(op: &Op, err: &kube::Error) -> Option<String> {
+    let Op::RunNow { namespace, run, .. } = op else {
+        return None;
+    };
+    let exists = matches!(err, kube::Error::Api(status) if status.reason == "AlreadyExists");
+    let job = run.as_ref().filter(|_| exists)?;
+    Some(format!(
+        "There is already a Job {}. Close this and press h again.",
+        job_label(namespace, &job.name)
+    ))
+}
+
 enum Refusal {
     NotAllowed(String),
     Rejected(String),
@@ -1727,6 +1854,9 @@ fn refusal(op: &Op, err: kube::Error) -> Refusal {
     if conflict && op.edited().is_some() {
         return Refusal::NotAllowed(changed_meanwhile(&op.object()));
     }
+    if let Some(clash) = taken(op, &err) {
+        return Refusal::NotAllowed(clash);
+    }
     if let Some(budget) = held_by(op, &err) {
         return Refusal::Rejected(budget);
     }
@@ -1784,13 +1914,21 @@ fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
     }
 }
 
-// No list shows a shell.
+// No list shows a shell, and the one of the CronJobs no Job that was started by hand.
 fn no_answer(op: &Op) -> String {
     match op {
         Op::Exec { container, .. } => format!(
             "No answer. It may have been done; then a sh is left in the container {}: \
              it runs no command and ends with the container.",
             bounded(container)
+        ),
+        Op::RunNow {
+            namespace,
+            run: Some(run),
+            ..
+        } => format!(
+            "No answer. The Job {} may have been created; look at :jobs before you try again.",
+            job_label(namespace, &run.name)
         ),
         _ => NO_ANSWER.into(),
     }
@@ -3945,6 +4083,232 @@ pub mod tests {
             assert_eq!((op.verb(), op.what().as_str()), (verb, what));
             assert_eq!(op.accepted(), accepted);
         }
+    }
+
+    fn run_now() -> Op {
+        Op::RunNow {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u-1".into(),
+            run: None,
+        }
+    }
+
+    // As it is after a check, with the generation that was read then.
+    fn asked_to_run(generation: i64) -> Op {
+        let mut op = run_now();
+        if let Op::RunNow { run, .. } = &mut op {
+            *run = Some(Box::new(JobRun {
+                name: "tick-manual-101503".into(),
+                generation: Some(generation),
+                warnings: Vec::new(),
+            }));
+        }
+        op
+    }
+
+    const RUNNABLE: &str = r#"{"metadata":{"name":"tick","namespace":"lab","uid":"u-1","generation":3},
+        "spec":{"schedule":"* * * * *","suspend":true,"jobTemplate":{"spec":{"template":{"spec":
+        {"containers":[{"name":"c","env":[{"name":"A","value":"dummy-value-k8rs"}]}]}}}}}}"#;
+
+    // The answer to the reads, then the one to every POST.
+    fn run_stub(now: (u16, &'static str), made: (u16, &'static str)) -> (String, Receiver<String>) {
+        stub_with(move |head| if head.starts_with("GET") { now } else { made })
+    }
+
+    const MADE: &str = r#"{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"j"}}"#;
+
+    #[test]
+    fn a_run_now_is_tried_then_sent_with_the_same_job() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = run_stub((200, RUNNABLE), (201, MADE));
+        let path = scratch("run-now");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(ops.check(&run_now())).unwrap();
+        assert!(
+            checked.verdict.allowed && !checked.needs_name,
+            "{:?}",
+            checked.verdict
+        );
+        let said = format!("{checked:?}");
+        let mut op = run_now();
+        if let Op::RunNow { run, .. } = &mut op {
+            *run = checked.run;
+        }
+        let Op::RunNow { run: Some(run), .. } = &op else {
+            panic!("no Job");
+        };
+        let job = run.name.clone();
+        let says = format!(
+            "Kubernetes creates the Job lab/{job} from the template of lab/tick. \
+             It starts right away."
+        );
+        assert_eq!(checked.consequence, Some(says));
+        // Another second by now must not give it another name.
+        std::thread::sleep(Duration::from_millis(1100));
+        let outcome = runtime.block_on(ops.apply(&op)).unwrap();
+        assert!(outcome.ok, "{outcome:?}");
+        ops.cancel(&op).unwrap();
+
+        let all: Vec<String> = requests.try_iter().collect();
+        let verbs: Vec<&str> = all.iter().filter_map(|r| r.split(' ').next()).collect();
+        assert_eq!(verbs, ["GET", "POST", "GET", "POST"]);
+        for (request, tried) in [(&all[1], true), (&all[3], false)] {
+            assert!(
+                request.starts_with("POST /apis/batch/v1/namespaces/lab/jobs?"),
+                "{request}"
+            );
+            assert!(request.contains("fieldManager=k8rs"), "{request}");
+            assert_eq!(request.contains("dryRun=All"), tried, "{request}");
+        }
+        let body = |request: &str| request.split_once('\n').unwrap().1.to_owned();
+        assert_eq!(body(&all[1]), body(&all[3]));
+        let sent: Value = k8s_openapi::serde_json::from_str(&body(&all[3])).unwrap();
+        assert_eq!(sent["metadata"]["name"], job.as_str());
+        let owner = json!([{"apiVersion": "batch/v1", "kind": "CronJob", "name": "tick",
+            "uid": "u-1", "controller": true}]);
+        assert_eq!(sent["metadata"]["ownerReferences"], owner);
+
+        let log = std::fs::read_to_string(&path).unwrap();
+        let line = format!(
+            "\tkind-k8rs\tlab\tCronJob\ttick\t\
+             kubectl create job {job} --from=cronjob/tick -n lab\tJob \"{job}\"\t"
+        );
+        assert_eq!(log.matches(&line).count(), 4, "{log}");
+        let tried = "dry-run: Dry-run passed: Kubernetes would accept this.";
+        assert_eq!(outcomes(&path), [tried, "sending", "Done.", "cancelled"]);
+        // A value of the template goes to the cluster and nowhere else.
+        let secret = "dummy-value-k8rs";
+        assert!(all[1].contains(secret) && all[3].contains(secret));
+        for text in [
+            log,
+            said,
+            format!("{op:?}"),
+            format!("{outcome:?}"),
+            op.accepted(),
+        ] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        clean(&path);
+    }
+
+    #[test]
+    fn a_name_that_a_job_has_already_is_said_and_not_tried_again() {
+        const TAKEN: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"AlreadyExists","message":"jobs.batch \"tick-manual-101503\" already exists","code":409}"#;
+        const QUOTA: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","message":"Operation cannot be fulfilled on resourcequotas \"q\": try again","code":409}"#;
+        let clash = "There is already a Job lab/tick-manual-101503. Close this and press h again.";
+        let quota = "Operation cannot be fulfilled on resourcequotas \"q\": try again";
+        let rejected = format!("Dry-run rejected, so nothing was changed.\n{quota}");
+        let not_done = format!("Not done.\n{quota}");
+        for (answer, tried, sent) in [
+            (TAKEN, clash, clash),
+            (QUOTA, rejected.as_str(), not_done.as_str()),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = run_stub((200, RUNNABLE), (409, answer));
+            let path = scratch("run-now-clash");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let op = asked_to_run(3);
+            let verdict = runtime.block_on(ops.check(&op)).unwrap().verdict;
+            assert_eq!((verdict.allowed, verdict.message.as_str()), (false, tried));
+            let outcome = runtime.block_on(ops.apply(&op)).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, sent));
+            let posts = requests
+                .try_iter()
+                .filter(|r| r.starts_with("POST"))
+                .count();
+            assert_eq!(posts, 2);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_cronjob_that_is_gone_made_anew_or_changed_starts_nothing() {
+        const OTHER: &str = r#"{"metadata":{"name":"tick","namespace":"lab","uid":"u-2",
+            "generation":3},"spec":{"jobTemplate":{"spec":{}}}}"#;
+        const GONE: &str = r#"{"message":"not found","code":404}"#;
+        const LEAVES: &str = r#"{"metadata":{"name":"tick","namespace":"lab","uid":"u-1",
+            "generation":3,"deletionTimestamp":"2026-12-29T10:00:00Z"},
+            "spec":{"jobTemplate":{"spec":{}}}}"#;
+        let anew = "lab/tick was deleted and made again since you chose it. \
+                    Close this and choose it again.";
+        let changed = "lab/tick was changed since you were asked, so nothing was started. \
+                       Close this and press h again.";
+        for (op, code, now, says) in [
+            (asked_to_run(3), 200, OTHER, anew),
+            (asked_to_run(3), 404, GONE, "lab/tick no longer exists."),
+            (
+                asked_to_run(3),
+                200,
+                LEAVES,
+                "lab/tick is already being deleted.",
+            ),
+            (asked_to_run(2), 200, RUNNABLE, changed),
+            // Never told of a Job.
+            (run_now(), 200, RUNNABLE, changed),
+        ] {
+            let runtime = Runtime::new().unwrap();
+            let (url, requests) = run_stub((code, now), (201, MADE));
+            let path = scratch("run-now-changed");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let outcome = runtime.block_on(ops.apply(&op)).unwrap();
+            assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+            assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+            assert_eq!(outcomes(&path), ["sending", &format!("refused: {says}")]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_run_now_without_the_right_names_the_jobs() {
+        let op = asked_to_run(3);
+        let missing = r#"jobs.batch is forbidden: User "u" cannot create resource "jobs" in API group "batch" in the namespace "lab""#;
+        let denied = "You may not do this: 403, create jobs in namespace lab.";
+        assert_eq!(verdict(&op, Err(api_error(403, missing))).message, denied);
+        assert_eq!(outcome(&op, Err(api_error(403, missing))).message, denied);
+    }
+
+    #[test]
+    fn a_run_now_without_an_answer_is_not_sent_twice() {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = run_stub((200, RUNNABLE), (504, "{}"));
+        let path = scratch("run-now-silent");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let outcome = runtime.block_on(ops.apply(&asked_to_run(3))).unwrap();
+        let says = "No answer. The Job lab/tick-manual-101503 may have been created; \
+                    look at :jobs before you try again.";
+        let first = outcome.message.lines().next();
+        assert_eq!((outcome.ok, first), (false, Some(says)));
+        let posts = requests
+            .try_iter()
+            .filter(|r| r.starts_with("POST"))
+            .count();
+        assert_eq!(posts, 1);
+        clean(&path);
+    }
+
+    #[test]
+    fn a_run_now_is_named_before_and_after_its_job_is_known() {
+        let (before, op) = (run_now(), asked_to_run(3));
+        assert_eq!(
+            before.kubectl(),
+            "kubectl create job --from=cronjob/tick -n lab"
+        );
+        let line = "kubectl create job tick-manual-101503 --from=cronjob/tick -n lab";
+        assert_eq!(op.kubectl(), line);
+        let says = "Created the Job lab/tick-manual-101503. :jobs shows it.";
+        assert_eq!(op.accepted(), says);
+        assert_eq!((op.verb(), op.what().as_str()), ("run now", "manual run"));
+    }
+
+    #[test]
+    fn a_long_job_name_keeps_its_end() {
+        let label = job_label(&"n".repeat(60), "tick-manual-101503");
+        assert!(
+            label.ends_with("/tick-manual-101503") && label.starts_with('…'),
+            "{label}"
+        );
+        assert!(label.chars().count() <= LABEL_MAX, "{label}");
     }
 
     fn drain() -> Op {

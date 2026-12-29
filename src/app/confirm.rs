@@ -422,10 +422,15 @@ pub fn offers_suspend(app: &App) -> Option<bool> {
     }
 }
 
-// The row on the screen decides which of the two it is; the dialog keeps it.
-fn selected_suspension(app: &App) -> Option<Op> {
+fn selected_cronjob(app: &App) -> Option<&TableRow> {
     app.overview.as_ref()?;
     let row = selected_row(app).filter(|_| app.tab == Tab::Resources)?;
+    row.suspended.map(|_| row)
+}
+
+// The row on the screen decides which of the two it is; the dialog keeps it.
+fn selected_suspension(app: &App) -> Option<Op> {
+    let row = selected_cronjob(app)?;
     Some(Op::Suspend {
         suspend: !row.suspended?,
         namespace: row.namespace.clone()?,
@@ -437,6 +442,26 @@ fn selected_suspension(app: &App) -> Option<Op> {
 
 pub fn suspend_key(app: &mut App) {
     if let Some(op) = selected_suspension(app).filter(|_| may_write(app)) {
+        open_confirm(app, op, None);
+    }
+}
+
+pub fn offers_run_now(app: &App) -> bool {
+    offers_writes(app) && selected_run(app).is_some()
+}
+
+fn selected_run(app: &App) -> Option<Op> {
+    let row = selected_cronjob(app)?;
+    Some(Op::RunNow {
+        namespace: row.namespace.clone()?,
+        name: row.name.clone(),
+        uid: row.uid.clone()?,
+        run: None,
+    })
+}
+
+pub fn run_key(app: &mut App) {
+    if let Some(op) = selected_run(app).filter(|_| may_write(app)) {
         open_confirm(app, op, None);
     }
 }
@@ -751,6 +776,7 @@ fn checked(app: &mut App, id: u64, checked: Checked) {
             }
             Op::RolloutUndo { to, .. } => *to = checked.undo.map(|to| *to),
             Op::ApproveCsr { approval, .. } => *approval = checked.approval,
+            Op::RunNow { run, .. } => *run = checked.run,
             Op::Scale { disks_go, .. } => *disks_go = checked.needs_name,
             Op::DeletePod { gone, .. } => *gone = checked.owner == Some(Owner::None),
             _ => {}
@@ -834,6 +860,7 @@ mod tests {
     use crate::app::{
         Tab, apply_kind, apply_owner, apply_pods, handle_key, refresh_owner, reset_for_context,
     };
+    use crate::cronjob::JobRun;
     use crate::k8s::{CronJobRow, DeploymentRow, KindUpdate, row_of};
     use crate::marks::Marks;
     use crate::owner::Standing;
@@ -908,6 +935,7 @@ mod tests {
     fn passed(allowed: bool) -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             approval: None,
+            run: None,
             changes: None,
             owner: None,
             undo: None,
@@ -1495,6 +1523,7 @@ mod tests {
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             approval: None,
+            run: None,
             changes: None,
             plan: None,
             undo: None,
@@ -2266,6 +2295,96 @@ mod tests {
         a.name_clash = false;
         a.marks = Marks::of(&["dev"]);
         press(&mut a, KeyCode::Char('z'));
+        assert!(a.confirm.is_none() && a.name_prompt.is_some() && a.op_requests.is_empty());
+    }
+
+    fn job_run() -> Option<Box<JobRun>> {
+        Some(Box::new(JobRun {
+            name: "tick-manual-101503".into(),
+            generation: Some(3),
+            warnings: vec![],
+        }))
+    }
+
+    fn run_op(run: Option<Box<JobRun>>) -> Op {
+        Op::RunNow {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u-tick".into(),
+            run,
+        }
+    }
+
+    #[test]
+    fn h_starts_the_job_that_the_check_named() {
+        for suspend in [json!(true), json!(false), json!(null)] {
+            let mut a = on_cronjob(suspend);
+            assert!(offers_run_now(&a));
+            press(&mut a, KeyCode::Char('h'));
+            let (op, step) = (run_op(None), Step::Check);
+            assert_eq!(a.op_requests, [OpRequest { id: 1, op, step }]);
+            let mut answer = passed(true);
+            if let OpAnswer::Checked(Ok(checked)) = &mut answer {
+                checked.run = job_run();
+            }
+            apply_op(&mut a, 1, answer);
+            saw_confirm(&mut a, true);
+            press(&mut a, KeyCode::Enter);
+            let (op, step) = (run_op(job_run()), Step::Send);
+            assert_eq!(a.op_requests.last(), Some(&OpRequest { id: 1, op, step }));
+            apply_op(&mut a, 1, sent_ok());
+            let says = "Created the Job lab/tick-manual-101503. :jobs shows it.";
+            assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
+            assert!(a.confirm.is_none() && a.follow.is_none());
+            assert!(a.tab == Tab::Resources && a.resources.kind == KindId::CronJob);
+        }
+    }
+
+    #[test]
+    fn esc_cancels_a_run_now() {
+        let mut a = on_cronjob(json!(false));
+        press(&mut a, KeyCode::Char('h'));
+        apply_op(&mut a, 1, passed(true));
+        saw_confirm(&mut a, true);
+        press(&mut a, KeyCode::Esc);
+        assert!(a.confirm.is_none());
+        assert_eq!(steps(&mut a), [Step::Check, Step::Cancel]);
+    }
+
+    #[test]
+    fn h_does_nothing_without_a_cronjob_on_the_table() {
+        let mut empty = on_cronjob(json!(false));
+        let id = empty.resources.id;
+        apply_kind(&mut empty, id, KindUpdate::Listed(vec![]));
+        let mut failed = on_cronjob(json!(false));
+        let refused = crate::k8s::Failure::from_error(&anyhow::anyhow!("refused"));
+        apply_kind(&mut failed, id, KindUpdate::Failed(refused));
+        for mut a in [empty, failed, on_web(), on_node(false)] {
+            assert!(!offers_run_now(&a));
+            press(&mut a, KeyCode::Char('h'));
+            assert!(a.confirm.is_none() && a.op_requests.is_empty() && a.status.is_none());
+        }
+        for key in ['d', 'y', '?', 'n'] {
+            let mut a = on_cronjob(json!(false));
+            press(&mut a, KeyCode::Char(key));
+            press(&mut a, KeyCode::Char('h'));
+            assert!(a.confirm.is_none() && a.op_requests.is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn h_goes_through_the_same_guards_as_the_other_writes() {
+        let mut a = on_cronjob(json!(false));
+        a.read_only = true;
+        press(&mut a, KeyCode::Char('h'));
+        assert!(a.confirm.is_none() && a.status.is_none() && !offers_run_now(&a));
+        a.read_only = false;
+        a.name_clash = true;
+        press(&mut a, KeyCode::Char('h'));
+        assert!(a.confirm.is_none() && a.status.is_some() && !offers_run_now(&a));
+        a.name_clash = false;
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Char('h'));
         assert!(a.confirm.is_none() && a.name_prompt.is_some() && a.op_requests.is_empty());
     }
 

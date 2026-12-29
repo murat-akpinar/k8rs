@@ -36,9 +36,9 @@ use ratatui::widgets::{
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_suspend,
-    offers_undo, pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status,
-    table_len, undo_offer, visible_nodes,
+    offers_forward, offers_pods_of, offers_restart, offers_run_now, offers_scale, offers_shell,
+    offers_suspend, offers_undo, pod_filter, pod_scope, q_quits, restart_owner, selected_subject,
+    shown_status, table_len, undo_offer, visible_nodes,
 };
 use crate::k8s::{
     RowFilter, ShellCommand, filtered_list, is_ambiguous, named_command, strip_control,
@@ -941,6 +941,7 @@ const CORDON_HINT: &str = "o cordon";
 const UNCORDON_HINT: &str = "o uncordon";
 const SUSPEND_HINT: &str = "z suspend";
 const RESUME_HINT: &str = "z resume";
+const RUN_HINT: &str = "h run now";
 const DRAIN_HINT: &str = "i drain";
 const APPROVE_HINT: &str = "a approve";
 const MOVE_HINT: &str = "j/k move";
@@ -967,6 +968,7 @@ fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
         .chain(offers_drain(app).then_some(DRAIN_HINT))
         .chain(offers_forward(app).then_some(FORWARD_HINT))
         .chain(suspend)
+        .chain(offers_run_now(app).then_some(RUN_HINT))
 }
 
 fn hints(app: &App) -> Vec<&'static str> {
@@ -3357,6 +3359,7 @@ mod tests {
             requester: "helpdesk".into(),
         };
         let checked = crate::ops::Checked {
+            run: None,
             replica_sets: Ok(Default::default()),
             consequence: Some("c".into()),
             owner: None,
