@@ -66,6 +66,7 @@
 - Plan the boxes of phase 7
 - Record the decisions on the open boxes of phase 7
 - Record the approval for the setup of a paste test
+- Plan phase 8
 
 ### Features
 

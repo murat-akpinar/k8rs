@@ -3402,25 +3402,438 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 
 ## Phase 8: Logs, copy and CronJob actions
 
-- [ ] Plan this phase
-  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
-  - Ask the user first: the `osc52` feature of crossterm, and a decision for the two CronJob writes, which decision 014 does not list.
-  - Acceptance (manual): the user approved the boxes of this phase
+- [x] Plan this phase
+  - Drafted by `architect`, checked by `plan-reviewer`, whose findings were fixed once. The two decisions are 023 (CronJob writes) and 024 (`osc52`).
+  - Answers of the user, 2026-12-29: `T` and `S` in the log view, `all containers` as the first row of the picker of `c`; `Y` on Events gives the event's own name; the screen texts and the scope texts for `docs/PROJECT.md` as written in the boxes.
+  - Still asked when its box is reached: every older test whose expectation changes (the help box, and the box where one container ends while the others go on).
+  - Acceptance (manual): the user approved the boxes of this phase (2026-12-29)
 
-- [ ] Log view: time stamps, a time window, all containers of a pod
-  - Today: the last lines of one container (`LOG_TAIL`, `stream_logs`). Look at `timestamps` and `since_seconds` of `LogParams`.
+- [ ] Log view: time stamps
+  - Why: a log line without a time cannot be matched with an event or with the log of another pod. "Read depth" and "Teaching" in `docs/PROJECT.md`: the view shows what the `$` line prints.
+  - Uses: `stream_logs`, `read_lines`, `LogBuffer`, `cut_line` (`src/k8s/logs.rs`); `LogView`, `log_key` (`src/app/logs.rs`); `command`, `hints`, `window` (`src/ui/logs.rs`); `Timestamp` of `k8s_openapi::jiff`. Shared helper: "log text, bounded and safe"
+  - Produces:
+    - `src/k8s/logs.rs`: `#[derive(Clone, Copy, Debug, Default, PartialEq)] pub struct Origin { pub at: Option<Timestamp> }`; `LogBuffer::push_from(&mut self, line: &str, origin: Origin)`; `LogBuffer::origins(&self) -> &[Origin]`, always as long as `lines()`; `fn split_stamp(line: &str) -> (Option<Timestamp>, &str)`
+    - `src/app/logs.rs`: `LogView.stamps: bool`
+    - `src/ui/logs.rs`: `fn stamp(at: Option<Timestamp>) -> String`, always 20 cells
+  - Keys: `T` shows and hides them, in the log view only. It works, and is named, only while the view has lines (`has_lines`).
+  - How it works:
+    - Every read asks with `timestamps: true`. The stamp is split off before the line goes into the buffer, so `T` reads nothing again and keeps the position, the follow state and the search.
+    - `lines()` stays `&[String]` without stamps, so older tests stay as they are. `add` and `append` keep both lists equally long, also when old lines drop out.
+    - A first word that is no RFC 3339 time stays part of the line and `at` is `None`; the column is then 20 blanks.
+    - The stamp of the runtime counts toward the 4096 bytes of a line: `LOG_LINE_MAX` limits what is read. Known limit: about 31 bytes of a very long line are lost.
+    - `/` searches the text only, never the stamp.
+    - The setting stays over `p`, `c`, `r` and a restart of the container. It ends with the view.
+  - Screen text: UTC without a fraction, muted, before the line:
 
-- [ ] Copy the name or the `$` command
-  - Fits the teaching goal. Look at OSC 52, which also works over ssh; crossterm's `osc52` feature adds `base64`, so ask first. Revealed values are never copied.
+    ~~~text
+    │ 2026-12-29T10:15:03Z line 10140
+    │ 2026-12-29T10:15:04Z line 10141
+    ~~~
 
-- [ ] CronJob: suspend and resume (user, 2026-12-25)
-  - Left out of Phase 6, which already has ten operations. A patch of `spec.suspend`; needs a key. The dialog says which of the two it does (https://github.com/derailed/k9s/issues/1467).
+  - Key line: `T time stamps` / `T hide time stamps`, right after `esc close` or `esc clear search`. `fit_hints` drops hints from the right, so it is the first to go at 80 columns.
+  - Older tests of the key line: none compares the whole line of a log view, so none changes. By reading, all in `src/ui.rs`:
+    - `l_opens_the_log_of_the_default_container_and_asks_for_it_once`, `a_running_container_is_followed_and_the_command_says_so`, `scrolling_up_pauses_and_new_lines_do_not_move_the_window`, `an_ended_stream_says_why_and_resume_reads_again`, `a_broken_stream_is_a_dropped_connection_and_a_deleted_pod_cannot_resume` and `a_denied_log_names_the_missing_permission_and_offers_no_retry` look for single hints.
+    - `a_log_search_goes_through_its_matches_and_each_esc_undoes_one_step` compares the start of the line, up to `j/k scroll`; the whole line it compares is the one while a search is typed, which gets no new hint.
+    - The help popup keeps its rows until the help box.
+  - `$` line: ` --timestamps` only while they are shown, before `--tail`. The flag is in `kubectl logs --help` of v1.37.4. kubectl prints the fraction too; `docs/screens.md` says so.
+  - Files: `src/k8s/logs.rs`, `src/app/logs.rs`, `src/ui/logs.rs`, `src/app.rs` (test helper `failed_log`), `docs/screens.md` (Logs, Keys), `docs/PROJECT.md` (scope text below), `docs/MAP.md`, both READMEs (key table)
+  - `docs/screens.md:3336`: "Timestamps and `--since` are not offered" becomes "`--since` is not offered"; the next box removes the rest
+  - `docs/PROJECT.md`, "Read depth": "logs (follow, previous, container)" becomes "logs (follow, previous, container, time stamps, a time window, all containers of a pod)"
+  - Acceptance: a failing test first for `split_stamp`: nanoseconds, no fraction, an offset such as `+03:00`, no stamp, only a stamp (empty line), an empty line, a first word that only looks like a date
+  - Acceptance: tests through `handle_key`: `T` twice gives back the same rows; no `log_request` is made; position, follow state and current match stay; the setting survives `p`, `c` and `r`; a view opened again starts without it; without a line `T` does nothing and is not named
+  - Acceptance: more than `LOG_LINES_MAX` lines through `push_from` and `append`: `origins().len() == lines().len()`, and the last line has its own stamp
+  - Acceptance: a stamp is no match of `/2026`; the `$` line has the flag only while stamps are shown
+  - Acceptance (manual, `kind-k8rs`): with `lab/chatty`, three stamps equal those of `kubectl logs chatty -n lab --timestamps --tail=…` up to the second
+  - security-reviewer (API text on the screen)
+  - `tui-snapshot` at 120×36 and 80×24
 
-- [ ] CronJob: run now (user, 2026-12-25)
-  - Left out of Phase 6 too. Creates a Job, so it is a different kind of write from the patch above; needs a key. The Job's `ownerReferences` entry has `controller: true`, or the CronJob never cleans it up (https://github.com/derailed/k9s/issues/2767).
+- [ ] Log view: a time window
+  - Why: "what happened in the last 5 minutes" is the usual question; today only the last 1000 lines are offered.
+  - Uses: `LogSpec`, `stream_logs`, `LOG_TAIL` (`src/k8s/logs.rs`); `restart`, `begin`, `log_key`, `pod_object` (`src/app/logs.rs`); `command`, `title`, `empty_text` (`src/ui/logs.rs`)
+  - Produces:
+    - `src/app/logs.rs`: `#[derive(Clone, Copy, Debug, Default, PartialEq)] pub enum LogWindow { #[default] All, FiveMinutes, QuarterHour, Hour, Day }` with `next(self) -> Self`, `seconds(self) -> Option<i64>`, `label(self) -> Option<&'static str>` (`5m`, `15m`, `1h`, `24h`); `LogView.window: LogWindow`; `pub fn offers_window(app: &App, view: &LogView) -> bool`
+    - `src/k8s/logs.rs`: `LogSpec.since: Option<i64>`, sent as `since_seconds`
+  - Keys: `S` goes all → 5m → 15m → 1h → 24h → all, in the log view only
+  - How it works:
+    - Each press is a new read with a new `id`, so an answer of the read before is dropped. The view goes to the end and follows again if the container runs.
+    - `--tail=1000` stays beside it: the first read is the last 1000 lines *of the window*. `docs/screens.md` says so.
+    - Lines that grow older than the window while following stay, as with kubectl.
+    - The window stays over `p`, `c` and `r`; `r` counts it from now again. A search text stays and its current line goes, as for every other read.
+    - `offers_window` decides for the key and for its hint. It is false where another read makes no sense: the container has not run, the read failed (`r` is the key there, and a 403 is not asked again), or the pod is deleted. It is true while the log is still being read, so that `S` can be pressed several times.
+  - Screen text:
+    - title: `Logs · lab/chatty · container chatty · last 5m`
+    - nothing in it: `chatty has printed nothing in the last 5m.`; after a new line it goes away
+    - key line, after `T`: `S time window`
+  - Older tests of the key line: none compares the whole line of a log view, so none changes (the list is in the box above; `S` stands after `T` and is dropped before it).
+  - `$` line: ` --since=5m` before `--tail=1000`, after ` --timestamps` when that is on. `kubectl logs --help` of v1.37.4 takes a duration like 5s, 2m or 3h.
+  - Files: `src/k8s/logs.rs`, `src/app/logs.rs`, `src/ui/logs.rs`, `src/app.rs` (test helper), `docs/screens.md` (Logs, Keys), both READMEs (key table)
+  - `docs/screens.md:3336`: the rest of the sentence, "`--since` is not offered", goes
+  - Acceptance: a failing test first: five presses of `S` through `handle_key` give the requests `Some(300)`, `Some(900)`, `Some(3600)`, `Some(86400)`, `None`, each with a new id; lines of the id before are dropped
+  - Acceptance: tests that the window survives `p`, `c` and `r`, and that a view opened again starts with all
+  - Acceptance: tests that `S` makes no request and is not named for a container that has not run, after a 403, after another failure, and for a deleted pod
+  - Acceptance: a test against a fake server that the request has `sinceSeconds=300`, `tailLines=1000` and `timestamps=true`
+  - Acceptance: tests of title, empty text and `$` line for each window, and one `$` line with stamps and window together
+  - Acceptance (manual, `kind-k8rs`): the `$` line for `5m` on `lab/chatty` gives the same first line as the screen, give or take the seconds between both; the same with `p` on `demo/api`
+  - `tui-snapshot` of the window and of its empty state at both sizes
+
+- [ ] Log view: read all containers of a pod at once
+  - Why: the reason of a failure is often in the sidecar or in the init container, and today each is a view of its own.
+  - Uses: `LogTarget`, `log_targets`, `stream_logs`, `Signal`, `LOG_LINES_MAX`, `LOG_TAIL`, `Origin` (`src/k8s/logs.rs`); `picker_key`, `begin`, `never_ran`, `restart`, `end_reason`, `EndReason` (`src/app/logs.rs`); `LogWindow` (box above); `begin_log`, `drain_log`, `LogTask` (`src/main.rs`); `draw_containers`, `picker_row`, `command`, `title`, `empty_text`, `not_started_text`, `end_note`, `window` (`src/ui/logs.rs`); `fit_text`; tokio's `JoinSet`, already used in `src/forward.rs`, which aborts its tasks when it is dropped
+  - Produces:
+    - `src/k8s/logs.rs`: `pub const LOG_STREAMS_MAX: usize = 10`; `pub fn tail_for(containers: usize) -> i64`, the smaller of `LOG_TAIL` and `LOG_LINES_MAX / containers`; `LogSpec.tail: i64`; `LogSpec.source: usize` and `Origin.source: usize`, both the place of the container in `LogView.targets`
+    - `src/app/logs.rs`: `LogView.all: bool`; `LogRequest.others: Vec<LogSpec>` beside `spec`, which stays the first one, so older tests stay; `EndReason::AllStopped`, `EndReason::OneRestarted`
+    - `src/ui/logs.rs`: `fn label(targets: &[LogTarget], source: usize) -> String`
+  - Keys: none new. `all containers` is the first row of the picker of `c`. The picker still opens on the current row.
+  - How it works:
+    - **Limit:** at most `LOG_STREAMS_MAX` containers, k8rs's own number. It counts every container of the pod: init containers, and those that have not run yet. So the row does not come and go while a pod starts. Above it the row is muted, says `more than 10 containers`, and `Enter` does nothing.
+    - **Reads:** one per container that has run. Only running ones are followed. One that has not run is left out, and the title counts it: `2 of 3 containers`.
+    - **No container has run:** no read at all, and the "not started" screen. A container that starts later is read when the row is picked again or the view is opened again, as for one container today.
+    - **Memory:** all streams share one sink and one buffer of `LOG_LINES_MAX`. `tail_for` with the number of all containers keeps the first reads together within it.
+    - **Life:** the streams are one `LogTask` with a `JoinSet`. Closing the view, a context switch or another container drops all of them.
+    - **Ends in this box:** all or nothing. The first stream that fails ends the read, and the view shows that failure as for one container: the failure screen without a line, the closing line with some. A container that ends normally leaves the others running, and nothing is said about it yet. The next box makes the endings independent.
+    - **Order in this box:** as the lines arrive. A later box sorts them by time.
+    - **Label:** `[name]` before each line, muted, padded to the longest name; a name above 20 cells is cut with `…`. It is drawn, not part of the line, so `/` does not find it.
+    - `p` is not offered: not every container has a previous run. `f`, `/`, `T` and `S` work for all together.
+    - Picking one container ends the mode. `T` and the window survive in both directions.
+  - Screen text (`docs/screens.md`; approved by the user 2026-12-29):
+
+    ~~~text
+    ╭─ Logs · lab/two · all 3 containers · last 15m ───────────────── ● following ─╮
+    │ 2026-12-29T10:15:01Z [setup]   done                                          │
+    │ 2026-12-29T10:15:03Z [web]     GET /healthz 200                              │
+    │ 2026-12-29T10:15:04Z [sidecar] reload ok                                     │
+    ~~~
+
+    | State | Text |
+    |---|---|
+    | title, one has not run | `Logs · lab/two · 2 of 3 containers` |
+    | reading | `◌ reading the logs of 3 containers…`, with the number that is read |
+    | no container has run | `None of the 3 containers of two has started yet.`, then the two lines of today: `There is no log until a container runs.` and `d describe shows why (events).` Status `○ not started` |
+    | nothing printed, one is followed | `None of the 3 containers has printed anything yet.` |
+    | nothing printed, none is followed | `None of the 3 containers has printed anything.` |
+    | nothing printed in the window | `None of the 3 containers has printed anything in the last 5m.` |
+    | all over, each has stopped | `── stream ended: every container has stopped · r resume ──` |
+    | all over, one restarted | `── stream ended: a container restarted · r resume ──` |
+    | a stream broke | `── stream ended: the connection to the API server dropped · r resume ──`, as today |
+    | the pod was deleted | `── stream ended: the pod was deleted ──`, as today, without `r` |
+    | picker row | `all containers`, with `current` as for the others |
+
+    - The deleted pod is looked at first, then a broken stream, then a restart. "Every container has stopped" is said only when the pod says so of each one that was followed; otherwise it is the dropped connection.
+    - With no container followed there is no closing line, as for one container today: the status is `○ ended`.
+  - `$` line: `kubectl logs two -n lab --all-containers --prefix --timestamps --since=5m --tail=1000 -f --max-log-requests=10 --ignore-errors`
+    - `--timestamps` only while stamps are shown, `--since` only with a window.
+    - `--tail` is `tail_for(n)` with `n` = all containers of the pod: 1000 up to 5, 833 for 6, 500 for 10. kubectl counts it per container, as k8rs does; with `--since` it is the last lines of the window.
+    - `-f` and `--max-log-requests=10` (`LOG_STREAMS_MAX`) only when a container is followed.
+    - `--ignore-errors` only while a container has not started: without it kubectl ends with exit 1, with it exit 0 (tried on `lab/init-crash`, 2026-12-29, without `-f`; try it with `-f` too).
+    - All flags are in `kubectl logs --help` of v1.37.4. kubectl's own prefix is `[pod/two/web]` and stands before the stamp; the screen leaves the pod out and has the stamp first. `docs/screens.md` says both.
+    - Known limit: `log_targets` has no ephemeral (debug) containers, so k8rs does not read them; kubectl may.
+  - Test pod: `lab/two` in `seed_extra` (`scripts/cluster.sh`): init `setup` that prints and ends, `web` that prints every second, `sidecar` that prints for a minute and exits with 1, `restartPolicy: Never`. No seeded pod has two running containers today.
+  - Files: `src/k8s/logs.rs`, `src/app/logs.rs`, `src/ui/logs.rs`, `src/main.rs`, `src/app.rs` (test helper), `scripts/cluster.sh`, `docs/screens.md`, `docs/MAP.md` ("log text, bounded and safe"), both READMEs
+  - Older tests: `the_picker_lists_the_init_container_first_and_picking_reads_it` (`src/ui.rs`) stays as it is, because the picker opens on the current row and `j` goes to the next container.
+  - Acceptance: a failing test first: `c`, `g`, `Enter` through `handle_key` asks for one read per container that has run, with `follow` only for running ones
+  - Acceptance: `tail_for` gives 1000, 1000, 833 and 500 for 1, 5, 6 and 10
+  - Acceptance: a pod with 6 containers, against a fake server: six requests with `tailLines=833`, and the `$` line has `--tail=833`; with the window `5m` each request also has `sinceSeconds=300` and the `$` line has `--since=5m --tail=833`; with stamps on, `--timestamps` stands before both
+  - Acceptance: 10 containers of which 8 have run can be picked, make 8 requests, and give `--tail=500`; 11 containers of which 9 have run cannot be picked; a pod with one container has no such row
+  - Acceptance: no container has run: no request, the text of the table, neither `f`, `/`, `T` nor `S` is named; when one has started, picking the row again reads it
+  - Acceptance: a test for each text of the table, the empty ones with and without a window
+  - Acceptance: tests with a fake server: one stream answers 403 before any line gives the 403 screen without `r`; one breaks after lines gives the closing line with `r resume`; one ends normally while two go on, and their lines still come; closing the view closes every connection
+  - Acceptance: a pod deleted while all are followed: no `r`, and `r` asks for nothing
+  - Acceptance: undo tests: picking one container, `Esc` and a context switch each end the mode; an event of an older id is dropped
+  - Acceptance: the picker of the shell (`draw_containers` is shared) has no `all containers` row
+  - Acceptance (manual, `kind-k8rs`): `lab/two` while all run, and `lab/init-crash` with a container that waits; the `$` line run once for each
+  - security-reviewer
+  - `tui-snapshot` of the picker and of three streams at both sizes
+
+- [ ] Log view: one container ends or fails while the others go on
+  - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.
+  - Uses: `LogView.all`, `LogRequest.others`, `LogSpec.source`, `EndReason::AllStopped`, `EndReason::OneRestarted` (box above); `apply_log`, `end_reason`, `has_note`, `shown_len`, `log_key` (`src/app/logs.rs`); `end_note`, `hints` (`src/ui/logs.rs`); `begin_log`, `apply_log_msg`, `watch_failure` (`src/main.rs`)
+  - Produces:
+    - `src/app/logs.rs`: `pub enum SourceState { Reading, NotStarted, Over, Failed(Failure) }`; `LogView.sources: Vec<SourceState>`, one per entry of `targets`, empty unless `all`; `LogEvent::Over(usize, Result<(), Failure>)`; `pub fn can_reread(app: &App, view: &LogView) -> bool`, for the key and for its hint
+    - `src/main.rs`: `Msg::LogOver(u64, usize, Box<Result<(), Failure>>)`
+    - `src/ui/logs.rs`: `fn source_note(app: &App, view: &LogView) -> Option<String>`
+  - Keys: none new; `r` as described below
+  - How it works:
+    - A stream that fails no longer ends the others. Each one that is over sends `Msg::LogOver`, after its last lines; `Msg::LogEnd` comes once, when all are over.
+    - **While others go on,** one closing line stands under the log. It is not in the buffer, so no log text can pass for it. It names a failed container first, then the others in the order of the pod, and counts the rest.
+    - A container that had finished before the read began is not named: its end is no news.
+    - `r` reads all again. It is offered for a container that ended while it was followed, for a failed one unless it was a 403, and for one that had not started and has by now. Never for a deleted pod.
+    - **All over:** the closing lines of the box above. When some failed and the others stopped, the line says both.
+    - **All failed and no line came:** the failure screen of the first one in the order of the pod. A 403 names `get pods/log` and is not asked again; every other failure has `r try again`.
+    - A lost login in one stream is handled as for one container: `watch_failure` knows `Msg::LogOver` too.
+    - The empty text is drawn only when there is no closing line.
+  - Screen text (`docs/screens.md`; approved by the user 2026-12-29):
+
+    ~~~text
+    │ 2026-12-29T10:15:04Z [sidecar] reload ok                                     │
+    │ ── sidecar ended: it exited with code 1 · the others go on · r resume ──     │
+    ~~~
+
+    | State | Text |
+    |---|---|
+    | one exited | `── sidecar ended: it exited with code 1 · the others go on · r resume ──` |
+    | one restarted | `── sidecar ended: it restarted · the others go on · r resume ──` |
+    | one ended, the pod does not say why | `── sidecar ended: its connection dropped · the others go on · r resume ──` |
+    | one failed | `── the log of sidecar failed: <reason> · the others go on · r resume ──`, without `r` for a 403 |
+    | one has not started | `── sidecar has not started yet ──` |
+    | it has started by now | `── sidecar has started · r resume ──` |
+    | several | the first one, then ` · 2 more` before `· r resume` |
+    | all over, some failed | `── stream ended: the log of sidecar failed, the others have stopped · r resume ──` |
+    | all over, all broke | `── stream ended: the connection to the API server dropped · r resume ──` |
+    | the pod was deleted | `── stream ended: the pod was deleted ──`, also while a stream is still open |
+
+    - `<reason>` goes through `strip_control` and `bounded`; the line is cut at the width with `…`, and the key line still names `r resume`.
+  - `$` line: unchanged
+  - Files: `src/app/logs.rs`, `src/ui/logs.rs`, `src/main.rs`, `src/app.rs` (test helper), `docs/screens.md`
+  - The test of the box above for a stream that breaks while others run changes here on purpose: old, the read ends; new, the others go on. Show it to the user before the commit (CLAUDE.md, Workflow 2). The same holds for its 403 test when other streams give lines.
+  - Acceptance: a failing test first with a fake server: one of three streams answers 403, the lines of the two others still come, and the closing line names the container without `r`
+  - Acceptance: a test for each row of the table
+  - Acceptance: all three fail without a line: 403 gives the 403 screen and no `r`; another failure gives `r try again`, and `r` asks for all three again
+  - Acceptance: `r` with one over and two going on: a new id, all streams of the old read are closed, the buffer starts empty, and no line comes twice
+  - Acceptance: a lost login in one stream starts the login as for one container
+  - Acceptance: a log line with the text of a closing line stands above the real one and has its label
+  - Acceptance: undo tests: `sources` is empty again after one container is picked, and new after `r`; `shown_len` counts the closing line only while there is one
+  - Acceptance (manual, `kind-k8rs`): `lab/two` until `sidecar` exits, then `r`; `lab/init-crash`; a pod of the box's own deleted while its containers are followed
+  - security-reviewer
+  - `tui-snapshot` of a closing line while others go on and of the end of all, at both sizes
+
+- [ ] Log view: the lines of all containers in the order of their time
+  - Why: the streams arrive one after the other, so after the first read the init container's lines may stand under newer ones.
+  - Uses: `Origin.at`, `Origin.source`, `LogBuffer::append` (`src/k8s/logs.rs`); `LogView.all`, `find_in_newest`, `apply_log`, `LogView.matches` (`src/app/logs.rs`)
+  - Produces: `LogBuffer::merge(&mut self, other: LogBuffer) -> usize`: the index of the first line that changed its place or is new. `append` stays for one container; `apply_log` takes `merge` when `all` is set.
+  - How it works:
+    - A stable sort by time, compared as times and not as text, because the fraction has no fixed length.
+    - A line never passes an earlier line of its own container (`Origin.source`): its sort time is at least that of the line before it. A line without a stamp takes that time too.
+    - Same time: the order of arrival. Old lines drop out after the sort, so the oldest go first.
+    - The matches of `/` are found again from the returned index on. The current match goes only when it lies there.
+    - Known limit, as a `ponytail:` comment: a late line that belongs above a paused window moves it by a row.
+    - The clock is the node's, and all containers of a pod run on one node.
+  - Files: `src/k8s/logs.rs`, `src/app/logs.rs`, `docs/screens.md` (one sentence)
+  - Acceptance: a failing test first with lines worked out by hand: two containers whose lines alternate come out alternating, also when one arrives whole before the other
+  - Acceptance: a test that `2026-12-29T10:15:03Z` stands before `2026-12-29T10:15:03.5Z`; compared as text it would be the other way round
+  - Acceptance: tests for equal times, for no stamp, for a clock that steps back inside one container, and for a full buffer
+  - Acceptance: a test that the matches after a merge equal those of a new search over the same lines, and that `n` goes on from the current match when it did not move
+  - Acceptance: with one container the lines keep the order of the server, also when its times step back
+  - Acceptance (manual, `kind-k8rs`): with `T` on, the first 20 lines of `lab/two` (`g`) are those of the command below, in the same order. kubectl prints `[pod/two/web] <stamp> <text>`, so the stamp is field 2. `sort` compares text, so `awk` first fills each fraction up to nine digits; all stamps then have the same length, and their text order is their time order:
+
+    ```
+    kubectl logs two -n lab --all-containers --prefix --timestamps --tail=1000 \
+      | awk '{ s=$2; sub(/Z$/,"",s); if (s !~ /\./) s=s "."; while (length(s)<29) s=s "0"; print s, $0 }' \
+      | LC_ALL=C sort -s -k1,1 | cut -d' ' -f2- | head -20
+    ```
+
+    This holds only when every stamp ends with `Z`. Check that first; with an offset, compare by hand.
+  - `tui-snapshot` at 120×36
+
+- [ ] Copy the `$` command
+  - Why: the `$` line teaches kubectl, but long lines are cut on the screen and cannot be selected whole.
+  - Uses: decision 024; `command(app) -> ShellCommand` (`src/ui.rs:88`), made `pub`; `q_quits` (`src/app.rs`), which is true exactly when no text is typed and no write runs; `say` (`src/app/confirm.rs:187`, already `pub` and re-exported in `src/app.rs:48`); `strip_control` (`src/k8s.rs`); `start_requests` (`src/main.rs:2835`)
+  - Produces:
+    - `src/app/copy.rs`, marker `copy-text`: `pub const COPY_MAX: usize = 4096`; `pub fn copy_text(text: &str) -> Result<String, String>`; `pub(super) fn ask_copy(app: &mut App, text: &str)`
+    - `App.copy_request: Option<String>`
+    - `src/main.rs`: `fn write_copy(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()>`
+    - `Cargo.toml`: `crossterm = { version = "0.29.0", features = ["osc52"] }`
+  - Keys: `C`, wherever `q_quits(app)` holds: tabs, views, popups, pickers, help, and dialogs without an input. In an input it is text, and while a write runs it does nothing.
+  - How it works:
+    - The whole command is copied, also what the screen cuts, without `$ ` and without a line break, so a paste does not run it by itself.
+    - `strip_control` runs once more on the text.
+    - Above `COPY_MAX` bytes nothing is copied: a command that was cut is another command.
+    - The event loop writes the sequence, only while k8rs has the terminal. A request made before another program takes the terminal is dropped, not sent later.
+    - Never copied: a revealed value. The `$` line has none, and a test holds that.
+    - k8rs does not know whether the text arrived, so no text says "copied". Terminals or tmux may ignore the sequence (decision 024).
+  - Screen text (status line):
+    - `· Sent to your terminal to copy: kubectl get pods -A`
+    - `· Not copied: the text is longer than 4096 bytes.`
+    - `× Not copied: <reason>` when the terminal could not be written to
+  - Files: `Cargo.toml`, `Cargo.lock`, `src/app/copy.rs`, `src/app.rs`, `src/ui.rs`, `src/main.rs`, `docs/screens.md` (Keys, status line table), `docs/PROJECT.md`, `docs/MAP.md`, both READMEs (key table, and one sentence that the terminal or tmux has to allow OSC 52)
+  - `docs/PROJECT.md`, "Find and move around", at the end: "; `C` sends the `$` command and `Y` the name of the selected object to the terminal's clipboard, never a revealed value"
+  - Acceptance: `git diff Cargo.lock` has no new `[[package]]`: only `crossterm` under k8rs and `base64` under crossterm; one crossterm version in `cargo tree -i crossterm`; `cargo deny check` is clean
+  - Acceptance: a failing test first: `write_copy` with `kubectl get pods -A` writes exactly `\x1b]52;c;a3ViZWN0bCBnZXQgcG9kcyAtQQ==\x1b\\`; check the base64 with `printf %s 'kubectl get pods -A' | base64`
+  - Acceptance: tests through `handle_key`: `C` on each tab, in each view, in the help and in a restart dialog gives the text of `ui::command`; in every input it is typed; during `Sending` and `Draining` there is no request
+  - Acceptance: `copy_text` with control characters, exactly 4096 bytes, 4097 bytes, a character of several bytes at the limit, and empty text
+  - Acceptance: with `dummy-value-k8rs` revealed by `v` in the YAML view, neither the request nor the bytes contain it
+  - Acceptance: no status text contains "copied" without "Not"; the next key takes the text away
+  - Acceptance (manual): in tmux with `set-clipboard on`, `tmux show-buffer` gives the whole command although 80 columns cut it; with `set-clipboard off` the screen stays clean; once in a terminal without tmux and once over ssh, named with its version
+  - security-reviewer
+  - `tui-snapshot` of the status line at 80×24
+
+- [ ] Copy the name of the selected object
+  - Uses: `ask_copy`, `copy_text` (box above); `selected_subject`, `Subject::name` (`src/app/describe.rs`); `Op::object` (`src/ops.rs`); `visible_rows` (`src/app/resources.rs`); `open_rows`, `waiting_request` and the report rows (`src/app/reports.rs`)
+  - Produces: `src/app/copy.rs`: `pub fn object_name(app: &App) -> Option<String>`
+  - Keys: `Y`, under the same guard as `C`
+  - How it works: the bare name, without namespace or kind. What is on top decides:
+
+    | On top | Name |
+    |---|---|
+    | a dialog without an input | its object, fixed when it opened |
+    | log view | the pod, not the container |
+    | describe, YAML | the object of the view |
+    | detail popup | its row |
+    | Pods, Nodes, Problems, Resources | the highlighted row |
+    | Events | the event's own name |
+    | Analysis | the node (Drain safety, Capacity, Versions), the pod in the open list of a node, the object (Waste), the request or certificate object (Certificates) |
+
+    - Nothing is copied, nothing is said and the help does not name `Y` where there is no object: Overview, a certificate of the kubeconfig, a Waste row for many pods, a table without a row, before the first load, a failed list, the help, and the pickers of contexts, namespaces and containers.
+    - The name comes from the object, not from the drawn cell: a cell may be cut. A name that `bounded` has cut (400 characters) is refused with `· Not copied: the name is too long.`
+  - Files: `src/app/copy.rs`, `src/app.rs`, `docs/screens.md`, `docs/MAP.md`, both READMEs (key table)
+  - Acceptance: a failing test first, one case per row of the table and one per place without an object, each through `handle_key`
+  - Acceptance: with a filter and a sort on, `Y` gives the highlighted row and not the row of the full list
+  - Acceptance: a dialog stays with its object when the list behind it changes
+  - Acceptance: a name wider than its column comes whole; a name of 400 characters is refused
+  - Acceptance (manual, `kind-k8rs`): on Pods, a CSR and an open log, `tmux show-buffer` equals `kubectl get … -o jsonpath='{.metadata.name}'`
+  - security-reviewer
+  - `tui-snapshot` at 80×24
+
+- [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
+  - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)
+  - Produces:
+    - `src/k8s/kinds.rs`: `KindRow::suspended(&self) -> Option<bool>` (default `None`), `TableRow.suspended: Option<bool>`; a CronJob without `spec.suspend` is `Some(false)`
+    - `src/ops.rs`: `Op::Suspend { namespace: String, name: String, uid: String, suspend: bool, told: Option<String> }`; `fn suspend_patch(uid: &str, suspend: bool) -> Value`
+    - `src/cronjob.rs`, marker `cronjob-text`: `pub fn suspending(name: &str, suspend: bool, cronjob: &Value) -> Result<String, String>`
+    - `src/app/confirm.rs`: `pub fn offers_suspend(app: &App) -> Option<bool>`; `Some(true)` means "suspend"
+  - Keys: `z` on CronJobs, from the table only
+  - How it works:
+    - The row the user saw decides the direction, and it does not turn around later. Somebody else did it already: refused without a dry-run.
+    - A merge patch of `spec.suspend` with `metadata.uid`, dry-run first, then again after a new read. A CronJob that is gone or made anew is refused with the texts of today.
+    - Before sending, the text is made again. If it differs from the dialog (the schedule changed), nothing is sent.
+    - `Enter` confirms and no name is typed. `--read-only`, a protected context and a name clash work as for every write key.
+    - Leaving k8rs while it is sent: `OnLeave::GoesOn` (`src/main.rs:964`).
+    - Right: `patch cronjobs`; a 403 names it.
+  - Screen text (approved by the user 2026-12-29):
+
+    ~~~text
+    ╭─ Suspend · CronJob · lab/tick ───────────────────────────────────────╮
+    │                                                                      │
+    │  lab/tick starts no new Jobs until it is resumed. Jobs that are      │
+    │  running go on.                                                      │
+    │                                                                      │
+    │  Context  kind-k8rs                                                  │
+    │                                                                      │
+    │  ✓ Dry-run passed: Kubernetes would accept this.                     │
+    │                                                                      │
+    ╰───────────────────────────────────────────── ⏎ suspend   esc cancel ─╯
+    ~~~
+
+    - resume: `lab/tick starts Jobs by its schedule again: * * * * *.` with a time zone: `… * * * * *, in Europe/Berlin.` Then `◷ A start it missed while it was suspended may happen right away.`
+    - already so: `× lab/tick is already suspended.` · `× lab/tick is not suspended.`
+    - changed: `× lab/tick would now do something else than it says above, so it was not sent. Close this and press z again.`
+    - status line: `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.`
+    - key line, only while the key works: `z suspend` / `z resume`
+    - Older tests of the key line: none compares the one of CronJobs, so none changes. The tests that compare a whole line on Resources use Deployments, IngressClasses, ServiceAccounts, StorageClasses, ClusterRoles, ClusterRoleBindings and failed lists (`src/ui/resources.rs`, and `resources_key_line_gives_up_the_group_hint_at_80_columns` in `src/ui.rs`). The hint goes into `write_hints` (`src/ui.rs`), where `offers_suspend` is `None` for each of them.
+  - `$` line: `kubectl patch cronjob tick -n lab -p '{"spec":{"suspend":true}}'`
+  - Files: `src/ops.rs` (every exhaustive match on `Op`), `src/cronjob.rs`, `src/app/confirm.rs`, `src/app.rs` (`tab_own_key`), `src/ui/confirm.rs`, `src/ui/resources.rs`, `src/main.rs`, `src/k8s/kinds.rs`, `src/k8s/jobs.rs`, `docs/screens.md` (Write keys, dialogs, "What will happen", status line), `docs/MAP.md`, both READMEs
+  - `docs/PROJECT.md`, "v2 write scope": "Decision 014." becomes "Decisions 014 and 023.", and new: "CronJobs: works when suspend and resume change `spec.suspend` of the selected CronJob, and run now creates one Job that belongs to it; both show in kubectl."
+  - `docs/todo.md`, line 9: "only the writes of decision 014" becomes "only the writes of decisions 014 and 023"
+  - `.claude/rules/kubernetes.md` line 8: "decision 014" becomes "decisions 014 and 023", only after the user approved it. `security.md` needs no change: its line on typed names is for destructive writes, and 023 says that neither is one.
+  - `clippy.toml` needs no change: `Api::patch` and `Api::create` are banned already, and `src/ops.rs` has the exception.
+  - Acceptance: a failing test first: `z` through `handle_key` on a row with `True`, `False` and `<unset>` asks for resume, suspend and suspend; on another kind, on a failed list and without a row it does nothing
+  - Acceptance: the patch equals `{"metadata":{"uid":…},"spec":{"suspend":true}}`; a test with a fake server sees the dry-run first and then the same body without it
+  - Acceptance: tests for already suspended (no PATCH at all), deleted, made anew, a changed schedule, 403, a rejected dry-run, and no answer after sending
+  - Acceptance: tests that `z` is neither named nor works with `--read-only` and with a name clash, and asks for the context's name in a protected context
+  - Acceptance: the audit log has the lines for dry-run, `sending` and result, and a `cancelled` line after `Esc`
+  - Acceptance (manual, `kind-k8rs` only): resume `lab/tick`, see its next Job, suspend it again; `kubectl get cronjob tick -n lab` shows both. Try what happens to a missed start with and without `startingDeadlineSeconds`; the `◷` sentence follows what was seen. `lab/tick` is suspended again at the end.
+  - security-reviewer
+  - `tui-snapshot` of both dialogs at both sizes
+
+- [ ] CronJob: run now (user, 2026-12-25; https://github.com/derailed/k9s/issues/2767)
+  - Why: k8rs creates an object for the first time, so what is sent has to be what kubectl sends.
+  - Uses: decision 023; the parts of the box above; `checked()` (`src/app/confirm.rs`), which copies answers into the op as for `approval`; `read`, `api`, `within`, `refusal`, `FIELD_MANAGER`, `CONFLICT` (`src/ops.rs`); `about` of `AuditEntry` (`src/audit.rs`)
+  - Produces:
+    - `src/cronjob.rs`: `pub struct JobRun { pub name: String, pub generation: Option<i64>, pub warnings: Vec<String> }`; `pub fn job_name(cronjob: &str, now: Timestamp) -> String`; `pub fn job_body(cronjob: &DynamicObject, name: &str) -> Result<Value, String>`; `pub fn running_now(cronjob: &DynamicObject, now: Timestamp) -> JobRun`
+    - `src/ops.rs`: `Op::RunNow { namespace: String, name: String, uid: String, run: Option<Box<JobRun>> }`; `Checked.run: Option<Box<JobRun>>`
+    - `src/app/confirm.rs`: `pub fn offers_run_now(app: &App) -> bool`
+  - Keys: `h` on CronJobs, from the table only
+  - How it works:
+    - **Name:** `<cronjob>-manual-<HHMMSS in UTC>`, for example `tick-manual-101503`. The CronJob's part is cut so that the whole has at most 63 characters, and a `-` or `.` at the cut goes. The limit of 63 is from memory: confirm it in the Kubernetes docs. The name is made once, in the check, so dialog, `$` line, dry-run, write and audit log have the same one.
+    - **Clash:** Kubernetes says 409 in the dry-run or on sending. It is said and never tried again by itself; `h` once more takes a new second.
+    - **Body:** `batch/v1` `Job` in the CronJob's namespace; labels, annotations and `spec` of `spec.jobTemplate`; the annotation `cronjob.kubernetes.io/instantiate: manual`; one owner reference with `apiVersion: batch/v1`, `kind: CronJob`, name, uid and `controller: true`. It is built from the raw object, so fields k8rs does not know stay.
+    - **Changed in between:** read again before sending. Gone or made anew: refused, as today. Another `metadata.generation`: refused, because the template may be another one. The body is built from this last read.
+    - **Deleted between that read and the write:** the Job's owner no longer exists, and Kubernetes cleans the Job up. From memory; try it live with a CronJob of the box's own.
+    - **Suspended CronJob:** allowed. It stays suspended, and the dialog says so.
+    - **No answer after sending:** the sentence of today. No retry: it could start the work twice.
+    - Values of environment variables, `command` and `args` of the template never come into the dialog, an error of k8rs, the audit log or a `Debug` output; `JobRun` does not hold the body.
+    - Right: `create jobs`. Leaving k8rs while it is sent: `OnLeave::GoesOn`.
+  - Screen text (approved by the user 2026-12-29):
+
+    ~~~text
+    ╭─ Run now · CronJob · lab/tick ───────────────────────────────────────╮
+    │                                                                      │
+    │  Kubernetes creates the Job lab/tick-manual-101503 from the          │
+    │  template of lab/tick. It starts right away.                         │
+    │                                                                      │
+    │  ◷ lab/tick is suspended and stays so: only this Job runs.           │
+    │                                                                      │
+    │  Context  kind-k8rs                                                  │
+    │                                                                      │
+    │  ✓ Dry-run passed: Kubernetes would accept this.                     │
+    │                                                                      │
+    ╰───────────────────────────────────────────── ⏎ run now   esc cancel ─╯
+    ~~~
+
+    - one runs already: `◷ A Job of lab/tick is running now. This one runs beside it.` (several: `2 Jobs of lab/tick are running now. …`), from `status.active`. Try live whether a Job started by hand is counted there; if not, `docs/screens.md` names it as a limit.
+    - the template is suspended itself: `◷ The template says suspend, so the Job starts no pods until it is resumed.`, and `It starts right away.` goes
+    - clash: `× There is already a Job lab/tick-manual-101503. Close this and press h again.`
+    - changed: `× lab/tick was changed since you were asked, so nothing was started. Close this and press h again.`
+    - after it: `✓ Created the Job lab/tick-manual-101503. :jobs shows it.` The CronJobs table stays open. A Job that fails shows in Problems by the rule of today.
+    - key line: `h run now`
+    - Older tests of the key line: none compares the one of CronJobs, so none changes (the list is in the box above). The hint goes into `write_hints` after `z`; `offers_run_now` is false for every other kind.
+  - `$` line: `kubectl create job tick-manual-101503 --from=cronjob/tick -n lab`
+  - Files: as in the box above without the scope texts, plus `tests/fixtures/cronjobs/` (kubectl's own output as the expected Job) and the Safety section of both READMEs
+  - Acceptance: a failing test first: `job_body` for the fixture of `lab/tick` equals the Job of `kubectl create job … --from=cronjob/tick --dry-run=client -o yaml`, saved as a fixture; fields that kubectl prints empty are listed in the test
+  - Acceptance: `job_name` with a short name, a name of 52 characters, one that is cut at a `-`, one second later, and midnight
+  - Acceptance: tests with a fake server: the dry-run and the write have the same body; 409 in each of both; 403 names `create jobs`; deleted, made anew and another generation send nothing; no answer is not sent twice
+  - Acceptance: tests for each warning, and that a template field k8rs does not know is in the body
+  - Acceptance: with `dummy-value-k8rs` as the value of an environment variable in the template, it is in the request only: not in the dialog, the status line, the audit log or `format!("{op:?}")`
+  - Acceptance: `h` is neither named nor works with `--read-only`, with a name clash, on another kind and without a row; a protected context asks for its name
+  - Acceptance: the audit log names the CronJob as the object and the Job beside it
+  - Acceptance (manual, `kind-k8rs` only): run `lab/tick` while suspended; `kubectl get job -n lab -o yaml` has the annotation and the owner reference, the CronJob is still suspended, and the Job finishes. The Jobs made here are deleted afterwards by name.
+  - security-reviewer, with `src/ops.rs` and `src/cronjob.rs` named
+  - `tui-snapshot` of the dialog and the status line at both sizes
+
+- [ ] Name the new keys in the help popup
+  - It changes what older tests expect (CLAUDE.md, Workflow 2), so the user approves this table first. If another older test would have to change, stop and ask. Line numbers may have moved.
+  - Uses: `help`, `log_keys`, `tab_keys`, `in_room`, `RETRY`, `TAB_ROWS` (`src/ui/help.rs`); `object_name`, `offers_window`, `offers_suspend`, `offers_run_now`
+  - How it works:
+    - At 80×24 the help of Pods with writes is full, so `C` and `Y` share the row of `r` on the tabs. In views, popups, pickers and dialogs without an input they get a row of their own before `? · q`.
+    - `Y` is named only where `object_name` gives a name.
+    - `C` and `Y` stay out of the key line: it is full at 80 columns, and they work everywhere.
+    - The log view gets `T · S`, or only the one that works: `T` needs lines, `S` needs `offers_window`. CronJobs get `z · h`.
+  - Old → new, all in `src/ui.rs`:
+
+    | Test | Now | Then |
+    |---|---|---|
+    | `help_over_pods_is_drawn_as_designed_at_80x24` (2242) | `r                 try again after a failure` | `r · C · Y         try again · copy $ line · name` |
+    | `help_before_the_first_load_names_no_key_of_the_tab` (3553) | `r                 try again after a failure` | `r · C             try again · copy $ line` |
+    | `help_in_a_view_leaves_out_the_tab_and_context_keys` (3683) | log view: `Esc, /, p` | `Esc, /, p, T · S` |
+    | `help_over_a_view_says_that_esc_clears_the_search_before_it_closes` (6792) | log view without a line yet: `Esc, p` | `Esc, p, S` |
+
+    - Not changed, by reading:
+      - the other tests that use `help_group`: they compare only the group under `? · q`, on screens that get no new key there
+      - `no_help_is_cut_at_80x24_on_any_tab_kind_and_view` and `the_help_names_p_and_over_the_pods_of_an_object_no_n`
+      - in `src/ui/confirm.rs`: `the_help_says_what_stands_in_the_way_of_a_write` and `the_help_over_a_dialog_names_its_keys`
+    - Read only in part: `the_help_says_that_the_file_of_an_edit_shows_hidden_values_and_loses_no_key` (`src/ui/confirm.rs:1128`). What was read looks for single rows, none of them the row of `r`. The box runs it first; if it fails, it is added to this table before the user is asked.
+  - Files: `src/ui/help.rs`, `src/ui.rs` (tests), `docs/screens.md` (help mockups)
+  - Acceptance: the user approved the table; only these expectations changed
+  - Acceptance: a failing test first: CronJobs name `z · h` with writes on, and neither with `--read-only`; Overview names `C` without `Y`
+  - Acceptance: no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only`: `no_help_is_cut_at_80x24_on_any_tab_kind_and_view` also gets a CronJob row whose `suspended` is set, and a log of all containers
+  - `tui-snapshot` of the help over Pods, CronJobs and a log at 80×24
 
 - [ ] Phase closure: security and tests
-  - Same as the Phase 1 closure box; `architect` adds what this phase needs.
+  - Same as the Phase 1 closure box, plus:
+    - `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
+    - the dependency diff has only crossterm with `osc52` and its base64 (decision 024):
+      `r=$(git log -E --grep='^(chore|docs): close phase' -1 --format=%H); git diff "$r..HEAD" -- Cargo.toml Cargo.lock`
+    - the only new writes are the PATCH of `spec.suspend` and the POST of one Job (decision 023); the audit log has the dry-run, `sending` and result lines for each one run in this phase
+    - with `--read-only` and with a name clash neither `z` nor `h` is named or works; in a protected context each asks for the context's name
+    - `dummy-value-k8rs` revealed with `v`: `C` and `Y` in that view do not send it (`tmux show-buffer`)
+    - each of these has a test for every way it is undone: time stamps, the time window, all containers. List the test names here.
+    - each `$` line of the phase was run once on `kind-k8rs`: logs with `--timestamps`, `--since` and `--all-containers`, the patch in both directions, and `create job --from`
+    - `lab/tick` is suspended again, and the Jobs made by hand are deleted by name
+    - `security-reviewer` covers the whole phase, with these named: `src/ops.rs`, `src/audit.rs`, `src/cronjob.rs`, `src/app/copy.rs`, `src/k8s/logs.rs`, `begin_log` and `write_copy` in `src/main.rs`
+    - the built-in `code-review` over the phase diff:
+      `r=$(git log -E --grep='^(chore|docs): close phase' -1 --format=%H); git diff "$r..HEAD" -- src`
+    - every new screen compared with `docs/screens.md` at 120×36 and 80×24; recurring kinds of findings grouped (CLAUDE.md, End of phase)
+    - the Phase 8 line of the roadmap is ticked in `README.md` and `README_TR.md`; both key tables have `T`, `S`, `C`, `Y`, `z` and `h`
+  - Commit title: `chore: close phase 8`; no tag and no release
 
 ## Phase 9: Several kubeconfigs
 

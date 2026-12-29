@@ -90,6 +90,8 @@ Kept under `docs/decisions/`. Current list:
 - 020-login-program.md — a login program of the kubeconfig runs behind k8rs: the terminal only at start, 60 s at most after it (accepted 2026-12-29)
 - 021-edit.md — edit: a hand-written line diff, a private temp directory, real values in the editor file, workloads only (accepted 2026-12-29)
 - 022-editor-terminal.md — `stty`, `ps` and a SIGINT handler around the editor, no new package (by recommendation 2026-12-29, user to review)
+- 023-cronjob-writes.md — suspend, resume and run now for a CronJob, keys `z` and `h`; adds to 014 (accepted 2026-12-29)
+- 024-clipboard.md — copy with OSC 52, `crossterm` 0.29 as a direct dependency with `osc52`; keys `C` and `Y` (accepted 2026-12-29)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from
