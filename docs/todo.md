@@ -3586,7 +3586,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Cause: the server closed each connection after its answer without `connection: close`, so the client could send the next request on a closed connection, in the first read too. With the close held back 200 ms: 40 of 40 runs fail without the header, 0 of 400 with it.
   - Acceptance: the cause is shown first; then 0 failures in 2000 runs, 8 at once; no assertion is weakened
 
-- [ ] Log view: one container ends or fails while the others go on
+- [x] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.
   - Uses: `LogView.all`, `LogRequest.others`, `LogSpec.source`, `EndReason::AllStopped`, `EndReason::OneRestarted` (box above); `apply_log`, `end_reason`, `has_note`, `shown_len`, `log_key` (`src/app/logs.rs`); `end_note`, `hints` (`src/ui/logs.rs`); `begin_log`, `apply_log_msg`, `watch_failure` (`src/main.rs`)
   - Produces:
@@ -3615,11 +3615,13 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     | one exited | `── sidecar ended: it exited with code 1 · the others go on · r resume ──` |
     | one restarted | `── sidecar ended: it restarted · the others go on · r resume ──` |
     | one ended, the pod does not say why | `── sidecar ended: its connection dropped · the others go on · r resume ──` |
-    | one failed | `── the log of sidecar failed: <reason> · the others go on · r resume ──`, without `r` for a 403 |
+    | one failed | `── the log of sidecar failed: <reason> · the others go on · r resume ──` |
+    | one got a 403 | `── you may not read the log of sidecar (get pods/log) · the others go on ──` |
     | one has not started | `── sidecar has not started yet ──` |
     | it has started by now | `── sidecar has started · r resume ──` |
     | several | the first one, then ` · 2 more` before `· r resume` |
     | all over, some failed | `── stream ended: the log of sidecar failed, the others have stopped · r resume ──` |
+    | all over, several failed | `── stream ended: the logs of 2 containers failed, the others have stopped · r resume ──` (user, 2026-12-29) |
     | all over, all broke | `── stream ended: the connection to the API server dropped · r resume ──` |
     | the pod was deleted | `── stream ended: the pod was deleted ──`, also while a stream is still open |
 

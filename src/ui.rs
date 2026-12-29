@@ -4793,6 +4793,11 @@ mod tests {
         lines.iter().for_each(|l| buffer.push(l));
         let id = app.log.as_ref().unwrap().id;
         crate::app::apply_log(app, id, crate::app::LogEvent::Lines(buffer));
+        let sources = app.log.as_ref().unwrap().sources.iter().enumerate();
+        let read = sources.filter(|(_, s)| **s == crate::app::SourceState::Reading);
+        for source in Vec::from_iter(read.map(|(i, _)| i)) {
+            crate::app::apply_log(app, id, crate::app::LogEvent::Over(source, Ok(())));
+        }
         crate::app::apply_log(app, id, crate::app::LogEvent::End(Ok(())));
     }
 
@@ -5175,6 +5180,235 @@ mod tests {
         app.log_request = None;
         press(&mut app, 'r');
         assert_eq!(asked_all(&mut app).len(), 3);
+    }
+
+    fn failure_of(kind: ApiFailure, text: &str) -> Result<(), Failure> {
+        let text = text.into();
+        Err(Failure { kind, text })
+    }
+
+    // All containers of a pod are read and each has printed a line; then those of `over` end.
+    fn all_with(containers: &[&str], over: Vec<(usize, Result<(), Failure>)>) -> App {
+        let mut app = on_pod(containers, 24);
+        app.width = 80;
+        pick_all(&mut app);
+        app.log_request = None;
+        feed(&mut app, crate::app::LogEvent::Open);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("x", 3)));
+        for (source, result) in over {
+            feed(&mut app, crate::app::LogEvent::Over(source, result));
+        }
+        app
+    }
+
+    // The closing line of an 80x24 screen, and whether the key line offers the log again.
+    fn closing(app: &App) -> (String, bool) {
+        let rows = screen(80, 24, app);
+        let note = rows.iter().find(|r| r.starts_with("│ ── "));
+        let note = note.map_or("", |r| r.trim_matches('│').trim());
+        (note.to_owned(), rows[23].contains("r resume"))
+    }
+
+    #[test]
+    fn a_container_that_is_over_is_named_while_the_others_go_on() {
+        let one_over = || all_with(&THREE, vec![(0, Ok(())), (2, Ok(()))]);
+        let line = |why: &str| format!("── sidecar ended: {why} · the others go on · r resume ──");
+        let mut app = one_over();
+        assert_eq!(closing(&app), (line("its connection dropped"), true));
+        assert!(all_text(&app).contains("● following"));
+        set_pod(&mut app, &["init setup 0", "web run", "sidecar 1"]);
+        assert_eq!(closing(&app), (line("it exited with code 1"), true));
+        let mut app = one_over();
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[1].restart_count = 1;
+        assert_eq!(closing(&app), (line("it restarted"), true));
+        press(&mut app, '?');
+        assert!(all_text(&app).contains("resume the log"));
+    }
+
+    #[test]
+    fn a_container_that_had_finished_before_the_read_is_no_news() {
+        let app = all_with(&THREE, vec![(0, Ok(()))]);
+        assert_eq!(closing(&app), (String::new(), false));
+    }
+
+    #[test]
+    fn a_failed_container_is_named_with_its_reason_and_a_403_is_not_asked_again() {
+        let gone = "Get \"https://10.0.0.5:10250/x\": connection refused";
+        let other = failure_of(ApiFailure::Other(gone.into()), gone);
+        let app = all_with(&THREE, vec![(2, other)]);
+        let line =
+            "── the log of sidecar failed: connection refused · the others go on · r resume ──";
+        assert!(all_text(&app).contains(line), "{}", all_text(&app));
+        assert!(closing(&app).1);
+        let mut app = all_with(
+            &THREE,
+            vec![(2, failure_of(ApiFailure::Denied, "forbidden"))],
+        );
+        let line = "── you may not read the log of sidecar (get pods/log) · the others go on ──";
+        assert_eq!(closing(&app), (line.into(), false));
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+        // Too long for the row: the key line still has the key.
+        let long = "x".repeat(200);
+        let other = failure_of(ApiFailure::Other(long.clone()), &long);
+        let app = all_with(&THREE, vec![(2, other)]);
+        let (note, again) = closing(&app);
+        assert!(note.ends_with("x…") && again, "{note}");
+    }
+
+    #[test]
+    fn a_container_that_has_not_started_is_named_and_offered_once_it_has() {
+        let waits = ["init setup 0", "web run", "sidecar wait"];
+        let mut app = all_with(&waits, vec![(0, Ok(()))]);
+        let line = "── sidecar has not started yet ──";
+        assert_eq!(closing(&app), (line.into(), false));
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+        set_pod(&mut app, &THREE);
+        let line = "── sidecar has started · r resume ──";
+        assert_eq!(closing(&app), (line.into(), true));
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app).len(), 3);
+        // The same when the others are over and none of them was followed.
+        let mut app = all_with(&["init setup 1", "web wait"], vec![(0, Ok(()))]);
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        let line = "── web has not started yet ──";
+        assert_eq!(closing(&app), (line.into(), false));
+        set_pod(&mut app, &["init setup 0", "web run"]);
+        assert!(closing(&app).1);
+        // And when none had: there is no closing line then, only the key.
+        let mut app = on_pod(&["web wait", "sidecar wait"], 24);
+        pick_all(&mut app);
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+        set_pod(&mut app, &["web run", "sidecar wait"]);
+        assert!(closing(&app).1);
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app), [("web".to_owned(), true, 1000)]);
+    }
+
+    #[test]
+    fn of_several_containers_the_failed_one_is_named_and_the_rest_counted() {
+        let four = [
+            "init setup 0",
+            "late wait",
+            "web run",
+            "sidecar run",
+            "go run",
+        ];
+        let denied = failure_of(ApiFailure::Denied, "no");
+        let app = all_with(&four, vec![(2, Ok(())), (3, denied)]);
+        let line = "── you may not read the log of sidecar (get pods/log) · the others go on · 2 more · r resume ──";
+        assert!(all_text(&app).contains(line) && closing(&app).1);
+        let app = all_with(&four, vec![(2, Ok(())), (3, Ok(()))]);
+        let line = "── late has not started yet · 2 more · r resume ──";
+        assert_eq!(closing(&app), (line.into(), true));
+    }
+
+    #[test]
+    fn the_end_of_all_says_when_some_failed() {
+        let end = |over: Vec<(usize, Result<(), Failure>)>, now: &[&str]| {
+            let mut app = all_with(&THREE, over);
+            feed(&mut app, crate::app::LogEvent::End(Ok(())));
+            set_pod(&mut app, now);
+            app
+        };
+        let stopped = ["init setup 0", "web 0", "sidecar 1"];
+        let denied = || failure_of(ApiFailure::Denied, "no");
+        let mut app = end(vec![(0, Ok(())), (1, Ok(())), (2, denied())], &stopped);
+        let line =
+            "── stream ended: the log of sidecar failed, the others have stopped · r resume ──";
+        assert!(all_text(&app).contains(line), "{}", all_text(&app));
+        assert!(all_text(&app).contains("○ ended") && closing(&app).1);
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app).len(), 3);
+        let over = vec![(0, denied()), (1, Ok(())), (2, denied())];
+        let text = all_text(&end(over, &stopped));
+        let line = "the logs of 2 containers failed, the others have stopped · r resume ──";
+        assert!(text.contains(line), "{text}");
+        // One still runs, so it has not stopped.
+        let app = end(vec![(0, Ok(())), (1, Ok(())), (2, denied())], &THREE);
+        let dropped = "── stream ended: the connection to the API server dropped · r resume ──";
+        assert_eq!(closing(&app), (dropped.into(), true));
+    }
+
+    #[test]
+    fn a_deleted_pod_has_one_closing_line_also_while_a_stream_is_open() {
+        let mut app = all_with(&THREE, vec![(2, Ok(()))]);
+        app.pod_objs.clear();
+        let line = "── stream ended: the pod was deleted ──";
+        assert_eq!(closing(&app), (line.into(), false));
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+    }
+
+    #[test]
+    fn the_closing_line_is_no_line_of_the_log() {
+        let mut app = all_with(&THREE, vec![(0, Ok(()))]);
+        let view = |app: &App| app.log.as_ref().unwrap().shown_len();
+        assert_eq!(view(&app), 3);
+        let fake = "── sidecar ended: its connection dropped · the others go on · r resume ──";
+        let mut lines = crate::k8s::LogBuffer::default();
+        lines.push_from(
+            fake,
+            crate::k8s::Origin {
+                at: None,
+                source: 1,
+            },
+        );
+        feed(&mut app, crate::app::LogEvent::Lines(lines));
+        assert_eq!(view(&app), 4);
+        feed(&mut app, crate::app::LogEvent::Over(2, Ok(())));
+        assert_eq!(view(&app), 5);
+        let rows = screen(120, 24, &app);
+        let at = |start: &str| rows.iter().position(|r| r.starts_with(start)).unwrap();
+        let (log, real) = (at("│ [web]     ── sidecar"), at("│ ── sidecar"));
+        assert_eq!(log + 1, real);
+        press(&mut app, 'r');
+        let sources = &app.log.as_ref().unwrap().sources;
+        assert_eq!(*sources, vec![crate::app::SourceState::Reading; 3]);
+        assert_eq!(view(&app), 0);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("x", 3)));
+        assert_eq!(view(&app), 3);
+    }
+
+    #[test]
+    fn a_closing_line_does_not_move_a_paused_window() {
+        let mut app = all_with(&THREE, Vec::new());
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        keys(&mut app, "kkk");
+        let first = body_of(&app)[0].clone();
+        feed(&mut app, crate::app::LogEvent::Over(2, Ok(())));
+        assert_eq!(body_of(&app)[0], first);
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        assert_eq!(body_of(&app)[0], first);
+        press(&mut app, 'G');
+        assert!(closing(&app).0.starts_with("── stream ended"));
+    }
+
+    #[test]
+    fn a_closing_line_stands_instead_of_the_text_of_an_empty_log() {
+        let mut app = on_pod(&THREE, 24);
+        pick_all(&mut app);
+        feed(&mut app, crate::app::LogEvent::Open);
+        assert!(all_text(&app).contains("has printed anything"));
+        feed(&mut app, crate::app::LogEvent::Over(2, Ok(())));
+        let text = all_text(&app);
+        assert!(text.contains("── sidecar ended") && !text.contains("has printed anything"));
+    }
+
+    #[test]
+    fn a_container_that_is_picked_leaves_the_states_of_all_behind() {
+        let mut app = all_with(&THREE, vec![(2, Ok(()))]);
+        assert_eq!(app.log.as_ref().unwrap().sources.len(), 3);
+        keys(&mut app, "cjj");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert!(app.log.as_ref().unwrap().sources.is_empty());
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("x", 3)));
+        feed(&mut app, crate::app::LogEvent::Over(2, Ok(())));
+        assert_eq!(app.log.as_ref().unwrap().shown_len(), 3);
+        assert_eq!(closing(&app), (String::new(), false));
     }
 
     #[test]

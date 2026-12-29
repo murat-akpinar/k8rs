@@ -83,8 +83,8 @@ pub use jump::{Jump, places};
 use login::login_again;
 pub use login::{login_notice, login_text, lose_login};
 pub use logs::{
-    LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, offers_previous,
-    offers_window, pod_object, stale_failure,
+    EndReason, LogEvent, LogRequest, LogState, LogView, SourceState, apply_log, can_reread,
+    end_reason, has_run_by, log_rows, offers_previous, offers_window, pod_object, stale_failure,
 };
 use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
@@ -2486,6 +2486,7 @@ mod tests {
             }],
             current: 0,
             all: false,
+            sources: Vec::new(),
             previous: false,
             state: logs::LogState::Failed(refused()),
             from_end: 0,

@@ -3368,7 +3368,14 @@ Opens on the pod's default container: the first regular container, or, while the
   - Only running containers are followed. One that has not run is left out, and the title counts it. The lines stand in the order they arrive.
   - `f`, `/`, `T` and `S` work for all together; `p` is not offered. Picking one container goes back to it; `T` and the time window stay both ways.
   - `$` line: `kubectl logs two -n lab --all-containers --prefix --tail=1000 -f --max-log-requests=10`, with `--timestamps` and `--since` as above. `--tail` counts per container: 1000 up to 5 containers, 833 for 6, 500 for 10, so that together they fit in the view's 5000 lines. `--ignore-errors` is there while a container has not started. Debug (ephemeral) containers are not read; kubectl may read them.
-  - The first stream that fails ends the read of all.
+  - A container that ends or fails does not end the others. While they go on, one closing line under the log names it (approved by the user 2026-12-29). It has no `[name]`, so no line of a log can pass for it:
+
+    ```text
+    │ 2026-12-29T10:15:04Z [sidecar] reload ok                                     │
+    │ ── sidecar ended: it exited with code 1 · the others go on · r resume ──     │
+    ```
+
+    A failed container is named first, then the others in the order of the pod. One that had finished before the read is not named. `r` reads all again; it is offered for a container that ended while it was followed, for a failed one unless it was a 403, and for one that has started by now. A line that is too long is cut with `…`, and the key line still has `r resume`.
 
   | State | Text |
   |---|---|
@@ -3380,8 +3387,17 @@ Opens on the pod's default container: the first regular container, or, while the
   | nothing printed in the window | `None of the 3 containers has printed anything in the last 5m.` |
   | all over, each has stopped | `── stream ended: every container has stopped · r resume ──` |
   | all over, one restarted | `── stream ended: a container restarted · r resume ──` |
+  | all over, some failed | `── stream ended: the log of sidecar failed, the others have stopped · r resume ──`; of more than one: `the logs of 2 containers failed, …` |
+  | one exited | `── sidecar ended: it exited with code 1 · the others go on · r resume ──` |
+  | one restarted | `── sidecar ended: it restarted · the others go on · r resume ──` |
+  | one ended, the pod does not say why | `── sidecar ended: its connection dropped · the others go on · r resume ──` |
+  | one failed | `── the log of sidecar failed: <reason> · the others go on · r resume ──` |
+  | one got a 403 | `── you may not read the log of sidecar (get pods/log) · the others go on ──` |
+  | one has not started | `── sidecar has not started yet ──` |
+  | it has started by now | `── sidecar has started · r resume ──` |
+  | several | the first one, then ` · 2 more` before ` · r resume` |
 
-  A dropped connection and a deleted pod end it with the lines below. With no container followed there is no closing line.
+  When every followed container failed, the line is that of a dropped connection or a refusal below; without a line of a log it is the failure screen of the first of them. A deleted pod has the line below, also while a stream is still open. With no container followed there is a closing line only for one that failed or has not started.
 
 - **Quiet stream.** A followed log that brings nothing for 295 s is opened again without a word and stays `● following`.
 - **Stream ended.** The last line of the body says why, and offers `r resume` only where resuming can work:

@@ -31,7 +31,7 @@ mod yaml;
 
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -101,7 +101,7 @@ use crate::k8s::{API_TIMEOUT, Mark, bounded, message_text, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
     CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
-    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer,
+    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, LogSpec,
     NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
     connect, gateway_api, gateway_row, list_contexts, load, reconnect, row_of, scoped_api, slim,
@@ -223,7 +223,10 @@ enum Msg {
     // It cannot be let run again on this connection.
     LoginGone(u64),
     LogSignal(u64, Signal),
-    // The last tells that the server refused, not that the connection broke.
+    // One container of a read of all, after its last lines.
+    LogOver(u64, usize, Box<Result<(), Failure>>),
+    // Once, when all reads are over. The last tells that the server refused, not that the
+    // connection broke.
     LogEnd(u64, Box<Result<(), Failure>>, bool),
     Describe(u64, DescribeEvent),
     Yaml(u64, Box<KindUpdate<YamlDoc>>),
@@ -417,41 +420,54 @@ fn begin_log(session: &Session, request: LogRequest) {
     let sink = Arc::new(Mutex::new(LogBuffer::default()));
     let (task_sink, tx) = (sink.clone(), session.tx.clone());
     let handle = session.runtime.spawn(async move {
-        let mut reads = JoinSet::new();
-        for spec in std::iter::once(spec).chain(others) {
+        let (mut reads, mut sources) = (JoinSet::new(), HashMap::new());
+        let specs: Vec<LogSpec> = std::iter::once(spec).chain(others).collect();
+        for spec in specs.clone() {
             let client = if spec.follow {
                 cluster.watch_client.clone()
             } else {
                 cluster.client.clone()
             };
-            let (sink, tx) = (task_sink.clone(), tx.clone());
-            reads.spawn(async move {
+            let (sink, tx, source) = (task_sink.clone(), tx.clone(), spec.source);
+            let read = reads.spawn(async move {
                 let notify = |signal| {
                     // A closed channel means the UI has already exited.
                     let _ = tx.send(Msg::LogSignal(id, signal));
                 };
                 stream_logs(&client, &spec, &sink, notify).await
             });
+            sources.insert(read.id(), source);
         }
-        let result = first_failure(reads).await;
-        let refused = result.as_ref().is_err_and(Failure::is_refusal);
-        let result = result.map_err(|err| Failure::from_error(&err));
+        let mut failures = BTreeMap::new();
+        while let Some(done) = reads.join_next_with_id().await {
+            let (read, result) = done.unwrap_or_else(|err| (err.id(), Err(err.into())));
+            let source = sources[&read];
+            let refused = result.as_ref().is_err_and(Failure::is_refusal);
+            let result = result.map_err(|err| Failure::from_error(&err));
+            if let Err(failure) = &result {
+                failures.insert(source, (failure.clone(), refused));
+            }
+            let _ = tx.send(Msg::LogOver(id, source, Box::new(result)));
+        }
+        let (result, refused) = match whole_failure(&specs, failures) {
+            Some((failure, refused)) => (Err(failure), refused),
+            None => (Ok(()), false),
+        };
         let _ = tx.send(Msg::LogEnd(id, Box::new(result), refused));
     });
     *session.log_task.borrow_mut() = Some(LogTask { id, handle, sink });
 }
 
-// Ends when all reads have, or with the first that fails. The others are over before it returns, so
-// that no line of theirs comes after the end.
-async fn first_failure(mut reads: JoinSet<anyhow::Result<()>>) -> anyhow::Result<()> {
-    while let Some(done) = reads.join_next().await {
-        let result = done.map_err(anyhow::Error::from).flatten();
-        if result.is_err() {
-            reads.shutdown().await;
-            return result;
-        }
-    }
-    Ok(())
+// The first failure in the order of the pod, when no read went well. One of a container that had
+// finished does not count beside those that are followed: it is not why they ended.
+fn whole_failure(
+    specs: &[LogSpec],
+    mut failures: BTreeMap<usize, (Failure, bool)>,
+) -> Option<(Failure, bool)> {
+    let follows = specs.iter().any(|s| s.follow);
+    let counted = specs.iter().filter(|s| s.follow == follows);
+    let failed: Option<Vec<_>> = counted.map(|s| failures.remove(&s.source)).collect();
+    failed?.into_iter().next()
 }
 
 fn stop_log(session: &Session) {
@@ -2349,6 +2365,10 @@ fn apply_log_msg(app: &mut App, session: &Session, msg: Msg) {
         Msg::LogSignal(id, Signal::Lines) => {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
         }
+        Msg::LogOver(id, source, result) => {
+            apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
+            apply_log(app, id, LogEvent::Over(source, *result));
+        }
         Msg::LogEnd(id, result, refused) => {
             apply_log(app, id, LogEvent::Lines(drain_log(session, id)));
             let end = match *result {
@@ -2392,7 +2412,8 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
         Msg::Describe(id, event) if Some(*id) == describe => event.failure(),
         Msg::Yaml(id, update) if Some(*id) == yaml => update.failure(),
         Msg::Follow(id, update) if Some(*id) == follow => update.failure(),
-        Msg::LogEnd(id, result, _) if Some(*id) == log => result.as_ref().as_ref().err(),
+        // The end of the whole read says it once more, maybe after a new login.
+        Msg::LogOver(id, _, result) if Some(*id) == log => result.as_ref().as_ref().err(),
         _ => None,
     }
 }
@@ -2494,7 +2515,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::LoginOpened(_) => watch_again(app, session),
         Msg::LoginGone(_) => app.switch_request = Some(retry_target(session)),
         Msg::Connected(_, result) => on_connected(app, session, *result),
-        Msg::LogSignal(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
+        Msg::LogSignal(..) | Msg::LogOver(..) | Msg::LogEnd(..) => apply_log_msg(app, session, msg),
         Msg::Describe(id, event) => apply_describe(app, id, event),
         Msg::Yaml(id, update) => apply_yaml(app, id, *update),
         Msg::Owner(id, owner) => apply_owner(app, id, owner),
@@ -3119,24 +3140,55 @@ mod tests {
         read(Some("sinceSeconds=300"));
     }
 
+    fn refuse(stream: &mut std::net::TcpStream, code: u16) {
+        let body = format!(
+            r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no\u001b more","reason":"X","code":{code}}}"#
+        );
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    fn text_of(app: &App) -> String {
+        drawn(app).content().iter().map(|c| c.symbol()).collect()
+    }
+
     #[test]
-    fn one_denied_container_gives_the_403_of_the_log() {
+    fn a_denied_container_is_named_while_the_lines_of_the_others_still_come() {
         let (url, _asked) = log_server(|request, stream| {
-            let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no","reason":"Forbidden","code":403}"#;
             if request.contains("container=web") {
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 403 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            } else {
-                let _ = write!(stream, "{LOG_OPEN}");
-                let _ = stream.read(&mut [0]);
+                return refuse(stream, 403);
             }
+            let _ = write!(stream, "{LOG_OPEN}{}", chunk("first\n"));
+            thread::sleep(Duration::from_millis(300));
+            let late = if request.contains("sidecar") {
+                "late s\n"
+            } else {
+                "late a\n"
+            };
+            let _ = write!(stream, "{}", chunk(late));
+            let _ = stream.read(&mut [0]);
         });
-        let mut all = all_logs(&url, &FOLLOWED);
-        until(&mut all, |v| matches!(v.state, app::LogState::Failed(_)));
-        assert!(!all.0.log.as_ref().unwrap().can_retry());
+        let mut all = all_logs(&url, &["web run", "sidecar run", "agent run"]);
+        all.0.overview = Some(loaded_in("lab").overview);
+        (all.0.width, all.0.height) = (120, 36);
+        until(&mut all, |v| {
+            let failed = matches!(v.state, app::LogState::Failed(_));
+            failed || v.ended || (has_line(v, "late s") && has_line(v, "late a"))
+        });
+        let text = text_of(&all.0);
+        let line = "── you may not read the log of web (get pods/log) · the others go on ──";
+        assert!(
+            text.contains(line),
+            "no closing line that names web: {}",
+            text.replace("  ", "")
+        );
+        assert!(
+            text.contains("● following") && !text.contains("r resume"),
+            "{text}"
+        );
     }
 
     // How a followed log ends that was quiet for a while and is then answered with `code`.
@@ -3159,14 +3211,7 @@ mod tests {
                 let _ = stream.read(&mut [0]);
                 return;
             }
-            let body = format!(
-                r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no\u001b more","reason":"X","code":{code}}}"#
-            );
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            refuse(stream, code);
         });
         let mut config = kube::Config::new(url.parse().unwrap());
         (config.read_timeout, config.default_retry) = (Some(Duration::from_millis(500)), false);
@@ -3188,28 +3233,116 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_that_breaks_ends_the_read_of_all_after_its_lines() {
+    fn no_container_can_be_read_shows_the_failure_and_r_asks_for_all_again() {
+        for (code, again) in [(403, false), (503, true)] {
+            let (url, asked) = log_server(move |_, stream| refuse(stream, code));
+            let mut config = kube::Config::new(url.parse().unwrap());
+            config.default_retry = false;
+            let mut all = all_logs_with(config, &FOLLOWED);
+            all.0.overview = Some(loaded_in("lab").overview);
+            (all.0.width, all.0.height) = (120, 36);
+            until(&mut all, |v| matches!(v.state, app::LogState::Failed(_)));
+            let (app, session, _) = &mut all;
+            let text = text_of(app);
+            assert_eq!(text.contains("r try again"), again, "{text}");
+            assert_eq!(text.contains("get on pods/log in namespace lab"), !again);
+            assert_eq!(asked.try_iter().count(), 3);
+            handle_key(app, KeyEvent::from(KeyCode::Char('r')));
+            assert_eq!(app.log_request.is_some(), again);
+            start_requests(app, session);
+            for _ in 0..if again { 3 } else { 0 } {
+                asked
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a request");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_that_breaks_leaves_the_others_going_and_r_reads_all_again() {
         let (gone, closed) = mpsc::channel();
         let all_asked = Barrier::new(3);
         let (url, _asked) = log_server(move |request, stream| {
             let _ = write!(stream, "{LOG_OPEN}{}", chunk("line\n"));
             all_asked.wait();
             if !request.contains("container=web") {
+                thread::sleep(Duration::from_millis(100));
+                let _ = write!(stream, "{}", chunk("after the break\n"));
                 let _ = stream.read(&mut [0]);
                 let _ = gone.send(());
             }
         });
-        let mut all = all_logs(&url, &FOLLOWED);
-        until(&mut all, |v| v.ended);
-        let (app, ..) = &all;
+        let count = |v: &app::LogView, wanted: &str| match &v.state {
+            app::LogState::Ready(b) => b.lines().iter().filter(|l| *l == wanted).count(),
+            _ => 0,
+        };
+        let mut all = all_logs(&url, &["web run", "sidecar run", "agent run"]);
+        let broke = |v: &app::LogView| matches!(v.sources[0], app::SourceState::Failed(_));
+        until(&mut all, |v| broke(v) && count(v, "after the break") == 2);
+        let (app, session, _) = &mut all;
         let view = app.log.as_ref().unwrap();
-        assert!(view.broke && has_line(view, "line"));
-        assert!(app::end_reason(app, view).is_some_and(|r| r.can_resume()));
+        let old = view.id;
+        assert!(!view.ended && count(view, "line") == 3);
+        assert!(closed.try_recv().is_err());
+        handle_key(app, KeyEvent::from(KeyCode::Char('r')));
+        start_requests(app, session);
+        let view = app.log.as_ref().unwrap();
+        assert!(view.id != old && !view.has_lines());
         for _ in 0..2 {
             closed
                 .recv_timeout(Duration::from_secs(5))
-                .expect("the others end too");
+                .expect("the streams of the old read end");
         }
+        until(&mut all, |v| broke(v) && count(v, "after the break") == 2);
+        assert_eq!(count(all.0.log.as_ref().unwrap(), "line"), 3);
+    }
+
+    #[test]
+    fn only_when_every_followed_container_failed_did_the_read_fail() {
+        let spec = |source, follow| LogSpec {
+            namespace: "lab".into(),
+            pod: "two".into(),
+            container: "c".into(),
+            previous: false,
+            follow,
+            since: None,
+            tail: 1,
+            source,
+            run: None,
+        };
+        let specs = [spec(0, false), spec(1, true), spec(2, true)];
+        let first = |specs: &[LogSpec], failed: &[usize]| {
+            let one = |&i: &usize| {
+                let text = i.to_string();
+                let kind = k8s::ApiFailure::Unreachable;
+                (i, (Failure { kind, text }, i == 1))
+            };
+            whole_failure(specs, failed.iter().map(one).collect()).map(|(f, r)| (f.text, r))
+        };
+        assert_eq!(first(&specs, &[2, 1]), Some(("1".into(), true)));
+        assert_eq!(first(&specs, &[0, 1, 2]), Some(("1".into(), true)));
+        assert_eq!(first(&specs, &[0, 2]), None);
+        assert_eq!(first(&specs[..1], &[0]), Some(("0".into(), false)));
+        assert_eq!(first(&specs, &[]), None);
+    }
+
+    #[test]
+    fn a_login_that_ran_out_in_one_stream_is_asked_for_again() {
+        let (url, _asked) = log_server(|_, stream| {
+            let _ = write!(stream, "{LOG_OPEN}");
+            let _ = stream.read(&mut [0]);
+        });
+        let (mut app, session, _rx) = all_logs(&url, &FOLLOWED);
+        let lost = |id| {
+            let kind = k8s::ApiFailure::LoginNeeded;
+            let text = "no login".into();
+            Msg::LogOver(id, 1, Box::new(Err(Failure { kind, text })))
+        };
+        let id = app.log.as_ref().unwrap().id;
+        take_msg(&mut app, &session, lost(id - 1));
+        assert!(!app.login_lost, "of an older read");
+        take_msg(&mut app, &session, lost(id));
+        assert!(app.login_lost);
     }
 
     #[test]

@@ -10,10 +10,12 @@ use super::{
     marked_line, popup_block, search_note, selectable_table, titled_block,
 };
 use crate::app::{
-    App, LogState, LogView, end_reason, log_rows, offers_previous, offers_window, pod_object,
+    App, EndReason, LogState, LogView, SourceState, can_reread, end_reason, has_run_by, log_rows,
+    offers_previous, offers_window, pod_object,
 };
 use crate::k8s::{
-    ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, named_command,
+    ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, log_targets,
+    named_command,
 };
 use crate::theme::Theme;
 
@@ -108,8 +110,7 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     }
     if view.can_retry() {
         hints.push("r try again");
-    }
-    if end_reason(app, view).is_some_and(|r| r.can_resume()) {
+    } else if can_reread(app, view) {
         hints.push("r resume");
     }
     if view.can_follow() {
@@ -293,6 +294,55 @@ fn without_address(reason: &str) -> &str {
         .map_or(reason, |(_, cause)| cause)
 }
 
+fn resume(app: &App, view: &LogView) -> &'static str {
+    if can_reread(app, view) {
+        " · r resume"
+    } else {
+        ""
+    }
+}
+
+// While some containers of a read of all go on: what became of the first of the others.
+fn source_note(app: &App, view: &LogView) -> Option<String> {
+    let notable = view.notable();
+    let &first = notable.first()?;
+    let Some(pod) = pod_object(app, &view.namespace, &view.pod) else {
+        return Some(format!(
+            "── stream ended: {} ──",
+            EndReason::PodDeleted.text()
+        ));
+    };
+    let (now, old) = (log_targets(pod), &view.targets[first]);
+    let name = &old.name;
+    let what = match &view.sources[first] {
+        SourceState::Reading => return None,
+        SourceState::NotStarted if has_run_by(&now, name) => format!("{name} has started"),
+        SourceState::NotStarted => format!("{name} has not started yet"),
+        SourceState::Failed(f) if f.kind == ApiFailure::Denied => {
+            format!("you may not read the log of {name} (get pods/log) · the others go on")
+        }
+        SourceState::Failed(failure) => {
+            let why = without_address(&failure.text);
+            format!("the log of {name} failed: {why} · the others go on")
+        }
+        SourceState::Over => {
+            let now = now.iter().find(|t| &t.name == name);
+            let code = now.and_then(LogTarget::stopped_with);
+            let why = match code {
+                _ if now.is_some_and(|t| t.restarts > old.restarts) => "it restarted".into(),
+                Some(code) => format!("it exited with code {code}"),
+                None => "its connection dropped".into(),
+            };
+            format!("{name} ended: {why} · the others go on")
+        }
+    };
+    let more = match notable.len() - 1 {
+        0 => String::new(),
+        n => format!(" · {n} more"),
+    };
+    Some(format!("── {what}{more}{} ──", resume(app, view)))
+}
+
 fn end_note(app: &App, view: &LogView, width: usize) -> Option<String> {
     if view.previous && !view.broke {
         let code = view.target().last_exit;
@@ -301,12 +351,10 @@ fn end_note(app: &App, view: &LogView, width: usize) -> Option<String> {
             "── end of the previous run: the container exited{code} ──"
         ));
     }
-    let reason = end_reason(app, view)?;
-    let resume = if reason.can_resume() {
-        " · r resume"
-    } else {
-        ""
+    let Some(reason) = end_reason(app, view) else {
+        return source_note(app, view);
     };
+    let resume = resume(app, view);
     let note = |why: &str| format!("── stream ended: {why}{resume} ──");
     let room = width.saturating_sub(note("").chars().count());
     Some(note(&fit_text(without_address(&reason.text()), room)))
@@ -379,7 +427,9 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         LogState::Reading => Some(vec![(reading_text(view), false)]),
         LogState::NotStarted => Some(not_started_text(view)),
         LogState::Failed(failure) => Some(failure_text(view, failure)),
-        LogState::Ready(b) if b.lines().is_empty() && !view.stream_over() => {
+        LogState::Ready(b)
+            if b.lines().is_empty() && (view.previous && !view.broke || !view.has_note()) =>
+        {
             Some(empty_text(app, view))
         }
         LogState::Ready(_) => None,

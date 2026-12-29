@@ -6,7 +6,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Search, Subject, Tab, end_reason, entry, is_protected, kind_failed,
+    App, LogView, Report, Search, Subject, Tab, can_reread, entry, is_protected, kind_failed,
     offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
     offers_previous, offers_restart, offers_scale, offers_shell, offers_undo, offers_writes,
     selected_subject, table_len, takes_undo,
@@ -230,7 +230,7 @@ fn has_rows(app: &App) -> bool {
 }
 
 fn log_keys(app: &App, view: &LogView) -> Keys {
-    let resume = end_reason(app, view).is_some_and(|r| r.can_resume());
+    let resume = can_reread(app, view) && !view.can_retry();
     let mut keys = vec![close_key(&view.search)];
     keys.extend(search_keys(&view.search, view.has_lines()));
     keys.extend(view.can_follow().then_some(("f", "follow on / off")));

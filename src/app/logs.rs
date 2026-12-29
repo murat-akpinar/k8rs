@@ -21,9 +21,20 @@ pub enum LogState {
     Failed(Failure),
 }
 
+// One container of a read of all.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceState {
+    Reading,
+    NotStarted,
+    Over,
+    Failed(Failure),
+}
+
 pub enum LogEvent {
     Open,
     Lines(LogBuffer),
+    // One container of a read of all, by its place in `targets`.
+    Over(usize, Result<(), Failure>),
     End(Result<(), Failure>),
     // The server gave no log, which can also happen when a quiet one is opened again.
     Refused(Failure),
@@ -37,6 +48,8 @@ pub enum EndReason {
     Dropped,
     AllStopped,
     OneRestarted,
+    // Whose log failed, while the others have stopped.
+    SomeFailed(String),
     Denied,
     Refused(String),
 }
@@ -56,6 +69,7 @@ impl EndReason {
             Self::Dropped => "the connection to the API server dropped".into(),
             Self::AllStopped => "every container has stopped".into(),
             Self::OneRestarted => "a container restarted".into(),
+            Self::SomeFailed(whose) => format!("{whose} failed, the others have stopped"),
             Self::Denied => "you may not read this log any more (get pods/log)".into(),
             Self::Refused(why) => why.clone(),
         }
@@ -113,6 +127,8 @@ pub struct LogView {
     pub current: usize,
     // Every container is read at once; `current` is then only the one to go back to.
     pub all: bool,
+    // One for each of `targets`; empty unless all are read.
+    pub sources: Vec<SourceState>,
     pub previous: bool,
     pub state: LogState,
     // Lines hidden below the window; 0 is the newest line.
@@ -214,11 +230,30 @@ impl LogView {
 
     // A followed stream that ended, or any read that broke part-way: the screen says so.
     pub fn stream_over(&self) -> bool {
-        self.ended && (self.live || self.broke)
+        self.ended && (self.live || self.broke || self.failed().next().is_some())
+    }
+
+    fn failed(&self) -> impl Iterator<Item = usize> {
+        let failed = |s: &SourceState| matches!(s, SourceState::Failed(_));
+        let sources = self.sources.iter().enumerate();
+        sources.filter(move |(_, s)| failed(s)).map(|(i, _)| i)
+    }
+
+    // The containers a closing line is about, the failed ones first. The end of one that had
+    // finished before the read is no news.
+    pub fn notable(&self) -> Vec<usize> {
+        let is_news = |(i, s): &(usize, &SourceState)| match s {
+            SourceState::Reading | SourceState::Failed(_) => false,
+            SourceState::NotStarted => true,
+            SourceState::Over => self.targets[*i].state == RunState::Running,
+        };
+        let sources = self.sources.iter().enumerate();
+        let rest = sources.filter(is_news).map(|(i, _)| i);
+        self.failed().chain(rest).collect()
     }
 
     pub fn has_note(&self) -> bool {
-        self.previous || self.stream_over()
+        self.previous || self.stream_over() || !self.notable().is_empty()
     }
 
     // Lines on screen: the buffer, plus the closing line of a previous run or an ended stream.
@@ -263,6 +298,14 @@ impl LogView {
         room.saturating_sub(self.from_end)
     }
 
+    // A paused window stays on the same lines while new ones, or a closing line, come below it.
+    fn keep_paused(&mut self, added: usize, rows: usize) {
+        if !self.follow {
+            let room = self.shown_len().saturating_sub(rows);
+            self.from_end = (self.from_end + added).min(room);
+        }
+    }
+
     fn take_buffer(&mut self) -> LogBuffer {
         match std::mem::replace(&mut self.state, LogState::Reading) {
             LogState::Ready(buffer) => buffer,
@@ -275,6 +318,12 @@ impl LogView {
         self.search.line = None;
         self.matches.clear();
         let readable = self.readable();
+        let first = |t: &LogTarget| match t.has_run() {
+            true => SourceState::Reading,
+            false => SourceState::NotStarted,
+        };
+        let read = self.targets.iter().filter(|_| self.all);
+        self.sources = read.map(first).collect();
         self.live = readable.iter().any(|&source| self.is_live(source));
         (self.follow, self.ended, self.broke) = (true, false, false);
         self.refused = None;
@@ -347,9 +396,11 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
 
 // Only a container that was running was followed; what the others do is no reason.
 fn all_ended(view: &LogView, now: &[LogTarget]) -> EndReason {
-    let followed = view.targets.iter().filter(|t| t.state == RunState::Running);
+    let failed: Vec<_> = view.failed().collect();
+    let followed = view.targets.iter().enumerate();
+    let followed = followed.filter(|(i, t)| t.state == RunState::Running && !failed.contains(i));
     let pairs: Vec<_> = followed
-        .map(|old| (old, now.iter().find(|t| t.name == old.name)))
+        .map(|(_, old)| (old, now.iter().find(|t| t.name == old.name)))
         .collect();
     let restarted = |(old, now): &(&LogTarget, Option<&LogTarget>)| {
         now.is_some_and(|now| now.restarts > old.restarts)
@@ -357,13 +408,47 @@ fn all_ended(view: &LogView, now: &[LogTarget]) -> EndReason {
     let stopped = |(_, now): &(&LogTarget, Option<&LogTarget>)| {
         now.is_some_and(|now| now.stopped_with().is_some())
     };
-    if pairs.iter().any(restarted) {
+    let over = |pair: &(&LogTarget, Option<&LogTarget>)| restarted(pair) || stopped(pair);
+    let whose = match failed[..] {
+        [] => None,
+        [one] => Some(format!("the log of {}", view.targets[one].name)),
+        _ => Some(format!("the logs of {} containers", failed.len())),
+    };
+    if let Some(whose) = whose.filter(|_| pairs.iter().all(over)) {
+        EndReason::SomeFailed(whose)
+    } else if pairs.iter().any(restarted) {
         EndReason::OneRestarted
     } else if pairs.iter().all(stopped) {
         EndReason::AllStopped
     } else {
         EndReason::Dropped
     }
+}
+
+// Whether `r` reads again: after a failure or an end that another read may get past.
+pub fn can_reread(app: &App, view: &LogView) -> bool {
+    if view.can_retry() {
+        return true;
+    }
+    if !view.all {
+        return end_reason(app, view).is_some_and(|r| r.can_resume());
+    }
+    let pod = pod_object(app, &view.namespace, &view.pod);
+    let Some(now) = pod.map(log_targets) else {
+        return false;
+    };
+    let is_worth_it = |(old, source): (&LogTarget, &SourceState)| match source {
+        SourceState::Reading => false,
+        SourceState::NotStarted => has_run_by(&now, &old.name),
+        SourceState::Over => old.state == RunState::Running,
+        SourceState::Failed(f) => f.kind != ApiFailure::Denied,
+    };
+    matches!(view.state, LogState::Ready(_) | LogState::NotStarted)
+        && view.targets.iter().zip(&view.sources).any(is_worth_it)
+}
+
+pub fn has_run_by(now: &[LogTarget], name: &str) -> bool {
+    now.iter().any(|t| t.name == name && t.has_run())
 }
 
 // A watch the server refused after the first load worked. Its notice takes a row above the tab's body.
@@ -424,6 +509,7 @@ pub fn open_log(app: &mut App) {
         targets,
         current,
         all: false,
+        sources: Vec::new(),
         previous: false,
         state: LogState::Reading,
         from_end: 0,
@@ -448,6 +534,7 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
     let Some(view) = app.log.as_mut().filter(|v| v.id == id) else {
         return;
     };
+    let had_note = view.has_note();
     match event {
         LogEvent::Open => {
             let buffer = view.take_buffer();
@@ -460,10 +547,11 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
             buffer.append(lines);
             view.state = LogState::Ready(buffer);
             view.find_in_newest(added);
-            // A paused window stays on the same lines while new ones arrive below it.
-            if !view.follow {
-                let room = view.shown_len().saturating_sub(rows);
-                view.from_end = (view.from_end + added).min(room);
+            view.keep_paused(added, rows);
+        }
+        LogEvent::Over(source, result) => {
+            if let Some(state) = view.sources.get_mut(source) {
+                *state = result.map_or_else(SourceState::Failed, |()| SourceState::Over);
             }
         }
         LogEvent::End(Ok(())) => {
@@ -482,6 +570,9 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
         LogEvent::End(Err(failure)) | LogEvent::Refused(failure) => {
             view.state = LogState::Failed(failure);
         }
+    }
+    if !had_note && view.has_note() {
+        view.keep_paused(1, rows);
     }
 }
 
@@ -513,10 +604,7 @@ fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
 
 pub fn log_key(app: &mut App, code: KeyCode) {
     let rows = log_rows(app);
-    let can_resume = app
-        .log
-        .as_ref()
-        .is_some_and(|v| end_reason(app, v).is_some_and(|r| r.can_resume()));
+    let can_reread = app.log.as_ref().is_some_and(|v| can_reread(app, v));
     let can_window = app.log.as_ref().is_some_and(|v| offers_window(app, v));
     let can_previous = app.log.as_ref().is_some_and(|v| offers_previous(app, v));
     let Some(view) = app.log.as_mut() else { return };
@@ -542,7 +630,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('N') => step_match(app, false),
         KeyCode::Char('p') if can_previous => restart(app, |v| v.previous = !v.previous),
         KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.picked_row()),
-        KeyCode::Char('r') if view.can_retry() || can_resume => restart(app, |_| {}),
+        KeyCode::Char('r') if can_reread => restart(app, |_| {}),
         _ => {}
     }
 }
