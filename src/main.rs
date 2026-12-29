@@ -310,8 +310,8 @@ type ForwardTasks = Mutex<Vec<ForwardTask>>;
 struct OpTask {
     id: u64,
     step: Step,
-    what: String,
-    label: String,
+    // What to say when it has no answer by then.
+    no_answer: String,
     handle: JoinHandle<Option<String>>,
     // Closes when this step is over; the next one waits for it.
     over: Option<oneshot::Receiver<()>>,
@@ -757,7 +757,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let before = tasks.last_mut().and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
     check.inspect(|check| check.cut.abort());
-    let (tx, what, label) = (session.tx.clone(), op.what(), op.object().label());
+    let (tx, no_answer) = (session.tx.clone(), no_answer_yet(&op));
     let (halt, halted) = watch::channel(Halt::Go);
     let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
@@ -784,8 +784,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     tasks.push(OpTask {
         id,
         step,
-        what,
-        label,
+        no_answer,
         handle,
         over: Some(over),
         cut,
@@ -1122,16 +1121,26 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
                 (Step::Send, Err(_)) => {
                     session.unanswered.borrow_mut().push(task.handle);
-                    told.push(format!(
-                        "no answer yet about the {} of {}. It may have been done; check it before you try again",
-                        task.what, task.label
-                    ));
+                    told.push(task.no_answer);
                 }
             }
         }
     });
     told.extend(lost.into_iter().map(|(why, n)| lost_cancels(why, n)));
     (!told.is_empty()).then(|| told.join("\n"))
+}
+
+// Without its connection k8rs cannot end a shell that opens after all.
+fn no_answer_yet(op: &Op) -> String {
+    let then = match op {
+        Op::Exec { container, .. } => format!(
+            "A sh may be left in the container {}: it runs no command and ends with the container",
+            bounded(container)
+        ),
+        _ => "It may have been done; check it before you try again".into(),
+    };
+    let name = op.object().label();
+    format!("no answer yet about the {} of {name}. {then}", op.what())
 }
 
 fn count(lost: &mut Vec<(Option<String>, usize)>, why: Option<String>) {
@@ -3185,8 +3194,7 @@ mod tests {
         session.op_tasks.borrow_mut().push(OpTask {
             id: 1,
             step,
-            what: "restart".into(),
-            label: "lab/web".into(),
+            no_answer: no_answer_yet(&restart_web(1, step).op),
             handle,
             over: None,
             cut,
@@ -3697,6 +3705,39 @@ mod tests {
         let says = "no answer yet about the shell of lab/web-1.";
         assert!(told.starts_with(says), "{told}");
         typed
+    }
+
+    #[test]
+    fn a_write_without_an_answer_is_named_and_the_container_of_a_shell_is_cleaned() {
+        let says = "no answer yet about the restart of lab/web. \
+            It may have been done; check it before you try again";
+        assert_eq!(no_answer_yet(&restart_web(1, Step::Send).op), says);
+        let mut op = shell_op();
+        if let Op::Exec { container, .. } = &mut op {
+            *container = "c\u{1b}\n".into();
+        }
+        let text = no_answer_yet(&op);
+        assert!(text.contains(" in the container c"), "{text}");
+        assert!(!text.contains(char::is_control), "{text:?}");
+    }
+
+    #[test]
+    fn a_shell_without_an_answer_on_leaving_is_said_to_stay_in_its_container() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let (url, _typed) = pod(FakePod::Slow);
+        let log = scratch("shell-no-answer");
+        let audit = audit::AuditLog::new(Some(log.clone()));
+        give_ops_at(&mut app, &session.runtime, &url, audit);
+        let (id, op, step) = (1, shell_op(), Step::Send);
+        begin_op(&app, &session, OpRequest { id, op, step });
+        let told = leave_ops(&mut app, &session, Duration::from_millis(50));
+        let says = "no answer yet about the shell of lab/web-1. \
+            A sh may be left in the container c: it runs no command and ends with the container";
+        assert_eq!(told.as_deref(), Some(says));
+        assert_eq!(end_session(session, Duration::from_secs(5)), None);
+        assert_eq!(outcomes(&log), ["sending"]);
+        clean(&log);
     }
 
     // While a mark is saved, for example.
