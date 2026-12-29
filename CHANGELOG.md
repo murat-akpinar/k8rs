@@ -53,6 +53,7 @@
 - Move the Gateway annotations box after the edit boxes
 - Decide how edit works
 - Put the boxes that need no approval first
+- Put the open port-forward and write boxes first
 
 ### Features
 

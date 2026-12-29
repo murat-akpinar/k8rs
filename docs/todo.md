@@ -2692,11 +2692,17 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The mark. Options: (a) `◷` whenever a `sh` may be left; (b) the mark of the end. Taken: (a): only the end by a signal had `✓`, and that is wrong when it did not end.
     - A connection that breaks within that 1 s. Options: (a) counts as "may be left"; (b) counts as ended, as before. Taken: (a), also when the server says an error of its own: nothing says that the shell ended.
 
-- [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
-  - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
-  - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
-  - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
-  - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
+- [ ] A port-forward that was asked for in a context that was left does not open without a row (from the code review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
+  - From reading, not reproduced; older than that box. `leave_context` ends only the forwards that are in `session.forwards`; `begin_forward` (`src/main.rs`) adds one that still connects afterwards. Its answer finds no dialog, so `done` (`src/app/confirm.rs`) makes no row: the local port stays open into the old context and nothing on the screen can stop it.
+  - Reproduce it first with a test. Likely fix: end it with `ForwardEnd::ContextLeft` when its id is not above `Session.left_dialog`.
+  - Acceptance: a test with a forward that connects after `Msg::LoginGone`: its port is closed and the audit log has the line of its end; one asked for afterwards opens.
+  - security-reviewer
+
+- [ ] The answer of a write whose context was left is said (from the security review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
+  - From reading, not reproduced; older than that box. `apply_op` drops an answer when the dialog with its id is gone, and `on_op` counts it as answered, so leaving does not tell it either: a restart that failed, a shell that was refused, or a result without an audit line.
+  - Reproduce it first with a test. Likely fix: say it on the status line with the sentence of `unseen` (`src/main.rs`).
+  - Ask the user for the text, and whether a success is said too.
+  - Acceptance: a test for a refusal and one for a missing audit line, both after the context was left.
   - security-reviewer
 
 - [ ] A shell that may be left in the container is named at its other ends too (from the work on "A shell that may be left in the container is named while k8rs stays open too", 2026-12-29)
@@ -2709,17 +2715,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test for each place; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] A port-forward that was asked for in a context that was left does not open without a row (from the code review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
-  - From reading, not reproduced; older than that box. `leave_context` ends only the forwards that are in `session.forwards`; `begin_forward` (`src/main.rs`) adds one that still connects afterwards. Its answer finds no dialog, so `done` (`src/app/confirm.rs`) makes no row: the local port stays open into the old context and nothing on the screen can stop it.
-  - Reproduce it first with a test. Likely fix: end it with `ForwardEnd::ContextLeft` when its id is not above `Session.left_dialog`.
-  - Acceptance: a test with a forward that connects after `Msg::LoginGone`: its port is closed and the audit log has the line of its end; one asked for afterwards opens.
-  - security-reviewer
-
-- [ ] The answer of a write whose context was left is said (from the security review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
-  - From reading, not reproduced; older than that box. `apply_op` drops an answer when the dialog with its id is gone, and `on_op` counts it as answered, so leaving does not tell it either: a restart that failed, a shell that was refused, or a result without an audit line.
-  - Reproduce it first with a test. Likely fix: say it on the status line with the sentence of `unseen` (`src/main.rs`).
-  - Ask the user for the text, and whether a success is said too.
-  - Acceptance: a test for a refusal and one for a missing audit line, both after the context was left.
+- [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
+  - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
+  - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
+  - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
+  - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
