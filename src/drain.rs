@@ -289,12 +289,16 @@ pub fn drain_nodes(
 fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Held> {
     let mut held: HashMap<&PodRef, Held> = HashMap::new();
     for blocker in &report.blockers {
+        // Outside the loop over the pods: a name can be very long, and this runs on every draw.
+        let budget = match blocker {
+            Blocker::Pdb { name, .. } => Some((name, bounded(&name_on_screen(name)))),
+            Blocker::NoController(_) | Blocker::EmptyDir(_) => None,
+        };
         for pod in blocker.pods() {
             let of_pod = held.entry(pod).or_default();
-            if let Blocker::Pdb { name, .. } = blocker {
-                let told = bounded(&name_on_screen(name));
+            if let Some((name, told)) = &budget {
                 of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && told != *name;
-                of_pod.budgets.push(told);
+                of_pod.budgets.push(told.clone());
             }
         }
     }
@@ -1000,6 +1004,21 @@ mod tests {
         }
         let both = row(&["good", "good\u{200b}"]).why;
         assert!(both.ends_with(r": lab/good, lab/good\u{200b}"), "{both}");
+    }
+
+    #[test]
+    fn a_long_budget_name_is_read_once_and_not_for_each_of_its_pods() {
+        let build = |n: usize| DrainReport {
+            blockers: vec![Blocker::Pdb {
+                namespace: "lab".into(),
+                name: format!("{}\u{200b}", "a".repeat(n)),
+                pods: (0..n / 25).map(|i| pod_ref(&pod(&i.to_string()))).collect(),
+            }],
+            ..DrainReport::default()
+        };
+        crate::k8s::tests::assert_linear(build, |report| {
+            budgets_of(report);
+        });
     }
 
     #[test]
