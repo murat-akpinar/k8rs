@@ -2857,11 +2857,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
 
 Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-12-28.
 
-- [ ] One place that says what leaving a context does to each write (user, 2026-12-29)
+- [x] One place that says what leaving a context does to each write (user, 2026-12-29)
   - Why: about ten fixes of Phase 6 were of this kind (a shell, a forward, a drain or an answer that went on after its context was left).
   - Uses: `Op`, `leave_context`, `halt_drains`, `end_forwards`, `end_left_shells`, `say_late` (`src/main.rs`)
   - Produces: a `match` over every `Op` without a wildcard arm that says what leaving does to it (goes on and its answer is said, stops, is ended), used by `leave_context`, so a new `Op` does not compile until it is decided
   - Acceptance: one test goes through every `Op` and checks it; no behaviour changes, and no existing test changes
+  - Done as `on_leave` (`src/main.rs`): an edit, a restart and the like go on, a drain and its evictions stop, a shell and a forward end. `leave_context` uses it through `halt_drains`, which told every write before, although only a drain heeds it.
+  - Approved by the user (2026-12-29): `leaving_the_context_stops_its_drain_unless_the_user_did` now holds a drain; before, it held a restart. What it expects is the same.
+
+- [ ] A test of a drain that is left does not fail now and then (from the work on the box above, 2026-12-29)
+  - `leaving_before_an_eviction_was_sent_takes_it_back` (`src/evict.rs`) failed once in a full run, and 31 of 5219 times with 24 copies at once on 12 cores: the dry-run of the eviction was sent although k8rs was left at the read before it. A real eviction was never sent.
+  - Likely cause, from reading: `unless` (`src/ops.rs`) looks at the stop before and after the whole check, not between its read and its dry-run, so a stop that comes in the same poll as the answer of the read lets the dry-run go.
+  - Ask the user: (a) the check looks at the stop again before its dry-run; (b) the test allows a dry-run, which changes nothing in the cluster. (b) changes what the test expects.
+  - Acceptance: no failure in 5000 runs under the same load
 
 - [ ] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)
   - Why: exec and port-forward go by the pod's name; the port-forward read the uid afterwards, the shell did not until the Phase 6 closure.

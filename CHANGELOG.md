@@ -279,6 +279,7 @@
 - Split start_watchers into one watch_store call per store
 - Split apply_msg and describe_cronjob to the size limit
 - Give the $ line a command type that quotes every name
+- Decide in one place what leaving a context does to each write
 
 ### Tests
 

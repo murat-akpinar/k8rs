@@ -771,11 +771,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     };
     let (cluster, left) = (session.cluster(), session.left_dialog.clone());
     let mut tasks = session.op_tasks.borrow_mut();
-    // A drain waits for its last pod for up to two minutes after its context was left.
-    let holds_up = |t: &&mut OpTask| {
-        !(matches!(t.asked.0, Op::Drain { .. }) && t.step == Step::Send && is_left(session, t.id))
-    };
-    let before = tasks.last_mut().filter(holds_up);
+    let before = tasks.last_mut().filter(|t| holds_up(session, t));
     let before = before.and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
     check.inspect(|check| check.cut.abort());
@@ -816,6 +812,12 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         ends: false,
         answered: None,
     });
+}
+
+// A drain waits for its last pod for up to two minutes after its context was left.
+fn holds_up(session: &Session, task: &OpTask) -> bool {
+    let stops = on_leave(&task.asked.0) == OnLeave::Stops;
+    !(stops && task.step == Step::Send && is_left(session, task.id))
 }
 
 async fn wait_for(before: Option<oneshot::Receiver<()>>) {
@@ -945,10 +947,41 @@ fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[derive(Debug, PartialEq)]
+enum OnLeave {
+    // Its answer is said, see `say_late`.
+    GoesOn,
+    // Before its next call, see `halt_drains`; how far it came is said.
+    Stops,
+    // Also one that connects only afterwards, see `end_forwards`, `serve_forward` and
+    // `end_left_shells`. That it had opened is not said.
+    Ends,
+}
+
+// What leaving its context does to a write that was sent. Every write is named, so a new one does
+// not compile before this is decided for it.
+fn on_leave(op: &Op) -> OnLeave {
+    match op {
+        Op::RolloutRestart { .. }
+        | Op::RolloutUndo { .. }
+        | Op::Scale { .. }
+        | Op::Replace { .. }
+        | Op::DeletePod { .. }
+        | Op::Cordon { .. }
+        | Op::ApproveCsr { .. } => OnLeave::GoesOn,
+        Op::Drain { .. } | Op::Evict { .. } => OnLeave::Stops,
+        Op::Exec { .. } | Op::PortForward { .. } => OnLeave::Ends,
+    }
+}
+
 // By `Esc` one drain, by leaving its context or k8rs all of them; no other eviction is sent.
 fn halt_drains(session: &Session, id: Option<u64>, halt: Halt) {
     let tasks = session.op_tasks.borrow();
-    let meant = tasks.iter().filter(|t| id.is_none_or(|id| t.id == id));
+    // Leaving k8rs is told to every write: a shell or a forward that still opens gives up.
+    let heeds = |t: &OpTask| halt != Halt::Left || on_leave(&t.asked.0) == OnLeave::Stops;
+    let meant = tasks
+        .iter()
+        .filter(|t| id.is_none_or(|id| t.id == id) && heeds(t));
     for sender in meant.filter_map(|t| t.halt.as_ref()) {
         // A stop by the user stays theirs; leaving k8rs is by the user too, so it replaces both.
         sender.send_if_modified(|now| {
@@ -1073,7 +1106,7 @@ fn on_op(app: &mut App, session: &Session, id: u64, answer: OpAnswer) {
 fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
     let mark = match answer {
         // An opened forward is closed without a word.
-        OpAnswer::Sent(Ok(outcome)) if outcome.ok && matches!(op, Op::PortForward { .. }) => {
+        OpAnswer::Sent(Ok(outcome)) if outcome.ok && on_leave(op) == OnLeave::Ends => {
             return None;
         }
         OpAnswer::Refused(logged) => {
@@ -2850,6 +2883,7 @@ fn start_requests(app: &mut App, session: &Session) {
 mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
+    use crate::drain::PodRef;
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
@@ -3546,9 +3580,104 @@ mod tests {
             let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
             let (halt, halted) = watch::channel(before);
             running(&session, Step::Send, std::future::pending());
-            session.op_tasks.borrow_mut()[0].halt = Some(halt);
+            {
+                let task = &mut session.op_tasks.borrow_mut()[0];
+                task.halt = Some(halt);
+                task.asked.0 = Op::Drain {
+                    node: "n1".into(),
+                    uid: "u".into(),
+                };
+            }
             leave_context(&mut app, &session, "dev");
             assert_eq!(*halted.borrow(), wanted);
+        }
+    }
+
+    fn ops_that_go_on() -> [Op; 7] {
+        let restart = restart_web(1, Step::Send).op;
+        let target = || restart.workload().unwrap().clone();
+        let edited = || Edited(serde_json::json!({}).into());
+        let undo = Op::RolloutUndo {
+            target: target(),
+            pod: None,
+            to: None,
+        };
+        let scale = Op::Scale {
+            target: target(),
+            from: 2,
+            to: 3,
+            disks_go: false,
+        };
+        let edit = Op::Replace {
+            target: target(),
+            from: edited(),
+            object: edited(),
+        };
+        let delete = Op::DeletePod {
+            namespace: "lab".into(),
+            name: "web-1".into(),
+            uid: "u".into(),
+            gone: false,
+        };
+        let cordon = Op::Cordon {
+            node: "n1".into(),
+            uid: "u".into(),
+            cordon: true,
+        };
+        let approve = Op::ApproveCsr {
+            name: "csr-1".into(),
+            uid: "u".into(),
+            approval: None,
+        };
+        [restart.clone(), undo, scale, edit, delete, cordon, approve]
+    }
+
+    // Each write with the halt it gets when its context is left, and whether its success is said.
+    fn every_op() -> Vec<(Op, Halt, bool)> {
+        let drain = Op::Drain {
+            node: "n1".into(),
+            uid: "u".into(),
+        };
+        let evict = Op::Evict {
+            node: "n1".into(),
+            pod: PodRef {
+                namespace: "lab".into(),
+                name: "web-1".into(),
+                uid: "u".into(),
+            },
+        };
+        let others = [
+            (drain, Halt::Left, true),
+            (evict, Halt::Left, true),
+            (shell_op(), Halt::Go, false),
+            (forward_to(8080), Halt::Go, false),
+        ];
+        let go_on = ops_that_go_on().map(|op| (op, Halt::Go, true));
+        go_on.into_iter().chain(others).collect()
+    }
+
+    #[test]
+    fn leaving_the_context_does_to_each_write_what_was_decided_for_it() {
+        for (op, wanted, is_said) in every_op() {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            app.confirm_ids = 1;
+            let (halt, halted) = watch::channel(Halt::Go);
+            running(&session, Step::Send, std::future::pending());
+            {
+                let task = &mut session.op_tasks.borrow_mut()[0];
+                task.halt = Some(halt);
+                task.asked.0 = op.clone();
+            }
+            leave_context(&mut app, &session, "other");
+            assert_eq!(*halted.borrow(), wanted, "{op:?}");
+            assert!(!session.op_tasks.borrow()[0].handle.is_finished(), "{op:?}");
+            apply_msg(
+                &mut app,
+                &session,
+                Msg::Op(1, Box::new(answer(true, "Done."))),
+            );
+            assert_eq!(app.status.is_some(), is_said, "{op:?}");
         }
     }
 
