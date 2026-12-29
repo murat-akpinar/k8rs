@@ -619,6 +619,8 @@ impl Ops {
         }
         let (told, verdict) = match self.consequence(op).await {
             Ok(told) => {
+                // A stop that came with the answer of the read is seen before the dry-run goes out.
+                tokio::task::yield_now().await;
                 let op = as_told(op, &told);
                 let verdict = self.try_out(&op, told.patch()).await?;
                 (Some(told), verdict)
@@ -2806,6 +2808,47 @@ pub mod tests {
             };
             assert_eq!(runtime.block_on(unless(stop, work)), expected);
         }
+    }
+
+    // k8rs is left after the stop was looked at, and the pod is there before the check goes on.
+    #[test]
+    fn a_stop_that_comes_with_the_answer_of_the_read_is_seen_before_the_dry_run() {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let runtime = Runtime::new().unwrap();
+        let state = Arc::new((AtomicBool::new(false), AtomicBool::new(false)));
+        let (looked, look) = channel();
+        let seen = state.clone();
+        let (url, _requests) = stub_with(move |_| {
+            let (asked, left) = &*seen;
+            asked.store(true, SeqCst);
+            look.recv().unwrap();
+            left.store(true, SeqCst);
+            let pod = r#"{"metadata":{"namespace":"shop","name":"db-0","uid":"u-1","ownerReferences":
+                [{"apiVersion":"apps/v1","kind":"StatefulSet","name":"db","uid":"u-db","controller":true}]}}"#;
+            (200, pod)
+        });
+        let stop = std::future::poll_fn(|cx| {
+            let (asked, left) = &*state;
+            if left.load(SeqCst) {
+                return std::task::Poll::Ready(());
+            }
+            if asked.load(SeqCst) {
+                looked.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        });
+        let path = scratch("stop-with-answer");
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        let checked = runtime.block_on(unless(stop, ops.check(&evict())));
+        // The log is opened right before a dry-run is sent.
+        let begun = path.exists();
+        if begun {
+            clean(&path);
+        }
+        assert!(checked.is_none());
+        assert!(!begun, "the dry-run was begun after k8rs was left");
     }
 
     #[test]

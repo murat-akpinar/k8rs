@@ -2865,17 +2865,24 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Done as `on_leave` (`src/main.rs`): an edit, a restart and the like go on, a drain and its evictions stop, a shell and a forward end. `leave_context` uses it through `halt_drains`, which told every write before, although only a drain heeds it.
   - Approved by the user (2026-12-29): `leaving_the_context_stops_its_drain_unless_the_user_did` now holds a drain; before, it held a restart. What it expects is the same.
 
-- [ ] A test of a drain that is left does not fail now and then (from the work on the box above, 2026-12-29)
+- [x] A test of a drain that is left does not fail now and then (from the work on the box above, 2026-12-29)
   - `leaving_before_an_eviction_was_sent_takes_it_back` (`src/evict.rs`) failed once in a full run, and 31 of 5219 times with 24 copies at once on 12 cores: the dry-run of the eviction was sent although k8rs was left at the read before it. A real eviction was never sent.
   - Likely cause, from reading: `unless` (`src/ops.rs`) looks at the stop before and after the whole check, not between its read and its dry-run, so a stop that comes in the same poll as the answer of the read lets the dry-run go.
-  - Ask the user: (a) the check looks at the stop again before its dry-run; (b) the test allows a dry-run, which changes nothing in the cluster. (b) changes what the test expects.
+  - Decided by the user (2026-12-29): the check looks at the stop again before its dry-run; what the test expects stays. The cause above was confirmed by measuring: read, dry-run and the call were in one poll.
   - Acceptance: no failure in 5000 runs under the same load
+
+- [ ] A test of a port-forward does not fail when its free port is taken meanwhile (from the box above, 2026-12-29)
+  - `what_stands_in_the_way_is_said_before_anything_opens` (`src/forward.rs`) failed once in a full run while another full run was going, and about 1 in 100 times with 12 copies at once, with and without the change of the box above.
+  - Likely cause: `free_port` gives a port back before the test opens it, and another process takes it: 7 of the 21 failures printed "Port N is already in use". The 8 that failed at "was deleted and made again" do not print what was said; print it first.
+  - Uses: `free_port`, once in `src/forward.rs` and once in `src/main.rs`; the callers of both have the same gap
+  - Acceptance: what the test expects stays; no failure in 1000 runs with 12 copies at once
 
 - [ ] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)
   - Why: exec and port-forward go by the pod's name; the port-forward read the uid afterwards, the shell did not until the Phase 6 closure.
   - Uses: `Ops::exec`, `Ops::port_forward`, `Ops::tunnel`, `Ops::open_shell` (`src/ops.rs`)
   - Produces: one helper that connects and then reads the uid; `clippy.toml` or the module's visibility keeps `Api::exec` and `Api::portforward` out of every other function (`src/ops.rs` allows `disallowed_methods` as a whole today, so check first which of the two works)
   - `open_forward` makes a first connection without the read; decide whether it takes the helper too
+  - `open_forward` connects right after it read the pod, so a quit that comes with that answer is seen only after the connection was tried; `Ops::check` yields there (2026-12-29)
   - Acceptance: a unit test per caller with a pod made anew after the connection; no text changes
   - security-reviewer
 
