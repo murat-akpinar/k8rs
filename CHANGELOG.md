@@ -286,6 +286,7 @@
 - Split apply_msg and describe_cronjob to the size limit
 - Give the $ line a command type that quotes every name
 - Decide in one place what leaving a context does to each write
+- Connect to a pod in one way that reads its uid afterwards
 
 ### Tests
 

@@ -2878,7 +2878,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Cause confirmed (2026-12-29): all 427 failures in 4800 runs were a taken port, also those at "was deleted and made again". `free_port` now picks below the ports the system hands out and holds the UDP port of the same number until the process ends; one helper for both files. After it: 0 in 3000 runs.
   - Acceptance: what the test expects stays; no failure in 1000 runs with 12 copies at once
 
-- [ ] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)
+- [x] One way to connect to a pod, which reads its uid after the connection (user, 2026-12-29)
   - Why: exec and port-forward go by the pod's name; the port-forward read the uid afterwards, the shell did not until the Phase 6 closure.
   - Uses: `Ops::exec`, `Ops::port_forward`, `Ops::tunnel`, `Ops::open_shell` (`src/ops.rs`)
   - Produces: one helper that connects and then reads the uid; `clippy.toml` or the module's visibility keeps `Api::exec` and `Api::portforward` out of every other function (`src/ops.rs` allows `disallowed_methods` as a whole today, so check first which of the two works)
@@ -2886,6 +2886,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - `open_forward` connects right after it read the pod, so a quit that comes with that answer is seen only after the connection was tried; `Ops::check` yields there (2026-12-29)
   - Acceptance: a unit test per caller with a pod made anew after the connection; no text changes
   - security-reviewer
+  - Done as `Ops::connect` (`src/ops.rs`): it gives the connection together with the read of the uid (`StillIt`). A shell, the try of `open_forward` and each connection of an open forward use it.
+  - Found by `code-review`, both fixed with a test first: a silent cluster was waited for twice (20 s) before a forward was given up, now at most 12 s; the shorter read then missed that the pod of an open forward was gone, so an open one keeps its 10 s.
+  - Decided by recommendation (unattended run), user to review:
+    - What keeps other functions from `Api::exec` and `Api::portforward`. Visibility cannot: both are public methods of kube, and `src/ops.rs` needs `Api<Pod>` for other calls. `clippy.toml` can only when the exception for the whole file becomes one per writing function; those are new lint suppressions, so it was not done. Chosen: a test, `every_connection_to_a_pod_goes_through_connect`, which reads the source of `src/ops.rs`; the other files stay banned by `clippy.toml`. Open question: do you want the exceptions per function instead?
+    - `open_forward` takes the helper. Without it a pod made anew during the try would be told only at the first client.
+    - `open_forward` no longer reads the pod before its try, only after it. The other option was to keep that read, yield after it and read again: one more request, and the read count in `a_new_pod_with_the_same_name_gets_nothing` would have to change. Without the first read there is no answer for a quit to come with before the connection. The cost: a pod made anew under the same name gets one empty connection, as it already could from an open forward.
+    - After a failed connection the pod is still read, because "no longer exists" says more than the error. While it opens, that read gets what is left of the 10 s, and at least 2 s.
+    - Not changed, from the last `code-review`: when the connection is refused (no right to it) and the read right after it fails too, only the failed read is said. Trying again gives the reason. The other option, to say the refusal, would change what a user without the right to read pods is told today.
 
 - [x] What does k9s have that k8rs does not? (compared 2026-12-25)
   - Read: the README of k9s v0.60.0, the key bindings in its view sources, and its issues about write operations. `tmp/reference/PRIOR-ART.md` holds the earlier reading of its issues (2026-08-14).

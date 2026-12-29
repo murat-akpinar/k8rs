@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use futures::future::BoxFuture;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::certificates::v1::{
     CertificateSigningRequest, CertificateSigningRequestCondition,
@@ -554,6 +555,18 @@ pub struct Ops {
     audit: AuditLog,
 }
 
+// Why an object is not known to be the one that was chosen, as a sentence for the user.
+enum Astray {
+    // Or another one has its name now.
+    Gone(String),
+    Unread(String),
+}
+
+// A read that has to be awaited before the connection it came with is used.
+type StillIt<'a> = BoxFuture<'a, Result<(), Astray>>;
+
+// So the user does not wait twice for a silent cluster; an open forward has to know, and may wait.
+const LATE_READ: Duration = Duration::from_secs(2);
 const LABEL_MAX: usize = 60;
 const SHELL_BUFFER: usize = 64 * 1024;
 const FIELD_MANAGER: &str = "k8rs";
@@ -916,8 +929,8 @@ impl Ops {
         Ok(Some(outcome))
     }
 
-    // The line for its end is written by the `Shell`. The exec goes by the pod's name, so the pod is
-    // read again once it is made and before the shell gets the terminal.
+    // The line for its end is written by the `Shell`. An exec starts a program, so the pod is read
+    // before it too.
     // One that is read while k8rs is being left is given back unchecked: it is only ended then, never
     // given the terminal.
     pub async fn open_shell(
@@ -928,12 +941,12 @@ impl Ops {
         self.record(op, "sending")?;
         let opened = match self.consequence(op).await {
             Err(why) => Err(self.not_opened(op, Outcome::refused(why), "refused: ")),
-            Ok(_) => match self.exec(op).await {
-                Ok(process) => {
+            Ok(_) => match self.start_shell(op).await {
+                Ok((process, still_it)) => {
                     let shell = Shell::new(self.clone(), op.clone(), process);
-                    match unless_quit(halt, self.consequence(op)).await {
-                        None | Some(Ok(_)) => Ok(shell),
-                        Some(Err(why)) => {
+                    match unless_quit(halt, still_it).await {
+                        None | Some(Ok(())) => Ok(shell),
+                        Some(Err(Astray::Gone(why) | Astray::Unread(why))) => {
                             let over = shell.give_up(&End::Refused(why)).await;
                             Err(Outcome::refused(over.text))
                         }
@@ -954,6 +967,7 @@ impl Ops {
 
     // The line for its end is written by the `Forward`. The port is taken first, so one that is in
     // use costs no call, and the pod is reached once, so a missing right is said before it opens.
+    // Nothing goes through that connection, so the pod is read only after it.
     // Nothing when k8rs was left first.
     pub async fn open_forward(
         self: &Arc<Self>,
@@ -964,10 +978,11 @@ impl Ops {
         let opening = async {
             let refused = |why| (Outcome::refused(why), "refused: ");
             let listener = listen(op).await.map_err(refused)?;
-            self.consequence(op).await.map_err(refused)?;
-            let tried = self.port_forward(op).await;
-            tried.map_err(|err| (outcome(op, Err(err)), ""))?;
-            Ok(listener)
+            match self.port_forward(op, LATE_READ).await {
+                Ok(Ok(_)) => Ok(listener),
+                Ok(Err(err)) => Err((outcome(op, Err(err)), "")),
+                Err(Astray::Gone(why) | Astray::Unread(why)) => Err(refused(why)),
+            }
         };
         let Some(opened) = unless_quit(halt, opening).await else {
             self.cancel(op)?;
@@ -979,9 +994,21 @@ impl Ops {
         }))
     }
 
+    // The one way to a pod. A connection goes by the pod's name, so it comes with the read of the
+    // uid: nothing goes through before that says it is the pod that was chosen.
+    async fn connect<'a, T>(
+        &'a self,
+        op: &'a Op,
+        call: impl Future<Output = kube::Result<T>>,
+    ) -> kube::Result<(T, StillIt<'a>)> {
+        let made = within(API_TIMEOUT, call).await?;
+        Ok((made, Box::pin(self.still_it(op, API_TIMEOUT))))
+    }
+
     // A connection is cut once nothing came for as long as a watch may be quiet: that also ends one
-    // to a cluster that is no longer reached.
-    async fn port_forward(&self, op: &Op) -> kube::Result<Tunnel> {
+    // to a cluster that is no longer reached. The pod is read also when there is no connection: that
+    // it is gone says more than the error. `late` is what that read has at least.
+    async fn port_forward(&self, op: &Op, late: Duration) -> Result<kube::Result<Tunnel>, Astray> {
         let Op::PortForward {
             namespace,
             pod,
@@ -989,15 +1016,25 @@ impl Ops {
             ..
         } = op
         else {
-            return Err(kube::Error::Service("not a forward".into()));
+            return Ok(Err(kube::Error::Service("not a forward".into())));
         };
         let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
-        let made = within(API_TIMEOUT, pods.portforward(pod, &[*remote])).await;
-        made.map(Tunnel::new)
+        let began = Instant::now();
+        match self.connect(op, pods.portforward(pod, &[*remote])).await {
+            Ok((made, still_it)) => {
+                let tunnel = Tunnel::new(made);
+                still_it.await?;
+                Ok(Ok(tunnel))
+            }
+            Err(err) => {
+                let left = API_TIMEOUT.saturating_sub(began.elapsed());
+                self.still_it(op, left.max(late)).await?;
+                Ok(Err(err))
+            }
+        }
     }
 
-    // For one connection of a forward that is open. The connection goes by the pod's name, so the uid
-    // is read after it is made and before anything of the client goes through.
+    // For one connection of a forward that is open.
     pub async fn tunnel(&self, op: &Op) -> Result<Tunnel, Trouble> {
         let failed = |why: &str| {
             let name = op.object().label();
@@ -1006,15 +1043,14 @@ impl Ops {
                 without_lead(why)
             ))
         };
-        let made = self.port_forward(op).await;
-        match self.is_gone(op).await {
-            Ok(true) => Err(Trouble::PodGone),
-            Ok(false) => made.map_err(|err| failed(&outcome(op, Err(err)).message)),
-            Err(why) => Err(failed(&why)),
+        match self.port_forward(op, API_TIMEOUT).await {
+            Ok(made) => made.map_err(|err| failed(&outcome(op, Err(err)).message)),
+            Err(Astray::Gone(_)) => Err(Trouble::PodGone),
+            Err(Astray::Unread(why)) => Err(failed(&why)),
         }
     }
 
-    async fn exec(&self, op: &Op) -> kube::Result<AttachedProcess> {
+    async fn start_shell<'a>(&'a self, op: &'a Op) -> kube::Result<(AttachedProcess, StillIt<'a>)> {
         let Op::Exec {
             namespace,
             pod,
@@ -1030,7 +1066,8 @@ impl Ops {
             .max_stdin_buf_size(SHELL_BUFFER)
             .max_stdout_buf_size(SHELL_BUFFER);
         let pods = Api::<Pod>::namespaced(self.shells.clone(), namespace);
-        within(API_TIMEOUT, pods.exec(pod, command.clone(), &params)).await
+        self.connect(op, pods.exec(pod, command.clone(), &params))
+            .await
     }
 
     // What a drain would do to the node as it is now.
@@ -1061,11 +1098,24 @@ impl Ops {
 
     // Whether the object went, or another one has its name now.
     pub async fn is_gone(&self, op: &Op) -> Result<bool, String> {
+        match self.still_it(op, API_TIMEOUT).await {
+            Ok(()) => Ok(false),
+            Err(Astray::Gone(_)) => Ok(true),
+            Err(Astray::Unread(why)) => Err(why),
+        }
+    }
+
+    async fn still_it(&self, op: &Op, limit: Duration) -> Result<(), Astray> {
         let object = op.object();
         let read = api(&self.client, &object);
-        let read = within(API_TIMEOUT, read.get_metadata_opt(object.name)).await;
-        let found = read.map_err(|err| unread(&object, err))?;
-        Ok(found.is_none_or(|now| now.metadata.uid.as_deref() != Some(object.uid)))
+        let read = within(limit, read.get_metadata_opt(object.name)).await;
+        match read.map_err(|err| Astray::Unread(unread(&object, err)))? {
+            None => Err(Astray::Gone(gone(&object))),
+            Some(now) if now.metadata.uid.as_deref() != Some(object.uid) => {
+                Err(Astray::Gone(made_anew(&object)))
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     // Whether the object is gone or on its way out; also when that cannot be read.
@@ -2190,6 +2240,125 @@ pub mod tests {
             "No answer. It may have been done; then a sh is left in the container sidecar: \
              it runs no command and ends with the container.\ntimed out"
         );
+    }
+
+    fn forward() -> Op {
+        Op::PortForward {
+            namespace: "lab".into(),
+            pod: "web-1".into(),
+            uid: "u-1".into(),
+            remote: 80,
+            local: crate::forward::tests::free_port(),
+        }
+    }
+
+    // What `open_forward` said, the audit lines and the requests; `pod` answers the read.
+    fn refused_forward(
+        name: &str,
+        connection: (u16, &'static str),
+        pod: (u16, &'static str),
+    ) -> (String, Vec<String>, Vec<String>) {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(move |request| match request.contains("/portforward?") {
+            true => connection,
+            false => pod,
+        });
+        let path = scratch(name);
+        let ops = Arc::new(ops(&runtime, &url, AuditLog::new(Some(path.clone()))));
+        let op = forward();
+        let opened = runtime.block_on(ops.open_forward(&op, &watch::channel(Halt::Go).1));
+        let Some(Err(outcome)) = opened.unwrap() else {
+            panic!("it opened");
+        };
+        let lines = outcomes(&path);
+        clean(&path);
+        (outcome.message, lines, requests.try_iter().collect())
+    }
+
+    const NO_NODE: (u16, &str) = (
+        500,
+        r#"{"kind":"Status","status":"Failure","message":"no node","code":500}"#,
+    );
+    const NO_POD: (u16, &str) = (
+        404,
+        r#"{"kind":"Status","status":"Failure","reason":"NotFound","message":"pods \"web-1\" not found","code":404}"#,
+    );
+    const THE_POD: (u16, &str) = (200, r#"{"metadata":{"name":"web-1","uid":"u-1"}}"#);
+
+    #[test]
+    fn a_forward_that_does_not_open_says_first_what_is_wrong_with_the_pod() {
+        const NO_GET: (u16, &str) = (
+            403,
+            r#"{"kind":"Status","status":"Failure","reason":"Forbidden","message":"pods \"web-1\" is forbidden: User \"u\" cannot get resource \"pods\"","code":403}"#,
+        );
+        let gone = "lab/web-1 no longer exists.";
+        let denied = "You may not do this: 403, get pods in namespace lab.";
+        for (name, connection, pod, says, lead) in [
+            ("forward-gone", NO_POD, NO_POD, gone, "refused: "),
+            ("forward-get", NO_NODE, NO_GET, denied, "refused: "),
+            ("forward-500", NO_NODE, THE_POD, "Not done.\nno node", ""),
+        ] {
+            let (said, lines, _) = refused_forward(name, connection, pod);
+            assert_eq!(said, says);
+            let line = format!("{lead}{}", says.replace('\n', " "));
+            assert_eq!(lines, ["sending", &line]);
+        }
+    }
+
+    // A quit that came with the answer of a read before it would be seen only after the connection.
+    #[test]
+    fn a_forward_reads_its_pod_only_after_the_connection() {
+        let (_, _, requests) = refused_forward("forward-order", NO_NODE, THE_POD);
+        let asked: Vec<_> = requests
+            .iter()
+            .map(|request| request.contains("/portforward?"))
+            .collect();
+        assert_eq!(asked, [true, false], "{requests:?}");
+    }
+
+    #[test]
+    fn a_forward_to_a_cluster_that_is_silent_is_given_up_soon_after_the_connection() {
+        let runtime = Runtime::new().unwrap();
+        // It takes what comes and never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let ops = ops(&runtime, &url, AuditLog::new(None));
+        let op = forward();
+        let began = Instant::now();
+        let made = runtime.block_on(ops.port_forward(&op, LATE_READ));
+        let Err(Astray::Unread(why)) = made else {
+            panic!("the pod was read");
+        };
+        assert!(why.starts_with("lab/web-1 could not be read"), "{why}");
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(14), "it took {took:?}");
+    }
+
+    #[test]
+    fn an_open_forward_learns_that_its_pod_is_gone_also_from_a_slow_cluster() {
+        let runtime = Runtime::new().unwrap();
+        // One after the other: the read is answered 3 s after the connection was given up.
+        let (url, _requests) = stub_with(|request| {
+            if request.contains("/portforward?") {
+                std::thread::sleep(API_TIMEOUT + Duration::from_secs(3));
+            }
+            NO_POD
+        });
+        let ops = ops(&runtime, &url, AuditLog::new(None));
+        let made = runtime.block_on(ops.tunnel(&forward()));
+        assert_eq!(made.err(), Some(Trouble::PodGone));
+    }
+
+    // clippy.toml cannot ban two of the calls in the one file that may make the others.
+    #[test]
+    fn every_connection_to_a_pod_goes_through_connect() {
+        let source = include_str!("ops.rs");
+        let (code, _) = source.split_once("#[cfg(test)]").unwrap();
+        for call in ["exec", "portforward"] {
+            let named = |lead: &str| code.matches(&format!("{lead}{call}(")).count();
+            let made = (named("."), named("::"), named("self.connect(op, pods."));
+            assert_eq!(made, (1, 0, 1), "{call}");
+        }
     }
 
     #[test]

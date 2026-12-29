@@ -657,6 +657,17 @@ pub mod tests {
     }
 
     #[test]
+    fn a_forward_whose_pod_was_made_again_while_it_opened_does_not_open() {
+        let local = free_port();
+        let (said, lines) = refused("race-open", Pod::NewAtConnection(1), local);
+        let anew = "lab/web-1 was deleted and made again since you chose it. \
+            Close this and choose it again.";
+        assert_eq!(said, anew);
+        assert_eq!(lines, ["sending".to_owned(), format!("refused: {anew}")]);
+        assert!(Client::connect(("127.0.0.1", local)).is_err(), "closed");
+    }
+
+    #[test]
     fn the_answer_goes_on_after_the_client_closed_its_side() {
         let runtime = Runtime::new().unwrap();
         runtime.block_on(async {
