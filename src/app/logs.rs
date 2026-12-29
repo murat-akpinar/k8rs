@@ -327,11 +327,10 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
     let now = log_targets(pod).into_iter().find(|t| &t.name == name);
     Some(match now {
         Some(t) if t.restarts > view.target().restarts => EndReason::Restarted,
-        Some(LogTarget {
-            state: RunState::Ended(code),
-            ..
-        }) => EndReason::Exited(code),
-        _ => EndReason::Dropped,
+        Some(t) => t
+            .stopped_with()
+            .map_or(EndReason::Dropped, EndReason::Exited),
+        None => EndReason::Dropped,
     })
 }
 
@@ -344,13 +343,8 @@ fn all_ended(view: &LogView, now: &[LogTarget]) -> EndReason {
     let restarted = |(old, now): &(&LogTarget, Option<&LogTarget>)| {
         now.is_some_and(|now| now.restarts > old.restarts)
     };
-    // Between a crash and the next start it waits, with the end in its last state.
     let stopped = |(_, now): &(&LogTarget, Option<&LogTarget>)| {
-        now.is_some_and(|now| match now.state {
-            RunState::Running => false,
-            RunState::Waiting => now.last_exit.is_some(),
-            RunState::Ended(_) => true,
-        })
+        now.is_some_and(|now| now.stopped_with().is_some())
     };
     if pairs.iter().any(restarted) {
         EndReason::OneRestarted

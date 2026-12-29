@@ -318,6 +318,15 @@ impl LogTarget {
     pub fn has_run(&self) -> bool {
         self.state != RunState::Waiting || self.restarts > 0
     }
+
+    // Between a crash and the next start it waits, with the end in its last state.
+    pub fn stopped_with(&self) -> Option<i32> {
+        match self.state {
+            RunState::Running => None,
+            RunState::Waiting => self.last_exit,
+            RunState::Ended(code) => Some(code),
+        }
+    }
 }
 
 fn run_state(status: Option<&ContainerStatus>) -> (RunState, Option<String>) {

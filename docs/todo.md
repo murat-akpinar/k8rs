@@ -3553,7 +3553,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a server that is gone is still noticed
   - Acceptance (manual, `kind-k8rs`): `lab/with-volume` still says `● following` after six minutes
 
-- [ ] Log view: a single container in back-off has stopped, its connection did not drop
+- [x] Log view: a single container in back-off has stopped, its connection did not drop
   - Why: between a crash and the next start the container is `Waiting`, so `end_reason` (`src/app/logs.rs`) says `Dropped`. `all_ended` already reads the last state (`last_exit`).
   - Acceptance: a failing test first: followed, ended, now `CrashLoopBackOff` with the same restart count: `the container exited with code N`
 

@@ -288,6 +288,7 @@
 - Name Ctrl+C in a window too small while a text is typed
 - Name only the keys that work on Nodes and Pods without a row
 - Keep following a log that is quiet for five minutes
+- Say that a followed container in back-off exited
 
 ### Maintenance
 

@@ -5376,6 +5376,35 @@ mod tests {
     }
 
     #[test]
+    fn a_followed_container_in_back_off_exited_and_its_connection_did_not_drop() {
+        let mut app = on_pod(&["web run"], 24);
+        answer(&mut app, &["tick"]);
+        set_pod(&mut app, &["web wait"]);
+        let dropped = "── stream ended: the connection to the API server dropped · r resume ──";
+        let text = all_text(&app);
+        assert!(text.contains(dropped), "without a last run: {text}");
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        let web = &mut status.container_statuses.as_mut().unwrap()[0];
+        let ended = k8s_openapi::api::core::v1::ContainerStateTerminated {
+            exit_code: 42,
+            ..Default::default()
+        };
+        web.last_state = Some(k8s_openapi::api::core::v1::ContainerState {
+            terminated: Some(ended),
+            ..Default::default()
+        });
+        let text = all_text(&app);
+        let exited = "── stream ended: the container exited with code 42 · r resume ──";
+        assert!(text.contains(exited), "{text}");
+        container_restarted(&mut app);
+        let text = all_text(&app);
+        assert!(
+            text.contains("the container restarted · r resume"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn g_on_an_ended_log_never_shows_following_or_offers_to_pause() {
         let mut app = following(24);
         feed(&mut app, crate::app::LogEvent::Lines(lines_of("line", 100)));
