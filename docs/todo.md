@@ -2614,10 +2614,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - A lost line that the status line already showed. Options: (a) not said again, as for a cancel; (b) said on leaving too; (c) the missing line first in the status line. Taken: (b): one row of 80 columns cuts the reason off, so (a) could lose it, and (c) would cut off how the shell ended.
     - When the last line of a shell hangs. Options: (a) `no answer yet about …`; (b) `the audit log may have no line for the end of a shell`. Taken: (b): nothing else is still open.
 
-- [ ] A shell that cannot get the terminal back is ended by `leave_ops`
+- [x] A shell that cannot get the terminal back is ended by `leave_ops`
   - Found by the security review of "A shell's end that the audit log refuses is told on leaving", from reading, not reproduced; older than that box. When `enable_raw_mode` fails in `in_shell` (`src/main.rs`), it puts the shell back into `session.shell`. If `hand_over` then fails too, `give_shell` writes its own empty `shell` over it. The shell is dropped on the main thread: a refused line is not told, a disk that hangs holds up leaving without a limit, and the shell may stay in the container.
   - Reproduce it first with a test. Likely fix: put it back only when there is one.
   - Acceptance: a test where both fail: the shell is still in `session.shell`, and `leave_ops` ends it.
+  - security-reviewer
+  - Reproduced as it can really happen: the test runs itself again in the background of a terminal made by `script`, where the keys can be opened but the terminal cannot be set (EIO). Both calls of `enable_raw_mode` fail there.
+  - Decided by recommendation (unattended run), user to review:
+    - How the test makes both fail. Options: (a) take the decision out of `give_shell` into a function of its own and test that; (b) run the real `give_shell` where the terminal cannot be set. Taken: (b): no code only for the test, and it shows that the failure exists. It needs `script`, as `tests/hand_over.rs` does.
+    - The fix. Options: (a) put the shell back only when there is one; (b) `in_shell` borrows the shell and takes it only once the terminal is raw. Taken: (a): the smallest change, as the box suggests.
+
+- [ ] A second shell that connects does not displace one that still waits (from the security review of "A shell that cannot get the terminal back is ended by `leave_ops`", 2026-12-29)
+  - From reading, not reproduced; older than that box. `connect_shell` and `in_shell` (`src/main.rs`) write `session.shell` without looking whether a shell is in it. A second one may exist when `Msg::LoginGone` resets the context while the first is still connecting, and the user connects again and opens another. The one that is displaced has its audit line through `Drop`, but a refused line is not told, and its `sh` may stay in the container.
+  - Reproduce it first with a test; if it cannot happen, say why and close the box.
+  - Acceptance: a test with a shell in the slot and a second one that connects: both end with their line, and none is dropped without `give_up`.
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)

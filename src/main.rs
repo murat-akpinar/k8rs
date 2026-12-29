@@ -2231,9 +2231,12 @@ fn give_shell(
     });
     let ran = match ran {
         Ok(ran) => ran,
-        // k8rs ends with this error, and `leave_ops` ends a shell that did not run.
+        // k8rs ends with this error, and `leave_ops` ends a shell that did not run. `in_shell` may
+        // have put it back already.
         Err(err) => {
-            *lock(&session.shell) = shell;
+            if shell.is_some() {
+                *lock(&session.shell) = shell;
+            }
             return Err(err);
         }
     };
@@ -3679,6 +3682,81 @@ mod tests {
                 assert_told_once(told.as_deref(), refused, name);
                 remove_log(&t.log, refused);
             }
+        }
+    }
+
+    // Runs a test again in a terminal it may not set: in the background, with nobody in its session
+    // who could bring it to the front.
+    fn assert_passes_in_the_background(test: &str) {
+        const RUN: &str = r#"
+            sh -c 'set -m; {
+                until [ -e "$DIR/go" ]; do sleep 0.05; done
+                "$EXE" --exact "$TEST" --nocapture
+                echo $? > "$DIR/code.new"; mv "$DIR/code.new" "$DIR/code"
+            } < /dev/null > "$DIR/out" 2>&1 &'
+            : > "$DIR/go"
+            for i in $(seq 400); do [ -e "$DIR/code" ] && break; sleep 0.05; done
+            cat "$DIR/out"; exit "$(cat "$DIR/code")""#;
+        let dir = std::env::temp_dir().join(format!("k8rs-background-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let ran = std::process::Command::new("script")
+            .args(["-qfec", RUN, "/dev/null"])
+            .env("DIR", &dir)
+            .env("EXE", std::env::current_exe().unwrap())
+            .env("TEST", test)
+            .env("SHELL", "/bin/sh")
+            .env(IN_BACKGROUND, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        for file in ["go", "out", "code"] {
+            let _ = std::fs::remove_file(dir.join(file));
+        }
+        std::fs::remove_dir(&dir).unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    const IN_BACKGROUND: &str = "K8RS_TEST_IN_BACKGROUND";
+
+    #[test]
+    fn a_shell_that_cannot_get_the_terminal_back_is_ended_on_leaving() {
+        if std::env::var_os(IN_BACKGROUND).is_none() {
+            let test = "tests::a_shell_that_cannot_get_the_terminal_back_is_ended_on_leaving";
+            return assert_passes_in_the_background(test);
+        }
+        // So the shell gets its keys, and then neither it nor k8rs the terminal.
+        assert!(tty::keys().is_ok());
+        assert!(enable_raw_mode().is_err());
+        for refused in [true, false] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let t = open_on_slow_disk(&format!("no-terminal-{refused}"), Duration::ZERO);
+            if refused {
+                refuse_lines(&t.log);
+            }
+            *lock(&session.shell) = Some((1, t.shell));
+            let screen = CrosstermBackend::new(std::io::stdout());
+            let mut terminal = ratatui::Terminal::new(screen).unwrap();
+            // One that has stopped: its end of the channel is gone.
+            let mut reader = TerminalReader {
+                tx: mpsc::channel().0,
+                state: Arc::new(AtomicU8::new(STOPPED)),
+                over: mpsc::channel().1,
+            };
+            let (_tx, rx) = mpsc::channel();
+            let gave = give_shell(&mut terminal, &mut reader, &mut app, &session, &rx);
+            std::mem::forget(terminal);
+            assert!(gave.is_err());
+            assert!(lock(&session.shell).is_some(), "the shell is lost");
+            let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+            assert!(lock(&session.shell).is_none());
+            assert_told_once(told.as_deref(), refused, "no-terminal");
+            if !refused {
+                assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
+            }
+            remove_log(&t.log, refused);
         }
     }
 
