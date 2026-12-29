@@ -352,6 +352,7 @@ impl CertRow {
 mod tests {
     use super::*;
     use crate::certs::CertInfo;
+    use crate::k8s::slim_csr;
     use k8s_openapi::serde_json::{Value, from_value, json};
 
     fn now() -> Timestamp {
@@ -448,6 +449,36 @@ mod tests {
             sentence("example.com/s"),
             "Waiting for approval: eve asks example.com/s for a certificate."
         );
+    }
+
+    // As the report gets it: the watch keeps only what `slim_csr` leaves.
+    #[test]
+    fn a_requester_with_a_hidden_character_is_not_told_as_another_account() {
+        for (name, told) in [
+            ("helpdesk", "helpdesk"),
+            ("helpdesk\u{200b}", r"helpdesk\u{200b}"),
+            ("help\u{1b}desk", r"help\u{1b}desk"),
+            ("helpdesk ", r"helpdesk\u{20}"),
+            // Typed like this, and with a backslash before the hidden one.
+            (r"helpdesk\u{200b}", r"helpdesk\\u{200b}"),
+            ("helpdesk\\\u{200b}", r"helpdesk\\\u{200b}"),
+            (r"CORP\jane", r"CORP\jane"),
+            ("Jörg Müller", "Jörg Müller"),
+        ] {
+            let mut sent = csr("c", CLIENT_SIGNER, json!({}));
+            sent.spec.username = Some(name.into());
+            let row = CertRow::Csr(csr_rows(&[slim_csr(&sent)]).remove(0));
+            let summary = row.summary(now());
+            assert_eq!(
+                summary.sentence.text(now()),
+                format!("Waiting for approval: {told} asks for a client certificate.")
+            );
+            let fact = &summary.facts[0];
+            assert_eq!(
+                (fact.label, fact.value.text(now())),
+                ("Requester", told.into())
+            );
+        }
     }
 
     #[test]

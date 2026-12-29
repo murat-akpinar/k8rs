@@ -19,6 +19,8 @@ use kube::api::ApiResource;
 use kube::core::DynamicObject;
 use kube::{Api, Client, Resource};
 
+use crate::audit::name_on_screen;
+
 use super::failure::Loaded;
 use super::gateway::{items, text_at};
 use super::watch::by_key;
@@ -259,13 +261,15 @@ fn slim_backend(backend: &IngressBackend) -> IngressBackend {
     }
 }
 
-// Of the issued certificate only its presence is kept, as empty bytes.
+// Of the issued certificate only its presence is kept, as empty bytes. The sender is kept as the
+// screen tells it: later nobody could say that something was hidden in it.
 pub fn slim_csr(csr: &CertificateSigningRequest) -> CertificateSigningRequest {
     let status = csr.status.as_ref();
     let issued = status
         .and_then(|s| s.certificate.as_ref())
         .filter(|c| !c.0.is_empty());
     let conditions = status.and_then(|s| s.conditions.as_ref());
+    let username = csr.spec.username.as_deref();
     CertificateSigningRequest {
         metadata: ObjectMeta {
             uid: csr.metadata.uid.clone(),
@@ -273,7 +277,7 @@ pub fn slim_csr(csr: &CertificateSigningRequest) -> CertificateSigningRequest {
             ..name_only(&csr.metadata)
         },
         spec: CertificateSigningRequestSpec {
-            username: csr.spec.username.as_deref().map(bounded),
+            username: username.map(|name| bounded(&name_on_screen(name))),
             signer_name: bounded(&csr.spec.signer_name),
             ..CertificateSigningRequestSpec::default()
         },

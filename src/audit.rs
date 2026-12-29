@@ -64,6 +64,16 @@ pub fn escape_hidden(text: &str) -> String {
         .collect()
 }
 
+// The same for the screen, where a name without anything hidden stays as kubectl shows it.
+// Backslashes are doubled only where one could be taken for such an escape, not in `CORP\jane`. Only
+// for a raw name: a second time doubles them again.
+pub fn name_on_screen(name: &str) -> String {
+    match hides_something(name) || name.contains(r"\u{") {
+        true => escape_hidden(&name.replace('\\', r"\\")),
+        false => name.to_owned(),
+    }
+}
+
 pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let (xdg, home) = (env("XDG_STATE_HOME"), env("HOME"));
     let dir = user_dir(xdg.as_deref(), home.as_deref(), ".local/state")?;

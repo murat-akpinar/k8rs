@@ -8,7 +8,7 @@ use x509_parser::asn1_rs::{Any, Class, FromDer, Tag};
 use x509_parser::pem::Pem;
 
 use crate::app::hard_wrap;
-use crate::audit::escape_hidden;
+use crate::audit::name_on_screen;
 use crate::cert_report::{CLIENT_SIGNER, CsrState, csr_state};
 use crate::k8s::{MAX_ERROR_CHARS, bounded, hides_something, unseen};
 use crate::ops::node_label;
@@ -400,18 +400,14 @@ pub fn consequence(signer: &str, user: &str) -> String {
     }
 }
 
-// Not in the certificate, so a hidden character is written out instead of refused. Backslashes are
-// doubled only where one could be taken for such an escape: `CORP\jane` stays as it is.
+// Not in the certificate, so a hidden character is written out instead of refused.
 fn sender(name: &str) -> String {
     let last = |text: &str, room: usize| {
         let cut = text.chars().count().saturating_sub(room);
         text.chars().skip(cut).collect::<String>()
     };
     let hides = hides_something(name);
-    let told = match hides || name.contains(r"\u{") {
-        true => escape_hidden(&name.replace('\\', r"\\")),
-        false => name.to_owned(),
-    };
+    let told = name_on_screen(name);
     if !hides || told.chars().count() <= NAME_ROOM {
         // The dialog keeps the end of a long one.
         return bounded(&last(&told, MAX_ERROR_CHARS));
