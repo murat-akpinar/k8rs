@@ -13,7 +13,7 @@ use super::workloads::{Identity, identity};
 
 const UNSET: &str = "<unset>";
 const TERMINATING: &str = "Terminating";
-const BETA_CLASS: &str = "volume.beta.kubernetes.io/storage-class";
+pub const BETA_CLASS: &str = "volume.beta.kubernetes.io/storage-class";
 const DEFAULT_CLASS: [&str; 2] = [
     "storageclass.kubernetes.io/is-default-class",
     "storageclass.beta.kubernetes.io/is-default-class",

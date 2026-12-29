@@ -263,6 +263,38 @@ fn describe_never_shows_a_recorded_command_or_a_zipped_copy() {
     assert_eq!(kept.keys().collect::<Vec<_>>(), ["team"]);
 }
 
+#[test]
+fn describe_shows_only_the_annotation_keys_of_what_a_gateway_made() {
+    let mut meta: ObjectMeta = from_value(json!({
+        "name": "front-istio",
+        "labels": {"gateway.networking.k8s.io/gateway-name": "front"},
+        "annotations": {"team": "made-up=core"}
+    }))
+    .unwrap();
+    let notes = |meta: &ObjectMeta| {
+        let rows = meta_section(meta, now()).1.into_iter();
+        let notes = rows.filter(|(k, _)| k == "Annotation").map(|(_, v)| v);
+        notes.collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&meta), ["team"]);
+    trim_meta(&mut meta);
+    let held = meta.annotations.clone().unwrap();
+    assert_eq!(held, [("team".to_owned(), String::new())].into());
+    assert_eq!(notes(&meta), ["team"]);
+}
+
+#[test]
+fn a_claim_a_gateway_made_keeps_the_class_its_annotation_names() {
+    let claim: PersistentVolumeClaim = from_value(json!({"metadata": {
+        "name": "data",
+        "labels": {"gateway.networking.k8s.io/gateway-name": "front"},
+        "annotations": {"volume.beta.kubernetes.io/storage-class": "fast"}
+    }}))
+    .unwrap();
+    let view = describe_pvc(&whole(&claim), &[], now());
+    assert_eq!(value(rows(&view, ""), "StorageClass"), "fast");
+}
+
 fn requirement(key: &str, op: &str, values: &[&str]) -> LabelSelectorRequirement {
     LabelSelectorRequirement {
         key: key.into(),

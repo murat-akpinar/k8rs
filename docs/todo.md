@@ -2809,10 +2809,12 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Checked in Istio's source (1.24.0, 1.27.0, master), not run: `extractInfrastructureMetadata` (`deploymentcontroller.go`) returns the Gateway's own annotations when `spec.infrastructure.annotations` is not set, and the `kube-gateway.yaml` template puts them on the Service. Since 1.27 `PILOT_ENABLE_GATEWAY_API_COPY_LABELS_ANNOTATIONS` can turn it off; it is on by default.
   - Options: (a) hide them on all three kinds; (b) only on a Gateway; (c) leave them visible. Taken (user, 2026-12-29): (a), the same rule as an Ingress and a Service: the YAML shows the keys, and the values after `v`; describe shows the keys only.
 
-- [ ] Decide: hide the annotation values of a Deployment, its pod template, a Pod and an HPA too? (from the code review of the box above, 2026-12-29)
+- [x] Decide: hide the annotation values of a Deployment, its pod template, a Pod and an HPA too? (from the code review of the box above, 2026-12-29)
   - Istio's `kube-gateway.yaml` template (master, read, not run) puts the same Gateway annotations on the Deployment, its pod template and the HorizontalPodAutoscaler as on the Service, so a value hidden on the Gateway and the Service is still shown there, and on the Pods made from it.
   - Ask the user: (a) hide them on every workload and Pod; (b) only on objects a Gateway made (their owner is a Gateway; a Pod's owner is a ReplicaSet, so find another mark first); (c) leave them visible. (a) also hides harmless ones, such as `deployment.kubernetes.io/revision`.
   - Acceptance: the user's answer; if yes, a unit test per kind, hidden and revealed, and `docs/screens.md`
+  - Found: the same template sets the label `gateway.networking.k8s.io/gateway-name` on all of them, the pod template included, so (b) needs no owner. Taken (user, 2026-12-29): (b), by that label.
+  - Still shown, accepted: the objects of a controller that does not set the label, and, in the changes of an edit that removes the label, the values on the new side; the user has just had them in the editor.
   - security-reviewer
 
 - [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")

@@ -10,8 +10,8 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::{
-    KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text, selects_pod,
-    strip_control,
+    BETA_CLASS, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text,
+    selects_pod, strip_control,
 };
 use crate::rules::explain_pod;
 use crate::ui::{fit_text, format_age};
@@ -48,6 +48,8 @@ const COPY_MARKS: [&str; 8] = [
     "\"args\":[",
     "\"httpHeaders\":[{",
 ];
+// On what a controller makes from a Gateway; Istio copies the Gateway's own annotations there too.
+const MADE_FROM_GATEWAY: &str = "gateway.networking.k8s.io/gateway-name";
 const NONE: &str = "none";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 // A node condition that is bad when it is "True"; Ready is the other way round.
@@ -114,6 +116,12 @@ pub fn is_hidden_annotation(key: &str, value: &str) -> bool {
         || (value.starts_with(['{', '[']) && holds_copy(value))
 }
 
+// Whether the annotation values need `v`, as they do on the Gateway itself.
+pub fn is_made_from_gateway(meta: &ObjectMeta) -> bool {
+    let labels = meta.labels.as_ref();
+    labels.is_some_and(|l| l.contains_key(MADE_FROM_GATEWAY))
+}
+
 // Many JSON writers put spaces or line breaks between the tokens; the marks have none.
 fn holds_copy(json: &str) -> bool {
     let json: String = json.split_ascii_whitespace().collect();
@@ -122,7 +130,8 @@ fn holds_copy(json: &str) -> bool {
 
 // --- START FEATURE: describe-meta ---
 // Name, namespace, creation time, labels and annotations of any object. An annotation that
-// can repeat a hidden value (`is_hidden_annotation`) is never shown.
+// can repeat a hidden value (`is_hidden_annotation`) is never shown, and of what a Gateway made
+// only the keys are.
 pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
     let name = meta.name.as_deref().unwrap_or_default();
     let mut rows = vec![row("Name", name)];
@@ -134,9 +143,15 @@ pub fn meta_section(meta: &ObjectMeta, now: Timestamp) -> Section {
     if let Some(labels) = meta.labels.as_ref().filter(|l| !l.is_empty()) {
         rows.push(row("Labels", &pairs(labels)));
     }
+    let keys_only = is_made_from_gateway(meta);
     let annotations = meta.annotations.iter().flatten();
     for (key, value) in annotations.filter(|(k, v)| !is_hidden_annotation(k, v)) {
-        rows.push(row("Annotation", &format!("{key}={value}")));
+        let note = if keys_only {
+            key.clone()
+        } else {
+            format!("{key}={value}")
+        };
+        rows.push(row("Annotation", &note));
     }
     (String::new(), rows)
 }
@@ -178,13 +193,21 @@ pub fn selector_text(selector: &LabelSelector) -> String {
 }
 
 // What a describe view keeps of an object's metadata: an annotation that can
-// repeat a hidden value is dropped, and the others are cut to a bounded size.
+// repeat a hidden value is dropped, and the others are cut to a bounded size, or emptied on what a
+// Gateway made, all but the class name a claim's `StorageClass` row is read from.
 pub fn trim_meta(meta: &mut ObjectMeta) {
+    let empty = is_made_from_gateway(meta);
     let Some(annotations) = meta.annotations.as_mut() else {
         return;
     };
     annotations.retain(|k, v| !is_hidden_annotation(k, v));
-    annotations.values_mut().for_each(|v| *v = bounded(v));
+    for (key, value) in annotations {
+        *value = if empty && key != BETA_CLASS {
+            String::new()
+        } else {
+            bounded(value)
+        };
+    }
 }
 
 // --- START FEATURE: mask-env ---

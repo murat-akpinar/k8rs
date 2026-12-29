@@ -17,7 +17,7 @@ use k8s_openapi::serde_json::Value;
 use kube::Resource;
 use kube::core::DynamicObject;
 
-use crate::describe::{is_hidden_annotation, mask_env_with, mask_list};
+use crate::describe::{is_hidden_annotation, is_made_from_gateway, mask_env_with, mask_list};
 use crate::k8s::{LOG_LINE_MAX, cut_line, hide_in_message, strip_control};
 
 const TAB: &str = "    ";
@@ -34,9 +34,9 @@ fn hide_volume_settings(spec: &mut PodSpec) {
     for volume in spec.volumes.iter_mut().flatten() {
         let claim = volume.ephemeral.as_mut();
         let claim = claim.and_then(|e| e.volume_claim_template.as_mut());
-        claim
-            .and_then(|c| c.metadata.as_mut())
-            .map(drop_hidden_annotations);
+        if let Some(meta) = claim.and_then(|c| c.metadata.as_mut()) {
+            hide_annotations(meta, false);
+        }
         hide(
             volume
                 .csi
@@ -86,12 +86,16 @@ fn health_messages(
     all.filter_map(|c| c.message.as_mut())
 }
 
-fn drop_hidden_annotations(meta: &mut ObjectMeta) {
+// `all`: also the values of those that repeat nothing.
+fn hide_annotations(meta: &mut ObjectMeta, all: bool) {
     if let Some(notes) = meta.annotations.as_mut() {
         notes.retain(|k, v| !is_hidden_annotation(k, v));
         if notes.is_empty() {
             meta.annotations = None;
         }
+    }
+    if all || is_made_from_gateway(meta) {
+        hide(meta.annotations.as_mut());
     }
 }
 
@@ -392,13 +396,10 @@ pub fn shown<K: Shown>(obj: &K, reveal: bool) -> K {
     let mut obj = obj.clone();
     obj.meta_mut().managed_fields = None;
     if !reveal {
-        drop_hidden_annotations(obj.meta_mut());
-        obj.inner_metas_mut()
-            .into_iter()
-            .for_each(drop_hidden_annotations);
-        if K::HIDES_ANNOTATIONS {
-            hide(obj.meta_mut().annotations.as_mut());
-        }
+        let all = K::HIDES_ANNOTATIONS || is_made_from_gateway(obj.meta());
+        hide_annotations(obj.meta_mut(), all);
+        let inner = obj.inner_metas_mut().into_iter();
+        inner.for_each(|m| hide_annotations(m, all));
         obj.mask_values();
         for message in obj.messages_mut() {
             *message = hide_in_message(message, HIDDEN);

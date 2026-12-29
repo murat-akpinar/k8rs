@@ -759,3 +759,52 @@ fn annotation_values_of_kinds_that_take_settings_there_are_hidden_until_revealed
 fn an_ingress_without_annotations_has_nothing_to_reveal() {
     assert!(!yaml_doc::<Ingress, false>(&Ingress::default()).hidden);
 }
+
+// Istio puts a Gateway's own annotations on the objects it makes from it, and this label with them.
+#[test]
+fn annotation_values_of_what_a_gateway_made_are_hidden_until_revealed() {
+    fn meta(label: &str) -> serde_json::Value {
+        json!({"labels": {label: "front"}, "annotations": {"team": "made-up-team"}})
+    }
+    fn check<K: Shown + k8s_openapi::serde::de::DeserializeOwned>(
+        object: fn(serde_json::Value) -> serde_json::Value,
+        values: usize,
+    ) {
+        let made: K = from_value(object(meta("gateway.networking.k8s.io/gateway-name"))).unwrap();
+        let hidden = yaml_doc::<K, false>(&made);
+        let all = text(&hidden);
+        assert!(hidden.hidden && !all.contains("made-up"), "{all}");
+        assert_eq!(all.matches(&format!("team: {HIDDEN}")).count(), values);
+        let open = text(&yaml_doc::<K, true>(&made));
+        assert_eq!(open.matches("made-up-team").count(), values, "{open}");
+
+        let other: K = from_value(object(meta("app"))).unwrap();
+        let doc = yaml_doc::<K, false>(&other);
+        let all = text(&doc);
+        assert!(!doc.hidden, "{all}");
+        assert_eq!(all.matches("team: made-up-team").count(), values, "{all}");
+    }
+    let workload = |m: serde_json::Value| {
+        json!({"metadata": m, "spec": {
+            "selector": {}, "serviceName": "web", "template": {"metadata": m}
+        }})
+    };
+    check::<Deployment>(workload, 2);
+    check::<StatefulSet>(workload, 2);
+    check::<DaemonSet>(workload, 2);
+    check::<Pod>(|m| json!({"metadata": m}), 1);
+    check::<HorizontalPodAutoscaler>(|m| json!({"metadata": m}), 1);
+}
+
+#[test]
+fn a_template_is_hidden_when_only_its_workload_says_a_gateway_made_it() {
+    let notes = json!({"team": "made-up-team"});
+    let labels = json!({"gateway.networking.k8s.io/gateway-name": "front"});
+    let made: Deployment = from_value(json!({
+        "metadata": {"labels": labels},
+        "spec": {"selector": {}, "template": {"metadata": {"annotations": notes}}}
+    }))
+    .unwrap();
+    let all = text(&yaml_doc::<Deployment, false>(&made));
+    assert!(all.contains(&format!("team: {HIDDEN}")), "{all}");
+}
