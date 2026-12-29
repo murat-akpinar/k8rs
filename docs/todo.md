@@ -3742,10 +3742,16 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Why: found by the security review of the box "Copy the name of the selected object", read in the code, not tried. `apply_kind` (`src/app/resources.rs`), `row_keys` (`src/app.rs`) and `CertRow::title` (`src/cert_report.rs`) tell rows apart by the cleaned name. A change or a deletion of the ClusterRole `good\u200b` would also take away the row of `good`, and a new list can move the selection from one to the other.
   - Acceptance: a failing test first: both roles are listed, one is deleted, the other stays and stays selected; the same for two requests
 
-- [ ] The audit line of a request whose name was changed for the log
+- [x] The audit line of a request whose name was changed for the log
   - Why: found by the security review of the box "The `$` line of an object whose name is not the one on the screen", read in the code, not tried. `audit_line` (`src/audit.rs`) cleans every field with `cut_line`, so an approval of `good\u200b` is logged with the name `good` and `kubectl certificate approve 'good'`: the record of another request.
-  - Decide first (user): write the characters that are taken out as visible escapes (`good\u{200b}`), or add the uid of the object to such a line.
+  - Decided (user, 2026-12-29): the characters that are taken out are written as visible escapes (`good\u{200b}`), in the name and in the command; not the uid.
   - Acceptance: a failing test first on `audit_line`, with a request named `good\u200b`; `no_field_can_forge_a_line_or_a_column` stays as it is
+
+- [ ] A name with an unseen character that is not taken out looks like another name
+  - Why: found by the security review of the box "The audit line of a request whose name was changed for the log", read in the code, not tried. `misleads` (`src/k8s.rs`) lists U+180E but not U+180B to U+180D, U+180F, U+17B4, U+17B5 and U+1D173 to U+1D17A, and `strip_control` keeps a joiner after a letter that is not ASCII. So `good\u{180b}` and `grü\u{200d}` stand on the screen and in the audit log as they are and read as `good` and `grü`. The bytes in the log differ.
+  - Uses: `shown` and `BLANKS` (`src/approve.rs`), which already refuse such text in a certificate; `escape_hidden` (`src/audit.rs`)
+  - Decide first (user): only write them out in the audit log, or also take the missing characters out on the screen. Joiners are spelling in Persian and Hindi, so the screen keeps those.
+  - Acceptance: a failing test first with `good\u{180b}` and `grü\u{200d}` in the audit log; `strip_control_keeps_joiners_between_letters` stays as it is
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)

@@ -28,7 +28,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::approve::{Approval, approval};
-use crate::audit::{AuditEntry, AuditLog};
+use crate::audit::{AuditEntry, AuditLog, escape_hidden};
 use crate::changes::{Changes, first_pod, settings, told};
 use crate::delete;
 use crate::drain::{NodeDrain, PodRef, would_be_lost};
@@ -1207,8 +1207,9 @@ impl Ops {
             context: self.context.clone(),
             namespace: object.namespace.map(Into::into),
             kind: object.kind().into(),
-            name: object.name.into(),
-            kubectl: op.kubectl().to_string(),
+            // Doubled, so that a name with a backslash cannot pass for an escaped one.
+            name: escape_hidden(&object.name.replace('\\', r"\\")),
+            kubectl: escape_hidden(op.kubectl().as_ref()),
             about: op.about(),
             outcome: outcome.replace('\n', " "),
         };
@@ -2554,6 +2555,45 @@ pub mod tests {
             }
         }
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_name_changed_for_the_log_is_not_recorded_as_another_name() {
+        let runtime = Runtime::new().unwrap();
+        for (i, (name, shown, word)) in [
+            ("good", "good", "good"),
+            ("good\u{200b}", r"good\u{200b}", r"'good\u{200b}'"),
+            (
+                "a\tb\n\u{202e}c",
+                r"a\u{9}b\u{a}\u{202e}c",
+                r"'a\u{9}b\u{a}\u{202e}c'",
+            ),
+            // Nothing is taken out of it.
+            ("grün", "grün", "'grün'"),
+            // A name that only looks like an escape.
+            (r"good\u{200b}", r"good\\u{200b}", r"'good'\\'u{200b}'"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = scratch(&format!("escaped-{i}"));
+            let ops = ops(
+                &runtime,
+                "http://127.0.0.1:1",
+                AuditLog::new(Some(path.clone())),
+            );
+            let op = Op::ApproveCsr {
+                name: name.into(),
+                uid: "u-1".into(),
+                approval: None,
+            };
+            ops.cancel(&op).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let columns: Vec<&str> = text.trim_end().split('\t').skip(4).collect();
+            let command = format!("kubectl certificate approve {word}");
+            assert_eq!(columns, [shown, &command, "cancelled"]);
+            clean(&path);
+        }
     }
 
     #[test]

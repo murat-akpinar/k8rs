@@ -299,6 +299,7 @@
 - Do not offer the run on screen as the previous one after a restart
 - Show the list command when a name was changed for the screen
 - Keep rows apart whose names look the same on screen
+- Write out the hidden characters of a name in the audit log
 
 ### Maintenance
 
