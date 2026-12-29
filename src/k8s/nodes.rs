@@ -6,6 +6,7 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::jiff::Timestamp;
 use kube::{Api, Client};
 
+use super::label_filter::bounded_labels;
 use super::{Counts, bounded, for_each_page, summarise};
 
 const ROLE_PREFIX: &str = "node-role.kubernetes.io/";
@@ -53,6 +54,8 @@ pub struct NodeRow {
     pub addresses: Vec<String>,
     pub taints: Vec<String>,
     pub labels: Vec<String>,
+    // For the `/` filter only; the popup draws `labels`.
+    pub label_map: BTreeMap<String, String>,
 }
 
 fn or_unknown(s: &str) -> String {
@@ -132,6 +135,7 @@ impl From<&Node> for NodeRow {
             addresses: shown_addresses(&addresses),
             taints: taints(node),
             labels: labels.iter().map(|(k, v)| bounded(&label(k, v))).collect(),
+            label_map: bounded_labels(Some(&labels)),
         }
     }
 }
@@ -345,6 +349,9 @@ mod tests {
                 "node-role.kubernetes.io/control-plane"
             ]
         );
+        let by_key = |k: &str| row.label_map.get(k).map(String::as_str);
+        assert_eq!(by_key("kubernetes.io/os"), Some("linux"));
+        assert_eq!(by_key("node-role.kubernetes.io/control-plane"), Some(""));
         assert!(row.taints.is_empty());
     }
 

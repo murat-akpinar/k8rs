@@ -169,6 +169,7 @@
 - Search in the describe view
 - Search in the YAML view
 - Filter the nodes by name
+- Filter pods and nodes by label
 
 ### Fixes
 

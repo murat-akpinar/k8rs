@@ -21,6 +21,7 @@ mod yaml;
 use std::borrow::Cow;
 use std::ops::Range;
 
+use kube::core::Expression;
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
@@ -37,7 +38,7 @@ use crate::app::{
     offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, restart_owner,
     selected_subject, shown_status, undo_offer, visible_nodes,
 };
-use crate::k8s::{ShellCommand, filtered_command, named_command, strip_control};
+use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
@@ -115,7 +116,7 @@ fn command(app: &App) -> ShellCommand {
                 &[&node.name],
                 ShellCommand::default(),
             ),
-            _ => filtered_command("kubectl get nodes -o wide".into(), &app.node_filter),
+            _ => filtered_list("kubectl get nodes -o wide".into(), &app.node_filter),
         },
         Tab::Pods => pods::command(app),
         Tab::Problems => problems::command(app),
@@ -595,6 +596,41 @@ fn draw_current(frame: &mut Frame, area: Rect, line: Option<u64>, first: u64, t:
 const PROMPT_FRAME: usize = 4;
 
 // The `/` prompt in the last row of `inner`; `note` says what it found.
+fn draw_filter_prompt(frame: &mut Frame, inner: Rect, (text, typing): (&str, bool), t: &Theme) {
+    let note = match text.is_empty() {
+        true => "a name, or a label: app=web",
+        false => "",
+    };
+    draw_prompt(frame, inner, (text, typing), note, t);
+}
+
+// `kind` is one row of the list: "pod".
+fn no_match_lines(kind: &str, filter: &str) -> Vec<(String, bool)> {
+    let whole = "A label needs its whole value: app=web.";
+    let mut lines = match RowFilter::of(filter) {
+        RowFilter::Name(name) => vec![(format!("No {kind} name contains \"{name}\"."), true)],
+        RowFilter::Unfinished => vec![("Write a label as key=value.".into(), true)],
+        RowFilter::Labels(selector) => {
+            let labels = strip_control(&selector.to_string());
+            let verb = match labels.contains([',', '!']) {
+                true => "matches",
+                false => "has the label",
+            };
+            let found = (format!("No {kind} {verb} {labels}."), true);
+            let equal = |e| matches!(e, Expression::Equal(..));
+            match selector.into_iter().any(equal) {
+                true => vec![found, (whole.into(), false)],
+                false => vec![found],
+            }
+        }
+    };
+    lines.extend([
+        (String::new(), false),
+        ("esc  clear the filter".into(), false),
+    ]);
+    lines
+}
+
 fn draw_prompt(
     frame: &mut Frame,
     inner: Rect,
@@ -608,15 +644,20 @@ fn draw_prompt(
         ..inner
     };
     let cursor = if typing { "█" } else { "" };
-    let note = if note.is_empty() {
-        String::new()
-    } else {
-        format!("{WORDS_GAP}{note}")
+    let note = match (note.is_empty(), text.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => format!(" {note}"),
+        (false, false) => format!("{WORDS_GAP}{note}"),
     };
     let room = usize::from(area.width).saturating_sub(PROMPT_FRAME + note.chars().count());
+    let text = strip_control(text);
+    let shown = match typing {
+        true => fit_start(&text, room),
+        false => fit_text(&text, room),
+    };
     let line = Line::from(vec![
         Span::styled(" / ", t.muted),
-        Span::styled(fit_text(&strip_control(text), room), t.text),
+        Span::styled(shown, t.text),
         Span::styled(cursor, t.text),
         Span::styled(note, t.muted),
     ]);
@@ -1943,6 +1984,93 @@ mod tests {
             assert!(all.contains("│ / zzz█ "), "{all}");
             assert!(rows[4].starts_with("│ NAME               STATUS "), "{all}");
             assert!(!all.contains("→ ") && !all.contains("no nodes"), "{all}");
+        }
+    }
+
+    fn typed_filter(tab: Tab, text: &str) -> App {
+        let mut app = on_nodes(vec![kind_node("k8rs-control-plane")]);
+        app.pods = on_pods().pods;
+        app.tab = tab;
+        press(&mut app, '/');
+        for c in text.chars() {
+            press(&mut app, c);
+        }
+        app
+    }
+
+    #[test]
+    fn a_label_filter_says_what_it_did_not_find_and_shows_l_in_the_command() {
+        for (tab, kind, list) in [
+            (Tab::Pods, "pod", "get pods -A"),
+            (Tab::Nodes, "node", "get nodes -o wide"),
+        ] {
+            for (text, line, hint, end) in [
+                (
+                    "app=we",
+                    "has the label app=we.",
+                    "A label needs its whole value: app=web.",
+                    "-l app=we ",
+                ),
+                (
+                    "app=we,tier!=db",
+                    "matches app=we,tier!=db.",
+                    "A label needs its whole value: app=web.",
+                    "-l 'app=we,tier!=db' ",
+                ),
+            ] {
+                let all = screen(80, 24, &typed_filter(tab, text)).join("\n");
+                assert!(all.contains(&format!("No {kind} {line}")), "{all}");
+                assert!(all.contains(hint), "{all}");
+                assert!(all.contains("esc  clear the filter"), "{all}");
+                assert!(all.contains(&format!(" $ kubectl {list} {end}")), "{all}");
+            }
+            let all = screen(80, 24, &typed_filter(tab, "=web")).join("\n");
+            assert!(all.contains(" Write a label as key=value. "), "{all}");
+            assert!(all.contains("esc  clear the filter"), "{all}");
+            assert!(!all.contains("whole value"), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_filter_of_only_unequal_labels_does_not_ask_for_a_whole_value() {
+        for (tab, kind) in [(Tab::Pods, "pod"), (Tab::Nodes, "node")] {
+            let mut app = typed_filter(tab, "app!=web");
+            let web = || [("app".to_owned(), "web".to_owned())].into();
+            app.pods.iter_mut().for_each(|p| p.labels = web());
+            app.nodes.iter_mut().for_each(|n| n.label_map = web());
+            let all = screen(80, 24, &app).join("\n");
+            assert!(
+                all.contains(&format!("No {kind} matches app!=web.")),
+                "{all}"
+            );
+            assert!(all.contains("esc  clear the filter"), "{all}");
+            assert!(!all.contains("whole value"), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_long_filter_shows_its_end_while_it_is_typed_and_its_start_once_kept() {
+        let long = "app.kubernetes.io/name=ingress-nginx,app.kubernetes.io/component=controller";
+        for tab in [Tab::Pods, Tab::Nodes] {
+            let mut app = typed_filter(tab, &format!("{long},tier=db"));
+            let row = screen(80, 24, &app)[19].clone();
+            assert!(row.starts_with("│ / …"), "{row}");
+            assert!(row.contains("component=controller,tier=db█"), "{row}");
+            enter(&mut app);
+            let row = screen(80, 24, &app)[19].clone();
+            assert!(row.starts_with("│ / app.kubernetes.io/name="), "{row}");
+            assert!(row.contains('…') && !row.contains("tier"), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_empty_prompt_says_that_it_takes_a_name_or_a_label() {
+        for tab in [Tab::Pods, Tab::Nodes] {
+            let rows = screen(80, 24, &typed_filter(tab, ""));
+            let want = "│ / █ a name, or a label: app=web  ";
+            assert!(rows[19].starts_with(want), "{}", rows[19]);
+            let rows = screen(80, 24, &typed_filter(tab, "a"));
+            assert!(rows[19].starts_with("│ / a█    "), "{}", rows[19]);
         }
     }
 

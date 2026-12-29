@@ -8,6 +8,7 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::jiff::Timestamp;
 use kube::Client;
 
+use super::label_filter::bounded_labels;
 use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 
 const NONE: &str = "<none>";
@@ -57,6 +58,8 @@ pub struct PodRow {
     pub node: String,
     pub ip: String,
     pub containers: Vec<ContainerRow>,
+    // For the `/` filter only; not drawn.
+    pub labels: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -300,6 +303,7 @@ impl From<&Pod> for PodRow {
                 &spec.containers,
                 status.container_statuses.as_deref().unwrap_or_default(),
             ),
+            labels: bounded_labels(pod.metadata.labels.as_ref()),
         }
     }
 }
@@ -686,6 +690,25 @@ mod tests {
         let mut p = pod("Running", vec![container("api", running(), true)]);
         p.metadata.labels = Some([("app".to_owned(), "web".to_owned())].into());
         assert_eq!(slim(&p).metadata.labels, p.metadata.labels);
+    }
+
+    #[test]
+    fn a_row_keeps_the_longest_label_whole_and_drops_control_characters() {
+        let key = format!("{}/{}", "d".repeat(253), "k".repeat(63));
+        let value = "v".repeat(63);
+        let mut p = pod("Running", vec![container("api", running(), true)]);
+        p.metadata.labels = Some(
+            [
+                (key.clone(), value.clone()),
+                ("a\u{1b}[2J".into(), "b\u{7}".into()),
+                ("big".into(), "x".repeat(1000)),
+            ]
+            .into(),
+        );
+        let row = PodRow::from(&slim(&p));
+        assert_eq!(row.labels.get(&key), Some(&value));
+        assert_eq!(row.labels.get("a[2J").map(String::as_str), Some("b"));
+        assert_eq!(row.labels.get("big").map(String::len), Some(400));
     }
 
     #[test]

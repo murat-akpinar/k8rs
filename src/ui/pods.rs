@@ -7,15 +7,15 @@ use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, 
 
 use super::problems::{sentence, wrap};
 use super::{
-    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_prompt, draw_scrollbar,
-    fit_popup, fit_text, format_age, height, popup_block, popup_chrome, selectable_table,
-    titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
+    fit_popup, fit_text, format_age, height, no_match_lines, popup_block, popup_chrome,
+    selectable_table, titled_block,
 };
 use crate::app::{
     App, Picker, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
     visible_pods,
 };
-use crate::k8s::{Health, PodRow, ShellCommand, filtered_command, named_command};
+use crate::k8s::{Health, PodRow, ShellCommand, filtered_list, named_command};
 use crate::rules::{Finding, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -111,7 +111,7 @@ pub(super) fn command(app: &App) -> ShellCommand {
                 None => "kubectl get pods -A".into(),
                 scope => ShellCommand::from("kubectl get pods").namespace(scope),
             };
-            filtered_command(base, &app.filter)
+            filtered_list(base, &app.filter)
         }
     }
 }
@@ -148,7 +148,7 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
         draw_empty(frame, body, app);
     }
     if prompt {
-        draw_prompt(frame, inner, (&app.filter, app.typing), "", t);
+        draw_filter_prompt(frame, inner, (&app.filter, app.typing), t);
     }
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
         draw_detail(frame, inner, app, pod);
@@ -195,11 +195,7 @@ fn spoken_list(items: &[String]) -> String {
 fn empty_lines(app: &App, width: usize) -> Vec<(String, bool)> {
     let loaded = "The list is loaded; there is just nothing running here.";
     if !app.filter.is_empty() {
-        return vec![
-            (format!("No pod name contains \"{}\".", app.filter), true),
-            (String::new(), false),
-            ("esc  clear the filter".into(), false),
-        ];
+        return no_match_lines("pod", &app.filter);
     }
     let Some(ns) = &app.scope else {
         return vec![

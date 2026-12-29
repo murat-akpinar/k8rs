@@ -12,8 +12,9 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::forward::End;
 use crate::k8s::{
-    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData, TableRow,
-    apply_update, apply_watched, bounded, by_key, strip_control, trim_events_keeping,
+    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData,
+    RowFilter, TableRow, apply_update, apply_watched, bounded, by_key, name_matches, strip_control,
+    trim_events_keeping,
 };
 use crate::marks::Marks;
 use crate::ops::Ops;
@@ -142,6 +143,8 @@ pub fn number(tab: Tab) -> u32 {
 }
 // The longest name Kubernetes allows; nothing longer can match.
 const MAX_FILTER: usize = 253;
+// One label can have 381 characters, and a comma joins several.
+const MAX_LABEL_FILTER: usize = 1024;
 pub const RETRY_SECONDS: u64 = 30;
 
 // `name` is the highlighted namespace (`None` = all), so a list that changes under the
@@ -319,10 +322,6 @@ fn numbered(c: char) -> Option<Tab> {
     TABS.into_iter().find(|&tab| number(tab) == n)
 }
 
-pub fn name_matches(name: &str, query: &str) -> bool {
-    name.to_lowercase().contains(&query.to_lowercase())
-}
-
 pub fn filter_rows<'a>(rows: &'a [TableRow], query: &str) -> Vec<&'a TableRow> {
     rows.iter()
         .filter(|r| name_matches(&r.name, query))
@@ -357,14 +356,16 @@ pub fn in_scope(app: &App) -> impl Iterator<Item = &PodRow> {
 }
 
 pub fn visible_pods(app: &App) -> Vec<&PodRow> {
+    let filter = RowFilter::of(&app.filter);
     in_scope(app)
-        .filter(|p| name_matches(&p.name, &app.filter))
+        .filter(|p| filter.takes(&p.name, &p.labels))
         .collect()
 }
 
 // The rows of Nodes; `App.selected` counts these, so no key may index `App.nodes` with it.
 pub fn visible_nodes(app: &App) -> Vec<&NodeRow> {
-    let shown = |n: &&NodeRow| name_matches(&n.name, &app.node_filter);
+    let filter = RowFilter::of(&app.node_filter);
+    let shown = |n: &&NodeRow| filter.takes(&n.name, &n.label_map);
     app.nodes.iter().filter(shown).collect()
 }
 
@@ -657,10 +658,9 @@ pub fn handle_paste(app: &mut App, text: &str) {
     if app.name_prompt.is_some() || !app.typing {
         return;
     }
-    set_filter(app, |f| {
-        let room = MAX_FILTER.saturating_sub(f.chars().count());
-        f.extend(strip_control(text).chars().take(room));
-    });
+    let text = strip_control(text);
+    let room = filter_room(app, &text);
+    set_filter(app, |f| f.extend(text.chars().take(room)));
 }
 
 // Nothing is open over the tab. It sees `r` too: Analysis and Resources retry their own lists.
@@ -726,6 +726,19 @@ fn filter_mut(app: &mut App) -> &mut String {
     }
 }
 
+// How many characters of `more` fit into the prompt. No name holds a `/` or a `=`, and a label key
+// too long for a name has a `/`. A search takes no labels.
+fn filter_room(app: &mut App, more: &str) -> usize {
+    let searches = view_open(app);
+    let text = filter_mut(app);
+    let label = |text: &str| text.contains(['/', '=']);
+    let most = match !searches && (label(text) || label(more)) {
+        true => MAX_LABEL_FILTER,
+        false => MAX_FILTER,
+    };
+    most.saturating_sub(text.chars().count())
+}
+
 fn set_filter(app: &mut App, change: impl FnOnce(&mut String)) {
     change(filter_mut(app));
     // The row under a view stays selected: `Esc` comes back to it.
@@ -756,7 +769,7 @@ fn filter_key(app: &mut App, code: KeyCode) {
         }),
         KeyCode::Up => step_filtered(app, -1),
         KeyCode::Down => step_filtered(app, 1),
-        KeyCode::Char(c) if !c.is_control() && filter_mut(app).chars().count() < MAX_FILTER => {
+        KeyCode::Char(c) if !c.is_control() && filter_room(app, c.encode_utf8(&mut [0; 4])) > 0 => {
             set_filter(app, |f| f.push(c));
         }
         _ => {}
@@ -2640,6 +2653,104 @@ mod tests {
         handle_paste(&mut a, "-2\n");
         assert_eq!(node_names(&a), ["worker-2"]);
         assert!(a.typing && a.filter.is_empty());
+    }
+
+    fn labelled(kind: &str, name: &str, labels: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"kind": kind, "metadata": {"name": name, "namespace": "demo", "labels": labels}})
+    }
+
+    // `api` without labels, `web-1` and `web-2` with app=web, as pods or as nodes.
+    fn labelled_typed(tab: Tab, text: &str) -> App {
+        let mut a = connected(app());
+        a.tab = tab;
+        let web = || serde_json::json!({"app": "web"});
+        let all = [
+            ("api", serde_json::json!({})),
+            ("web-1", web()),
+            ("web-2", web()),
+        ];
+        for (name, labels) in all {
+            let node = serde_json::from_value(labelled("Node", name, labels.clone())).unwrap();
+            apply_nodes(&mut a, KindUpdate::Applied(node));
+            let pod: Pod = serde_json::from_value(labelled("Pod", name, labels)).unwrap();
+            a.pods.push(PodRow::from(&pod));
+        }
+        press(&mut a, KeyCode::Char('/'));
+        for c in text.chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        a
+    }
+
+    #[test]
+    fn a_label_text_narrows_pods_and_nodes_and_both_esc_undo_it() {
+        for tab in [Tab::Pods, Tab::Nodes] {
+            for (text, rows) in [
+                ("app=web", 2),
+                ("app=we", 0),
+                ("app!=web", 1),
+                ("=web", 0),
+                ("app=web,", 2),
+            ] {
+                let mut a = labelled_typed(tab, text);
+                assert_eq!(table_len(&a), rows, "{tab:?} {text}");
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((a.typing, table_len(&a)), (false, 3), "{tab:?} {text}");
+
+                let mut a = labelled_typed(tab, text);
+                press(&mut a, KeyCode::Enter);
+                press(&mut a, KeyCode::Char('G'));
+                assert_eq!(table_len(&a), rows, "{tab:?} {text}");
+                press(&mut a, KeyCode::Esc);
+                assert_eq!((table_len(&a), a.selected), (3, 0), "{tab:?} {text}");
+            }
+        }
+    }
+
+    // The longest label is 317 + 1 + 63 characters.
+    #[test]
+    fn a_label_filter_has_room_for_the_longest_label_typed_or_pasted() {
+        let label = format!("{}/{}={}", "d".repeat(253), "k".repeat(63), "v".repeat(63));
+        for tab in [Tab::Pods, Tab::Nodes] {
+            let mut a = labelled_typed(tab, "");
+            handle_paste(&mut a, &format!("app=web,{label},"));
+            press(&mut a, KeyCode::Char('x'));
+            assert_eq!(filter_mut(&mut a).as_str(), format!("app=web,{label},x"));
+            handle_paste(&mut a, &"y".repeat(2000));
+            press(&mut a, KeyCode::Char('z'));
+            assert_eq!(filter_mut(&mut a).chars().count(), 1024);
+
+            let mut a = labelled_typed(tab, &label);
+            assert_eq!(*filter_mut(&mut a), label, "typed key by key");
+
+            let mut a = labelled_typed(tab, "");
+            handle_paste(&mut a, &"n".repeat(300));
+            press(&mut a, KeyCode::Char('n'));
+            assert_eq!(filter_mut(&mut a).chars().count(), 253, "a name");
+        }
+    }
+
+    #[test]
+    fn a_context_switch_drops_the_label_filters() {
+        let mut a = labelled_typed(Tab::Pods, "app=web");
+        press(&mut a, KeyCode::Enter);
+        a.node_filter = "app=web".into();
+        reset_for_context(&mut a, "other".into());
+        assert!(a.filter.is_empty() && a.node_filter.is_empty());
+    }
+
+    #[test]
+    fn a_node_that_loses_its_label_leaves_the_list_and_closes_its_popup() {
+        let mut a = labelled_typed(Tab::Nodes, "app=web");
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!((a.selected, a.detail), (1, true));
+        let node = labelled("Node", "web-2", serde_json::json!({"app": "db"}));
+        let node = serde_json::from_value(node).unwrap();
+        apply_nodes(&mut a, KindUpdate::Applied(node));
+        assert_eq!(node_names(&a), ["web-1"]);
+        assert_eq!((a.selected, a.detail), (0, false));
     }
 
     #[test]

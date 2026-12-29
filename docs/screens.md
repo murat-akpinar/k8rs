@@ -133,7 +133,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
-| `/` | filter by name; in Resources, by object name | Nodes, Pods, Resources |
+| `/` | filter by name, or by label in Nodes and Pods (`app=web`); in Resources, by object name | Nodes, Pods, Resources |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
@@ -151,7 +151,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
 - **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G` and `N`. Nothing else is bound, so a new read key takes a letter outside this list.
-- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
+- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
@@ -707,6 +707,94 @@ The filter prompt takes the last body row. It matches on name as the user types,
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get namespaces                                        kubectl parity
   j/k move   ⏎ pick   esc close   q quit
+```
+
+### Filter by label (`/` with a `=`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The same prompt on Pods and Nodes: a text with a `=` is a label filter, any other text stays a part of the name. A pod or node name cannot hold a `=`.
+
+- `app=web`, `app==web` and `app!=web`; a comma means "and". Whole key and value, case counts, as in `kubectl -l`; `app!=web` also takes the rows without `app`.
+- The `$` line has `-l` with the labels written the short way: no spaces, no `==`, no comma at the end.
+- A comma at the end is ignored. `=web`, a part without a `=` (`app=web,tier`) and a `!=` that no label can hold show no row and `Write a label as key=value.`; the `$` line keeps `| grep`, which finds nothing either.
+- `No pod has the label app=we.` is for one `=`; two labels or a `!=` read `No pod matches app!=web,tier=x.` On Nodes: `No node …`. The line about the whole value is left out when every part is a `!=`.
+- A text longer than the row shows its end while it is typed (`…` in front) and its start once `Enter` keeps it; the searches of a view do the same.
+- The prompt says what it takes while it is empty: ` / █ a name, or a label: app=web` (muted).
+
+Pods, 120×36 (rows of empty space are drawn as one, here and below):
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 4 of 33 match ───────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE          NAME                                       READY STATUS                     RESTARTS        AGE   │
+│▶demo               web-55f4595f4b-jwhqn                       1/1   Running                    3 (4h3m ago)    2d21h │
+│ demo               web-55f4595f4b-zj4rx                       1/1   Running                    3 (4h3m ago)    2d21h │
+│ lab                web-694d96cbdc-54k2b                       1/1   Running                    1 (4h3m ago)    17h   │
+│ lab                web-694d96cbdc-87lkf                       1/1   Running                    1 (4h3m ago)    17h   │
+│                                                                                                                      │
+│ / app=web█                                                                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A -l app=web                                                                        kubectl parity
+  type to filter   ⏎ keep filter   esc clear   ↑↓ move
+```
+
+Nodes, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Nodes · 1 of 1 match · 1/1 ready ───────────────────────────────────────────╮
+│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP  │
+│▶k8rs-control-plane Ready  control-plane 12d v1.37.0 172.18.0.3  <none>       │
+│ → OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME: Enter, or ≥ 137 columns       │
+│                                                                              │
+│ / kubernetes.io/os=linux█                                                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes -o wide -l kubernetes.io/os=linux           kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
+
+No pod has the label, and a text without a key, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 0 of 33 match ──────────────────────────────────────╮
+│ NAMESPACE    NAME       READY STATUS                    RESTARTS        AGE  │
+│                                                                              │
+│                         No pod has the label app=we.                         │
+│                    A label needs its whole value: app=web.                   │
+│                                                                              │
+│                             esc  clear the filter                            │
+│                                                                              │
+│ / app=we█                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A -l app=we                                 kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 0 of 33 match ──────────────────────────────────────╮
+│ NAMESPACE    NAME       READY STATUS                    RESTARTS        AGE  │
+│                                                                              │
+│                          Write a label as key=value.                         │
+│                                                                              │
+│                             esc  clear the filter                            │
+│                                                                              │
+│ / =web█                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A | grep -i '=web'                          kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
 ```
 
 ## Problems (tab 4)

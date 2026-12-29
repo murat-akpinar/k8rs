@@ -1384,6 +1384,31 @@ mod tests {
         on_pod(p)
     }
 
+    #[test]
+    fn delete_acts_on_the_pod_a_label_filter_left_on_screen() {
+        for detail in [false, true] {
+            let mut a = app(Tab::Pods);
+            let all = ["api", "db", "web"].map(|name| {
+                let mut p = pod(name, "apps/v1", "ReplicaSet", name);
+                p.metadata.uid = Some(format!("pod-{name}"));
+                p.metadata.labels = Some([("app".to_owned(), name.to_owned())].into());
+                p
+            });
+            apply_pods(&mut a, KindUpdate::Listed(all.into()));
+            press(&mut a, KeyCode::Char('/'));
+            for c in "app=web".chars() {
+                press(&mut a, KeyCode::Char(c));
+            }
+            press(&mut a, KeyCode::Enter);
+            if detail {
+                press(&mut a, KeyCode::Enter);
+            }
+            press(&mut a, KeyCode::Delete);
+            let asked = a.confirm.map(|c| c.op.object().name.to_owned());
+            assert_eq!(asked.as_deref(), Some("web"), "popup {detail}");
+        }
+    }
+
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             approval: None,
@@ -1896,7 +1921,11 @@ mod tests {
     // Three nodes, and only what matches `text` on screen.
     fn on_filtered_nodes(text: &str) -> App {
         let mut a = app(Tab::Nodes);
-        let all = ["master", "worker-1", "worker-2"].map(|name| node(name, false));
+        let all = ["master", "worker-1", "worker-2"].map(|name| {
+            let mut node = node(name, false);
+            node.metadata.labels = Some([("host".to_owned(), name.to_owned())].into());
+            node
+        });
         crate::app::apply_nodes(&mut a, KindUpdate::Listed(all.into()));
         press(&mut a, KeyCode::Char('/'));
         for c in text.chars() {
@@ -1939,6 +1968,21 @@ mod tests {
                 assert_eq!(name, "worker-2", "{key}, popup {detail}");
                 let wanted = "oi".contains(key).then_some("u-worker-2");
                 assert_eq!(uid.as_deref(), wanted, "{key}, popup {detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_key_acts_on_the_node_a_label_filter_left_on_screen() {
+        for key in ['o', 'i', 'd', 'y'] {
+            for detail in [false, true] {
+                let (name, uid) = node_of(key, detail, "host=worker-2").unwrap();
+                assert_eq!(name, "worker-2", "{key}, popup {detail}");
+                let wanted = "oi".contains(key).then_some("u-worker-2");
+                assert_eq!(uid.as_deref(), wanted, "{key}, popup {detail}");
+                for none in ["host=worker", "=worker-2"] {
+                    assert_eq!(node_of(key, detail, none), None, "{key} {none}");
+                }
             }
         }
     }

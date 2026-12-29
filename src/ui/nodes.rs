@@ -5,8 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, TableState};
 
 use super::{
-    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_prompt, draw_scrollbar,
-    fit_popup, fit_text, format_age, popup_chrome, selectable_table, titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
+    fit_popup, fit_text, format_age, no_match_lines, popup_chrome, selectable_table, titled_block,
 };
 use crate::app::{App, visible_nodes};
 use crate::k8s::NodeRow;
@@ -132,7 +132,7 @@ pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
         ..inner
     };
     if prompt {
-        draw_prompt(frame, inner, (&app.node_filter, app.typing), "", t);
+        draw_filter_prompt(frame, inner, (&app.node_filter, app.typing), t);
     }
     if app.nodes.is_empty() {
         return draw_empty(frame, body, app);
@@ -198,14 +198,7 @@ fn draw_empty(frame: &mut Frame, body: Rect, app: &App) {
             ("This cluster has no nodes.".into(), true),
             ("kubectl get nodes shows the same.".into(), false),
         ],
-        false => vec![
-            (
-                format!("No node name contains \"{}\".", app.node_filter),
-                true,
-            ),
-            (String::new(), false),
-            ("esc  clear the filter".into(), false),
-        ],
+        false => no_match_lines("node", &app.node_filter),
     };
     draw_message(frame, body, &lines, &app.theme);
 }

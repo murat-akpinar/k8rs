@@ -3037,7 +3037,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A cluster without nodes says `This cluster has no nodes.` also with a filter (or `No node name contains …`: true, but it hides the reason).
     - At 80×24 the node popup covers most of the prompt row, as on Pods (or one row less for the popup: but then it would lose a line).
 
-- [ ] Filter pods and nodes by label
+- [x] Filter pods and nodes by label
   - Why: a label is how Kubernetes groups pods, and `-l` is worth learning.
   - Uses: `visible_pods`, `visible_nodes`, `PodRow`, `NodeRow`; `Selector`, `SelectorExt`, `Expression` of `kube::core` (the first two are in use in `src/k8s.rs:15`); `ShellCommand::word`, `filtered_command`
   - Produces: `src/k8s/label_filter.rs`, marker `label-filter`:
@@ -3058,6 +3058,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - one prompt, told by `=` (or a second key such as `L`: one more key, and two filters to undo). A pod or node name cannot hold `=`.
     - exact values (or part of a value: but then the `$` line would show other rows)
     - no `in (a,b)` and no `key` alone; a text without `=` stays a name filter
+    - Two labels or a `!=` without a match read `No pod matches app!=web,tier=x.` (or `has the label` everywhere: wrong for a `!=`, which looks for pods without it).
+    - A part without a `=` shows no row and `Write a label as key=value.`, so `app=web,ti` empties the list until its `=` and value are there (or ignore the unfinished part: the rows would stay, but after `Enter` the filter would say more than it does). kubectl reads `app=web,app` as "has the key app"; k8rs has no `key` alone.
+    - A `!=` with a character no label can hold (`app!=a; rm b`) takes no row and says `Write a label as key=value.` (or all rows: true, but kubectl refuses the text and lists nothing). Its length and its first and last character are not checked, so `app!=my-` shows all rows while `my-app` is typed.
+    - The `$` line writes the labels the short way (`app=web`, without spaces, `==` and a comma at the end), because kubectl refuses a comma at the end (or the text as typed: that command would fail). An unfinished text keeps `| grep`, which finds nothing either.
+    - A filter with only `!=` leaves out `A label needs its whole value` (or always show it: but the value was whole).
+    - A filter text with a `=` or a `/`, which no name holds, may have 1024 characters, any other 253 as before (or 253 for all: one label can have 381, and a pasted list of labels would be cut without a word). Longer text is still cut in silence.
+    - While typing, a text longer than the row is cut at its start, in every `/` prompt (or at its end as before: the letters being typed were then hidden, which two labels reach at 80 columns).
+    - The help popup still says `filter by name`: only "Name the new keys" may change the tests that hold it. Both READMEs and `docs/screens.md` name labels.
 
 - [ ] Filter the Resources tables by label
   - Uses: `RowFilter`, `filtered_list` (box above); `filter_rows`, `visible_rows`, `row_of` (`src/k8s/kinds.rs:423`), `gateway_row` (`src/k8s/gateway.rs:500`), `message`, `command` (`src/ui/resources.rs`)
