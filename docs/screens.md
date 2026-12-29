@@ -6024,7 +6024,7 @@ k8rs: context "prod" is not in ~/.kube/config
 
 ### Terminal too small
 
-Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize.
+Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, so the last line is `Ctrl+C  quit`; once the write is over it is `q  quit` again.
 
 ```text
 

@@ -3355,10 +3355,20 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A filter changed on the failure. Options: (a) come back to the first of the old rows; (b) forget the row, and drop the old rows that nobody sees. Taken: (b): the user never chose that row; Events would open at the oldest.
     - The detail popup of an event. Options: (a) open it again with its row; (b) leave it closed, as before. Taken: (b): the box asks for the row only.
 
-- [ ] "Terminal too small" does not offer `q` while a write runs (from the test of Phase 6, 2026-12-29)
+- [x] "Terminal too small" does not offer `q` while a write runs (from the test of Phase 6, 2026-12-29)
   - Why: `too_small` (`src/ui.rs`) always draws `q  quit`, but `q` does nothing while a dialog is `Sending` or `Draining` (`is_running`, `src/app/confirm.rs`). Seen on a kind cluster at 70×20 during a drain.
   - Decided by Claude (2026-12-29): while a write runs the line is `Ctrl+C  quit`, as the key line of a drain says; otherwise it stays `q  quit`. The lock itself does not change.
   - Acceptance: a failing test first, below 80×24, for `Sending` and for `Draining`: no `q  quit`, but `Ctrl+C  quit`; `q  quit` again once the write is over. "Terminal too small" in `docs/screens.md` says so
+  - Checked (2026-12-29) on `kind-k8rs` at 70×20, through a local proxy that held each write and passed on at most a dry-run, so nothing was changed: a restart (`Sending`) and a drain (`Draining`) showed `Ctrl+C  quit` and `q` did nothing; `q  quit` came back after both.
+  - Decided by recommendation (unattended run), user to review:
+    - `q` is also no quit key while a text input is open. Options: (a) change that line here too; (b) a box of its own. Taken: (b), the next box: this one keeps `q  quit` for everything but a running write.
+    - The live test. Options: (a) a real restart and drain; (b) the proxy above. Taken: (b): it holds the short `Sending` long enough to see, and the only node is not drained.
+
+- [ ] "Terminal too small" does not offer `q` while a text input is open (from the box above, 2026-12-29)
+  - Why: `too_small` (`src/ui.rs`) draws `q  quit`, but in a text input `q` is text. Seen on `kind-k8rs` at 70×20 with the filter prompt of Pods open: `q` went into the filter. By the code the same holds for the `:` box, the name prompt, the number of a scale, and a dialog that takes letters (`takes_letters`, `src/app/confirm.rs`).
+  - Uses: `handle_key` (`src/app.rs`), `too_small` (`src/ui.rs`)
+  - Proposed: the line is `Ctrl+C  quit` whenever `q` would not quit. What `q` does in an input does not change.
+  - Acceptance: a failing test first, below 80×24, for each input: `Ctrl+C  quit` while it is open, `q  quit` once it is closed, and `q` pressed through `handle_key` does what the line says. "Terminal too small" in `docs/screens.md` says so
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

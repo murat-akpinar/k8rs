@@ -34,10 +34,10 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
-    login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_undo,
-    pod_filter, pod_scope, restart_owner, selected_subject, shown_status, undo_offer,
+    App, Confirm, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected,
+    login_notice, login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete,
+    offers_drain, offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell,
+    offers_undo, pod_filter, pod_scope, restart_owner, selected_subject, shown_status, undo_offer,
     visible_nodes,
 };
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -139,7 +139,7 @@ pub fn fits(width: u16, height: u16) -> bool {
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if !fits(area.width, area.height) {
-        return too_small(frame, area, &app.theme);
+        return too_small(frame, area, app);
     }
     let [header, tabs, top_rule, body, bottom_rule, dollar, keys] = Layout::vertical([
         Constraint::Length(1),
@@ -1110,7 +1110,11 @@ fn draw_keys(frame: &mut Frame, area: Rect, hints: &[&str], t: &Theme) {
 
 // --- START FEATURE: too-small-screen ---
 // Below 80×24 the frame would break, so only this message is drawn; it redraws on resize.
-fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
+fn too_small(frame: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    // `q` does nothing while a write runs.
+    let running = app.confirm.as_ref().is_some_and(Confirm::is_running);
+    let quit = if running { "Ctrl+C" } else { "q" };
     let lines = vec![
         Line::styled("Terminal too small", t.warn),
         Line::default(),
@@ -1122,7 +1126,7 @@ fn too_small(frame: &mut Frame, area: Rect, t: &Theme) {
         Line::default(),
         Line::styled("make the window bigger, or", t.muted),
         Line::from(vec![
-            Span::styled("q", t.accent),
+            Span::styled(quit, t.accent),
             Span::styled("  quit", t.muted),
         ]),
     ];

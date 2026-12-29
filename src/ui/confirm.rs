@@ -454,12 +454,12 @@ pub fn draw_status(frame: &mut Frame, rule: Rect, status: &Status, t: &Theme) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::app::{Stage, Status, offers_restart};
+    use crate::app::{OpAnswer, Stage, Status, apply_op, offers_restart};
     use crate::app::{Tab, give_ops, handle_key};
     use crate::approve::Approval;
     use crate::evict::{Drained, Plan, Progress};
     use crate::k8s::{Mark, TableRow};
-    use crate::ops::{Verdict, Workload};
+    use crate::ops::{Outcome, Verdict, Workload};
     use crate::theme::{Flavour, theme};
     use crate::undo::{GoBack, Image};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1944,6 +1944,46 @@ pub(super) mod tests {
             "{all}"
         );
         assert_eq!(rows[23].trim_end(), "  Ctrl+C quit");
+    }
+
+    // The key that the last row of "Terminal too small" names, and whether `q` leaves k8rs then.
+    fn way_out_when_too_small(a: &mut App) -> (String, bool) {
+        let rows = screen(70, 20, a);
+        let last = rows.iter().rfind(|r| !r.trim().is_empty()).unwrap();
+        handle_key(a, KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        (last.trim().to_owned(), std::mem::take(&mut a.quit))
+    }
+
+    #[test]
+    fn a_window_too_small_names_the_key_that_quits_while_a_write_runs() {
+        let running = ("Ctrl+C  quit".to_owned(), false);
+        let over = ("q  quit".to_owned(), true);
+        let draining = |stopping| Stage::Draining {
+            at: progress(),
+            stopping,
+        };
+        let sent = |ok| {
+            OpAnswer::Sent(Ok(Outcome {
+                ok,
+                template: None,
+                message: "Said.".into(),
+            }))
+        };
+        let Stage::Ended(end) = drained(End::Done, &[]) else {
+            unreachable!()
+        };
+        for (mut a, answer) in [
+            (dialog(Stage::Sending), sent(true)),
+            (dialog(Stage::Sending), sent(false)),
+            (drain(Stage::Sending, None), sent(false)),
+            (drain(draining(false), None), OpAnswer::Drained(end.clone())),
+            (drain(draining(true), None), OpAnswer::Drained(end)),
+        ] {
+            let stage = format!("{:?}", a.confirm.as_ref().unwrap().stage);
+            assert_eq!(way_out_when_too_small(&mut a), running, "{stage}");
+            apply_op(&mut a, 1, answer);
+            assert_eq!(way_out_when_too_small(&mut a), over, "after {stage}");
+        }
     }
 
     #[test]
