@@ -169,6 +169,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `f` | canlı takip aç / kapat | log görünümü |
 | `p` | önceki çalışma aç / kapat | log görünümü |
 | `c` | konteyner seç | log görünümü |
+| `T` | satırların zamanını göster / gizle | log görünümü |
 | `v` | gizli değerleri göster / gizle | YAML görünümü, düzenlemenin değişiklikleri |
 | `p` | context'i koru / korumayı kaldır | context listesi |
 

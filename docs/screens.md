@@ -148,12 +148,13 @@ One table for every read key. A key listed under a state works only there, and a
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
+| `T` | show / hide the time of each line | log view with lines |
 | `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
 | `?` | help popup, `?` again closes it | everywhere; text inside a prompt and the box of `:` |
 | `q` | quit | everywhere; inside the filter or search prompt and the box of `:` `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G`, `N` and `P`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G`, `N`, `P` and `T`. Nothing else is bound, so a new read key takes a letter outside this list.
 - **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
@@ -3333,7 +3334,7 @@ At 80 columns the Pods line leaves out `j/k move` and `b sort`, because a hint t
 
 ### Logs (`l`)
 
-Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. Timestamps and `--since` are not offered; `/` searches (see "Search").
+Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. `--since` is not offered; `/` searches (see "Search").
 
 - **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way. `○ not started` (muted): the container has not run yet, so there is no log.
 - **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.
@@ -3341,6 +3342,13 @@ Opens on the pod's default container: the first regular container, or, while the
 - **Following.** `f` turns follow off and on. `k`, `↑`, `g` and `Ctrl`-free scrolling upward turn follow off (`○ paused`); `G` or `f` jump to the end and turn it on. A container that is not running cannot be followed, so `f` is not offered then.
 - **Previous run.** `p` switches between the current run and the previous one (`--previous`). It is offered only when the container has restarted. A finished run is not followed, so the previous view shows `○ ended`, and `f` is not offered in it.
 - **Container picker.** `c` opens a `List` popup, offered only when the pod has more than one container (init containers count). Init containers come first and are marked `init container`; each row has its state word and symbol (`×` failing, `◷` waiting, `✓` fine, `●` running); the current one is marked `current`. `Enter` picks; the view reads that container's current run (following, if it is running).
+- **Time stamps.** `T` shows and hides the time of each line, muted, before its text, in UTC and without a fraction. It reads nothing again: the place, following and the search stay. A line that came without a time has blanks there. `/` searches the text only. The setting stays over `p`, `c` and `r` and ends with the view. While they are shown the `$` line has `--timestamps`; kubectl prints the fraction of the second too. The key line says `T time stamps` or `T hide time stamps` right after `esc close`; at 80 columns it often has no room for it.
+
+  ```text
+  │ 2026-12-29T10:15:03Z line 10140
+  │ 2026-12-29T10:15:04Z line 10141
+  ```
+
 - **Stream ended.** The last line of the body says why, and offers `r resume` only where resuming can work:
 
 | Reason | Last line | `r` |
@@ -3389,7 +3397,7 @@ Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is a
 ╰─ 1204 older lines dropped ─────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs chatty -n lab -c chatty --tail=1000 -f                                                    kubectl parity
-  f pause   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  f pause   / search   j/k scroll   g/G top / bottom   esc close   T time stamps   ? help   q quit
 ```
 
 The same at 80×24:
@@ -3459,7 +3467,7 @@ Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offer
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs api -n demo -c api --previous --tail=1000                                                 kubectl parity
-  p current run   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  p current run   / search   j/k scroll   g/G top / bottom   esc close   T time stamps   ? help   q quit
 ```
 
 The same at 80×24:

@@ -166,6 +166,7 @@ list protects a context: writes stay off there until you type its name.
 | `f` | follow on / off | log view |
 | `p` | previous run on / off | log view |
 | `c` | pick a container | log view |
+| `T` | show / hide the time of each line | log view |
 | `v` | show / hide hidden values | YAML view, changes of an edit |
 | `p` | protect / unprotect a context | context list |
 

@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use anyhow::{Context, Result};
 use futures::io::{AsyncBufRead, AsyncBufReadExt};
 use k8s_openapi::api::core::v1::{Container, ContainerState, ContainerStatus, Pod};
+use k8s_openapi::jiff::Timestamp;
 use kube::api::LogParams;
 use kube::{Api, Client};
 
@@ -28,33 +29,66 @@ pub fn cut_line(line: &str) -> String {
     line
 }
 
+// Where a line comes from, kept beside its text so that a search never finds it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Origin {
+    pub at: Option<Timestamp>,
+}
+
+// The RFC 3339 time the runtime put before a line. jiff reads more forms than that, so the shape is
+// checked first: a line that starts with a date of its own stays whole.
+fn split_stamp(line: &str) -> (Option<Timestamp>, &str) {
+    let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let b = word.as_bytes();
+    let has = |at: usize, wanted: u8| b.get(at) == Some(&wanted);
+    let zone = b.len().checked_sub(6).and_then(|i| b.get(i));
+    let is_stamp = has(4, b'-')
+        && has(10, b'T')
+        && has(16, b':')
+        && !word.contains('[')
+        && (b.ends_with(b"Z") || matches!(zone, Some(b'+' | b'-')));
+    match word.parse().ok().filter(|_| is_stamp) {
+        Some(at) => (Some(at), rest),
+        None => (None, line),
+    }
+}
+
 // --- START FEATURE: log-buffer ---
 // Log text is untrusted and unbounded: a line is stripped and cut, the count is capped, and
 // what falls off the top is counted so the screen can say so.
 #[derive(Debug, Default)]
 pub struct LogBuffer {
     lines: Vec<String>,
+    origins: Vec<Origin>,
     dropped: u64,
 }
 
 impl LogBuffer {
+    #[cfg(test)]
     pub fn push(&mut self, line: &str) {
-        self.add(cut_line(line));
+        self.push_from(line, Origin::default());
     }
 
-    fn add(&mut self, line: String) {
+    pub fn push_from(&mut self, line: &str, origin: Origin) {
+        self.add(cut_line(line), origin);
+    }
+
+    fn add(&mut self, line: String, origin: Origin) {
         // ponytail: remove(0) moves up to 5000 pointers per line once full; a VecDeque if a flood ever shows it.
         if self.lines.len() >= LOG_LINES_MAX {
             self.lines.remove(0);
+            self.origins.remove(0);
             self.dropped += 1;
         }
         self.lines.push(line);
+        self.origins.push(origin);
     }
 
     // Lines already stripped and cut by `push` are added as they are.
     pub fn append(&mut self, other: LogBuffer) {
         self.dropped += other.dropped;
-        other.lines.into_iter().for_each(|line| self.add(line));
+        let lines = other.lines.into_iter().zip(other.origins);
+        lines.for_each(|(line, origin)| self.add(line, origin));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -63,6 +97,11 @@ impl LogBuffer {
 
     pub fn lines(&self) -> &[String] {
         &self.lines
+    }
+
+    // As many as `lines`, in the same order.
+    pub fn origins(&self) -> &[Origin] {
+        &self.origins
     }
 
     pub fn dropped(&self) -> u64 {
@@ -101,7 +140,10 @@ pub async fn read_lines(
 }
 
 fn finish(bytes: &[u8], cut: bool) -> String {
-    let mut text = String::from_utf8_lossy(bytes)
+    // The cut can fall inside a character, whose half would be drawn as U+FFFD.
+    let half = bytes.utf8_chunks().last().filter(|_| cut);
+    let end = bytes.len() - half.map_or(0, |chunk| chunk.invalid().len());
+    let mut text = String::from_utf8_lossy(&bytes[..end])
         .trim_end_matches('\r')
         .to_owned();
     if cut {
@@ -139,6 +181,7 @@ pub async fn stream_logs(
         previous: spec.previous,
         follow: spec.follow,
         tail_lines: Some(LOG_TAIL),
+        timestamps: true,
         ..LogParams::default()
     };
     let api: Api<Pod> = Api::namespaced(client.clone(), &spec.namespace);
@@ -147,10 +190,11 @@ pub async fn stream_logs(
         notify(Signal::Open);
     }
     read_lines(stream, |line| {
+        let (at, text) = split_stamp(line);
         let first = {
             let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
             let first = sink.is_empty();
-            sink.push(line);
+            sink.push_from(text, Origin { at });
             first
         };
         if first {
@@ -283,6 +327,66 @@ mod tests {
         assert_eq!(a.lines().last().unwrap(), "new");
     }
 
+    // Seconds and nanoseconds since 1970, worked out with `date -u -d … +%s`.
+    fn at(seconds: i64, nanos: i32) -> Option<Timestamp> {
+        Some(Timestamp::new(seconds, nanos).unwrap())
+    }
+
+    #[test]
+    fn the_stamp_of_the_runtime_is_split_off_the_line() {
+        let split = |line| split_stamp(line);
+        assert_eq!(
+            split("2026-12-29T10:15:03.123456789Z line 1"),
+            (at(1_798_539_303, 123_456_789), "line 1")
+        );
+        assert_eq!(
+            split("2026-12-29T10:15:03Z  two  spaces"),
+            (at(1_798_539_303, 0), " two  spaces")
+        );
+        assert_eq!(
+            split("2026-12-29T13:15:03.5+03:00 offset"),
+            (at(1_798_539_303, 500_000_000), "offset")
+        );
+        assert_eq!(split("2026-12-29T10:15:03Z "), (at(1_798_539_303, 0), ""));
+        assert_eq!(split("2026-12-29T10:15:03Z"), (at(1_798_539_303, 0), ""));
+    }
+
+    #[test]
+    fn a_line_without_a_stamp_stays_whole() {
+        for line in [
+            "",
+            " 2026-12-29T10:15:03Z after a space",
+            "unable to retrieve container logs",
+            "2026-12-29 10:15:03 its own date",
+            "2026-12-29T10:15:03 no zone",
+            "2026-13-29T10:15:03Z no such month",
+            "20261229T101503Z basic format",
+            "2026-12-29T10:15:03Z[UTC] zone name",
+            "2026-12-29T10:15:03Z[Etc/GMT-5678] long zone name",
+            "2026-12-29T10:15:03+03:00[Etc/GMT-3:00] offset and zone name",
+            "2026-12-29T10:15:03Zé glued",
+        ] {
+            assert_eq!(split_stamp(line), (None, line));
+        }
+    }
+
+    #[test]
+    fn every_line_keeps_its_own_stamp_also_when_old_ones_drop_out() {
+        let from = |n: usize| Origin {
+            at: at(i64::try_from(n).unwrap(), 0),
+        };
+        let (mut a, mut b) = (LogBuffer::default(), LogBuffer::default());
+        for i in 0..LOG_LINES_MAX + 3 {
+            a.push_from(&i.to_string(), from(i));
+        }
+        (9000..9002).for_each(|i| b.push_from(&i.to_string(), from(i)));
+        a.append(b);
+        assert_eq!(a.origins().len(), a.lines().len());
+        assert_eq!((a.lines()[0].as_str(), a.origins()[0]), ("5", from(5)));
+        assert_eq!(a.lines().last().unwrap(), "9001");
+        assert_eq!(a.origins().last(), Some(&from(9001)));
+    }
+
     #[test]
     fn a_line_cut_while_reading_is_not_cut_again_by_the_buffer() {
         let text = format!("a{}", "é".repeat(LOG_LINE_MAX));
@@ -296,6 +400,17 @@ mod tests {
             line.chars().filter(|&c| c == 'é').count(),
             (LOG_LINE_MAX - 1) / 2
         );
+    }
+
+    #[test]
+    fn a_stamped_line_cut_inside_a_character_does_not_show_half_of_it() {
+        let text = format!("2026-12-29T10:15:03.123456789Z {}", "é".repeat(3000));
+        let got = lines_of(text.as_bytes());
+        let mut b = LogBuffer::default();
+        b.push_from(split_stamp(&got[0]).1, Origin::default());
+        // 4096 bytes less 31 of the stamp: 2032 characters of two bytes and a half one.
+        assert_eq!(b.lines()[0].trim_start_matches('é'), "…");
+        assert_eq!(b.lines()[0].chars().count(), 2033);
     }
 
     #[test]

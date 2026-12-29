@@ -1,3 +1,4 @@
+use k8s_openapi::jiff::Timestamp;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -9,24 +10,33 @@ use super::{
     marked_line, popup_block, search_note, selectable_table, titled_block,
 };
 use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
-use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState, ShellCommand, named_command};
+use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, Origin, RunState, ShellCommand, named_command};
 use crate::theme::Theme;
 
 const PICKER_ROWS_PADDING: u16 = 2;
 const PICKER_FRAME: u16 = 4;
 const BORDERS: u16 = 2;
+const STAMP_CELLS: usize = 20;
 const PICKER_SPACING: usize = 3;
 pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
+// The time of a line in UTC, or blanks of the same width.
+pub(super) fn stamp(at: Option<Timestamp>) -> String {
+    let text = at.map(|at| format!("{at:.0}")).unwrap_or_default();
+    format!("{text:<STAMP_CELLS$.STAMP_CELLS$}")
+}
+
 pub(super) fn command(view: &LogView) -> ShellCommand {
     let previous = if view.previous { " --previous" } else { "" };
     let follow = if view.live { " -f" } else { "" };
+    let stamps = if view.stamps { " --timestamps" } else { "" };
     let flags = ShellCommand::default()
         .namespace(Some(&view.namespace))
         .then(" -c")
         .word(&view.target().name)
         .then(previous)
+        .then(stamps)
         .word(&format!("--tail={LOG_TAIL}"))
         .then(follow);
     named_command("kubectl logs", &[&view.pod], flags)
@@ -74,7 +84,15 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     } else {
         "esc close"
     };
-    hints.extend([esc, "? help", "q quit"]);
+    hints.push(esc);
+    if view.has_lines() {
+        hints.push(if view.stamps {
+            "T hide time stamps"
+        } else {
+            "T time stamps"
+        });
+    }
+    hints.extend(["? help", "q quit"]);
     hints
 }
 
@@ -222,9 +240,20 @@ fn window(app: &App, view: &LogView, rows: usize, width: usize) -> Vec<Line<'sta
         return Vec::new();
     };
     let note = end_note(app, view).map(|n| Line::styled(fit_text(&n, width), t.muted));
-    let lines = buffer.lines().iter().skip(view.top(rows));
+    let taken = if view.stamps { STAMP_CELLS + 1 } else { 0 };
+    let row = |(text, origin): (&String, &Origin)| {
+        let width = width.saturating_sub(taken);
+        let mut line = marked_line(text, &view.search.text, width, t.text, t);
+        if view.stamps {
+            let time = format!("{} ", stamp(origin.at));
+            line.spans.insert(0, Span::styled(time, t.muted));
+        }
+        line
+    };
+    let lines = buffer.lines().iter().zip(buffer.origins());
     lines
-        .map(|l| marked_line(l, &view.search.text, width, t.text, t))
+        .skip(view.top(rows))
+        .map(row)
         .chain(note)
         .take(rows)
         .collect()

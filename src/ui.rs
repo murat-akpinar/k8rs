@@ -5294,6 +5294,142 @@ mod tests {
         assert_eq!(prompt_row(&app), " / one   1 line");
     }
 
+    // `n` lines, one a second from 2026-12-29T10:15:00Z.
+    fn stamped(prefix: &str, n: i64) -> crate::k8s::LogBuffer {
+        let mut b = crate::k8s::LogBuffer::default();
+        for i in 0..n {
+            let at = Timestamp::new(1_798_539_300 + i, 999_000_000).ok();
+            b.push_from(&format!("{prefix} {i}"), crate::k8s::Origin { at });
+        }
+        b
+    }
+
+    #[test]
+    fn a_stamp_is_utc_to_the_second_and_always_as_wide() {
+        let at = |s: &str| logs::stamp(Some(s.parse().unwrap()));
+        assert_eq!(at("2026-12-29T10:15:03.999999999Z"), "2026-12-29T10:15:03Z");
+        assert_eq!(at("2026-12-29T01:15:03+03:00"), "2026-12-28T22:15:03Z");
+        assert_eq!(logs::stamp(None), " ".repeat(20));
+        assert_eq!(logs::stamp(Some(Timestamp::MIN)).chars().count(), 20);
+    }
+
+    #[test]
+    fn t_shows_the_time_of_each_line_and_hides_it_without_another_read() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(stamped("tick", 100)));
+        keys(&mut app, "/tick 50");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        let before = screen(120, 24, &app);
+        let keys_at = |width, app: &App| screen(width, 24, app)[23].clone();
+        assert!(keys_at(140, &app).contains("esc clear search   T time stamps   ? help"));
+        // The first hint to go where the line is too long.
+        assert!(before[23].contains("esc clear search   ? help"));
+        assert!(!before[22].contains("--timestamps"));
+        let view = |app: &App| {
+            let v = app.log.as_ref().unwrap();
+            (v.from_end, v.follow, v.search.line, v.matches.clone())
+        };
+        let place = view(&app);
+        press(&mut app, 'T');
+        let rows = screen(120, 24, &app);
+        let current = "│▶2026-12-29T10:15:50Z tick 50 ";
+        assert!(rows.iter().any(|r| r.starts_with(current)), "{rows:#?}");
+        assert!(keys_at(140, &app).contains("esc clear search   T hide time stamps   ? help"));
+        assert!(
+            rows[22].contains("-c c --timestamps --tail=1000 -f"),
+            "{}",
+            rows[22]
+        );
+        assert_eq!(view(&app), place);
+        press(&mut app, 'T');
+        assert_eq!(screen(120, 24, &app), before);
+        assert!(app.log_request.is_none());
+    }
+
+    #[test]
+    fn a_line_without_a_stamp_keeps_the_column_and_a_long_one_the_width() {
+        let mut app = following(24);
+        let mut lines = stamped("tick", 1);
+        lines.push("no time");
+        lines.push(&format!("{}needle", "a".repeat(300)));
+        feed(&mut app, crate::app::LogEvent::Lines(lines));
+        press(&mut app, 'T');
+        let body = body_of(&app);
+        assert!(body[0].starts_with("│ 2026-12-29T10:15:00Z tick 0 "));
+        let blank = format!("│ {} no time ", " ".repeat(20));
+        assert!(body[1].starts_with(&blank), "{}", body[1]);
+        // 80 columns less two borders, two margins and the 21 of the time.
+        let cut = format!("│ {} {}… │", " ".repeat(20), "a".repeat(54));
+        assert_eq!(body[2], cut);
+        keys(&mut app, "/needle");
+        assert!(body_of(&app)[2].contains("aneedle"), "{body:#?}");
+    }
+
+    #[test]
+    fn a_search_does_not_find_the_time_of_a_line() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(stamped("tick", 3)));
+        press(&mut app, 'T');
+        keys(&mut app, "/2026");
+        assert_eq!(prompt_row(&app), " / 2026█   no match");
+        keys(&mut app, "T");
+        assert_eq!(prompt_row(&app), " / 2026T█   no match");
+        assert!(body_of(&app)[0].contains("10:15:00Z"), "T was typed");
+    }
+
+    #[test]
+    fn the_time_stays_over_another_read_and_ends_with_the_view() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let mut app = on_logs(&["init-crash"], 24);
+        app.pod_objs[0]
+            .status
+            .as_mut()
+            .unwrap()
+            .init_container_statuses
+            .as_mut()
+            .unwrap()[0]
+            .restart_count = 3;
+        press(&mut app, 'l');
+        let read = |app: &mut App| {
+            assert!(app.log_request.take().is_some());
+            let id = app.log.as_ref().unwrap().id;
+            let lines = crate::app::LogEvent::Lines(stamped("tick", 1));
+            crate::app::apply_log(app, id, lines);
+            crate::app::apply_log(app, id, crate::app::LogEvent::End(Ok(())));
+            body_of(app)[0].contains("10:15:00Z tick 0")
+        };
+        assert!(!read(&mut app));
+        press(&mut app, 'T');
+        press(&mut app, 'p');
+        assert!(read(&mut app), "after p");
+        press(&mut app, 'c');
+        press(&mut app, 'T');
+        push(&mut app, Enter);
+        assert!(read(&mut app), "after c");
+        app.log.as_mut().unwrap().state = crate::app::LogState::Failed(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "gone".into(),
+        });
+        press(&mut app, 'r');
+        assert!(read(&mut app), "after r");
+        push(&mut app, Esc);
+        press(&mut app, 'l');
+        assert!(!read(&mut app), "a new view");
+    }
+
+    #[test]
+    fn without_a_line_t_does_nothing_and_is_not_named() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        press(&mut app, 'T');
+        assert!(!screen(120, 24, &app)[23].contains("time stamps"));
+        answer(&mut app, &[]);
+        press(&mut app, 'T');
+        let rows = screen(120, 24, &app);
+        assert!(!rows[23].contains("time stamps") && !rows[22].contains("--timestamps"));
+        assert!(!app.log.as_ref().unwrap().stamps);
+    }
+
     #[test]
     fn a_log_without_lines_has_nothing_to_search() {
         let mut app = on_logs(&["crash"], 24);

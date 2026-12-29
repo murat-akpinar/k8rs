@@ -3408,7 +3408,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Still asked when its box is reached: every older test whose expectation changes (the help box, and the box where one container ends while the others go on).
   - Acceptance (manual): the user approved the boxes of this phase (2026-12-29)
 
-- [ ] Log view: time stamps
+- [x] Log view: time stamps
   - Why: a log line without a time cannot be matched with an event or with the log of another pod. "Read depth" and "Teaching" in `docs/PROJECT.md`: the view shows what the `$` line prints.
   - Uses: `stream_logs`, `read_lines`, `LogBuffer`, `cut_line` (`src/k8s/logs.rs`); `LogView`, `log_key` (`src/app/logs.rs`); `command`, `hints`, `window` (`src/ui/logs.rs`); `Timestamp` of `k8s_openapi::jiff`. Shared helper: "log text, bounded and safe"
   - Produces:

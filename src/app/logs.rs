@@ -71,6 +71,8 @@ pub struct LogView {
     // The lines the search finds, numbered as `Search.line`. Kept, because looking through a full
     // buffer can take over 0.1 s, too long for each draw.
     pub matches: Vec<u64>,
+    // The time of each line is shown. Stays over another read, ends with the view.
+    pub stamps: bool,
 }
 
 pub struct LogRequest {
@@ -276,6 +278,7 @@ pub fn open_log(app: &mut App) {
         broke: false,
         search: Search::default(),
         matches: Vec::new(),
+        stamps: false,
     };
     app.log_request = view.begin();
     app.log = Some(view);
@@ -364,6 +367,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
             }
         }
         KeyCode::Char('/') if view.has_lines() => keep_top(app, |app| app.typing = true),
+        KeyCode::Char('T') if view.has_lines() => view.stamps = !view.stamps,
         KeyCode::Char('n') => step_match(app, true),
         KeyCode::Char('N') => step_match(app, false),
         KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),

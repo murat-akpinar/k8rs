@@ -23,8 +23,8 @@ v1 is **read-only**: it shows the cluster and changes nothing.
 These views only read; writes are under "v2 write scope". Metrics stay out: Capacity uses requests only.
 - Problems: works when the Problems tab lists every pod and node the rules flag, each with a
   plain-language reason and the kubectl command to look closer, and lists nothing healthy.
-- Read depth: works when logs (follow, previous, container), describe with events, and YAML open
-  from a selected object, and the Deployments, StatefulSets, DaemonSets and Services views in the
+- Read depth: works when logs (follow, previous, container, time stamps, a time window, all
+  containers of a pod), describe with events, and YAML open from a selected object, and the Deployments, StatefulSets, DaemonSets and Services views in the
   Resources tab match `kubectl get <kind> -A`.
 - More kinds: works when the Resources tab lists Jobs, CronJobs, Events, HorizontalPodAutoscalers,
   PersistentVolumeClaims, PersistentVolumes, StorageClasses, Ingresses, IngressClasses,

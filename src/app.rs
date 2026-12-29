@@ -2495,6 +2495,7 @@ mod tests {
             broke: false,
             search: search::Search::default(),
             matches: Vec::new(),
+            stamps: false,
         }
     }
 

@@ -182,6 +182,7 @@
 - Show the filter prompt in Resources
 - Name the new keys in the key line and the help
 - Say in describe when an event's message was cut
+- Show the time of each log line
 
 ### Fixes
 
