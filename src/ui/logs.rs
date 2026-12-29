@@ -134,13 +134,6 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     hints
 }
 
-fn exit_code(target: &LogTarget) -> Option<i32> {
-    match target.state {
-        RunState::Ended(code) => Some(code),
-        _ => target.last_exit,
-    }
-}
-
 fn status(view: &LogView, t: &Theme) -> Option<(&'static str, Style)> {
     match &view.state {
         LogState::Reading => Some(("◌ reading", t.muted)),
@@ -300,7 +293,8 @@ fn without_address(reason: &str) -> &str {
 
 fn end_note(app: &App, view: &LogView, width: usize) -> Option<String> {
     if view.previous && !view.broke {
-        let code = exit_code(view.target()).map_or(String::new(), |c| format!(" with code {c}"));
+        let code = view.target().last_exit;
+        let code = code.map_or(String::new(), |c| format!(" with code {c}"));
         return Some(format!(
             "── end of the previous run: the container exited{code} ──"
         ));

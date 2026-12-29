@@ -5395,6 +5395,33 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_previous_run_names_the_code_of_that_run() {
+        let previous = |container: &str, last: Option<i32>| {
+            let mut app = on_logs(&[], 24);
+            set_pod(&mut app, &[container]);
+            container_restarted(&mut app);
+            if let Some(code) = last {
+                last_run_exited(&mut app, code);
+            }
+            press(&mut app, 'l');
+            press(&mut app, 'p');
+            assert!(app.log_request.as_ref().unwrap().spec.previous);
+            answer(&mut app, &["bye"]);
+            all_text(&app)
+        };
+        let with_255 = "── end of the previous run: the container exited with code 255 ──";
+        for container in ["web 3", "web wait", "web run"] {
+            let text = previous(container, Some(255));
+            assert!(text.contains(with_255), "{container}: {text}");
+        }
+        let without = "── end of the previous run: the container exited ──";
+        for container in ["web 3", "web wait", "web run"] {
+            let text = previous(container, None);
+            assert!(text.contains(without), "{container}: {text}");
+        }
+    }
+
+    #[test]
     fn an_ended_stream_says_why_and_resume_reads_again() {
         let mut app = following(24);
         feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));

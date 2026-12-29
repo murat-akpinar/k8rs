@@ -3562,10 +3562,17 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a failing test first: running, with a last exit: `c has not printed anything yet.`; one in back-off keeps the text with its exit code
   - `tui-snapshot` of `lab/with-volume`
 
-- [ ] Log view: the previous run of a finished container ends with its own exit code
+- [x] Log view: the previous run of a finished container ends with its own exit code
   - Why: found while doing the box above (2026-12-29): `end_note` (`src/ui/logs.rs`) takes the code from `exit_code`, which gives that of the last run when the container is `Ended`. A container that is over with code 3 and whose run before ended with 255 shows "end of the previous run: the container exited with code 3" after `p`; tried with a temporary test.
   - Uses: `LogTarget.last_exit` (`src/k8s/logs.rs`); `exit_code` has no other use left and goes away
   - Acceptance: a failing test first: ended with 3, last exit 255, `p`: `the container exited with code 255`; one in back-off keeps the code of its last state; without a last state no code is named
+
+- [ ] Log view: a container in back-off does not promise a run before the one on screen
+  - Why: found while doing the box above (2026-12-29): in back-off the API server reads the container of the last state both with and without `--previous`, so `p` shows the same run again. `empty_text` (`src/ui/logs.rs`) says "p shows the run before it." there. Seen on `kind-k8rs`: `kubectl logs --previous` of `lab/crash` and `lab/oom` in back-off reads the container of the last state; only once a container is `terminated` is that an older one.
+  - Uses: `LogView.can_previous` (`src/app/logs.rs`), `RunState::Waiting` (`src/k8s/logs.rs`)
+  - Decide first (user): only the sentence goes away, or `p` is not offered in back-off either
+  - Acceptance: a failing test first: in back-off without a line, no "p shows the run before it."; one that is `Ended` keeps it. The test `only_a_stopped_container_without_a_line_is_said_to_have_exited` expects the sentence in back-off today: changing it needs approval
+  - The mockups of `lab/init-crash` in `docs/screens.md` say the same sentence and are updated with it
 
 - [ ] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.
