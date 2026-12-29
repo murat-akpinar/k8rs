@@ -8,8 +8,9 @@ use x509_parser::asn1_rs::{Any, Class, FromDer, Tag};
 use x509_parser::pem::Pem;
 
 use crate::app::hard_wrap;
+use crate::audit::escape_hidden;
 use crate::cert_report::{CLIENT_SIGNER, CsrState, csr_state};
-use crate::k8s::{bounded, unseen};
+use crate::k8s::{MAX_ERROR_CHARS, bounded, hides_something, unseen};
 use crate::ops::node_label;
 use crate::ui::{fit_text, format_seconds};
 
@@ -22,6 +23,7 @@ const ASKS_ROWS: usize = 2;
 const BETWEEN: &str = " · ";
 // Keeps the sentence at three rows; the name has rows of its own.
 const SENTENCE_NAME: usize = 28;
+const HIDDEN: &str = "(hidden characters) ";
 const KUBELET_CLIENT_SIGNER: &str = "kubernetes.io/kube-apiserver-client-kubelet";
 const SERVING_SIGNER: &str = "kubernetes.io/kubelet-serving";
 const PEM_START: &str = "-----BEGIN CERTIFICATE REQUEST-----";
@@ -398,6 +400,28 @@ pub fn consequence(signer: &str, user: &str) -> String {
     }
 }
 
+// Not in the certificate, so a hidden character is written out instead of refused. Backslashes are
+// doubled only where one could be taken for such an escape: `CORP\jane` stays as it is.
+fn sender(name: &str) -> String {
+    let last = |text: &str, room: usize| {
+        let cut = text.chars().count().saturating_sub(room);
+        text.chars().skip(cut).collect::<String>()
+    };
+    let hides = hides_something(name);
+    let told = match hides || name.contains(r"\u{") {
+        true => escape_hidden(&name.replace('\\', r"\\")),
+        false => name.to_owned(),
+    };
+    if !hides || told.chars().count() <= NAME_ROOM {
+        // The dialog keeps the end of a long one.
+        return bounded(&last(&told, MAX_ERROR_CHARS));
+    }
+    // The cut could take every escape away, or leave nothing but escapes.
+    let half = (NAME_ROOM - HIDDEN.len() - 1) / 2;
+    let start: String = told.chars().take(half).collect();
+    format!("{HIDDEN}{start}…{}", last(&told, half))
+}
+
 // What approving it does, or why it is not approved here.
 pub fn approval(csr: &CertificateSigningRequest) -> Result<(String, Approval), String> {
     let (state, condition) = csr_state(csr);
@@ -421,7 +445,7 @@ pub fn approval(csr: &CertificateSigningRequest) -> Result<(String, Approval), S
         signer: names.signer,
         asks: names.asks,
         ca: names.ca,
-        requester: bounded(csr.spec.username.as_deref().unwrap_or("–")),
+        requester: sender(csr.spec.username.as_deref().unwrap_or("–")),
     };
     Ok((text, approval))
 }
@@ -994,5 +1018,51 @@ mod tests {
         let account = format!("system:serviceaccount:{}:builder", "n".repeat(60));
         sent.spec.username = Some(account.clone());
         assert_eq!(approval(&sent).unwrap().1.requester, account);
+    }
+
+    #[test]
+    fn a_sender_with_a_hidden_character_is_not_told_as_another_account() {
+        let sender = |name: &str| {
+            let mut sent = csr(JANE, CLIENT, json!({}));
+            sent.spec.username = Some(name.into());
+            approval(&sent).unwrap().1.requester
+        };
+        for (name, told) in [
+            ("helpdesk\u{200b}", r"helpdesk\u{200b}"),
+            ("help\u{1b}desk", r"help\u{1b}desk"),
+            ("helpdesk ", r"helpdesk\u{20}"),
+            ("grü\u{200d}", r"gr\u{fc}\u{200d}"),
+            // Typed like this, and with a backslash before the hidden one.
+            (r"helpdesk\u{200b}", r"helpdesk\\u{200b}"),
+            ("helpdesk\\\u{200b}", r"helpdesk\\\u{200b}"),
+            (r"CORP\jane", r"CORP\jane"),
+            ("Jörg Müller", "Jörg Müller"),
+        ] {
+            assert_eq!(sender(name), told);
+        }
+        // Too long for the row once written out: that something is hidden is still said, wherever it
+        // stands, and the name itself is not pushed off.
+        for (name, told) in [
+            (
+                "helpdesk\u{200b}\u{200b}\u{200b}\u{200b}\u{200b}\u{200b}\u{200b}",
+                r"(hidden characters) helpdesk\u{200b}\u…b}\u{200b}\u{200b}",
+            ),
+            (
+                "system:serviceaccount:monitoring\u{200b}-production:certificate-builder",
+                "(hidden characters) system:serviceacco…ertificate-builder",
+            ),
+            (
+                "oidc:Jürgen.Müller@engineering\u{200b}.europe.example-company.info",
+                r"(hidden characters) oidc:J\u{fc}rgen.M…ample-company.info",
+            ),
+        ] {
+            assert_eq!(sender(name), told);
+        }
+        // Typed like this, nothing is hidden.
+        assert_eq!(
+            sender(r"system:serviceaccount:monitoring\u{200b}-production:certificate-builder"),
+            r"system:serviceaccount:monitoring\\u{200b}-production:certificate-builder"
+        );
+        assert!(sender(&format!("{}-ops", "n".repeat(500))).ends_with("n-ops"));
     }
 }

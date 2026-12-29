@@ -3763,11 +3763,23 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - What counts. Options: only the characters named above, or all that the audit log writes out. Taken: the same rule as the audit log (`hides_something`), so the two cannot differ. So a name with an accent as a character of its own, or with a space other than U+0020 inside, also gets the list command.
     - The cell of the row. Options: leave the text, or draw a sign for a changed name. Taken: leave it. The two rows still read as `good`, as those of `good\u{200b}` already do; only the `$` line tells them apart.
 
-- [ ] The approval dialog names another account as the sender of a request
+- [x] The approval dialog names another account as the sender of a request
   - Why: found by the same review, read in the code, not tried. `requester` (`src/approve.rs`) only goes through `bounded`, so a request sent by the user `helpdesk\u{200b}` says `Sent by  helpdesk`. The names inside the certificate are refused in that case (`shown`).
   - Uses: `escape_hidden` (`src/audit.rs`), `approval` (`src/approve.rs`)
   - Decide first (user): write the hidden characters out in the `Sent by` row, or refuse the approval as for a name in the certificate.
   - Acceptance: a failing test first with the sender `helpdesk\u{200b}`
+  - Decided by recommendation (unattended run), user to review:
+    - What to do with such a sender. Options: (1) write the hidden characters out in the `Sent by` row; (2) refuse the approval, as for a name in the certificate. Taken: (1). The sender is not in the certificate and gets no right from the approval, so the dialog only has to say who it is; with (2) such an account could never have a request approved here.
+    - What counts as hidden. Options: only what the screen takes out, or all that the audit log writes out. Taken: the rule of the audit log (`hides_something`), also for a joiner, a blank letter and a space at an end.
+    - A backslash that is typed in the name. Options: always doubled, as in the audit log; never; only when the name has a hidden character or a typed `\u{`. Taken: the last. Without it the user `helpdesk\u{200b}`, typed like this, reads as the one with the hidden character; always doubled, `CORP\jane` would get a name that kubectl does not show.
+    - A name that no longer fits the row once it is written out. Options: keep only its end, as for other long names; leave out its middle but keep one escape; put `(hidden characters)` before it and leave out its middle; give the row a second line. Taken: the third. With only the end, seven times U+200B after `helpdesk` push the name itself off the row. Which escape to keep cannot be chosen simply: it can be a letter such as `ü` or a typed one, and the hidden one is lost. A second line does not always fit 80×24.
+    - What such a cut row still leaves open, found by the last code review. Options: more room for the end, or a style of its own for the mark; or leave it. Taken: leave it. Two long service accounts with a hidden character can show the same row, without their namespace, but both carry the mark. A user whose real name starts with `(hidden characters)` only makes itself look suspicious. A long name with a typed `\u{200b}` can be cut between its two backslashes, but then the mark is missing.
+    - A name over 400 characters without such characters. Options: keep its start, as before, or its end. Taken: its end, because the dialog shows the end of a long name and would else show the wrong one.
+
+- [ ] The Certificates report names another account as the sender of a request
+  - Why: found while doing the box above, read in the code, not tried. `csr_row` (`src/cert_report.rs`) also takes `spec.username` only through `bounded`, so the sentence `Waiting for approval: … asks for a client certificate.` and the fact `Requester` say `helpdesk` for `helpdesk\u{200b}`. The approval dialog tells the two apart.
+  - Uses: the first half of `sender` (`src/approve.rs`), which writes a name out; the rest cuts it to the width of the dialog; `slim_csr` (`src/k8s/reports.rs`), which already drops the hidden characters before the report keeps the request; `csr_row` (`src/cert_report.rs`). Write them out in one of the two only: a second time doubles the backslashes again.
+  - Acceptance: a failing test first with the sender `helpdesk\u{200b}`, for the sentence and for the fact, on a request that went through `slim_csr` and then `csr_rows`
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)
