@@ -13,6 +13,8 @@ use super::{bounded, strip_control};
 pub const LOG_TAIL: i64 = 1000;
 pub const LOG_LINE_MAX: usize = 4096;
 pub const LOG_LINES_MAX: usize = 5000;
+// Containers that are read at once, those that have not run yet counted too.
+pub const LOG_STREAMS_MAX: usize = 10;
 const CUT: char = '…';
 
 // Untrusted text for one screen line: control characters stripped, cut at LOG_LINE_MAX bytes.
@@ -33,6 +35,8 @@ pub fn cut_line(line: &str) -> String {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Origin {
     pub at: Option<Timestamp>,
+    // The place of its container in `LogView.targets`.
+    pub source: usize,
 }
 
 // The RFC 3339 time the runtime put before a line. jiff reads more forms than that, so the shape is
@@ -152,6 +156,12 @@ fn finish(bytes: &[u8], cut: bool) -> String {
     text
 }
 
+// Lines of the first read of each container, so that all of them fit in one buffer together.
+pub fn tail_for(containers: usize) -> i64 {
+    let share = LOG_LINES_MAX / containers.max(1);
+    i64::try_from(share).map_or(LOG_TAIL, |share| share.min(LOG_TAIL))
+}
+
 #[derive(Clone, Debug)]
 pub struct LogSpec {
     pub namespace: String,
@@ -161,6 +171,8 @@ pub struct LogSpec {
     pub follow: bool,
     // Only lines newer than this many seconds.
     pub since: Option<i64>,
+    pub tail: i64,
+    pub source: usize,
 }
 
 pub enum Signal {
@@ -182,7 +194,7 @@ pub async fn stream_logs(
         container: Some(spec.container.clone()),
         previous: spec.previous,
         follow: spec.follow,
-        tail_lines: Some(LOG_TAIL),
+        tail_lines: Some(spec.tail),
         since_seconds: spec.since,
         timestamps: true,
         ..LogParams::default()
@@ -197,7 +209,8 @@ pub async fn stream_logs(
         let first = {
             let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
             let first = sink.is_empty();
-            sink.push_from(text, Origin { at });
+            let source = spec.source;
+            sink.push_from(text, Origin { at, source });
             first
         };
         if first {
@@ -224,6 +237,13 @@ pub struct LogTarget {
     pub reason: Option<String>,
     pub restarts: i32,
     pub last_exit: Option<i32>,
+}
+
+impl LogTarget {
+    // One that never ran has no log; one that is waiting after a crash still has the last run's.
+    pub fn has_run(&self) -> bool {
+        self.state != RunState::Waiting || self.restarts > 0
+    }
 }
 
 fn run_state(status: Option<&ContainerStatus>) -> (RunState, Option<String>) {
@@ -285,6 +305,33 @@ pub fn default_container(targets: &[LogTarget]) -> Option<usize> {
         targets.iter().position(unready).filter(|_| in_init)
     };
     stuck_init().or(main)
+}
+
+// `lab/two` with the containers given as `name state` or `init name state`: `run`, `wait` or an
+// exit code.
+#[cfg(test)]
+pub fn pod_of(containers: &[&str]) -> Pod {
+    use k8s_openapi::serde_json::{Value, from_value, json};
+    let (mut specs, mut statuses) = ([vec![], vec![]], [vec![], vec![]]);
+    for text in containers {
+        let init = text.starts_with("init ");
+        let (name, state) = text.trim_start_matches("init ").split_once(' ').unwrap();
+        let state: Value = match state {
+            "run" => json!({"running": {}}),
+            "wait" => json!({"waiting": {"reason": "PodInitializing"}}),
+            code => json!({"terminated": {"exitCode": code.parse::<i32>().unwrap()}}),
+        };
+        specs[usize::from(init)].push(json!({"name": name}));
+        statuses[usize::from(init)].push(json!({"name": name, "restartCount": 0, "image": "i",
+            "imageID": "", "ready": false, "state": state}));
+    }
+    let ([main, init], [main_status, init_status]) = (specs, statuses);
+    from_value(json!({
+        "metadata": {"namespace": "lab", "name": "two", "uid": "u"},
+        "spec": {"initContainers": init, "containers": main},
+        "status": {"initContainerStatuses": init_status, "containerStatuses": main_status},
+    }))
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -377,6 +424,7 @@ mod tests {
     fn every_line_keeps_its_own_stamp_also_when_old_ones_drop_out() {
         let from = |n: usize| Origin {
             at: at(i64::try_from(n).unwrap(), 0),
+            source: n % 3,
         };
         let (mut a, mut b) = (LogBuffer::default(), LogBuffer::default());
         for i in 0..LOG_LINES_MAX + 3 {
@@ -467,7 +515,7 @@ mod tests {
     }
 
     // The request line of one log read, and the lines it gave.
-    fn read_from_stub(since: Option<i64>) -> (String, Vec<String>) {
+    fn read_from_stub(since: Option<i64>) -> (String, LogBuffer) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -494,6 +542,8 @@ mod tests {
             previous: false,
             follow: false,
             since,
+            tail: 700,
+            source: 2,
         };
         let sink = Mutex::new(LogBuffer::default());
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -501,20 +551,25 @@ mod tests {
             let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
             stream_logs(&client, &spec, &sink, |_| {}).await.unwrap();
         });
-        let lines = sink.into_inner().unwrap().lines().to_vec();
-        (server.join().unwrap(), lines)
+        (server.join().unwrap(), sink.into_inner().unwrap())
     }
 
     #[test]
     fn a_time_window_is_sent_beside_the_line_limit() {
         let (request, lines) = read_from_stub(Some(300));
-        for wanted in ["sinceSeconds=300", "tailLines=1000", "timestamps=true"] {
+        for wanted in ["sinceSeconds=300", "tailLines=700", "timestamps=true"] {
             assert!(request.contains(wanted), "no {wanted} in {request}");
         }
-        assert_eq!(lines, ["hello"]);
+        assert_eq!(lines.lines(), ["hello"]);
+        assert_eq!(lines.origins()[0].source, 2);
         let (request, _) = read_from_stub(None);
         assert!(!request.contains("since"), "{request}");
-        assert!(request.contains("tailLines=1000"), "{request}");
+        assert!(request.contains("tailLines=700"), "{request}");
+    }
+
+    #[test]
+    fn the_first_reads_of_all_containers_fit_in_the_buffer_together() {
+        assert_eq!([1, 5, 6, 10].map(tail_for), [1000, 1000, 833, 500]);
     }
 
     fn pod(json: &str) -> Pod {

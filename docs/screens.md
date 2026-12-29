@@ -147,7 +147,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `v` | reveal hidden values (env values, commands and arguments, HTTP header values, HTTP path queries, address queries, passwords and commands in status messages, ConfigMap values, volume settings, annotation values of an Ingress, a Service, a Gateway, a GatewayClass or an HTTPRoute, those in a Gateway's `spec.infrastructure` included, or of an object made from a Gateway) | YAML views |
 | `f` | follow on / off | log view |
 | `p` | the previous run of the container on / off | log view |
-| `c` | pick the container, init containers marked | log view of a pod with more than one container |
+| `c` | pick the container, init containers marked, or all of them | log view of a pod with more than one container |
 | `T` | show / hide the time of each line | log view with lines |
 | `S` | time window: all, the last 5m, 15m, 1h, 24h, all again | log view, but not of a container that has not run, a failed read or a deleted pod |
 | `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
@@ -3355,6 +3355,34 @@ Opens on the pod's default container: the first regular container, or, while the
   - Nothing in it: `chatty has printed nothing in the last 5m.`; of the previous run: `api printed nothing in its previous run in the last 5m.` A new line takes its place.
   - The key line says `S time window` after the hint of `T`, also while the log is still being read. It is not offered for a container that has not run, after a failed read (`r` is the key there) and for a deleted pod.
 
+- **All containers.** The first row of the container picker, `all containers`, reads every container of the pod at once (approved by the user 2026-12-29). The picker still opens on the current row. A pod with more than 10 containers, those that have not run yet counted too, has the row muted with `more than 10 containers`, and `Enter` does nothing on it.
+
+  ```text
+  ╭─ Logs · lab/two · all 3 containers · last 15m ───────────────── ● following ─╮
+  │ 2026-12-29T10:15:01Z [setup]   done                                          │
+  │ 2026-12-29T10:15:03Z [web]     GET /healthz 200                              │
+  │ 2026-12-29T10:15:04Z [sidecar] reload ok                                     │
+  ```
+
+  - `[name]` stands before each line, muted, as wide as the longest name; a name over 20 cells is cut with `…`. `/` does not find it. kubectl's own prefix is `[pod/two/web]` and stands before the time; the screen leaves the pod out and has the time first.
+  - Only running containers are followed. One that has not run is left out, and the title counts it. The lines stand in the order they arrive.
+  - `f`, `/`, `T` and `S` work for all together; `p` is not offered. Picking one container goes back to it; `T` and the time window stay both ways.
+  - `$` line: `kubectl logs two -n lab --all-containers --prefix --tail=1000 -f --max-log-requests=10`, with `--timestamps` and `--since` as above. `--tail` counts per container: 1000 up to 5 containers, 833 for 6, 500 for 10, so that together they fit in the view's 5000 lines. `--ignore-errors` is there while a container has not started. Debug (ephemeral) containers are not read; kubectl may read them.
+  - The first stream that fails ends the read of all.
+
+  | State | Text |
+  |---|---|
+  | title, one has not run | `Logs · lab/two · 2 of 3 containers` |
+  | reading | `◌ reading the logs of 3 containers…`, with the number that is read |
+  | no container has run | `None of the 3 containers of two has started yet.`, then the two lines of one container; `○ not started` |
+  | nothing printed, one is followed | `None of the 3 containers has printed anything yet.` |
+  | nothing printed, none is followed | `None of the 3 containers has printed anything.` |
+  | nothing printed in the window | `None of the 3 containers has printed anything in the last 5m.` |
+  | all over, each has stopped | `── stream ended: every container has stopped · r resume ──` |
+  | all over, one restarted | `── stream ended: a container restarted · r resume ──` |
+
+  A dropped connection and a deleted pod end it with the lines below. With no container followed there is no closing line.
+
 - **Stream ended.** The last line of the body says why, and offers `r resume` only where resuming can work:
 
 | Reason | Last line | `r` |
@@ -3523,13 +3551,13 @@ Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                            ╭─ Container ────────────────────────────────────────────────╮                            │
-│                            │                                                            │                            │
-│                            │▶ init   init container   × CrashLoopBackOff   current      │                            │
-│                            │  c                       ◷ waiting                         │                            │
-│                            │                                                            │                            │
-│                            ╰────────────────────────────────────────────── ⏎ pick  esc ─╯                            │
-│                                                                                                                      │
+│                         ╭─ Container ──────────────────────────────────────────────────────╮                         │
+│                         │                                                                  │                         │
+│                         │ all containers                                                   │                         │
+│                         │▶init             init container   × CrashLoopBackOff   current   │                         │
+│                         │ c                                 ◷ waiting                      │                         │
+│                         │                                                                  │                         │
+│                         ╰──────────────────────────────────────────────────── ⏎ pick  esc ─╯                         │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -3558,13 +3586,13 @@ The same at 80×24:
 │  p shows the run before it.                                                  │
 │                                                                              │
 │                                                                              │
-│        ╭─ Container ────────────────────────────────────────────────╮        │
-│        │                                                            │        │
-│        │▶ init   init container   × CrashLoopBackOff   current      │        │
-│        │  c                       ◷ waiting                         │        │
-│        │                                                            │        │
-│        ╰────────────────────────────────────────────── ⏎ pick  esc ─╯        │
-│                                                                              │
+│     ╭─ Container ──────────────────────────────────────────────────────╮     │
+│     │                                                                  │     │
+│     │ all containers                                                   │     │
+│     │▶init             init container   × CrashLoopBackOff   current   │     │
+│     │ c                                 ◷ waiting                      │     │
+│     │                                                                  │     │
+│     ╰──────────────────────────────────────────────────── ⏎ pick  esc ─╯     │
 │                                                                              │
 │                                                                              │
 │                                                                              │

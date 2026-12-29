@@ -170,7 +170,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_jump(frame, body, jump, t);
     }
     if let Some(pick) = &app.shell_pick {
-        draw_containers(frame, body, (&pick.targets, None), pick.at, t);
+        draw_containers(frame, body, (&pick.targets, None, false), pick.at, t);
     }
     if let Some(c) = &app.confirm {
         draw_confirm(frame, whole_body, app, c);
@@ -4796,6 +4796,405 @@ mod tests {
         crate::app::apply_log(app, id, crate::app::LogEvent::End(Ok(())));
     }
 
+    fn on_pod(containers: &[&str], height: u16) -> App {
+        let mut app = on_logs(&[], height);
+        set_pod(&mut app, containers);
+        press(&mut app, 'l');
+        app
+    }
+
+    fn set_pod(app: &mut App, containers: &[&str]) {
+        let pod = crate::k8s::pod_of(containers);
+        app.pods = vec![PodRow::from(&pod)];
+        app.pod_objs = vec![pod];
+    }
+
+    const THREE: [&str; 3] = ["init setup 0", "web run", "sidecar run"];
+
+    fn pick_all(app: &mut App) {
+        keys(app, "cg");
+        push(app, ratatui::crossterm::event::KeyCode::Enter);
+    }
+
+    #[test]
+    fn the_first_row_of_the_container_list_reads_all_of_them() {
+        let mut app = on_pod(&THREE, 24);
+        press(&mut app, 'c');
+        let text = screen(80, 24, &app).join("\n");
+        assert!(text.contains("all containers"), "{text}");
+        press(&mut app, 'g');
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        let title = &screen(80, 24, &app)[3];
+        assert!(
+            title.contains("Logs · lab/two · all 3 containers ─"),
+            "{title}"
+        );
+    }
+
+    // What a read asks for: each container, whether it is followed, and the lines of its first read.
+    fn asked_all(app: &mut App) -> Vec<(String, bool, i64)> {
+        let request = app.log_request.take().expect("a read");
+        assert_eq!(request.id, app.log.as_ref().unwrap().id);
+        let specs = std::iter::once(request.spec).chain(request.others);
+        specs.map(|s| (s.container, s.follow, s.tail)).collect()
+    }
+
+    fn many(run: usize, wait: usize) -> Vec<String> {
+        let run = (0..run).map(|i| format!("c{i} run"));
+        run.chain((0..wait).map(|i| format!("w{i} wait"))).collect()
+    }
+
+    fn refs(texts: &[String]) -> Vec<&str> {
+        texts.iter().map(String::as_str).collect()
+    }
+
+    fn all_text(app: &App) -> String {
+        screen(120, 24, app).join("\n")
+    }
+
+    fn reset() -> crate::app::LogEvent {
+        crate::app::LogEvent::End(Err(Failure {
+            kind: ApiFailure::Other("reset".into()),
+            text: "reset".into(),
+        }))
+    }
+
+    #[test]
+    fn all_containers_are_one_read_each_and_only_running_ones_are_followed() {
+        let mut app = on_pod(&["init setup 0", "web run", "sidecar run", "late wait"], 24);
+        app.log_request = None;
+        pick_all(&mut app);
+        let read = |name: &str, follow| (name.to_owned(), follow, 1000);
+        let wanted = [
+            read("setup", false),
+            read("web", true),
+            read("sidecar", true),
+        ];
+        assert_eq!(asked_all(&mut app), wanted);
+        let text = all_text(&app);
+        assert!(
+            text.contains("Logs · lab/two · 3 of 4 containers ─"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  ◌ reading the logs of 3 containers…  "),
+            "{text}"
+        );
+        assert!(!text.contains("p previous run"));
+        let sources = {
+            press(&mut app, 'S');
+            let request = app.log_request.take().unwrap();
+            let specs = std::iter::once(request.spec).chain(request.others);
+            specs.map(|s| (s.source, s.since)).collect::<Vec<_>>()
+        };
+        assert_eq!(sources, [(0, Some(300)), (1, Some(300)), (2, Some(300))]);
+    }
+
+    #[test]
+    fn the_container_list_marks_all_and_goes_back_to_one() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let mut app = on_pod(&THREE, 24);
+        pick_all(&mut app);
+        feed(&mut app, crate::app::LogEvent::Lines(stamped("x", 1)));
+        keys(&mut app, "TS");
+        let old = app.log.as_ref().unwrap().id;
+        press(&mut app, 'c');
+        let row = |app: &App| {
+            let rows = screen(80, 24, app);
+            rows.into_iter().find(|r| r.contains("current")).unwrap()
+        };
+        assert!(row(&app).contains("▶all containers"), "{}", row(&app));
+        app.log_request = None;
+        keys(&mut app, "jj");
+        push(&mut app, Enter);
+        assert_eq!(asked_all(&mut app), [("web".to_owned(), true, 1000)]);
+        let view = app.log.as_ref().unwrap();
+        assert!(!view.all && view.stamps && view.window.seconds() == Some(300));
+        crate::app::apply_log(
+            &mut app,
+            old,
+            crate::app::LogEvent::Lines(lines_of("late", 1)),
+        );
+        assert!(!app.log.as_ref().unwrap().has_lines());
+        press(&mut app, 'c');
+        assert!(row(&app).contains("▶web"), "{}", row(&app));
+        push(&mut app, Esc);
+        pick_all(&mut app);
+        let view = app.log.as_ref().unwrap();
+        assert!(view.all && view.stamps && view.window.seconds() == Some(300));
+        push(&mut app, Esc);
+        press(&mut app, 'l');
+        assert!(!app.log.as_ref().unwrap().all);
+    }
+
+    #[test]
+    fn all_leaves_the_previous_run() {
+        let mut app = on_pod(&THREE, 24);
+        container_restarted(&mut app);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        keys(&mut app, "lp");
+        assert!(app.log_request.take().unwrap().spec.previous);
+        pick_all(&mut app);
+        assert!(!app.log_request.take().unwrap().spec.previous);
+        press(&mut app, 'p');
+        assert!(app.log_request.is_none() && !app.log.as_ref().unwrap().previous);
+    }
+
+    #[test]
+    fn up_to_ten_containers_are_read_at_once_those_that_wait_counted_too() {
+        let mut app = on_pod(&refs(&many(8, 2)), 24);
+        pick_all(&mut app);
+        let asked = asked_all(&mut app);
+        assert_eq!(asked.len(), 8);
+        assert!(asked.iter().all(|(_, _, tail)| *tail == 500));
+        let command = &screen(200, 24, &app)[22];
+        assert!(command.contains("--tail=500"), "{command}");
+        let mut app = on_pod(&refs(&many(9, 2)), 24);
+        app.log_request = None;
+        press(&mut app, 'c');
+        let text = screen(80, 24, &app).join("\n");
+        assert!(text.contains("more than 10 containers"), "{text}");
+        press(&mut app, 'g');
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        let view = app.log.as_ref().unwrap();
+        assert!(app.log_request.is_none() && !view.all && view.picker.is_some());
+        let mut app = on_pod(&["web run"], 24);
+        press(&mut app, 'c');
+        assert!(app.log.as_ref().unwrap().picker.is_none());
+    }
+
+    #[test]
+    fn the_command_of_all_containers_asks_kubectl_for_the_same() {
+        let command = |app: &App| {
+            let row = screen(200, 24, app)[22].replace("kubectl parity", "");
+            row.trim().to_owned()
+        };
+        let mut app = on_pod(&refs(&many(6, 0)), 24);
+        pick_all(&mut app);
+        feed(&mut app, crate::app::LogEvent::Lines(stamped("x", 1)));
+        assert_eq!(
+            command(&app),
+            "$ kubectl logs two -n lab --all-containers --prefix --tail=833 -f --max-log-requests=10"
+        );
+        press(&mut app, 'T');
+        press(&mut app, 'S');
+        assert_eq!(
+            command(&app),
+            "$ kubectl logs two -n lab --all-containers --prefix --timestamps --since=5m --tail=833 -f --max-log-requests=10"
+        );
+        let mut app = on_pod(&["init setup 1", "web wait"], 24);
+        pick_all(&mut app);
+        assert_eq!(
+            command(&app),
+            "$ kubectl logs two -n lab --all-containers --prefix --tail=1000 --ignore-errors"
+        );
+    }
+
+    #[test]
+    fn no_container_has_run_reads_nothing_until_it_is_picked_again() {
+        let mut app = on_pod(&["init setup wait", "web wait", "sidecar wait"], 24);
+        pick_all(&mut app);
+        assert!(app.log_request.is_none());
+        let rows = screen(160, 24, &app);
+        let text = rows.join("\n");
+        assert!(rows[3].contains("0 of 3 containers ") && rows[3].contains("○ not started"));
+        assert!(
+            text.contains("  None of the 3 containers of two has started yet.  "),
+            "{text}"
+        );
+        assert!(text.contains("There is no log until a container runs."));
+        assert!(text.contains("d describe shows why (events)."));
+        for hint in ["f pause", "f follow", "/ search", "T time", "S time"] {
+            assert!(!rows[23].contains(hint), "{}", rows[23]);
+        }
+        set_pod(&mut app, &["init setup run", "web wait", "sidecar wait"]);
+        pick_all(&mut app);
+        assert_eq!(asked_all(&mut app), [("setup".to_owned(), true, 1000)]);
+        let text = all_text(&app);
+        assert!(text.contains("reading the logs of 1 container…"), "{text}");
+    }
+
+    #[test]
+    fn nothing_printed_by_any_container_is_said_of_all() {
+        let mut app = on_pod(&THREE, 24);
+        pick_all(&mut app);
+        feed(&mut app, crate::app::LogEvent::Open);
+        let says = |app: &App, wanted: &str| {
+            let text = all_text(app);
+            assert!(text.contains(&format!("  {wanted}  ")), "{text}");
+        };
+        says(&app, "None of the 3 containers has printed anything yet.");
+        press(&mut app, 'S');
+        feed(&mut app, crate::app::LogEvent::Open);
+        says(
+            &app,
+            "None of the 3 containers has printed anything in the last 5m.",
+        );
+        let mut app = on_pod(&["a 0", "b 1"], 24);
+        pick_all(&mut app);
+        answer(&mut app, &[]);
+        says(&app, "None of the 2 containers has printed anything.");
+        assert!(all_text(&app).contains("○ ended"));
+    }
+
+    #[test]
+    fn each_line_has_the_name_of_its_container_which_a_search_does_not_find() {
+        let mut app = on_pod(
+            &["init setup 0", "a-name-of-more-than-twenty run", "é run"],
+            24,
+        );
+        pick_all(&mut app);
+        let mut lines = crate::k8s::LogBuffer::default();
+        for (source, text) in [(0, "done"), (1, "GET /"), (2, "ok"), (0, "")] {
+            let at = Timestamp::new(1_798_539_300, 0).ok();
+            lines.push_from(text, crate::k8s::Origin { at, source });
+        }
+        let long = "x".repeat(200);
+        lines.push_from(
+            &long,
+            crate::k8s::Origin {
+                at: None,
+                source: 0,
+            },
+        );
+        feed(&mut app, crate::app::LogEvent::Lines(lines));
+        let body = body_of(&app);
+        // The longest name is cut to 20 cells, 22 with its brackets.
+        assert!(
+            body[0].starts_with("│ [setup]                done "),
+            "{body:#?}"
+        );
+        assert!(
+            body[1].starts_with("│ [a-name-of-more-than…] GET / "),
+            "{body:#?}"
+        );
+        assert!(
+            body[2].starts_with("│ [é]                    ok "),
+            "{body:#?}"
+        );
+        assert!(body[4].ends_with("x… │"), "{body:#?}");
+        press(&mut app, 'T');
+        let body = body_of(&app);
+        assert!(body[0].starts_with("│ 2026-12-29T10:15:00Z [setup]                done "));
+        assert!(body[4].ends_with("x… │"), "{body:#?}");
+        keys(&mut app, "/setup");
+        assert_eq!(prompt_row(&app), " / setup█   no match");
+    }
+
+    #[test]
+    fn the_end_of_all_streams_says_what_the_pod_says() {
+        let ended = |now: &[&str]| {
+            let mut app = on_pod(&THREE, 24);
+            pick_all(&mut app);
+            answer(&mut app, &["x"]);
+            app.log_request = None;
+            set_pod(&mut app, now);
+            app
+        };
+        let says = |app: &App, wanted: &str| {
+            let text = all_text(app);
+            assert!(text.contains(wanted), "{text}");
+        };
+        let stopped = ["init setup 0", "web 0", "sidecar 1"];
+        let mut app = ended(&stopped);
+        says(
+            &app,
+            "── stream ended: every container has stopped · r resume ──",
+        );
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app).len(), 3);
+        // Nothing is followed now, so its end is no news.
+        answer(&mut app, &["x"]);
+        assert!(!all_text(&app).contains("stream ended"));
+        let dropped = "── stream ended: the connection to the API server dropped · r resume ──";
+        says(&ended(&["init setup 0", "web 0", "sidecar run"]), dropped);
+        let mut app = ended(&["init setup 0", "web 0", "sidecar run"]);
+        container_restarted(&mut app);
+        says(&app, "── stream ended: a container restarted · r resume ──");
+        app.log.as_mut().unwrap().broke = true;
+        says(&app, dropped);
+        app.pod_objs.clear();
+        says(&app, "── stream ended: the pod was deleted ──");
+        press(&mut app, 'r');
+        assert!(app.log_request.is_none());
+    }
+
+    #[test]
+    fn a_container_that_waits_after_a_crash_has_stopped() {
+        let mut app = on_pod(&THREE, 24);
+        pick_all(&mut app);
+        answer(&mut app, &["x"]);
+        set_pod(&mut app, &["init setup 0", "web wait", "sidecar 1"]);
+        let dropped = "stream ended: the connection to the API server dropped";
+        assert!(all_text(&app).contains(dropped), "it may never have run");
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        let web = &mut status.container_statuses.as_mut().unwrap()[0];
+        web.last_state = Some(k8s_openapi::api::core::v1::ContainerState {
+            terminated: Some(Default::default()),
+            ..Default::default()
+        });
+        let text = all_text(&app);
+        assert!(text.contains("every container has stopped"), "{text}");
+    }
+
+    #[test]
+    fn a_pod_made_again_with_other_containers_is_read_as_it_is_now() {
+        let mut app = on_pod(&["web run", "log run"], 24);
+        keys(&mut app, "cj");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        pick_all(&mut app);
+        answer(&mut app, &["x"]);
+        set_pod(&mut app, &["init setup 0", "web run", "log run"]);
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app).len(), 3);
+        assert!(all_text(&app).contains("· all 3 containers ─"));
+        let view = app.log.as_ref().unwrap();
+        assert_eq!(view.target().name, "log");
+        answer(&mut app, &["x"]);
+        set_pod(&mut app, &["web run"]);
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app), [("web".to_owned(), true, 1000)]);
+        assert!(all_text(&app).contains("· container web ─"));
+        // Too many of them to read at once: back to one.
+        let mut app = on_pod(&["web run", "log run"], 24);
+        pick_all(&mut app);
+        set_pod(&mut app, &refs(&many(11, 0)));
+        press(&mut app, 'S');
+        assert_eq!(asked_all(&mut app), [("c0".to_owned(), true, 1000)]);
+    }
+
+    #[test]
+    fn a_read_of_all_that_fails_without_a_line_shows_the_failure() {
+        let mut app = on_pod(&THREE, 24);
+        pick_all(&mut app);
+        feed(&mut app, crate::app::LogEvent::Open);
+        feed(&mut app, reset());
+        let text = all_text(&app);
+        assert!(text.contains("× Could not read the log: reset"), "{text}");
+        assert!(text.contains("r try again"));
+        app.log_request = None;
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app).len(), 3);
+    }
+
+    #[test]
+    fn the_shell_has_no_row_for_all_containers() {
+        let mut app = on_logs(&[], 24);
+        set_pod(&mut app, &THREE);
+        app.shell_pick = Some(crate::app::ShellPick {
+            namespace: "lab".into(),
+            pod: "two".into(),
+            uid: "u".into(),
+            targets: crate::k8s::log_targets(&app.pod_objs[0]),
+            at: 0,
+        });
+        let text = screen(80, 24, &app).join("\n");
+        assert!(
+            text.contains("sidecar") && !text.contains("all containers"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_log_that_never_opened_shows_its_failure_not_a_dropped_connection() {
         let mut app = on_logs(&["crash"], 36);
@@ -5299,7 +5698,10 @@ mod tests {
         let mut b = crate::k8s::LogBuffer::default();
         for i in 0..n {
             let at = Timestamp::new(1_798_539_300 + i, 999_000_000).ok();
-            b.push_from(&format!("{prefix} {i}"), crate::k8s::Origin { at });
+            b.push_from(
+                &format!("{prefix} {i}"),
+                crate::k8s::Origin { at, source: 0 },
+            );
         }
         b
     }

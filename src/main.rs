@@ -64,7 +64,7 @@ use signal_hook::flag::register_conditional_default;
 use signal_hook::low_level::raise;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use ratatui::DefaultTerminal;
 use ratatui::backend::CrosstermBackend;
@@ -411,25 +411,46 @@ fn stop_version(session: &Session) {
 
 fn begin_log(session: &Session, request: LogRequest) {
     stop_log(session);
-    let LogRequest { id, spec } = request;
-    let client = if spec.follow {
-        session.cluster().watch_client.clone()
-    } else {
-        session.cluster().client.clone()
-    };
+    let LogRequest { id, spec, others } = request;
+    let cluster = session.cluster();
     let sink = Arc::new(Mutex::new(LogBuffer::default()));
     let (task_sink, tx) = (sink.clone(), session.tx.clone());
     let handle = session.runtime.spawn(async move {
-        let notify = |signal| {
-            // A closed channel means the UI has already exited.
-            let _ = tx.send(Msg::LogSignal(id, signal));
-        };
-        let result = stream_logs(&client, &spec, &task_sink, notify)
+        let mut reads = JoinSet::new();
+        for spec in std::iter::once(spec).chain(others) {
+            let client = if spec.follow {
+                cluster.watch_client.clone()
+            } else {
+                cluster.client.clone()
+            };
+            let (sink, tx) = (task_sink.clone(), tx.clone());
+            reads.spawn(async move {
+                let notify = |signal| {
+                    // A closed channel means the UI has already exited.
+                    let _ = tx.send(Msg::LogSignal(id, signal));
+                };
+                stream_logs(&client, &spec, &sink, notify).await
+            });
+        }
+        let result = first_failure(reads)
             .await
             .map_err(|err| Failure::from_error(&err));
         let _ = tx.send(Msg::LogEnd(id, Box::new(result)));
     });
     *session.log_task.borrow_mut() = Some(LogTask { id, handle, sink });
+}
+
+// Ends when all reads have, or with the first that fails. The others are over before it returns, so
+// that no line of theirs comes after the end.
+async fn first_failure(mut reads: JoinSet<anyhow::Result<()>>) -> anyhow::Result<()> {
+    while let Some(done) = reads.join_next().await {
+        let result = done.map_err(anyhow::Error::from).flatten();
+        if result.is_err() {
+            reads.shutdown().await;
+            return result;
+        }
+    }
+    Ok(())
 }
 
 fn stop_log(session: &Session) {
@@ -2972,6 +2993,218 @@ mod tests {
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> Msg {
         Msg::Terminal(Event::Key(KeyEvent::new(code, modifiers)))
+    }
+
+    use std::io::Read;
+    use std::sync::Barrier;
+
+    const LOG_OPEN: &str = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    const LOG_OVER: &str = "0\r\n\r\n";
+
+    fn chunk(text: &str) -> String {
+        format!("{:x}\r\n{text}\r\n", text.len())
+    }
+
+    // Each connection on a thread of its own: `answer` gets its request line.
+    fn log_server(
+        answer: impl Fn(&str, &mut std::net::TcpStream) + Send + Sync + 'static,
+    ) -> (String, mpsc::Receiver<String>) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let answer = Arc::new(answer);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, tx, answer) = (stream.unwrap(), tx.clone(), answer.clone());
+                thread::spawn(move || {
+                    let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    let head: Vec<String> = lines
+                        .map_while(Result::ok)
+                        .take_while(|l| !l.is_empty())
+                        .collect();
+                    let _ = tx.send(head[0].clone());
+                    answer(&head[0], &mut stream);
+                });
+            }
+        });
+        (url, rx)
+    }
+
+    // All containers of a pod picked in the log view, with the reads of it begun.
+    fn all_logs(url: &str, containers: &[&str]) -> (App, Session, mpsc::Receiver<Msg>) {
+        let mut session = session();
+        let (tx, rx) = mpsc::channel();
+        session.tx = tx;
+        let client = {
+            let _guard = session.runtime.enter();
+            kube::Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap()
+        };
+        let mut to = cluster(&session, false);
+        (to.client, to.watch_client) = (client.clone(), client);
+        session.cluster.replace(Arc::new(to));
+        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let pod = k8s::pod_of(containers);
+        app.tab = app::Tab::Pods;
+        app.pods = vec![k8s::PodRow::from(&pod)];
+        app.pod_objs = vec![pod];
+        for code in ['l', 'c', 'g'].map(KeyCode::Char) {
+            handle_key(&mut app, KeyEvent::from(code));
+        }
+        handle_key(&mut app, KeyEvent::from(KeyCode::Enter));
+        start_requests(&mut app, &session);
+        (app, session, rx)
+    }
+
+    // Takes messages until the view is as wanted.
+    fn until(
+        (app, session, rx): &mut (App, Session, mpsc::Receiver<Msg>),
+        wanted: impl Fn(&app::LogView) -> bool,
+    ) {
+        while !wanted(app.log.as_ref().unwrap()) {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).expect("a message");
+            apply_log_msg(app, session, msg);
+        }
+    }
+
+    fn has_line(view: &app::LogView, wanted: &str) -> bool {
+        matches!(&view.state, app::LogState::Ready(b) if b.lines().iter().any(|l| l == wanted))
+    }
+
+    const FOLLOWED: [&str; 3] = ["init setup 0", "web run", "sidecar run"];
+
+    #[test]
+    fn all_containers_are_asked_for_with_their_share_of_the_buffer() {
+        let (url, asked) = log_server(|_, stream| {
+            let _ = write!(stream, "{LOG_OPEN}{LOG_OVER}");
+        });
+        let six = ["init a 0", "b run", "c run", "d run", "e run", "f run"];
+        let (mut app, session, _rx) = all_logs(&url, &six);
+        let read = |window: Option<&str>| {
+            let next = || {
+                asked
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a request")
+            };
+            let mut requests: Vec<String> = (0..6).map(|_| next()).collect();
+            requests.sort_by_key(|r| r.split_once("container=").unwrap().1.to_owned());
+            for (request, name) in requests.iter().zip(["a", "b", "c", "d", "e", "f"]) {
+                assert!(request.contains(&format!("container={name}&")), "{request}");
+                assert!(request.contains("tailLines=833"), "{request}");
+                assert_eq!(request.contains("follow=true"), name != "a", "{request}");
+                match window {
+                    Some(window) => assert!(request.contains(window), "{request}"),
+                    None => assert!(!request.contains("since"), "{request}"),
+                }
+            }
+        };
+        read(None);
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('S')));
+        start_requests(&mut app, &session);
+        read(Some("sinceSeconds=300"));
+    }
+
+    #[test]
+    fn one_denied_container_gives_the_403_of_the_log() {
+        let (url, _asked) = log_server(|request, stream| {
+            let body = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"no","reason":"Forbidden","code":403}"#;
+            if request.contains("container=web") {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 403 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            } else {
+                let _ = write!(stream, "{LOG_OPEN}");
+                let _ = stream.read(&mut [0]);
+            }
+        });
+        let mut all = all_logs(&url, &FOLLOWED);
+        until(&mut all, |v| matches!(v.state, app::LogState::Failed(_)));
+        assert!(!all.0.log.as_ref().unwrap().can_retry());
+    }
+
+    #[test]
+    fn a_stream_that_breaks_ends_the_read_of_all_after_its_lines() {
+        let (gone, closed) = mpsc::channel();
+        let all_asked = Barrier::new(3);
+        let (url, _asked) = log_server(move |request, stream| {
+            let _ = write!(stream, "{LOG_OPEN}{}", chunk("line\n"));
+            all_asked.wait();
+            if !request.contains("container=web") {
+                let _ = stream.read(&mut [0]);
+                let _ = gone.send(());
+            }
+        });
+        let mut all = all_logs(&url, &FOLLOWED);
+        until(&mut all, |v| v.ended);
+        let (app, ..) = &all;
+        let view = app.log.as_ref().unwrap();
+        assert!(view.broke && has_line(view, "line"));
+        assert!(app::end_reason(app, view).is_some_and(|r| r.can_resume()));
+        for _ in 0..2 {
+            closed
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the others end too");
+        }
+    }
+
+    #[test]
+    fn a_container_that_ends_leaves_the_others_going_until_the_view_is_closed() {
+        let (ended, one_ended) = mpsc::channel();
+        let one_ended = Mutex::new(one_ended);
+        let (gone, closed) = mpsc::channel();
+        let all_asked = Barrier::new(3);
+        let (url, _asked) = log_server(move |request, stream| {
+            let _ = write!(stream, "{LOG_OPEN}{}", chunk("first\n"));
+            all_asked.wait();
+            if request.contains("container=web") {
+                let _ = write!(stream, "{LOG_OVER}");
+                let _ = ended.send(());
+                return;
+            }
+            if request.contains("container=sidecar") {
+                let _ = one_ended.lock().unwrap().recv();
+                thread::sleep(Duration::from_millis(100));
+                let _ = write!(stream, "{}", chunk("after the end\n"));
+            }
+            let _ = stream.read(&mut [0]);
+            let _ = gone.send(());
+        });
+        let mut all = all_logs(&url, &["init setup run", "web run", "sidecar run"]);
+        until(&mut all, |v| has_line(v, "after the end"));
+        let (app, session, _) = &mut all;
+        assert!(!app.log.as_ref().unwrap().ended);
+        assert!(closed.try_recv().is_err());
+        handle_key(app, KeyEvent::from(KeyCode::Esc));
+        start_requests(app, session);
+        for _ in 0..2 {
+            closed.recv_timeout(Duration::from_secs(5)).expect("closed");
+        }
+    }
+
+    #[test]
+    fn a_context_switch_ends_the_view_of_all_containers_and_its_streams() {
+        let (gone, closed) = mpsc::channel();
+        let (url, asked) = log_server(move |_, stream| {
+            let _ = write!(stream, "{LOG_OPEN}{}", chunk("line\n"));
+            let _ = stream.read(&mut [0]);
+            let _ = gone.send(());
+        });
+        let mut all = all_logs(&url, &FOLLOWED);
+        assert!(all.0.log.as_ref().unwrap().all);
+        until(&mut all, |v| has_line(v, "line"));
+        let (app, session, _) = &mut all;
+        for _ in 0..3 {
+            asked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a request");
+        }
+        leave_context(app, session, "other");
+        assert!(app.log.is_none());
+        for _ in 0..3 {
+            closed.recv_timeout(Duration::from_secs(5)).expect("closed");
+        }
     }
 
     #[test]

@@ -10,7 +10,9 @@ use super::{
     marked_line, popup_block, search_note, selectable_table, titled_block,
 };
 use crate::app::{App, LogState, LogView, end_reason, log_rows, offers_window, pod_object};
-use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, Origin, RunState, ShellCommand, named_command};
+use crate::k8s::{
+    ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, named_command,
+};
 use crate::theme::Theme;
 
 const PICKER_ROWS_PADDING: u16 = 2;
@@ -21,6 +23,8 @@ const STAMP_CELLS: usize = 20;
 const TITLE_FRAME: usize = 8;
 const PICKER_SPACING: usize = 3;
 pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
+const LABEL_NAME_MAX: usize = 20;
+const ALL_CONTAINERS: &str = "all containers";
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
 // The time of a line in UTC, or blanks of the same width.
@@ -33,18 +37,38 @@ pub(super) fn command(view: &LogView) -> ShellCommand {
     let previous = if view.previous { " --previous" } else { "" };
     let follow = if view.live { " -f" } else { "" };
     let stamps = if view.stamps { " --timestamps" } else { "" };
-    let flags = ShellCommand::default()
-        .namespace(Some(&view.namespace))
-        .then(" -c")
-        .word(&view.target().name)
-        .then(previous)
-        .then(stamps);
+    let flags = ShellCommand::default().namespace(Some(&view.namespace));
+    let flags = if view.all {
+        flags.then(" --all-containers --prefix")
+    } else {
+        flags.then(" -c").word(&view.target().name)
+    };
+    let flags = flags.then(previous).then(stamps);
     let flags = match view.window.label() {
         Some(label) => flags.word(&format!("--since={label}")),
         None => flags,
     };
-    let flags = flags.word(&format!("--tail={LOG_TAIL}")).then(follow);
+    let mut flags = flags.word(&format!("--tail={}", view.tail())).then(follow);
+    if view.all && view.live {
+        flags = flags.word(&format!("--max-log-requests={LOG_STREAMS_MAX}"));
+    }
+    // Without it kubectl fails when one container has no log yet.
+    if view.all && !view.targets.iter().all(LogTarget::has_run) {
+        flags = flags.then(" --ignore-errors");
+    }
     named_command("kubectl logs", &[&view.pod], flags)
+}
+
+fn have_run(view: &LogView) -> usize {
+    view.targets.iter().filter(|t| t.has_run()).count()
+}
+
+// The container a line comes from, as wide as the longest of them.
+fn label(targets: &[LogTarget], source: usize) -> String {
+    let name = |t: &LogTarget| format!("[{}]", fit_text(&t.name, LABEL_NAME_MAX));
+    let width = targets.iter().map(|t| name(t).chars().count()).max();
+    let shown = targets.get(source).map(name).unwrap_or_default();
+    format!("{shown:<0$}", width.unwrap_or(0))
 }
 
 // The first to go where the line is too long.
@@ -143,12 +167,13 @@ fn title(app: &App, view: &LogView, room: usize) -> String {
     let gone = pod_object(app, &view.namespace, &view.pod).is_none();
     let deleted = if gone { " · deleted" } else { "" };
     let end = format!("{previous}{window}{deleted}");
-    let name = format!(
-        "Logs · {}/{} · container {}",
-        view.namespace,
-        view.pod,
-        view.target().name
-    );
+    let (total, read) = (view.targets.len(), have_run(view));
+    let of = match view.all {
+        false => format!("container {}", view.target().name),
+        true if read == total => format!("all {total} containers"),
+        true => format!("{read} of {total} containers"),
+    };
+    let name = format!("Logs · {}/{} · {of}", view.namespace, view.pod);
     let room = room.saturating_sub(end.chars().count());
     format!("{}{end}", fit_text(&name, room))
 }
@@ -192,6 +217,16 @@ fn empty_text(view: &LogView) -> Vec<(String, bool)> {
     let name = &target.name;
     let line = |text: String, main| (text, main);
     let window = view.window.label();
+    if view.all {
+        let when = match window {
+            Some(label) => format!(" in the last {label}"),
+            None if view.live => " yet".into(),
+            None => String::new(),
+        };
+        let total = view.targets.len();
+        let text = format!("None of the {total} containers has printed anything{when}.");
+        return vec![line(text, true)];
+    }
     if view.previous {
         let window = window.map_or(String::new(), |label| format!(" in the last {label}"));
         let text = format!("{name} printed nothing in its previous run{window}.");
@@ -216,6 +251,11 @@ fn empty_text(view: &LogView) -> Vec<(String, bool)> {
 
 fn not_started_text(view: &LogView) -> Vec<(String, bool)> {
     let why = match &view.target().reason {
+        _ if view.all => format!(
+            "None of the {} containers of {} has started yet.",
+            view.targets.len(),
+            view.pod
+        ),
         Some(reason) => format!("{} has not started: {reason}.", view.pod),
         None => format!("{} has not started yet.", view.pod),
     };
@@ -266,19 +306,33 @@ fn end_note(app: &App, view: &LogView) -> Option<String> {
     Some(format!("── stream ended: {}{resume} ──", reason.text()))
 }
 
+fn reading_text(view: &LogView) -> String {
+    if !view.all {
+        return format!("◌ reading the log of {}…", view.target().name);
+    }
+    let read = have_run(view);
+    let s = if read == 1 { "" } else { "s" };
+    format!("◌ reading the logs of {read} container{s}…")
+}
+
 fn window(app: &App, view: &LogView, rows: usize, width: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let LogState::Ready(buffer) = &view.state else {
         return Vec::new();
     };
     let note = end_note(app, view).map(|n| Line::styled(fit_text(&n, width), t.muted));
-    let taken = if view.stamps { STAMP_CELLS + 1 } else { 0 };
     let row = |(text, origin): (&String, &Origin)| {
-        let width = width.saturating_sub(taken);
-        let mut line = marked_line(text, &view.search.text, width, t.text, t);
+        let mut before = String::new();
         if view.stamps {
-            let time = format!("{} ", stamp(origin.at));
-            line.spans.insert(0, Span::styled(time, t.muted));
+            before = format!("{} ", stamp(origin.at));
+        }
+        if view.all {
+            before += &format!("{} ", label(&view.targets, origin.source));
+        }
+        let width = width.saturating_sub(before.chars().count());
+        let mut line = marked_line(text, &view.search.text, width, t.text, t);
+        if !before.is_empty() {
+            line.spans.insert(0, Span::styled(before, t.muted));
         }
         line
     };
@@ -316,10 +370,7 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         ..inner
     };
     let message = match &view.state {
-        LogState::Reading => Some(vec![(
-            format!("◌ reading the log of {}…", view.target().name),
-            false,
-        )]),
+        LogState::Reading => Some(vec![(reading_text(view), false)]),
         LogState::NotStarted => Some(not_started_text(view)),
         LogState::Failed(failure) => Some(failure_text(view, failure)),
         LogState::Ready(b) if b.lines().is_empty() && !view.stream_over() => Some(empty_text(view)),
@@ -337,7 +388,8 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         draw_prompt(frame, inner, (&view.search.text, app.typing), &note, t);
     }
     if let Some(at) = view.picker {
-        draw_containers(frame, inner, (&view.targets, Some(view.current)), at, t);
+        let list = (&view.targets[..], Some(view.picked_row()), true);
+        draw_containers(frame, inner, list, at, t);
     }
 }
 
@@ -367,23 +419,41 @@ fn picker_row<'a>(target: &LogTarget, current: bool, t: &Theme) -> Row<'a> {
     ])
 }
 
+fn all_row<'a>(too_many: &str, current: bool, t: &Theme) -> Row<'a> {
+    let current = if current { "current" } else { "" };
+    let style = if too_many.is_empty() { t.text } else { t.muted };
+    Row::new([
+        Cell::from(Span::styled(ALL_CONTAINERS, style)),
+        Cell::from(""),
+        Cell::from(Span::styled(too_many.to_owned(), t.muted)),
+        Cell::from(Span::styled(current, t.muted)),
+    ])
+}
+
+// `current` is a row of the list. With `all` the first row is that of all containers.
 pub(super) fn draw_containers(
     frame: &mut Frame,
     inner: Rect,
-    (targets, current): (&[LogTarget], Option<usize>),
+    (targets, current, all): (&[LogTarget], Option<usize>, bool),
     at: usize,
     t: &Theme,
 ) {
-    let rows: Vec<Row> = targets
-        .iter()
-        .enumerate()
-        .map(|(i, x)| picker_row(x, current == Some(i), t))
+    let too_many = match all && targets.len() > LOG_STREAMS_MAX {
+        true => format!("more than {LOG_STREAMS_MAX} containers"),
+        false => String::new(),
+    };
+    let first = all.then(|| all_row(&too_many, current == Some(0), t));
+    let one = |(i, x)| picker_row(x, current == Some(i + usize::from(all)), t);
+    let rows: Vec<Row> = first
+        .into_iter()
+        .chain(targets.iter().enumerate().map(one))
         .collect();
+    let all_name = if all { ALL_CONTAINERS.len() } else { 0 };
     let col = |f: fn(&LogTarget) -> usize| targets.iter().map(f).max().unwrap_or(0);
     let widths = [
-        col(|x| x.name.chars().count()),
+        col(|x| x.name.chars().count()).max(all_name),
         "init container".len(),
-        col(|x| state_text(x).0.chars().count()),
+        col(|x| state_text(x).0.chars().count()).max(too_many.len()),
         "current".len(),
     ];
     let content = widths.iter().sum::<usize>() + PICKER_SPACING * (widths.len() - 1) + 2;

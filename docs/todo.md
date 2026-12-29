@@ -3476,7 +3476,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual, `kind-k8rs`): the `$` line for `5m` on `lab/chatty` gives the same first line as the screen, give or take the seconds between both; the same with `p` on `demo/api`
   - `tui-snapshot` of the window and of its empty state at both sizes
 
-- [ ] Log view: read all containers of a pod at once
+- [x] Log view: read all containers of a pod at once
   - Why: the reason of a failure is often in the sidecar or in the init container, and today each is a view of its own.
   - Uses: `LogTarget`, `log_targets`, `stream_logs`, `Signal`, `LOG_LINES_MAX`, `LOG_TAIL`, `Origin` (`src/k8s/logs.rs`); `picker_key`, `begin`, `never_ran`, `restart`, `end_reason`, `EndReason` (`src/app/logs.rs`); `LogWindow` (box above); `begin_log`, `drain_log`, `LogTask` (`src/main.rs`); `draw_containers`, `picker_row`, `command`, `title`, `empty_text`, `not_started_text`, `end_note`, `window` (`src/ui/logs.rs`); `fit_text`; tokio's `JoinSet`, already used in `src/forward.rs`, which aborts its tasks when it is dropped
   - Produces:
@@ -3543,6 +3543,18 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual, `kind-k8rs`): `lab/two` while all run, and `lab/init-crash` with a container that waits; the `$` line run once for each
   - security-reviewer
   - `tui-snapshot` of the picker and of three streams at both sizes
+
+- [ ] Log view: a quiet container is followed for longer than five minutes
+  - Why: found while reviewing the box above and seen on `lab/with-volume` (2026-12-29): a followed container that prints nothing for 295 s ends with "the connection to the API server dropped", because the followed log uses the watch client and its `WATCH_READ_TIMEOUT` (`src/k8s.rs`). With all containers one quiet sidecar cuts off the others every five minutes.
+  - Uses: `watch_config`, `WATCH_READ_TIMEOUT` (`src/k8s.rs`); `stream_logs` (`src/k8s/logs.rs`); `begin_log` (`src/main.rs`)
+  - Decide first, with the user: how a dead connection is still noticed (every call has a timeout, `reliability.md`). Either the stream is opened again from its last line without a word, or the followed log gets a client of its own with TCP keepalive instead of the read timeout.
+  - Acceptance: a failing test first with a fake server and a short timeout: a stream that is quiet for longer goes on, its next line comes, and no line comes twice
+  - Acceptance: a server that is gone is still noticed
+  - Acceptance (manual, `kind-k8rs`): `lab/with-volume` still says `● following` after six minutes
+
+- [ ] Log view: a single container in back-off has stopped, its connection did not drop
+  - Why: between a crash and the next start the container is `Waiting`, so `end_reason` (`src/app/logs.rs`) says `Dropped`. `all_ended` already reads the last state (`last_exit`).
+  - Acceptance: a failing test first: followed, ended, now `CrashLoopBackOff` with the same restart count: `the container exited with code N`
 
 - [ ] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.

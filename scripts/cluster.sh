@@ -152,6 +152,21 @@ spec:
 ---
 apiVersion: v1
 kind: Pod
+metadata: {name: two, namespace: lab}
+spec:
+  restartPolicy: Never
+  initContainers:
+    - {name: setup, image: "busybox:1.36.1", command: ["sh", "-c", "echo done"]}
+  containers:
+    - name: web
+      image: busybox:1.36.1
+      command: ["sh", "-c", "while true; do echo GET /healthz 200; sleep 1; done"]
+    - name: sidecar
+      image: busybox:1.36.1
+      command: ["sh", "-c", "for i in $(seq 12); do echo reload ok; sleep 5; done; exit 1"]
+---
+apiVersion: v1
+kind: Pod
 metadata: {name: unhealthy, namespace: lab}
 spec:
   containers:

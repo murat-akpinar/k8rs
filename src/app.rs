@@ -2484,6 +2484,7 @@ mod tests {
                 last_exit: None,
             }],
             current: 0,
+            all: false,
             previous: false,
             state: logs::LogState::Failed(refused()),
             from_end: 0,

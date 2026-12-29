@@ -168,7 +168,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `/` | ara; `n` `N` sonraki / önceki eşleşme | log, describe ve YAML görünümü |
 | `f` | canlı takip aç / kapat | log görünümü |
 | `p` | önceki çalışma aç / kapat | log görünümü |
-| `c` | konteyner seç | log görünümü |
+| `c` | konteyner seç veya hepsini birlikte oku | log görünümü |
 | `T` | satırların zamanını göster / gizle | log görünümü |
 | `S` | yalnız son 5m, 15m, 1h veya 24h, sonra yine hepsi | log görünümü |
 | `v` | gizli değerleri göster / gizle | YAML görünümü, düzenlemenin değişiklikleri |

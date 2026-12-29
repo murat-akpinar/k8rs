@@ -5,7 +5,8 @@ use super::login::login_notice;
 use super::search::{Search, finder, has_prompt, next_match, step_from, step_match};
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
-    ApiFailure, Failure, LogBuffer, LogSpec, LogTarget, RunState, default_container, log_targets,
+    ApiFailure, Failure, LOG_STREAMS_MAX, LogBuffer, LogSpec, LogTarget, RunState,
+    default_container, log_targets, tail_for,
 };
 use crate::rules::Kind;
 
@@ -32,6 +33,8 @@ pub enum EndReason {
     Restarted,
     Exited(i32),
     Dropped,
+    AllStopped,
+    OneRestarted,
 }
 
 impl EndReason {
@@ -46,6 +49,8 @@ impl EndReason {
             Self::Restarted => "the container restarted".into(),
             Self::Exited(code) => format!("the container exited with code {code}"),
             Self::Dropped => "the connection to the API server dropped".into(),
+            Self::AllStopped => "every container has stopped".into(),
+            Self::OneRestarted => "a container restarted".into(),
         }
     }
 }
@@ -99,6 +104,8 @@ pub struct LogView {
     pub pod: String,
     pub targets: Vec<LogTarget>,
     pub current: usize,
+    // Every container is read at once; `current` is then only the one to go back to.
+    pub all: bool,
     pub previous: bool,
     pub state: LogState,
     // Lines hidden below the window; 0 is the newest line.
@@ -124,6 +131,8 @@ pub struct LogView {
 pub struct LogRequest {
     pub id: u64,
     pub spec: LogSpec,
+    // The other containers of a read of all.
+    pub others: Vec<LogSpec>,
 }
 
 impl LogView {
@@ -134,7 +143,7 @@ impl LogView {
     // The previous run exists only for a container that has restarted. A pod made again has none, but
     // the way back from it stays.
     pub fn can_previous(&self) -> bool {
-        self.previous || self.target().restarts > 0
+        !self.all && (self.previous || self.target().restarts > 0)
     }
 
     // A 403 does not fix itself, so it never offers another try.
@@ -146,10 +155,56 @@ impl LogView {
         self.targets.len() > 1
     }
 
-    // A container that never ran has no log; one that is waiting after a crash still has the last run's.
-    fn never_ran(&self) -> bool {
-        let t = self.target();
-        t.state == RunState::Waiting && t.restarts == 0 && !self.previous
+    pub fn can_all(&self) -> bool {
+        (2..=LOG_STREAMS_MAX).contains(&self.targets.len())
+    }
+
+    // A read of all follows the pod also when it was made again with other containers.
+    fn take_targets(&mut self, fresh: Vec<LogTarget>) {
+        if fresh.is_empty() || (!self.all && fresh.len() != self.targets.len()) {
+            return;
+        }
+        let same = fresh.iter().position(|t| t.name == self.target().name);
+        self.current = same.unwrap_or(self.current.min(fresh.len() - 1));
+        self.targets = fresh;
+        self.all &= self.can_all();
+    }
+
+    // The row of the container list that is shown now. The first one is that of all containers.
+    pub fn picked_row(&self) -> usize {
+        if self.all { 0 } else { self.current + 1 }
+    }
+
+    // The containers this read is about that have a log, by their place in `targets`.
+    fn readable(&self) -> Vec<usize> {
+        if !self.all {
+            let reads = self.previous || self.target().has_run();
+            return Vec::from_iter(reads.then_some(self.current));
+        }
+        let all = self.targets.iter().enumerate();
+        all.filter(|(_, t)| t.has_run()).map(|(i, _)| i).collect()
+    }
+
+    fn is_live(&self, source: usize) -> bool {
+        self.targets[source].state == RunState::Running && !self.previous
+    }
+
+    fn spec(&self, source: usize) -> LogSpec {
+        LogSpec {
+            namespace: self.namespace.clone(),
+            pod: self.pod.clone(),
+            container: self.targets[source].name.clone(),
+            previous: self.previous,
+            follow: self.is_live(source),
+            since: self.window.seconds(),
+            tail: self.tail(),
+            source,
+        }
+    }
+
+    // Lines of the first read of each container.
+    pub fn tail(&self) -> i64 {
+        tail_for(if self.all { self.targets.len() } else { 1 })
     }
 
     // A followed stream that ended, or any read that broke part-way: the screen says so.
@@ -214,23 +269,20 @@ impl LogView {
         self.from_end = 0;
         self.search.line = None;
         self.matches.clear();
-        self.live = self.target().state == RunState::Running && !self.previous;
+        let readable = self.readable();
+        self.live = readable.iter().any(|&source| self.is_live(source));
         (self.follow, self.ended, self.broke) = (true, false, false);
-        if self.never_ran() {
+        let mut specs = readable.into_iter().map(|source| self.spec(source));
+        let Some(spec) = specs.next() else {
             self.state = LogState::NotStarted;
             return None;
-        }
+        };
+        let others = specs.collect();
         self.state = LogState::Reading;
         Some(LogRequest {
             id: self.id,
-            spec: LogSpec {
-                namespace: self.namespace.clone(),
-                pod: self.pod.clone(),
-                container: self.target().name.clone(),
-                previous: self.previous,
-                follow: self.live,
-                since: self.window.seconds(),
-            },
+            spec,
+            others,
         })
     }
 }
@@ -253,6 +305,9 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
     if view.broke {
         return Some(EndReason::Dropped);
     }
+    if view.all {
+        return Some(all_ended(view, &log_targets(pod)));
+    }
     let name = &view.target().name;
     let now = log_targets(pod).into_iter().find(|t| &t.name == name);
     Some(match now {
@@ -263,6 +318,32 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
         }) => EndReason::Exited(code),
         _ => EndReason::Dropped,
     })
+}
+
+// Only a container that was running was followed; what the others do is no reason.
+fn all_ended(view: &LogView, now: &[LogTarget]) -> EndReason {
+    let followed = view.targets.iter().filter(|t| t.state == RunState::Running);
+    let pairs: Vec<_> = followed
+        .map(|old| (old, now.iter().find(|t| t.name == old.name)))
+        .collect();
+    let restarted = |(old, now): &(&LogTarget, Option<&LogTarget>)| {
+        now.is_some_and(|now| now.restarts > old.restarts)
+    };
+    // Between a crash and the next start it waits, with the end in its last state.
+    let stopped = |(_, now): &(&LogTarget, Option<&LogTarget>)| {
+        now.is_some_and(|now| match now.state {
+            RunState::Running => false,
+            RunState::Waiting => now.last_exit.is_some(),
+            RunState::Ended(_) => true,
+        })
+    };
+    if pairs.iter().any(restarted) {
+        EndReason::OneRestarted
+    } else if pairs.iter().all(stopped) {
+        EndReason::AllStopped
+    } else {
+        EndReason::Dropped
+    }
 }
 
 // A watch the server refused after the first load worked. Its notice takes a row above the tab's body.
@@ -322,6 +403,7 @@ pub fn open_log(app: &mut App) {
         pod,
         targets,
         current,
+        all: false,
         previous: false,
         state: LogState::Reading,
         from_end: 0,
@@ -367,7 +449,9 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
             let buffer = view.take_buffer();
             (view.state, view.ended) = (LogState::Ready(buffer), true);
         }
-        LogEvent::End(Err(_)) if matches!(view.state, LogState::Ready(_)) => {
+        // One of several containers opens the view, so without a line another one may have failed.
+        LogEvent::End(Err(_)) if matches!(&view.state, LogState::Ready(b) if !view.all || !b.is_empty()) =>
+        {
             (view.ended, view.broke) = (true, true);
         }
         LogEvent::End(Err(failure)) => view.state = LogState::Failed(failure),
@@ -391,10 +475,10 @@ fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
         .and_then(|v| pod_object(app, &v.namespace, &v.pod))
         .map(log_targets);
     if let Some(view) = app.log.as_mut() {
-        if let Some(targets) = fresh.filter(|t| t.len() == view.targets.len()) {
-            view.targets = targets;
-        }
         change(view);
+        if let Some(targets) = fresh {
+            view.take_targets(targets);
+        }
         view.id = id;
         app.log_request = view.begin();
     }
@@ -429,7 +513,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('n') => step_match(app, true),
         KeyCode::Char('N') => step_match(app, false),
         KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),
-        KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.current),
+        KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.picked_row()),
         KeyCode::Char('r') if view.can_retry() || can_resume => restart(app, |_| {}),
         _ => {}
     }
@@ -474,14 +558,15 @@ pub(super) fn go_to_match(view: &mut LogView, rows: usize, forward: bool) {
 
 fn picker_key(app: &mut App, code: KeyCode, at: usize) {
     let Some(view) = app.log.as_mut() else { return };
-    let len = view.targets.len();
+    let len = view.targets.len() + 1;
     match code {
         KeyCode::Char('j') | KeyCode::Down => view.picker = Some(moved(at, len, 1)),
         KeyCode::Char('k') | KeyCode::Up => view.picker = Some(moved(at, len, -1)),
         KeyCode::Char('g') => view.picker = Some(0),
         KeyCode::Char('G') => view.picker = Some(len - 1),
-        KeyCode::Enter => restart(app, |v| {
-            (v.current, v.previous, v.picker) = (at, false, None);
+        KeyCode::Enter if at > 0 || view.can_all() => restart(app, |v| {
+            (v.all, v.previous, v.picker) = (at == 0, false, None);
+            v.current = at.checked_sub(1).unwrap_or(v.current);
         }),
         _ => {}
     }
