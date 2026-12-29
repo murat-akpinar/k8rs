@@ -61,6 +61,7 @@
 - Add a box for the tests of a write whose answer is lost
 - Update both READMEs and record a new demo gif
 - Add screenshots to both READMEs and show all six tabs in the gif
+- Explain why, first run, safety and the test cluster in both READMEs
 
 ### Features
 

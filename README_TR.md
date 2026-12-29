@@ -23,7 +23,18 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 
 ![k8rs: altı sekme, filtre, describe görünümü ve yeniden başlatmadan önceki onay penceresi](img/tour.gif)
 
-## v1 kapsamı
+## Neden k8rs
+- **Yalnızca durumu değil, neyin bozuk olduğunu söyler.** `CreateContainerConfigError` yazısının
+  yanında "the ConfigMap no-such-config does not exist" der, yani hangi ConfigMap'in eksik olduğunu
+  söyler. Önce terimleri bilmeniz gerekmez.
+- **`kubectl` öğretir.** Her görünüm arkasındaki komutu gösterir; örneğin çöken bir pod'da
+  `kubectl logs api -n demo --previous`. Kopyalayın ya da okuyarak öğrenin.
+- **Değiştirmeden önce sorar.** Yeniden başlatmada önce Kubernetes'in `demo/web`'in 2 pod'unu
+  yenileriyle değiştireceğini söyler, bunu dry-run ile dener ve `Enter`'a basmanızı bekler.
+
+Arayüzün dili İngilizcedir.
+
+## Özellikler
 - **Overview:** context, Kubernetes sürümü, hazır/toplam node sayısı, faza göre pod sayıları, kümenin oluşturulma tarihi.
 - **Sertifikalar:** kubeconfig'teki küme CA'sının ve istemci sertifikasının kalan günü; yeşil, sarı ya da kırmızı.
 - **Nodes:** `kubectl get nodes -o wide` ile aynı sütunlar, ayrıntı penceresiyle.
@@ -57,6 +68,39 @@ cargo build --release --locked
 cargo run --release --locked -- --help
 ```
 
+Program `target/release/k8rs` olarak oluşur; `k8rs` diye çalıştırmak için `PATH`'inizdeki bir
+dizine kopyalayın.
+
+## İlk kullanım
+```sh
+k8rs --read-only        # etrafa bakın; hiçbir şey değiştirilemez
+```
+
+1. `1` Overview: küme sağlıklı mı, neyle ilgilenmek gerekiyor?
+2. `4` Problems: bir satır seçin; ayrıntılar için `d`, loglar için `l`.
+3. `?` bulunduğunuz ekranın tuşlarını listeler, `q` çıkar.
+
+Ayarlar:
+- **Renkler:** `--theme latte`, `frappe`, `macchiato` veya `mocha` (varsayılan). Seçiminiz
+  `~/.config/k8rs/theme` dosyasında hatırlanır.
+- **Editör:** `m`, `$KUBE_EDITOR`'ü açar; o yoksa `$EDITOR`'ü, o da yoksa `vi`'yi. Kendi penceresi
+  olan bir editör, dosya kapanana kadar beklemelidir: `export EDITOR="code -w"`.
+
+## Deneme kümesinde deneyin
+Elinizde küme yok mu, ya da üzerinde deneme yapmak istemiyor musunuz? Docker,
+[kind](https://kind.sigs.k8s.io) ve `kubectl` kuruluysa bu depodaki betik yerel bir küme kurar:
+
+```sh
+scripts/cluster.sh up          # tek node'lu küme, context'i kind-k8rs
+scripts/cluster.sh seed        # çalışan, çöken, bekleyen ve tamamlanmış pod'lar
+scripts/cluster.sh seed-extra  # isteğe bağlı: daha çok bozuk pod ve çoğu türden bir nesne
+k8rs --context kind-k8rs
+scripts/cluster.sh down        # deneme kümesini siler
+```
+
+`seed-extra` ayrıca Gateway API tanımlarını indirir; sürümü sabittir ve sağlama toplamı denetlenir.
+Çöken pod'ların son durumlarını göstermesi bir iki dakika sürer.
+
 ## Küme seçme
 k8rs kubeconfig'inizi `kubectl` ile aynı şekilde okur: `$KUBECONFIG` içindeki dosyaları,
 o ayarlı değilse `~/.kube/config` dosyasını. `~/.kube` içindeki başka dosyalar
@@ -71,6 +115,23 @@ k8rs --read-only          # kümeyi hiç değiştirmez
 
 k8rs içinde `x` bütün context'leri listeler ve seçtiğinize geçer. O listede `p` bir
 context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
+
+## Güvenlik
+- **Her değişiklik onay ister.** Pencere ne olacağını sade bir dille söyler. Pod silmek, node drain
+  etmek, sertifika isteği onaylamak veya disk silen bir ölçekleme yapmak için adını da yazarsınız.
+- **Önce dry-run yapılır.** API sunucusu değişikliği siz onaylamadan önce denetler; reddettiği
+  gönderilmez. Drain bunu her pod için, onu çıkarmadan hemen önce yapar. Kabuk ve port yönlendirmenin dry-run'ı yoktur.
+- **`--read-only`**, hangi tuşa basılırsa basılsın bütün değişiklikleri kapatır; kabuk ve port
+  yönlendirme de buna dahildir.
+- **Korunan context'lerde** (`x`, sonra `p`) değişiklikler kapalı başlar. Context'in adını yazınca,
+  o context'ten ayrılana veya çıkana kadar açılır.
+- **Denetim günlüğü:** her deneme, reddedilen ve vazgeçilenler de dahil,
+  `~/.local/state/k8rs/audit.log` dosyasına (veya `$XDG_STATE_HOME` altına) yazılır. Günlüğe
+  yazılamıyorsa değişiklik yapılmaz.
+- **Gizli değerler:** ortam değişkenleri, komutlar ve argümanları ile ConfigMap değerleri YAML
+  görünümünde `v` tuşuna basana kadar gizlidir. Secret'lar için bir görünüm yoktur. Loglar olduğu
+  gibi gösterilir.
+- **Kimlik bilgileri** yalnızca kubeconfig'inizden gelir. k8rs TLS doğrulamasını kendiliğinden hiçbir zaman kapatmaz.
 
 ## Kısayollar
 `?` o anki ekranda çalışan tuşları gösterir.

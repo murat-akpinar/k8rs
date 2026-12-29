@@ -24,7 +24,15 @@ while you use it.
 
 ![k8rs: a tour of the six tabs, the filter, a describe view and the confirmation before a restart](img/tour.gif)
 
-## v1 scope
+## Why k8rs
+- **It says what is wrong, not only the status.** Next to `CreateContainerConfigError` it says
+  "the ConfigMap no-such-config does not exist". You don't have to know the jargon first.
+- **It teaches `kubectl`.** Every view shows the command behind it, for example
+  `kubectl logs api -n demo --previous` on a pod that crashed. Copy it, or learn it by reading.
+- **It asks before it changes anything.** A restart first says that Kubernetes replaces the
+  2 pods of `demo/web`, tries it with a dry-run, and waits for your `Enter`.
+
+## Features
 - **Overview:** context, Kubernetes version, ready/total nodes, pods by phase, cluster creation date.
 - **Certificates:** days left on the kubeconfig's cluster CA and client certificate, in green, yellow or red.
 - **Nodes:** the same columns as `kubectl get nodes -o wide`, with a detail popup.
@@ -58,6 +66,39 @@ cargo build --release --locked
 cargo run --release --locked -- --help
 ```
 
+The binary is then `target/release/k8rs`; copy it to a directory in your `PATH` to
+start it as `k8rs`.
+
+## First run
+```sh
+k8rs --read-only        # look around; nothing can be changed
+```
+
+1. `1` Overview: is the cluster healthy, and what needs attention?
+2. `4` Problems: pick a row and press `d` for the details or `l` for the logs.
+3. `?` lists the keys of the screen you are on, `q` quits.
+
+Settings:
+- **Colours:** `--theme latte`, `frappe`, `macchiato` or `mocha` (the default). The choice is
+  remembered in `~/.config/k8rs/theme`.
+- **Editor:** `m` opens `$KUBE_EDITOR`, else `$EDITOR`, else `vi`. An editor with a window of its
+  own has to wait until the file is closed: `export EDITOR="code -w"`.
+
+## Try it on a test cluster
+No cluster at hand, or not one to experiment on? With Docker, [kind](https://kind.sigs.k8s.io)
+and `kubectl` installed, a script in this repository makes a local one:
+
+```sh
+scripts/cluster.sh up          # a one-node cluster, context kind-k8rs
+scripts/cluster.sh seed        # pods that run, crash, wait and are completed
+scripts/cluster.sh seed-extra  # optional: more broken pods and one object of most kinds
+k8rs --context kind-k8rs
+scripts/cluster.sh down        # deletes the test cluster again
+```
+
+`seed-extra` also downloads the Gateway API definitions, at a fixed version whose checksum is
+checked. The crashing pods need a minute or two before they show their final status.
+
 ## Choosing a cluster
 k8rs reads your kubeconfig the same way `kubectl` does: the files in `$KUBECONFIG`,
 or `~/.kube/config` when it is not set. Other files in `~/.kube` are not picked up
@@ -72,6 +113,22 @@ k8rs --read-only          # never changes the cluster
 
 Inside k8rs, `x` lists every context and switches to the one you pick. `p` in that
 list protects a context: writes stay off there until you type its name.
+
+## Safety
+- **Every change is confirmed.** The dialog says in plain words what will happen. To delete a pod,
+  drain a node, approve a certificate request or make a scale that deletes disks you also type its name.
+- **A dry-run comes first.** The API server checks the change before you confirm it; one it rejects
+  is not sent. A drain does this for each pod, right before it evicts it. A shell and a port-forward
+  have no dry-run.
+- **`--read-only`** turns every change off, shell and port-forward included, whatever is pressed.
+- **Protected contexts** (`x`, then `p`) start with changes off. Typing the context's name turns
+  them on until you leave that context or quit.
+- **Audit log:** each attempt, also a refused or cancelled one, is written to
+  `~/.local/state/k8rs/audit.log` (or under `$XDG_STATE_HOME`). If the log cannot be written, the
+  change is not made.
+- **Hidden values:** environment variables, commands and arguments, and ConfigMap values are hidden
+  in the YAML view until you press `v`. There is no view for Secrets. Logs are shown as they are.
+- **Credentials** come only from your kubeconfig. k8rs never turns TLS verification off by itself.
 
 ## Keys
 `?` shows the keys that work on the current screen.
