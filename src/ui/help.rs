@@ -173,16 +173,20 @@ fn open_keys(app: &App) -> Help {
     } else if app.detail {
         over(vec![HELP], "In a popup", popup_keys(app))
     } else {
-        let title = format!("On {}", title(app.tab));
-        let own = match app.overview {
-            Some(_) => tab_keys(app),
-            None => vec![],
-        };
-        let context = app.overview.as_ref().map_or(CONTEXT, |_| CONTEXT_KIND);
-        let mut everywhere = vec![TABS, MOVE, context, RETRY_COPY, HELP];
-        everywhere.retain(|k| *k != MOVE || has_rows(app));
-        over(everywhere, &title, own)
+        help_of_tab(app)
     }
+}
+
+fn help_of_tab(app: &App) -> Help {
+    let title = format!("On {}", title(app.tab));
+    let own = match app.overview {
+        Some(_) => tab_keys(app),
+        None => vec![],
+    };
+    let context = app.overview.as_ref().map_or(CONTEXT, |_| CONTEXT_KIND);
+    let mut everywhere = vec![TABS, MOVE, context, RETRY_COPY, HELP];
+    everywhere.retain(|k| *k != MOVE || has_rows(app));
+    over(everywhere, &title, own)
 }
 
 // The first `Esc` only clears a search.

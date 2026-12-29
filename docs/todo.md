@@ -4042,10 +4042,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided by recommendation (unattended run), user to review:
     - How the test sees a missing wait. Options: more steps in a row, a check in the product code that only tests use, or a look at the port right after the step. Taken: the look at the port. More steps only make luck less likely, and the product code stays as it is.
 
-- [ ] Split the functions over 50 lines (from the Phase 8 closure)
+- [x] Split the functions over 50 lines (from the Phase 8 closure)
   - Measured on 04e20b4, without tests. Over the limit since this phase: `handle_key` 52 (`src/app.rs`), `send` 55 and `kubectl` 58 (`src/ops.rs`), `open_keys` 53 (`src/ui/help.rs`), `tab_hints` 51 (`src/ui.rs`). Already before it: `object` 71 (was 54) and `consequence` 56 (`src/ops.rs`), `drain_report` 52 and `drain_rows` 54 (`src/drain.rs`), `start` 54, `begin_op` 53 and `apply_msg` 51 (`src/main.rs`), `draw` 52 (`src/ui.rs`)
   - Acceptance: each is at most 50 lines with at most 5 parameters (`security.md`); behaviour unchanged, no test changed
   - security-reviewer, with `src/ops.rs` named
+  - How it is now: every function outside the tests is at most 50 lines with at most 5 parameters. No existing test changed.
+  - What showed it (2026-12-30): 16 small faults put into the new functions of a copy, all at once, made 59 tests fail. Three were seen by no test. Two have one now, green on the code before the split too and red on the copy with the faults: `r` under the help popup when the cluster did not load, and the count of the marks that leaving waits for. The third changes nothing, before the split neither: `needs_name` of a drain in `Ops::consequence` is not read, the dialog gets it from `check_drain`, which has a test.
+  - Decided by recommendation (unattended run), user to review:
+    - What to do with the two uses that no test covered. Options: leave them, a box of their own, or a test for each here. Taken: a test for each here, as `testing.md` asks before a function is moved. "No test changed" is read as: no existing test.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

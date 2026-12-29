@@ -811,11 +811,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         return;
     };
     let (cluster, left) = (session.cluster(), session.left_dialog.clone());
-    let mut tasks = session.op_tasks.borrow_mut();
-    let before = tasks.last_mut().filter(|t| holds_up(session, t));
-    let before = before.and_then(|t| t.over.take());
-    let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
-    check.inspect(|check| check.cut.abort());
+    let before = turn_after(session, step);
     let (tx, asked) = (session.tx.clone(), (op.clone(), app.raw_context.clone()));
     let (halt, halted) = watch::channel(Halt::Go);
     let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
@@ -842,7 +838,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         wait_for(before).await;
         run.await.ok().flatten()
     });
-    tasks.push(OpTask {
+    session.op_tasks.borrow_mut().push(OpTask {
         id,
         step,
         asked,
@@ -853,6 +849,16 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
         ends: false,
         answered: None,
     });
+}
+
+// The end of the write this step waits for, if one is still going on. A cancel cuts its check short.
+fn turn_after(session: &Session, step: Step) -> Option<oneshot::Receiver<()>> {
+    let mut tasks = session.op_tasks.borrow_mut();
+    let before = tasks.last_mut().filter(|t| holds_up(session, t));
+    let before = before.and_then(|t| t.over.take());
+    let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
+    check.inspect(|check| check.cut.abort());
+    before
 }
 
 // A drain waits for its last pod for up to two minutes after its context was left.
@@ -1868,6 +1874,42 @@ fn choose_flavour(chosen: Option<Flavour>, path: Option<&Path>) -> Flavour {
     }
 }
 
+fn new_session(
+    runtime: Runtime,
+    cluster: Cluster,
+    tx: mpsc::Sender<Msg>,
+    marks: mpsc::Sender<MarkJob>,
+) -> Session {
+    Session {
+        target: RefCell::new(cluster.context.clone()),
+        runtime,
+        logins: RefCell::new(cluster.login.iter().cloned().collect()),
+        connect_task: RefCell::new(None),
+        cluster: RefCell::new(Arc::new(cluster)),
+        epoch: Cell::new(0),
+        left_dialog: Arc::default(),
+        connected: Cell::new(true),
+        tx,
+        watch_tasks: RefCell::new(Vec::new()),
+        relist: watch::channel(()).0,
+        marks,
+        marks_pending: Cell::new(0),
+        log_task: RefCell::new(None),
+        describe_task: RefCell::new(None),
+        yaml_task: RefCell::new(None),
+        kind_task: RefCell::new(None),
+        report_task: RefCell::new(None),
+        version_task: RefCell::new(None),
+        follow_task: RefCell::new(None),
+        op_tasks: RefCell::new(Vec::new()),
+        unanswered: RefCell::default(),
+        shells: Arc::default(),
+        draft: RefCell::default(),
+        alone: Arc::new(AtomicBool::new(true)),
+        forwards: Arc::default(),
+    }
+}
+
 fn start(options: Options) -> Result<(), String> {
     if cfg!(debug_assertions) {
         let _ = thread::spawn(|| panic_for_test("K8RS_TEST_START_PANIC")).join();
@@ -1891,34 +1933,7 @@ fn start(options: Options) -> Result<(), String> {
     connect_ops(&mut app, &cluster);
     let (tx, rx) = mpsc::channel();
     let marks_jobs = start_marks_worker(marks, tx.clone());
-    let session = Session {
-        target: RefCell::new(cluster.context.clone()),
-        runtime,
-        logins: RefCell::new(cluster.login.iter().cloned().collect()),
-        connect_task: RefCell::new(None),
-        cluster: RefCell::new(Arc::new(cluster)),
-        epoch: Cell::new(0),
-        left_dialog: Arc::default(),
-        connected: Cell::new(true),
-        tx,
-        watch_tasks: RefCell::new(Vec::new()),
-        relist: watch::channel(()).0,
-        marks: marks_jobs,
-        marks_pending: Cell::new(0),
-        log_task: RefCell::new(None),
-        describe_task: RefCell::new(None),
-        yaml_task: RefCell::new(None),
-        kind_task: RefCell::new(None),
-        report_task: RefCell::new(None),
-        version_task: RefCell::new(None),
-        follow_task: RefCell::new(None),
-        op_tasks: RefCell::new(Vec::new()),
-        unanswered: RefCell::default(),
-        shells: Arc::default(),
-        draft: RefCell::default(),
-        alone: Arc::new(AtomicBool::new(true)),
-        forwards: Arc::default(),
-    };
+    let session = new_session(runtime, cluster, tx, marks_jobs);
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
 }
@@ -2515,6 +2530,11 @@ fn of_left_context(session: &Session, msg: &Msg) -> bool {
     *epoch != session.epoch.get()
 }
 
+fn on_mark_changed(app: &mut App, session: &Session, marks: Marks, error: Option<String>) {
+    session.marks_pending.update(|n| n.saturating_sub(1));
+    apply_mark_change(app, marks, error);
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
@@ -2559,10 +2579,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             open_contexts(app, read, &session.target.borrow());
         }
         Msg::Marks(marks) => apply_marks(app, marks),
-        Msg::MarkChanged(marks, error) => {
-            session.marks_pending.update(|n| n.saturating_sub(1));
-            apply_mark_change(app, marks, error);
-        }
+        Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
         Msg::Retry(_) | Msg::Contexts(_) | Msg::Shell => {}
     }
     false
@@ -3514,6 +3531,16 @@ mod tests {
         answer(&mut app);
         assert!(!app.marks.covers("prod") && !file.read().covers("prod"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_mark_that_was_answered_is_not_waited_for_on_leaving() {
+        let session = session();
+        session.marks_pending.set(1);
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        let marks = Marks::default();
+        apply_msg(&mut app, &session, Msg::MarkChanged(marks, None));
+        assert_eq!(session.marks_pending.get(), 0);
     }
 
     #[test]

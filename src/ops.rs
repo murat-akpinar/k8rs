@@ -243,7 +243,20 @@ fn jobs() -> ApiResource {
     ApiResource::erase::<Job>(&())
 }
 
-impl ObjectRef<'_> {
+impl<'a> ObjectRef<'a> {
+    fn of<K: Resource<DynamicType = ()>>(
+        namespace: Option<&'a str>,
+        name: &'a str,
+        uid: &'a str,
+    ) -> Self {
+        Self {
+            resource: ApiResource::erase::<K>(&()),
+            namespace,
+            name,
+            uid,
+        }
+    }
+
     pub fn kind(&self) -> &str {
         &self.resource.kind
     }
@@ -314,41 +327,25 @@ impl Op {
                 name,
                 uid,
                 ..
-            } => ObjectRef {
-                resource: ApiResource::erase::<Pod>(&()),
-                namespace: Some(namespace),
-                name,
-                uid,
-            },
-            Self::Exec {
+            }
+            | Self::Exec {
                 namespace,
-                pod,
+                pod: name,
                 uid,
                 ..
             }
             | Self::PortForward {
                 namespace,
-                pod,
+                pod: name,
                 uid,
                 ..
-            } => ObjectRef {
-                resource: ApiResource::erase::<Pod>(&()),
-                namespace: Some(namespace),
-                name: pod,
-                uid,
-            },
-            Self::Evict { pod, .. } => ObjectRef {
-                resource: ApiResource::erase::<Pod>(&()),
-                namespace: Some(&pod.namespace),
-                name: &pod.name,
-                uid: &pod.uid,
-            },
-            Self::Cordon { node, uid, .. } | Self::Drain { node, uid } => ObjectRef {
-                resource: ApiResource::erase::<Node>(&()),
-                namespace: None,
-                name: node,
-                uid,
-            },
+            } => ObjectRef::of::<Pod>(Some(namespace), name, uid),
+            Self::Evict { pod, .. } => {
+                ObjectRef::of::<Pod>(Some(&pod.namespace), &pod.name, &pod.uid)
+            }
+            Self::Cordon { node, uid, .. } | Self::Drain { node, uid } => {
+                ObjectRef::of::<Node>(None, node, uid)
+            }
             Self::Suspend {
                 namespace,
                 name,
@@ -360,18 +357,10 @@ impl Op {
                 name,
                 uid,
                 ..
-            } => ObjectRef {
-                resource: ApiResource::erase::<CronJob>(&()),
-                namespace: Some(namespace),
-                name,
-                uid,
-            },
-            Self::ApproveCsr { name, uid, .. } => ObjectRef {
-                resource: ApiResource::erase::<CertificateSigningRequest>(&()),
-                namespace: None,
-                name,
-                uid,
-            },
+            } => ObjectRef::of::<CronJob>(Some(namespace), name, uid),
+            Self::ApproveCsr { name, uid, .. } => {
+                ObjectRef::of::<CertificateSigningRequest>(None, name, uid)
+            }
         }
     }
 
@@ -492,14 +481,10 @@ impl Op {
             Self::RolloutRestart { target, .. } => {
                 (target.kind.restart_command(), ShellCommand::default())
             }
-            Self::RolloutUndo { to, .. } => {
-                let revision = to
-                    .as_ref()
-                    .map(|to| format!("--to-revision={}", to.revision));
-                let flags = ShellCommand::default();
-                let flags = revision.map_or(flags.clone(), |flag| flags.word(&flag));
-                ("kubectl rollout undo deployment", flags)
-            }
+            Self::RolloutUndo { to, .. } => (
+                "kubectl rollout undo deployment",
+                revision_flag(to.as_ref()),
+            ),
             Self::Scale { target, to, .. } => {
                 let number = ShellCommand::default().word(&format!("--replicas={to}"));
                 (target.kind.scale_command(), number)
@@ -512,12 +497,7 @@ impl Op {
             Self::Drain { .. } | Self::Evict { .. } => {
                 ("kubectl drain", " --ignore-daemonsets".into())
             }
-            Self::Suspend { suspend, .. } => {
-                let patch = json!({ "spec": { "suspend": suspend } }).to_string();
-                let flags = ShellCommand::default().namespace(object.namespace);
-                let flags = flags.then(" -p").word(&patch);
-                return named_command("kubectl patch cronjob", &[name], flags);
-            }
+            Self::Suspend { suspend, .. } => return suspend_command(&object, *suspend),
             Self::RunNow { run, .. } => {
                 let job: Vec<&str> = run.iter().map(|run| run.name.as_str()).collect();
                 let flags = ShellCommand::default().word(&format!("--from=cronjob/{name}"));
@@ -537,6 +517,22 @@ impl Op {
         };
         named_command(command, &[name], flags.namespace(namespace))
     }
+}
+
+// None before the check has said which version it is.
+fn revision_flag(to: Option<&GoBack>) -> ShellCommand {
+    let flags = ShellCommand::default();
+    match to {
+        Some(to) => flags.word(&format!("--to-revision={}", to.revision)),
+        None => flags,
+    }
+}
+
+fn suspend_command(cronjob: &ObjectRef, suspend: bool) -> ShellCommand {
+    let patch = json!({ "spec": { "suspend": suspend } }).to_string();
+    let flags = ShellCommand::default().namespace(cronjob.namespace);
+    let flags = flags.then(" -p").word(&patch);
+    named_command("kubectl patch cronjob", &[cronjob.name], flags)
 }
 
 // Without the ports while they are not both typed.
@@ -887,15 +883,7 @@ impl Ops {
                 let cronjob = self.cronjob(&chosen).await?;
                 starting(namespace, &chosen, run.as_deref(), &cronjob)
             }
-            Op::Drain { .. } => {
-                let plan = self.plan(op).await?;
-                plan.refusal().map_or(Ok(()), Err)?;
-                Ok(Told {
-                    text: plan.consequence(),
-                    needs_name: true,
-                    ..Told::default()
-                })
-            }
+            Op::Drain { .. } => self.draining(op).await,
             Op::Evict { pod, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
                 evicting(&read(pods, &chosen).await?)
@@ -1172,6 +1160,16 @@ impl Ops {
             .await
     }
 
+    async fn draining(&self, op: &Op) -> Result<Told, String> {
+        let plan = self.plan(op).await?;
+        plan.refusal().map_or(Ok(()), Err)?;
+        Ok(Told {
+            text: plan.consequence(),
+            needs_name: true,
+            ..Told::default()
+        })
+    }
+
     // What a drain would do to the node as it is now.
     pub async fn plan(&self, op: &Op) -> Result<Plan, String> {
         let chosen = op.object();
@@ -1259,19 +1257,11 @@ impl Ops {
         };
         let api = api(&self.client, &op.object());
         match op {
-            Op::RolloutRestart { target, .. } => {
-                let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
-                let made = within(API_TIMEOUT, api.patch(&target.name, &params, &patch)).await?;
-                Ok(Some(rollout(target.kind, &made).template))
-            }
+            Op::RolloutRestart { target, .. } => patch_restart(&api, target, &params).await,
             Op::RolloutUndo { target, .. } => {
                 patch_undo(&api, target, found.cloned(), &params).await
             }
-            Op::Scale { target, to, .. } => {
-                let patch = Patch::Merge(scale_patch(&target.uid, *to));
-                let made = api.patch_scale(&target.name, &params, &patch);
-                within(API_TIMEOUT, made).await.map(|_| None)
-            }
+            Op::Scale { target, to, .. } => patch_replicas(&api, target, *to, &params).await,
             Op::Replace { .. } => self.replace(op, found, dry_run).await.map(|_| None),
             Op::DeletePod { name, uid, .. } => {
                 let params = delete_params(uid, dry_run);
@@ -1537,6 +1527,27 @@ fn evict_params(uid: &str, dry_run: bool) -> EvictParams {
             ..PostParams::default()
         },
     }
+}
+
+async fn patch_restart(
+    api: &Api<DynamicObject>,
+    target: &Target,
+    params: &PatchParams,
+) -> kube::Result<Option<u64>> {
+    let patch = Patch::Strategic(restart_patch(&target.uid, Timestamp::now()));
+    let made = within(API_TIMEOUT, api.patch(&target.name, params, &patch)).await?;
+    Ok(Some(rollout(target.kind, &made).template))
+}
+
+async fn patch_replicas(
+    api: &Api<DynamicObject>,
+    target: &Target,
+    to: i32,
+    params: &PatchParams,
+) -> kube::Result<Option<u64>> {
+    let patch = Patch::Merge(scale_patch(&target.uid, to));
+    let made = api.patch_scale(&target.name, params, &patch);
+    within(API_TIMEOUT, made).await.map(|_| None)
 }
 
 async fn patch_undo(

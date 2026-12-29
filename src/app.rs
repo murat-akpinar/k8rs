@@ -671,18 +671,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Esc => close(app),
         _ if app.contexts_loading => {}
         KeyCode::Char('?') => app.help = !app.help,
-        KeyCode::Char('r')
-            if app.overview.is_none()
-                && app.log.is_none()
-                && app.describe.is_none()
-                && app.yaml.is_none()
-                && app.picker.is_none()
-                && app.shell_pick.is_none()
-                && app.contexts.is_none()
-                && !app.help =>
-        {
-            app.retry_now = true;
-        }
+        KeyCode::Char('r') if only_failure_shown(app) => app.retry_now = true,
         KeyCode::Char('r') if app.login_lost && !choosing(app) => login_again(app),
         KeyCode::Char('x') if nothing_open(app) => {
             app.contexts_request = true;
@@ -717,6 +706,18 @@ pub fn dialog_lets_quit(app: &App) -> bool {
         (None, Some(input)) => !input.is_readable(),
         (None, None) => true,
     }
+}
+
+// The cluster could not be loaded, and nothing is open over what says so.
+fn only_failure_shown(app: &App) -> bool {
+    app.overview.is_none()
+        && app.log.is_none()
+        && app.describe.is_none()
+        && app.yaml.is_none()
+        && app.picker.is_none()
+        && app.shell_pick.is_none()
+        && app.contexts.is_none()
+        && !app.help
 }
 
 // No view, popup, picker or help covers the tab. The prompts and dialogs take their keys earlier.
@@ -2521,6 +2522,17 @@ mod tests {
         press(&mut a, KeyCode::Char('r'));
         assert!(a.log_request.is_some());
         assert!(!a.retry_now);
+    }
+
+    #[test]
+    fn r_under_the_help_popup_does_not_reload_a_cluster_that_did_not_load() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.help && !a.retry_now);
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.retry_now);
     }
 
     #[test]

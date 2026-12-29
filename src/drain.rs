@@ -150,6 +150,24 @@ pub fn drain_report<'a>(
         }
     }
 
+    let budgets = budget_blockers(&leaving, pdbs);
+    let alone = leaving.iter().filter(|p| controller(&p.metadata).is_none());
+    let local = leaving.iter().filter(|p| has_empty_dir(p));
+    let blockers = budgets
+        .into_iter()
+        .chain(alone.map(|p| Blocker::NoController(pod_ref(p))))
+        .chain(local.map(|p| Blocker::EmptyDir(pod_ref(p))))
+        .collect();
+
+    DrainReport {
+        evicted: leaving.iter().map(|p| pod_ref(p)).collect(),
+        skipped,
+        blockers,
+    }
+}
+
+// The budgets that hold a leaving pod back, in the order they are given.
+fn budget_blockers(leaving: &[&Pod], pdbs: &[PodDisruptionBudget]) -> Vec<Blocker> {
     debug_assert!(pdbs.is_sorted_by_key(|b| &b.metadata.namespace));
     let mut held: BTreeMap<usize, Vec<PodRef>> = BTreeMap::new();
     for pod in leaving.iter().filter(|p| asks_budget(p)) {
@@ -168,23 +186,12 @@ pub fn drain_report<'a>(
             held.entry(*i).or_default().push(pod_ref(pod));
         }
     }
-    let budgets = held.into_iter().map(|(i, pods)| Blocker::Pdb {
+    let blocker = |(i, pods): (usize, Vec<PodRef>)| Blocker::Pdb {
         namespace: pdbs[i].metadata.namespace.clone().unwrap_or_default(),
         name: pdbs[i].metadata.name.clone().unwrap_or_default(),
         pods,
-    });
-    let alone = leaving.iter().filter(|p| controller(&p.metadata).is_none());
-    let local = leaving.iter().filter(|p| has_empty_dir(p));
-    let blockers = budgets
-        .chain(alone.map(|p| Blocker::NoController(pod_ref(p))))
-        .chain(local.map(|p| Blocker::EmptyDir(pod_ref(p))))
-        .collect();
-
-    DrainReport {
-        evicted: leaving.iter().map(|p| pod_ref(p)).collect(),
-        skipped,
-        blockers,
-    }
+    };
+    held.into_iter().map(blocker).collect()
 }
 
 impl DrainReport {
@@ -320,6 +327,18 @@ fn skip_why(reason: SkipReason) -> &'static str {
     }
 }
 
+fn drain_row(pod: &PodRef, mark: Mark, drain: &'static str, why: String) -> DrainRow {
+    DrainRow {
+        namespace: bounded(&pod.namespace),
+        name: bounded(&pod.name),
+        mark,
+        drain,
+        why,
+        budgets: Vec::new(),
+        budgets_changed: false,
+    }
+}
+
 // The pods of one node, sorted as docs/screens.md (Marks and order) says.
 pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
     let report = &node.report;
@@ -329,35 +348,26 @@ pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
         _ => None,
     };
     let alone: HashSet<PodRef> = report.blockers.iter().filter_map(alone).collect();
-    let row = |pod: &PodRef, mark, drain, why| DrainRow {
-        namespace: bounded(&pod.namespace),
-        name: bounded(&pod.name),
-        mark,
-        drain,
-        why,
-        budgets: Vec::new(),
-        budgets_changed: false,
-    };
     let leaving = report.evicted.iter().map(|pod| match held.remove(pod) {
         Some(Held { budgets, changed }) => {
             let why = blocked_why(pod, &budgets, alone.contains(pod));
             DrainRow {
                 budgets,
                 budgets_changed: changed,
-                ..row(pod, Mark::Error, "blocked", why)
+                ..drain_row(pod, Mark::Error, "blocked", why)
             }
         }
         None if unchecked.budgets() => {
             let why = "budgets could not be checked".into();
-            row(pod, Mark::None, "not known", why)
+            drain_row(pod, Mark::None, "not known", why)
         }
         None if node.nowhere_to_go => {
             let why = "no other node can take its new pod".into();
-            row(pod, Mark::Warn, "waits", why)
+            drain_row(pod, Mark::Warn, "waits", why)
         }
         None => {
             let why = "its controller starts a new one".into();
-            row(pod, Mark::Ok, "can move", why)
+            drain_row(pod, Mark::Ok, "can move", why)
         }
     });
     let mut rows: Vec<DrainRow> = leaving.collect();
@@ -368,7 +378,7 @@ pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
             SkipReason::Finished => "removed",
             SkipReason::DaemonSet | SkipReason::Static => "stays",
         };
-        row(pod, Mark::None, drain, skip_why(*reason).into())
+        drain_row(pod, Mark::None, drain, skip_why(*reason).into())
     }));
     rows.sort_by(|a, b| {
         (rank(a.mark), &a.namespace, &a.name).cmp(&(rank(b.mark), &b.namespace, &b.name))

@@ -184,13 +184,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(pick) = &app.shell_pick {
         draw_containers(frame, body, (&pick.targets, None, false), pick.at, t);
     }
-    if let Some(c) = &app.confirm {
-        draw_confirm(frame, whole_body, app, c);
-    } else if let Some(open) = asked_forward(app) {
-        forward::draw_stop(frame, whole_body, app, open);
-    } else if let Some(input) = &app.scale {
-        draw_scale(frame, whole_body, app, input);
-    }
+    draw_dialog(frame, whole_body, app);
     if let Some(p) = &app.name_prompt {
         draw_name_prompt(frame, body, app, p);
     }
@@ -199,6 +193,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     draw_command(frame, dollar, &command(app), t);
     draw_key_line(frame, keys, app);
+}
+
+fn draw_dialog(frame: &mut Frame, body: Rect, app: &App) {
+    if let Some(c) = &app.confirm {
+        draw_confirm(frame, body, app, c);
+    } else if let Some(open) = asked_forward(app) {
+        forward::draw_stop(frame, body, app, open);
+    } else if let Some(input) = &app.scale {
+        draw_scale(frame, body, app, input);
+    }
 }
 
 // Returns the body that is left under the notice line, if there is one.
@@ -1041,6 +1045,19 @@ fn on_table(app: &App) -> bool {
         || app.drain.open.is_some())
 }
 
+const POD_HINTS: [&str; 10] = [
+    "l logs",
+    "d describe",
+    "y YAML",
+    DETAIL_HINT,
+    "/ filter",
+    NAMESPACE_HINT,
+    MOVE_HINT,
+    "b sort",
+    "? help",
+    "q quit",
+];
+
 fn tab_hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
@@ -1076,18 +1093,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "? help",
             "q quit",
         ],
-        Tab::Pods => &[
-            "l logs",
-            "d describe",
-            "y YAML",
-            DETAIL_HINT,
-            "/ filter",
-            NAMESPACE_HINT,
-            MOVE_HINT,
-            "b sort",
-            "? help",
-            "q quit",
-        ],
+        Tab::Pods => &POD_HINTS,
         Tab::Analysis => analysis::hints(app),
         _ => &["1-6 tabs", "? help", "q quit"],
     }
