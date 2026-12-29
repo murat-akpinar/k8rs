@@ -138,7 +138,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, but not over the pods of an object; Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `b` | sort by restarts, then newest first, then by name again | Pods |
-| `P` | the pods of this object, in the Pods tab; `Esc` goes back | Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services |
+| `P` | the pods of this object, in the Pods tab; `Esc` goes back | Nodes; Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
@@ -295,7 +295,7 @@ At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificate
 
 ## Nodes (tab 2) and node detail popup
 
-The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `n` is not one of them, and while the popup is open it shows `esc close`. `/` works here too; until the box "Name the new keys" only the top border names it (from 120 columns), not the key line or the help.
+The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `n` is not one of them, and while the popup is open it shows `esc close`. `/` and `P` (the pods of the node) work here too; until the box "Name the new keys" only the top border names `/` (from 120 columns), and nothing names `P`.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -1004,6 +1004,54 @@ Without a pod the block says `No pod matches Deployment lab/web.` and `esc  go b
 ```text
   ←/→ kind   ⇧←/→ group   j/k move   d describe   y YAML   / filter   n namespace   esc clear filter   ? help   q quit
 ```
+
+### The pods of a node or a ServiceAccount (`P`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The same view as above, with the same ways out, opened from a row of Nodes or of ServiceAccounts.
+
+- A node: its pods in every namespace, whatever namespace is picked, or in the one k8rs may read. The title says which. A pod that no node has taken yet is on no node.
+- A ServiceAccount: the pods of its namespace that run as it. Kubernetes writes `default` into a pod that names none; a static pod runs as none, so it is on no ServiceAccount.
+- `Esc` goes back to the same node and keeps the `/` text of Nodes. If the node is gone, the nearest one is selected.
+- `P` does nothing in the node popup, and while the pod list cannot speak for the namespace.
+- Until the box "Name the new keys" neither the key line nor the help names `P` here.
+- A `/` text with a `=` becomes a `-l` next to the `--field-selector`.
+
+Captured on `kind-k8rs`, 80×24 (empty rows and most pods left out):
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · on node k8rs-control-plane · all namespaces · 32 ────────────────────╮
+│ NAMESPACE    NAME       READY STATUS                   RESTARTS         AGE  ▲
+│▶demo         api        0/1   CrashLoopBackOff         1649 (2m23s ago) 12d  █
+│ demo         web-55f45… 1/1   Running                  3 (4h55m ago)    2d22h█
+│ kube-system  coredns-5… 1/1   Running                  11 (4h55m ago)   12d  ║
+│ lab          bad-config 0/1   CreateContainerConfigErr 0                4d18h▼
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A --field-selector spec.nodeName=k8rs-control-plane
+  l logs  d describe  y YAML  ⏎ detail  / filter  esc back  ? help  q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · run as ServiceAccount lab/limited · 0 ───────────────────────────────╮
+│ NAMESPACE NAME READY STATUS RESTARTS AGE                                     │
+│                                                                              │
+│                      No pod runs as this ServiceAccount.                     │
+│                                                                              │
+│                                 esc  go back                                 │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab --field-selector spec.serviceAccountName=limited
+  l logs  d describe  y YAML  ⏎ detail  / filter  esc back  ? help  q quit
+```
+
+A node without a pod says `No pod runs on this node.`, or `No pod of namespace lab runs on this node.` when k8rs may read only that namespace.
 
 ## Problems (tab 4)
 

@@ -11,7 +11,7 @@ use kube::Client;
 use super::label_filter::bounded_labels;
 use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 
-const NONE: &str = "<none>";
+pub const NONE: &str = "<none>";
 // The kubelet sets it on the API copy of a static pod.
 pub const MIRROR_ANNOTATION: &str = "kubernetes.io/config.mirror";
 const TCP: &str = "TCP";
@@ -56,6 +56,8 @@ pub struct PodRow {
     pub last_restart: Option<Timestamp>,
     pub created: Option<Timestamp>,
     pub node: String,
+    // The ServiceAccount it runs as. The API server fills in `default`, but none for a static pod.
+    pub account: String,
     pub ip: String,
     pub containers: Vec<ContainerRow>,
     // For the `/` filter only; not drawn.
@@ -298,6 +300,7 @@ impl From<&Pod> for PodRow {
             last_restart: tally.last,
             created: pod.metadata.creation_timestamp.as_ref().map(|t| t.0),
             node: or_none(spec.node_name.as_deref()),
+            account: or_none(spec.service_account_name.as_deref()),
             ip: or_none(status.pod_ip.as_deref()),
             containers: containers(
                 &spec.containers,
@@ -709,6 +712,23 @@ mod tests {
         assert_eq!(row.labels.get(&key), Some(&value));
         assert_eq!(row.labels.get("a[2J").map(String::as_str), Some("b"));
         assert_eq!(row.labels.get("big").map(String::len), Some(400));
+    }
+
+    #[test]
+    fn a_row_names_the_account_the_pod_runs_as_cleaned_and_cut() {
+        let long = "x".repeat(1000);
+        for (given, want) in [
+            // A static pod, for which the API server fills none in.
+            (None, "<none>"),
+            (Some(""), "<none>"),
+            (Some("limited"), "limited"),
+            (Some("a\u{1b}[2Jb\u{7}"), "a[2Jb"),
+            (Some(long.as_str()), &long[..400]),
+        ] {
+            let mut p = pod("Running", vec![container("api", running(), true)]);
+            p.spec.as_mut().unwrap().service_account_name = given.map(Into::into);
+            assert_eq!(PodRow::from(&slim(&p)).account, want);
+        }
     }
 
     #[test]

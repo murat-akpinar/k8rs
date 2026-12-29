@@ -108,7 +108,11 @@ fn title(app: &App, shown: usize, total: usize) -> String {
         PodSort::Age => " · newest first",
     };
     let whose = match &app.pods_of {
-        Some(of) => format!("of {}", of.what),
+        Some(of) => match of.pick {
+            PodPick::Labels(_) => format!("of {}", of.what),
+            PodPick::Account(_) => format!("run as {}", of.what),
+            PodPick::Node(_) => format!("on {} · {}", of.what, scope_text(pod_scope(app))),
+        },
         None => scope_text(app.scope.as_deref()),
     };
     format!("Pods · {whose} · {count}{sort}")
@@ -138,8 +142,17 @@ fn list_command(app: &App) -> ShellCommand {
         scope => ShellCommand::from("kubectl get pods").namespace(scope),
     };
     let (sort, text) = (sort_flag(app.pod_sort), pod_filter(app));
-    let Some(PodPick::Labels(selector)) = app.pods_of.as_ref().map(|of| &of.pick) else {
-        return filtered_list(base.then(sort), text);
+    let by_field = |field: String| {
+        let base = base.clone().then(" --field-selector").word(&field);
+        filtered_list(base.then(sort), text)
+    };
+    let selector = match app.pods_of.as_ref().map(|of| &of.pick) {
+        None => return filtered_list(base.then(sort), text),
+        Some(PodPick::Node(name)) => return by_field(format!("spec.nodeName={name}")),
+        Some(PodPick::Account(name)) => {
+            return by_field(format!("spec.serviceAccountName={name}"));
+        }
+        Some(PodPick::Labels(selector)) => selector,
     };
     // kubectl reads only the last `-l`, so a label filter joins the selector.
     let mut selector = selector.clone();
@@ -251,7 +264,13 @@ fn empty_lines(app: &App, width: usize) -> Vec<(String, bool)> {
     }
     if let Some(of) = &app.pods_of {
         let stale = "The pod list is out of date, so one may be missing.";
-        let mut lines = vec![(format!("No pod matches {}.", of.what), true)];
+        let none = match (&of.pick, &of.namespace) {
+            (PodPick::Labels(_), _) => format!("No pod matches {}.", of.what),
+            (PodPick::Account(_), _) => "No pod runs as this ServiceAccount.".into(),
+            (PodPick::Node(_), None) => "No pod runs on this node.".into(),
+            (PodPick::Node(_), Some(ns)) => format!("No pod of namespace {ns} runs on this node."),
+        };
+        let mut lines = vec![(none, true)];
         lines.extend(app.pods_error.as_ref().map(|_| (stale.into(), false)));
         lines.extend([(String::new(), false), ("esc  go back".into(), false)]);
         return lines;

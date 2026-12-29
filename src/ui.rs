@@ -6304,7 +6304,7 @@ mod tests {
         assert_eq!(help_group(&mut app).1, ["Esc", "v", "/", "n · N"]);
     }
 
-    use crate::app::pods_of_tests::{on_web as on_deployment, over_web};
+    use crate::app::pods_of_tests::{on_account, on_node, on_web as on_deployment, over_web};
 
     fn dollar(app: &App) -> String {
         command(app).to_string()
@@ -6506,6 +6506,89 @@ mod tests {
             let rows = help_rows(&mut app, 80, 24).join("\n");
             assert!(rows.contains("pick namespace"), "{rows}");
             assert!(rows.contains("close popup / clear filter"), "{rows}");
+        }
+    }
+
+    fn after_p(mut app: App) -> App {
+        press(&mut app, 'P');
+        app
+    }
+
+    #[test]
+    fn the_pods_of_a_node_say_which_node_and_which_namespaces() {
+        let mut app = after_p(on_node());
+        let all = screen(80, 24, &app);
+        let title = "╭─ Pods · on node worker-2 · all namespaces · 2 ──";
+        assert!(all[3].starts_with(title), "{}", all[3]);
+        assert!(!all[0].contains(" ns "), "{}", all[0]);
+        let base = "kubectl get pods -A --field-selector spec.nodeName=worker-2";
+        assert_eq!(dollar(&app), base);
+        app.pod_sort = crate::app::PodSort::Age;
+        for (text, end) in [
+            ("db", " | grep -i db"),
+            ("app=web,tier=front", " -l 'app=web,tier=front'"),
+        ] {
+            app.pods_of.as_mut().expect("the pods of a node").filter = text.into();
+            let sort = " --sort-by=.metadata.creationTimestamp";
+            assert_eq!(dollar(&app), format!("{base}{sort}{end}"));
+        }
+        let mut app = on_node();
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: String::new(),
+        });
+        let app = after_p(app);
+        let title = "╭─ Pods · on node worker-2 · namespace lab · 1 ──";
+        // The block about the refused list stands above the table.
+        let all = screen(80, 24, &app);
+        assert!(all.iter().any(|r| r.starts_with(title)), "{all:#?}");
+        assert_eq!(
+            dollar(&app),
+            "kubectl get pods -n lab --field-selector spec.nodeName=worker-2"
+        );
+    }
+
+    #[test]
+    fn a_node_without_a_pod_says_so_and_for_which_namespace() {
+        let mut app = on_node();
+        app.selected = 0;
+        let all = screen(80, 24, &after_p(app)).join("\n");
+        assert!(all.contains(" No pod runs on this node. "), "{all}");
+        assert!(all.contains(" esc  go back "), "{all}");
+        let mut app = on_node();
+        app.selected = 0;
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: String::new(),
+        });
+        let all = screen(80, 24, &after_p(app)).join("\n");
+        let text = " No pod of namespace lab runs on this node. ";
+        assert!(all.contains(text), "{all}");
+    }
+
+    #[test]
+    fn the_pods_of_a_service_account_say_whose_they_are() {
+        let app = after_p(on_account());
+        let all = screen(80, 24, &app);
+        let title = "╭─ Pods · run as ServiceAccount lab/limited · 1 ──";
+        assert!(all[3].starts_with(title), "{}", all[3]);
+        assert_eq!(
+            dollar(&app),
+            "kubectl get pods -n lab --field-selector spec.serviceAccountName=limited"
+        );
+        let mut app = on_account();
+        app.selected = 2;
+        let all = screen(80, 24, &after_p(app)).join("\n");
+        let text = " No pod runs as this ServiceAccount. ";
+        assert!(all.contains(text), "{all}");
+    }
+
+    // The box "Name the new keys" adds them.
+    #[test]
+    fn neither_nodes_nor_service_accounts_name_p_yet() {
+        for mut app in [on_node(), on_account()] {
+            assert!(!screen(200, 36, &app)[35].contains("P pods"));
+            assert!(!own_keys(&mut app).contains(&"P".to_owned()));
         }
     }
 }

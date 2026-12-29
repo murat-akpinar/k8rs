@@ -880,6 +880,7 @@ fn node_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
+        KeyCode::Char('P') => open_pods_of(app),
         KeyCode::Char('/') if app.overview.is_some() => app.typing = true,
         code => table_key(app, code, visible_nodes(app).len()),
     }

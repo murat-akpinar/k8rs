@@ -158,7 +158,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `/` | ada ya da etikete göre (`app=web`) filtrele | Nodes, Pods, Resources |
 | `n` | namespace seç veya hepsi | Pods, Resources |
 | `b` | yeniden başlatma sayısına, en yeniye ya da ada göre sırala | Pods |
-| `P` | bu nesnenin podları, `Esc` geri döner | Deployments, StatefulSets, DaemonSets, Jobs, Services |
+| `P` | bu nesnenin podları, `Esc` geri döner | Nodes, Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `l` | loglar | Pods veya Problems'taki bir pod |
 | `d` | describe | Nodes, Pods, Problems, Resources'taki çoğu tür |
 | `y` | YAML | Nodes, Pods, Problems, Resources'taki çoğu tür |

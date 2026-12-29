@@ -3147,7 +3147,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The shared help row reads `← → · Shift+← →   kind · group, previous / next`; it is used only when joining `/` and `n` is not enough.
     - Without a match while the pod list is out of date, the block adds `The pod list is out of date, so one may be missing.` (or no `P` then: but the pods it does know are still useful).
 
-- [ ] From a node or a ServiceAccount to its pods
+- [x] From a node or a ServiceAccount to its pods
   - Why: the second half of the notes "pods of a node" and "who uses this ServiceAccount". A ServiceAccount has no describe view to put a section in (`has_yaml`, `src/k8s/kinds.rs:394`).
   - Uses: `PodsOf`, `PodPick`, `open_pods_of`, `offers_pods_of` (box above); `visible_nodes`, `node_key`; `PodRow.node`, `NodeRow.name` (both through `bounded`)
   - Produces: `PodPick::Node(String)`, `PodPick::Account(String)`; `PodRow.account: String` (`spec.serviceAccountName`, `default` when missing, through `bounded`)
@@ -3157,6 +3157,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a failing test first; both `$` lines run on `kind-k8rs` and give the same names; if the API server does not take the second field selector, stop and say so
   - Acceptance: the ways out of the box above, tested from Nodes with a node filter set: the same node is selected afterwards; `P` in the popup does nothing
   - Acceptance: `tui-snapshot` of both
+  - Checked on `kind-k8rs` (2026-12-29): the API server takes both field selectors; the names on screen equal those of the `$` line for node `k8rs-control-plane` (32) and for `kube-system/coredns` (2), both are empty for `lab/limited` and for `kube-system/default`.
+  - Not tried live: the one namespace k8rs may read (`lab/limited` may list the pods of every namespace); only unit tests cover it.
+  - Decided by recommendation (unattended run), user to review:
+    - A pod without `spec.serviceAccountName` runs as no ServiceAccount, not as `default` as this box says above (or `default`: but the API server fills `default` in itself, and only static pods have none; `P` on `kube-system/default` then listed etcd and three more, which the `$` line does not).
+    - When k8rs may read only one namespace, a node without a pod says `No pod of namespace lab runs on this node.` (or the box's `No pod runs on this node.`: not known then, the other namespaces were not read).
+    - `P` does nothing on a node or a ServiceAccount while the pod list cannot speak for the namespace, as in the box above (or open it: it would say `No pod runs` about pods nobody read).
+    - A `/` text with a `=` is a `-l` of its own after the `--field-selector` and the sort (or no `$` part for it: but kubectl takes both together, tried).
+    - A long node name can push the count out of the title at 80 columns, as a long Deployment name does (or cut the name: then two nodes of one cloud can look the same).
 
 - [ ] Who uses this ConfigMap or claim?
   - Why: before changing or deleting one, this is the question.
