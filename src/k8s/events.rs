@@ -5,7 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::kinds::{KindRow, Mark, TableRow};
 use super::summary::{self, Summary};
-use super::{bounded, message_text, strip_control};
+use super::{MAX_ERROR_CHARS, bounded, message_text, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
 
@@ -24,6 +24,22 @@ pub fn slim_event(event: &Event) -> Event {
         .as_deref()
         .map(|m| bounded(message_text(Some(m)).lines().next().unwrap_or_default()));
     event
+}
+
+// On a line of its own: the rules read the first line of the same events and must not see it.
+pub const CUT_MARK: &str = "\n…";
+
+// For describe, which says when more of a message followed than `slim_event` keeps.
+pub fn slim_event_saying_cut(event: &Event) -> Event {
+    let mut slim = slim_event(event);
+    let whole = message_text(event.message.as_deref());
+    let mut lines = whole.lines();
+    let first = strip_control(lines.next().unwrap_or_default());
+    let is_cut = first.chars().count() > MAX_ERROR_CHARS || lines.any(|l| !l.trim().is_empty());
+    if let Some(message) = slim.message.as_mut().filter(|_| is_cut) {
+        message.push_str(CUT_MARK);
+    }
+    slim
 }
 
 // The moment an event last happened; the fields are filled differently by old and new emitters.

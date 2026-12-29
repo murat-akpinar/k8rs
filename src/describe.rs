@@ -10,8 +10,8 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::{
-    BETA_CLASS, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time, message_text,
-    selects_pod, strip_control,
+    BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time,
+    message_text, selects_pod, strip_control,
 };
 use crate::rules::explain_pod;
 use crate::ui::{fit_text, format_age};
@@ -446,13 +446,21 @@ fn event_row(e: &Event, now: Timestamp) -> EventRow {
         Some(n) if n > 1 => format!("{age} (x{n})"),
         _ => age,
     };
-    let message = message_text(e.message.as_deref());
+    let kept = e.message.as_deref().unwrap_or_default();
+    let (kept, is_cut) = kept
+        .strip_suffix(CUT_MARK)
+        .map_or((kept, false), |first| (first, true));
+    let mut message = bounded(message_text(Some(kept)).lines().next().unwrap_or_default());
+    // A hidden end has its `…` already.
+    if is_cut && !message.ends_with('…') {
+        message.push('…');
+    }
     EventRow {
         kind: bounded(e.type_.as_deref().unwrap_or_default()),
         reason: bounded(e.reason.as_deref().unwrap_or_default()),
         age,
         from: bounded(event_from(e)),
-        message: bounded(message.lines().next().unwrap_or_default()),
+        message,
     }
 }
 

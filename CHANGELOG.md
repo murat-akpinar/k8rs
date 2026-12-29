@@ -180,6 +180,7 @@
 - Go to a kind by typing its name
 - Show the filter prompt in Resources
 - Name the new keys in the key line and the help
+- Say in describe when an event's message was cut
 
 ### Fixes
 

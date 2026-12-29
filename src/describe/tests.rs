@@ -1,5 +1,5 @@
 use super::*;
-use crate::k8s::ConfigMapKeys;
+use crate::k8s::{ConfigMapKeys, slim_event_saying_cut};
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
@@ -93,6 +93,61 @@ fn events_are_oldest_first_with_their_count_and_first_line_only() {
     assert_eq!(rows[1].from, "kubelet");
     assert_eq!(rows[1].message, "first");
     assert_eq!(rows[1].kind, "Warning");
+}
+
+fn event_saying(message: &str) -> Event {
+    let mut e = event("Unhealthy", "2026-12-14T19:59:00Z", 1);
+    e.message = Some(message.into());
+    e
+}
+
+#[test]
+fn a_cut_event_message_ends_in_an_ellipsis() {
+    let a = |n: usize| "a".repeat(n);
+    let bell = format!("{}\u{7}", a(400));
+    let hidden = "Get \"http://a/x?token=made-up";
+    let long_address = format!("Get \"http://a/{}?token=made-up\": eof", a(500));
+    for (message, shown) in [
+        (a(400), a(400)),
+        (a(401), format!("{}…", a(400))),
+        ("first\nsecond".into(), "first…".into()),
+        ("first\r\n\nthird".into(), "first…".into()),
+        ("first\n \n".into(), "first".into()),
+        (bell, a(400)),
+        (format!("{hidden}\nmore"), "Get \"http://a/x?…".into()),
+        (
+            "exec: \"/bin/x dummy\ntoken\": failed\nmore".into(),
+            "exec: \"…\": failed…".into(),
+        ),
+        (long_address, format!("Get \"http://a/{}…", a(400 - 14))),
+        (String::new(), String::new()),
+    ] {
+        let kept = slim_event_saying_cut(&event_saying(&message));
+        assert_eq!(event_rows(&[kept], now())[0].message, shown, "{message:?}");
+    }
+    let mut none = event_saying("");
+    none.message = None;
+    assert_eq!(slim_event_saying_cut(&none).message, None);
+}
+
+#[test]
+fn the_rules_read_a_cut_event_message_as_before() {
+    let pod = fixture("bad-volume");
+    let start = "for volume \"v\" : ";
+    let kept = "a".repeat(400 - start.len());
+    for (message, cause) in [
+        (format!("{start}gone\nsecond"), "gone"),
+        (format!("{start}{kept}a"), kept.as_str()),
+    ] {
+        let mut e = event_saying(&message);
+        e.reason = Some("FailedMount".into());
+        e.last_timestamp = None;
+        e.involved_object.kind = Some("Pod".into());
+        let found = explain_pod(&pod, &[&slim_event_saying_cut(&e)], now());
+        let node = "(node k8rs-control-plane)";
+        let why = format!("the volume v cannot be mounted: {cause} {node}");
+        assert_eq!(found[0].why, why);
+    }
 }
 
 #[test]

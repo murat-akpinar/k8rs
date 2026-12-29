@@ -105,8 +105,9 @@ use crate::k8s::{
     NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
     connect, gateway_api, gateway_row, list_contexts, load, reconnect, row_of, scoped_api, slim,
-    slim_certificate, slim_csr, slim_event, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb,
-    slim_policy, slim_pvc, slim_service, stream_logs, watch_kind, watch_with_relist,
+    slim_certificate, slim_csr, slim_event, slim_event_saying_cut, slim_hpa, slim_ingress,
+    slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service, stream_logs, watch_kind,
+    watch_with_relist,
 };
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target, current_object};
@@ -489,7 +490,7 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
     };
     let api = Api::<CoreEvent>::namespaced(client, subject.event_namespace());
     let selector = watcher::Config::default().fields(&subject.event_selector(&uid));
-    let events = watch_kind(api, selector, slim_event, event_tx);
+    let events = watch_kind(api, selector, slim_event_saying_cut, event_tx);
     let tx = &session.tx;
     forward(runtime, object_rx, tx.clone(), move |u| {
         Msg::Describe(id, DescribeEvent::Object(Box::new(u)))

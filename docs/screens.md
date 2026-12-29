@@ -3886,7 +3886,7 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
 
 - **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
 - **Search** (`/`, drawn 2026-12-29 in an unattended run, not yet seen by the user). As in a log (see "Search" under Logs), with these differences:
-  - Every line of the view is searched, headings too, as the text it has before it is cut at the edge, so the part of an event's message right of the edge counts too. k8rs keeps the first line of a message, at most 400 characters; what follows is not found. Values k8rs does not show here (env, commands, ConfigMap values) are not in the text, so they are never found.
+  - Every line of the view is searched, headings too, as the text it has before it is cut at the edge, so the part of an event's message right of the edge counts too. k8rs keeps the first line of a message, at most 400 characters, and ends it with `…` when more followed; what follows is not found, and `Enter` on the event in the Events kind shows it (up to 4096 bytes). Values k8rs does not show here (env, commands, ConfigMap values) are not in the text, so they are never found.
   - The view can change under a kept search. The current line keeps its place: when the text there no longer matches, no line is marked, and `n` / `N` go on from that place.
   - `/` does nothing until the object has arrived.
   - **Key line:** `/ search` stands after `esc close`. A kept search puts `n/N next / previous` first and says `esc clear search`.

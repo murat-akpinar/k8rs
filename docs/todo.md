@@ -3306,10 +3306,16 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - Two tests of the table got `pods_listed = true` in their setup (`nodes_table_hides_columns…`, `service_accounts_are_a_list_only…`, the second also its tab): `P` is offered only when the pod list is known.
   - Checked on `kind-k8rs` (2026-12-29) at 80×24: the help over Pods, Nodes and Deployments, with writes and with `--read-only`, over a log with a search, and over the pods of a Deployment with writes.
 
-- [ ] Say in describe when an event's message was cut (from `code-review` of "Search in the describe view", 2026-12-29)
+- [x] Say in describe when an event's message was cut (from `code-review` of "Search in the describe view", 2026-12-29)
   - Why: `slim_event` (`src/k8s/events.rs`) and `event_row` (`src/describe.rs`) keep the first line of a message, at most 400 characters, and nothing on screen says that more followed. A search for a word after the cut says `no match`, although `kubectl describe` prints it. No event on `kind-k8rs` is that long (longest 272 characters, 2026-12-29).
   - Decided by Claude (2026-12-29): end the kept text with `…` (no more memory, and the full text is one key away in the Events kind), not keep more of the message for an open describe view.
   - Acceptance: a failing test first with a message of 401 characters, one of 400 and one of two lines; the rules still read the message as before
+  - Tried on `kind-k8rs` (2026-12-29) with three test events on a pod of `demo`: 401 characters and two lines end in `…`, one short line does not. The events are named `k8rs-cut-…` and go by themselves after an hour.
+  - Decided by recommendation (unattended run), user to review:
+    - Where the cut is noted. Options: (a) `slim_event` puts the `…` at the end of the text for everyone; (b) only the watch of describe notes it, on a line of its own (`slim_event_saying_cut`, `CUT_MARK`), and `event_row` draws it. Taken: (b): the rules read the first line of the same events, also in describe's "What it means", so they see what they saw; and no older test changes what it expects.
+    - What counts as cut. Options: (a) any further line; (b) only a further line with text. Taken: (b): a line break at the end hides nothing.
+    - The length. Options: (a) 399 characters and `…`; (b) 400 and `…`. Taken: (b): a message of 400 stays whole, and no kept character is lost.
+    - A text that already ends in `…`, because its end was hidden, gets no second one.
 
 - [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
   - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
