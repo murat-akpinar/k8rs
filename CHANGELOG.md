@@ -310,6 +310,7 @@
 - Write out the hidden characters of a sender in the approval dialog
 - Write out the hidden characters of a requester in the Certificates report
 - Write out the hidden characters of a budget name
+- Name a budget in full when its name reads like the sentence
 
 ### Maintenance
 

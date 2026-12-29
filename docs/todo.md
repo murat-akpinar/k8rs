@@ -3984,10 +3984,19 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A long name. Options: `(hidden characters)` before it, as for a sender, or the cut with `…` that every name there has. Taken: the cut. The `…` says that the name goes on, but a hidden character behind the cut is not seen.
     - The `$` line for a budget with a typed `\u{200b}` in its name. Options: `describe pdb` with the name, or `kubectl get pdb -n lab` as for a hidden one. Taken: the second, because the row shows such a name with doubled backslashes.
 
-- [ ] A refused eviction names another budget when the name has ` needs ` in it
+- [x] A refused eviction names another budget when the name has ` needs ` in it
   - Why: found by both reviews of the box above, older than it. `held_by` (`src/ops.rs`) cuts the server's sentence at the first ` needs ` or ` is still being `, so a budget `good needs x` is told as `shop/good`. The API server accepts that name (server dry-run on v1.37.0, 2026-12-30). Display only.
   - How: cut at the last of the two ends (`rfind`)
   - Acceptance: a failing test first with `good needs x`, for both sentences of the server; the other cases stay as they are
+  - security-reviewer
+  - Cut at whichever of the two ends comes last, not at the last ` needs ` first: `good needs x is still being processed …` would give `good` again. The test has both ends in the name with both sentences.
+  - From the security review: the refused eviction of these tests was built a third time; now one test helper, `held`. No expectation of an older test changed.
+  - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): a budget `lab/good needs x` over `db-0`, made for this and deleted by name. The dry-run of an eviction gives the cause `The disruption budget good needs x needs 1 healthy pods and has 1 currently`, as in the test. Not tried live: the other sentence, which the server gives only for a moment, and the text in k8rs itself.
+
+- [ ] A refused eviction does not name its budget for the server's other sentences
+  - Why: found by the security review of the box above, older than it. The server also says `The disruption budget X does not allow evicting pods currently`, alone or with `: …`, ` because it failed sync: …` or ` (reason): …` behind it (`pkg/registry/core/pod/storage/eviction.go`, v1.37.0, lines 434 to 459, read 2026-12-30). `held_by` (`src/ops.rs`) knows only ` needs ` and ` is still being `, so the text is the general one, without the budget. When X or the free text behind it has ` needs ` in it, a wrong name is told. Display only.
+  - How: the text behind this end is free, so the last end of all is not always the right one. Lines 434 and 442 may come with another code or cause; read there which of them reach `held_by`.
+  - Acceptance: a failing test first for each sentence that reaches it, one of them with ` needs ` in the free text and one with a budget `good needs x`; the two sentences known today stay as they are
   - security-reviewer
 
 - [ ] The test of a forward that was asked for before its context was left fails now and then

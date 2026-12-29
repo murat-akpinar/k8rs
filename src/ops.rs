@@ -1761,8 +1761,9 @@ fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     let cause = causes.find(|c| status.code == TOO_MANY && c.reason == "DisruptionBudget")?;
     let named = cause.message.strip_prefix("The disruption budget ")?;
     let ends = [" needs ", " is still being "];
-    let (name, _) = ends.iter().find_map(|end| named.split_once(end))?;
-    let budget = object_label(&pod.namespace, &name_on_screen(name));
+    // The last one: the name itself can hold either.
+    let end = ends.iter().filter_map(|end| named.rfind(end)).max()?;
+    let budget = object_label(&pod.namespace, &name_on_screen(&named[..end]));
     Some(format!("the budget {budget} allows no eviction now."))
 }
 
@@ -4419,14 +4420,15 @@ pub mod tests {
         assert_eq!(unread.as_deref(), Some(says));
     }
 
+    fn held(cause: &str) -> kube::Error {
+        let body = json!({"status": "Failure", "code": 429, "reason": "TooManyRequests",
+            "message": "Cannot evict pod as it would violate the pod's disruption budget.",
+            "details": {"causes": [{"reason": "DisruptionBudget", "message": cause}]}});
+        kube::Error::Api(Box::new(k8s_openapi::serde_json::from_value(body).unwrap()))
+    }
+
     #[test]
     fn a_refused_eviction_names_its_budget_its_right_or_a_pod_made_anew() {
-        let held = |cause: &str| {
-            let body = json!({"status": "Failure", "code": 429, "reason": "TooManyRequests",
-                "message": "Cannot evict pod as it would violate the pod's disruption budget.",
-                "details": {"causes": [{"reason": "DisruptionBudget", "message": cause}]}});
-            kube::Error::Api(Box::new(k8s_openapi::serde_json::from_value(body).unwrap()))
-        };
         let missing = r#"pods "db-0" is forbidden: User "u" cannot create resource "pods/eviction" in API group "" in the namespace "shop""#;
         let anew = r#"Operation cannot be fulfilled on Pod "db-0": the UID in the precondition (u-1) does not match the UID in record (u-2). The object might have been deleted and then recreated"#;
         for (err, says) in [
@@ -4462,20 +4464,42 @@ pub mod tests {
         let says = |name: &str| {
             let cause =
                 format!("The disruption budget {name} needs 2 healthy pods and has 2 currently");
-            let body = json!({"status": "Failure", "code": 429, "reason": "TooManyRequests",
-                "details": {"causes": [{"reason": "DisruptionBudget", "message": cause}]}});
-            let status = k8s_openapi::serde_json::from_value(body).unwrap();
-            outcome(&evict(), Err(kube::Error::Api(Box::new(status)))).message
+            outcome(&evict(), Err(held(&cause))).message
         };
-        let held =
-            |told: &str| format!("Not done.\nthe budget shop/{told} allows no eviction now.");
-        assert_eq!(says("good"), held("good"));
-        assert_eq!(says("good\u{200b}"), held(r"good\u{200b}"));
+        let told =
+            |name: &str| format!("Not done.\nthe budget shop/{name} allows no eviction now.");
+        assert_eq!(says("good"), told("good"));
+        assert_eq!(says("good\u{200b}"), told(r"good\u{200b}"));
         // 60 characters with `shop/`: whole without the hidden one, cut with it.
         let long = "x".repeat(55);
-        assert_eq!(says(&long), held(&long));
+        assert_eq!(says(&long), told(&long));
         let cut = format!("{}…", "x".repeat(54));
-        assert_eq!(says(&format!("{long}\u{200b}")), held(&cut));
+        assert_eq!(says(&format!("{long}\u{200b}")), told(&cut));
+    }
+
+    #[test]
+    fn a_refused_eviction_names_a_budget_whose_name_reads_like_the_sentence() {
+        for (cause, budget) in [
+            (
+                "The disruption budget good needs x needs 2 healthy pods and has 2 currently",
+                "shop/good needs x",
+            ),
+            (
+                "The disruption budget good needs x is still being processed by the server.",
+                "shop/good needs x",
+            ),
+            (
+                "The disruption budget good is still being x needs 2 healthy pods and has 2 currently",
+                "shop/good is still being x",
+            ),
+            (
+                "The disruption budget good is still being x is still being processed by the server.",
+                "shop/good is still being x",
+            ),
+        ] {
+            let says = format!("Not done.\nthe budget {budget} allows no eviction now.");
+            assert_eq!(outcome(&evict(), Err(held(cause))).message, says, "{cause}");
+        }
     }
 
     #[test]
