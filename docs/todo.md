@@ -3729,16 +3729,23 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - security-reviewer
   - `tui-snapshot` at 80×24
 
-- [ ] The `$` line of an object whose name is not the one on the screen
+- [x] The `$` line of an object whose name is not the one on the screen
   - Why: found by the reviews of the box above. The `$` line of a row is built from its cleaned name (`TableRow.name`, `CsrRow.name`), so for the request `good\u200b` it says `kubectl describe csr good`, which is another request, and `C` copies it.
   - Uses: `TableRow.name_changed` (`src/k8s/kinds.rs`), `selected_request` (`src/app/reports.rs`), `named_command` (`src/k8s.rs`)
   - `gateway_row` (`src/k8s/gateway.rs`) does not set `name_changed`; the API takes only DNS names there, but set it as `row_of` does before this box relies on it.
-  - Decide first (user): what the line shows for such a name.
+  - Decided (user, 2026-12-29): the line shows `kubectl get csr` for such a name (`CsrRow.name_changed`).
+  - Found by the reviews and decided the same way (user, 2026-12-29): the approve dialog also shows `kubectl get csr` (`C` copied `kubectl certificate approve 'good'` for `good\u001b`), and a pod in Drain safety shows `kubectl get pdb -n <ns>` when one of the budgets it names was changed (`DrainRow.budgets_changed`).
+  - Found while building: of the tables of Resources none has the fault. A Role or a binding opens no describe or YAML view (`has_yaml`), so its line is always the list; a test pins that.
   - Acceptance: a failing test first, with a request and a ClusterRole named `good\u200b`
 
 - [ ] Two rows whose names look the same are one row to the table
   - Why: found by the security review of the box "Copy the name of the selected object", read in the code, not tried. `apply_kind` (`src/app/resources.rs`), `row_keys` (`src/app.rs`) and `CertRow::title` (`src/cert_report.rs`) tell rows apart by the cleaned name. A change or a deletion of the ClusterRole `good\u200b` would also take away the row of `good`, and a new list can move the selection from one to the other.
   - Acceptance: a failing test first: both roles are listed, one is deleted, the other stays and stays selected; the same for two requests
+
+- [ ] The audit line of a request whose name was changed for the log
+  - Why: found by the security review of the box "The `$` line of an object whose name is not the one on the screen", read in the code, not tried. `audit_line` (`src/audit.rs`) cleans every field with `cut_line`, so an approval of `good\u200b` is logged with the name `good` and `kubectl certificate approve 'good'`: the record of another request.
+  - Decide first (user): write the characters that are taken out as visible escapes (`good\u{200b}`), or add the uid of the object to such a line.
+  - Acceptance: a failing test first on `audit_line`, with a request named `good\u200b`; `no_field_can_forge_a_line_or_a_column` stays as it is
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)

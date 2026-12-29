@@ -510,6 +510,7 @@ pub fn gateway_row(kind: GatewayKind, obj: &DynamicObject) -> TableRow {
     };
     let mut row = TableRow {
         namespace: (kind != GatewayKind::Class).then_some(id.namespace),
+        name_changed: obj.metadata.name.as_deref().unwrap_or_default() != id.name,
         name: id.name,
         created: id.created,
         mark,

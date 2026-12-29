@@ -40,7 +40,8 @@ use crate::app::{
     pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
     undo_offer, visible_nodes,
 };
-use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
+use crate::k8s::{RowFilter, ShellCommand, bounded, filtered_list, named_command, strip_control};
+use crate::ops::Op;
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
@@ -85,9 +86,18 @@ fn title(tab: Tab) -> &'static str {
     }
 }
 
+// A request may have hidden characters in its name: the line would read, and be copied, as the
+// approval of another one.
+fn dialog_command(op: &Op) -> ShellCommand {
+    match op {
+        Op::ApproveCsr { name, .. } if bounded(name) != *name => "kubectl get csr".into(),
+        _ => op.kubectl(),
+    }
+}
+
 pub fn command(app: &App) -> ShellCommand {
     if let Some(c) = &app.confirm {
-        return c.op.kubectl();
+        return dialog_command(&c.op);
     }
     if let Some(open) = asked_forward(app) {
         return open.op.kubectl();
@@ -8767,6 +8777,83 @@ mod tests {
                 named(&mut on_request(name, &["Denied"])).as_deref(),
                 Some(name)
             );
+        }
+    }
+
+    #[test]
+    fn the_dollar_line_never_names_an_object_by_a_name_that_was_changed_for_the_screen() {
+        for (place, mut app, want) in [
+            (
+                "request",
+                on_request("good\u{200b}", &[]),
+                "kubectl get csr",
+            ),
+            (
+                "decided request",
+                on_request("good\u{200b}", &["Denied"]),
+                "kubectl get csr",
+            ),
+            ("role", on_role("good\u{200b}"), "kubectl get clusterroles"),
+        ] {
+            assert_eq!(dollar(&app), want, "{place}");
+            assert_eq!(copied(&mut app).as_deref(), Some(want), "{place}");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            press(&mut app, 'd');
+            press(&mut app, 'y');
+            assert_eq!(dollar(&app), want, "{place}, after Enter, d and y");
+        }
+        let app = on_request("good", &[]);
+        assert_eq!(dollar(&app), "kubectl describe csr good");
+    }
+
+    #[test]
+    fn the_dollar_line_of_an_approval_never_names_another_request() {
+        let long = "n".repeat(401);
+        for (name, want) in [
+            ("good", "kubectl certificate approve good"),
+            ("a; b", "kubectl certificate approve 'a; b'"),
+            ("good\u{1b}", "kubectl get csr"),
+            ("good\u{200b}", "kubectl get csr"),
+            ("good\u{202e}", "kubectl get csr"),
+            (&long, "kubectl get csr"),
+        ] {
+            let mut app = on_request(name, &[]);
+            crate::app::give_ops(&mut app);
+            press(&mut app, 'a');
+            assert_eq!(dollar(&app), want, "{name:?}, asking");
+            let open = app.confirm.as_mut().unwrap();
+            open.stage = confirm::tests::answered(false, "no");
+            // The approval itself is still for the request that was chosen.
+            assert_eq!(open.op.object().name, name);
+            assert_eq!(copied(&mut app).as_deref(), Some(want), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_dollar_line_never_names_another_budget() {
+        for (names, want) in [
+            (&["good"][..], "kubectl describe pdb good -n lab"),
+            (&["good\u{200b}"], "kubectl get pdb -n lab"),
+            (&["a", "good\u{1b}"], "kubectl get pdb -n lab"),
+            // Only the first four are named.
+            (
+                &["a", "b", "c", "d", "good\u{200b}"],
+                "kubectl describe pdb a b c d -n lab",
+            ),
+        ] {
+            let mut app = on_drain();
+            let named = |name: &&str| {
+                let mut budget = web_budget();
+                budget.metadata.name = Some((*name).into());
+                budget
+            };
+            let list = names.iter().map(named).collect();
+            budgets(&mut app, KindUpdate::Listed(list));
+            enter(&mut app);
+            let pods = crate::app::open_rows(&app).unwrap().1;
+            app.selected = pods.iter().position(|p| p.name == "web").unwrap();
+            assert_eq!(dollar(&app), want, "{names:?}");
+            assert_eq!(copied(&mut app).as_deref(), Some(want), "{names:?}");
         }
     }
 

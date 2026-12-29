@@ -104,6 +104,7 @@ fn pod_command(row: &DrainRow) -> ShellCommand {
     let scope = ShellCommand::default().namespace(Some(&row.namespace));
     match row.budgets.as_slice() {
         [] => named_command("kubectl describe pod", &[&row.name], scope),
+        _ if row.budgets_changed => ShellCommand::from("kubectl get pdb").join(&scope),
         budgets => {
             let shown = &budgets[..budgets.len().min(NAMES_SHOWN)];
             named_command("kubectl describe pdb", shown, scope)
@@ -794,6 +795,7 @@ mod tests {
                 drain: "",
                 why: String::new(),
                 budgets: budgets.iter().map(|b| (*b).to_owned()).collect(),
+                budgets_changed: false,
             })
         };
         assert_eq!(command(&[]), "kubectl describe pod web-0 -n lab");

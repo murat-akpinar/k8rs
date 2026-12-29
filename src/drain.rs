@@ -232,6 +232,14 @@ pub struct DrainRow {
     pub why: String,
     // The names of the budgets that hold the pod, all in its namespace; at most `NAMES_SHOWN` + 1.
     pub budgets: Vec<String>,
+    // One of the first `NAMES_SHOWN` was cleaned or cut, so it could be another budget's name.
+    pub budgets_changed: bool,
+}
+
+#[derive(Default)]
+struct Held {
+    budgets: Vec<String>,
+    changed: bool,
 }
 
 pub fn rank(mark: Mark) -> u8 {
@@ -269,13 +277,15 @@ pub fn drain_nodes(
     rows
 }
 
-fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Vec<String>> {
-    let mut held: HashMap<&PodRef, Vec<String>> = HashMap::new();
+fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Held> {
+    let mut held: HashMap<&PodRef, Held> = HashMap::new();
     for blocker in &report.blockers {
         for pod in blocker.pods() {
-            let budgets = held.entry(pod).or_default();
+            let of_pod = held.entry(pod).or_default();
             if let Blocker::Pdb { name, .. } = blocker {
-                budgets.push(bounded(name));
+                let shown = bounded(name);
+                of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && shown != *name;
+                of_pod.budgets.push(shown);
             }
         }
     }
@@ -324,12 +334,14 @@ pub fn drain_rows(node: &NodeDrain, unchecked: Unchecked) -> Vec<DrainRow> {
         drain,
         why,
         budgets: Vec::new(),
+        budgets_changed: false,
     };
     let leaving = report.evicted.iter().map(|pod| match held.remove(pod) {
-        Some(budgets) => {
+        Some(Held { budgets, changed }) => {
             let why = blocked_why(pod, &budgets, alone.contains(pod));
             DrainRow {
                 budgets,
+                budgets_changed: changed,
                 ..row(pod, Mark::Error, "blocked", why)
             }
         }

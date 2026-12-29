@@ -493,3 +493,15 @@ fn an_answer_to_an_earlier_version_is_not_taken_for_the_present_one() {
     let want = (Mark::Warn, "Part of it is not valid: m.".into());
     assert_eq!(says_at(GatewayKind::Route, fallen), want);
 }
+
+#[test]
+fn a_name_that_was_changed_for_the_screen_is_marked() {
+    for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
+        for (name, changed) in [("front", false), ("front\u{200b}", true)] {
+            let mut obj = fixture("gateway-front");
+            obj.metadata.name = Some(name.into());
+            let row = gateway_row(kind, &obj);
+            assert_eq!((row.name.as_str(), row.name_changed), ("front", changed));
+        }
+    }
+}

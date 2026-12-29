@@ -23,6 +23,8 @@ pub enum CsrState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CsrRow {
     pub name: String,
+    // As `TableRow.name_changed`: it could be the name of another request.
+    pub name_changed: bool,
     pub uid: Option<String>,
     pub requester: String,
     pub signer: String,
@@ -88,8 +90,11 @@ pub fn csr_state(csr: &CertificateSigningRequest) -> (CsrState, String) {
 
 fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
     let (state, condition) = csr_state(csr);
+    let own_name = csr.metadata.name.as_deref().unwrap_or_default();
+    let name = bounded(own_name);
     CsrRow {
-        name: bounded(csr.metadata.name.as_deref().unwrap_or_default()),
+        name_changed: name != own_name,
+        name,
         uid: csr.metadata.uid.clone(),
         requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
         signer: bounded(&csr.spec.signer_name),
@@ -317,6 +322,7 @@ impl CertRow {
     // `--raw` is never suggested: it prints the private key.
     pub fn command(&self) -> ShellCommand {
         match self {
+            CertRow::Csr(csr) if csr.name_changed => "kubectl get csr".into(),
             CertRow::Csr(csr) => named_command(
                 "kubectl describe csr",
                 &[&csr.name],
@@ -453,6 +459,25 @@ mod tests {
             r"kubectl describe csr 'a'\\''\''; b #'"
         );
         assert_eq!(command(r"a\"), r"kubectl describe csr 'a'\\''");
+    }
+
+    // The cleaned or cut name could be the name of another request.
+    #[test]
+    fn the_dollar_line_lists_the_requests_when_the_name_was_changed_for_the_screen() {
+        for (name, want) in [
+            ("good", "kubectl describe csr good".to_owned()),
+            ("good\u{200b}", "kubectl get csr".into()),
+            ("good\u{1b}", "kubectl get csr".into()),
+            ("\u{200b}", "kubectl get csr".into()),
+            (&"n".repeat(401), "kubectl get csr".into()),
+            (
+                &"n".repeat(400),
+                format!("kubectl describe csr {}", "n".repeat(400)),
+            ),
+        ] {
+            let row = csr_rows(&[csr(name, CLIENT_SIGNER, json!({}))]).remove(0);
+            assert_eq!(CertRow::Csr(row).command(), want, "{name:?}");
+        }
     }
 
     #[test]
