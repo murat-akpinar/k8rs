@@ -2748,10 +2748,26 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Known limit: it is also said of an idle shell that did end, because the end is known only together with its line. The same try with an idle shell said it, and no `sh` was left.
   - Decided while building, user to review: the status line after a panic. Options: (a) the sentence of the audit log, `A sh may be left in the container c. The shell in lab/web-1 was cut off: k8rs failed.`; (b) with the text of the panic. Taken: (a): the panic is said on leaving anyway.
 
-- [ ] A panic is said on leaving also when it comes late, and cleaned (from the security review of the box above, 2026-12-29)
+- [x] A panic is said on leaving also when it comes late, and cleaned (from the security review of the box above, 2026-12-29)
   - From reading, not reproduced; older than that box. `PANICS` (`src/main.rs`) is emptied before `cut_unanswered` and `end_session`, so a panic in one of these is never said. Its text is printed without `strip_control` and `bounded`; no panic of today is known to have API text in it.
   - Acceptance: a test for each of the two
   - security-reviewer
+  - Reproduced with both tests (`tests/hand_over.rs`). The panics are said twice (`print_panics`): before the waits of `end_session`, which Ctrl+C may end, and after everything else. Each is one line of at most 400 characters, without the password of an address in it (`message_text`, from the code review).
+  - The late panic of the test is made by `K8RS_TEST_LATE_PANIC` (debug builds only), in the thread that ends the logins.
+
+- [ ] A panic of the main thread is cleaned too (from the work on the box above, 2026-12-29)
+  - From reading, not reproduced. `add_panic_hook` (`src/main.rs`) gives it to Rust's own hook, which prints the text as it is; a string of the API that is cut inside a character is quoted in it. Rust's hook also prints the backtrace of `RUST_BACKTRACE`, which should stay.
+  - From the security review of that box, from reading too:
+    - A panic of the main thread loses the ones of other threads that wait in `PANICS`: both `print_panics` are skipped. Say them on that path too.
+    - The login helper (`run_helper`) is a process of its own with Rust's hook, and it reads the login output, token included. Clean its panics as well.
+    - `print_panics` hides passwords with the code of `hide_in_message`. If that code is what panicked, it panics again, now on the main thread. Cleaning in the hook must not panic either: that aborts k8rs.
+    - `PANICS` keeps each text whole and any number of them. Cut by characters when storing, and count the rest.
+  - Acceptance: a test with `K8RS_TEST_PANIC` whose text has control characters and a password; one where a panic of another thread came first
+  - security-reviewer
+
+- [ ] The README builds k8rs without the triggers of the tests (from the security review of "A panic is said on leaving also when it comes late, and cleaned", 2026-12-29)
+  - `README.md` says `cargo build --locked`, a debug build, in which the `K8RS_TEST_*` variables act. Not a privilege problem: who sets them owns the environment. Likely fix: `--release`, in both READMEs.
+  - Acceptance: the commands of both READMEs give a binary that ignores `K8RS_TEST_PANIC`
 
 - [ ] A shell that the server says failed after it was open may be left too (from the work on the box above, 2026-12-29)
   - From reading, not reproduced. `End::Failed` from `run` (`src/shell.rs`) is said for a shell that never started and for one whose node the server lost; only the second may leave a `sh`. Tell them apart, for example by whether the shell wrote anything, and ask the user for the text.

@@ -228,6 +228,54 @@ fn a_panic_in_a_background_thread_leaves_the_terminal_alone_and_is_told_at_the_e
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
 
+// All that k8rs says after it gave the terminal back, when `q` ends it.
+fn told_on_leaving(env: &[(&str, &str)]) -> String {
+    let k8rs = format!("'{}'; echo EX''IT $?", env!("CARGO_BIN_EXE_k8rs"));
+    let env = [&[("K8RS_TEST_HAND_OVER", "echo DO''NE")], env].concat();
+    let mut screen = Screen::run(&k8rs, &env);
+    screen.until("DONE");
+    screen.until("q quit");
+    screen.press("q");
+    screen.until("\x1b[?1049l");
+    screen.until("EXIT 0")
+}
+
+#[test]
+fn a_panic_while_k8rs_ends_is_told_once_and_after_the_ones_before_it() {
+    let panics = [
+        ("K8RS_TEST_THREAD_PANIC", "early"),
+        ("K8RS_TEST_LATE_PANIC", "late"),
+    ];
+    let told = told_on_leaving(&panics);
+    let count = |text| told.matches(text).count();
+    assert_eq!(count("K8RS_TEST_LATE_PANIC is set: late"), 1, "{told:?}");
+    assert_eq!(count("K8RS_TEST_THREAD_PANIC is set: early"), 1, "{told:?}");
+    assert!(told.find("early") < told.find("late"), "{told:?}");
+}
+
+#[test]
+fn a_panic_is_told_in_one_line_without_control_characters_and_not_whole() {
+    let text = format!("a\x1b]0;b\x07\nc{}", "x".repeat(1000));
+    for name in ["K8RS_TEST_THREAD_PANIC", "K8RS_TEST_LATE_PANIC"] {
+        let told = told_on_leaving(&[(name, &text)]);
+        let says = format!(": {name} is set: a]0;b cxxx");
+        // The codes that give the terminal back have no line of their own.
+        let from = told.find("k8rs: panicked at src/main.rs:");
+        let line = from.and_then(|at| told[at..].lines().next());
+        let line = line.unwrap_or_else(|| panic!("no panic in {told:?}"));
+        assert!(line.contains(&says), "{line:?}");
+        assert_eq!(line.chars().count(), "k8rs: ".len() + 400, "{line:?}");
+    }
+}
+
+#[test]
+fn a_panic_is_told_without_the_password_of_an_address_in_it() {
+    let text = "Get \"https://admin:hunter2@example.com/x\"\nfailed";
+    let told = told_on_leaving(&[("K8RS_TEST_THREAD_PANIC", text)]);
+    assert!(!told.contains("hunter2"), "{told:?}");
+    assert!(told.contains("example.com/x\" failed"), "{told:?}");
+}
+
 // Two contexts whose user is a login program. It notes for each run whether fd 0 and 2 are a
 // terminal, then does what `then` says; a run without a word on stdout gives no login.
 struct Login {

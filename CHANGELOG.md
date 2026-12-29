@@ -242,6 +242,7 @@
 - Name the container a shell may be left in at every end
 - Say that a shell may be left only when its connect was cut
 - Name the container of a shell also when the audit log hangs
+- Say a panic that comes while k8rs ends, and clean its text
 
 ### Maintenance
 

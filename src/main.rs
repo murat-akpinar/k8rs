@@ -95,7 +95,7 @@ use crate::edit::{Draft, Ended, edit_file, edited};
 use crate::evict::Halt;
 use crate::follow::{Rollout, goal_of, rollout};
 use crate::forward::{End as ForwardEnd, Forward};
-use crate::k8s::{API_TIMEOUT, Mark, bounded, read_version_again};
+use crate::k8s::{API_TIMEOUT, Mark, bounded, message_text, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
     CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
@@ -1878,9 +1878,11 @@ fn is_input(msg: &Msg) -> bool {
     matches!(msg, Msg::Terminal(Event::Key(_) | Event::Paste(_)))
 }
 
-fn panic_for_test() {
-    if cfg!(debug_assertions) && std::env::var_os("K8RS_TEST_PANIC").is_some() {
-        panic!("K8RS_TEST_PANIC is set");
+fn panic_for_test(name: &str) {
+    if cfg!(debug_assertions)
+        && let Ok(text) = std::env::var(name)
+    {
+        panic!("{name} is set: {text}");
     }
 }
 
@@ -1896,9 +1898,7 @@ fn hand_over_for_test(
         return Ok(Vec::new());
     };
     let run = |waiting| {
-        if std::env::var_os("K8RS_TEST_THREAD_PANIC").is_some() {
-            let _ = thread::spawn(|| panic!("K8RS_TEST_THREAD_PANIC is set")).join();
-        }
+        let _ = thread::spawn(|| panic_for_test("K8RS_TEST_THREAD_PANIC")).join();
         std::process::Command::new("sh")
             .arg("-c")
             .arg(text)
@@ -1941,6 +1941,14 @@ fn add_panic_hook() {
     }));
 }
 
+// Each is said once. A panic can quote text of the API, such as a string cut inside a character.
+fn print_panics() {
+    let panics = PANICS.lock().map(|mut all| std::mem::take(&mut *all));
+    for text in panics.unwrap_or_default() {
+        print_error(&bounded(&message_text(Some(&text)).replace('\n', " ")));
+    }
+}
+
 fn init_terminal() -> std::io::Result<DefaultTerminal> {
     enable_raw_mode()?;
     execute!(std::io::stdout(), EnterAlternateScreen)?;
@@ -1979,6 +1987,7 @@ fn end_session(session: Session, limit: Duration) -> Option<String> {
     thread::spawn(move || {
         let _tx = tx;
         drop(logins);
+        panic_for_test("K8RS_TEST_LATE_PANIC");
     });
     // Closes when the thread is over. Some time is left for it also when a shell took all of it.
     let left = by.saturating_duration_since(Instant::now());
@@ -2003,10 +2012,7 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             if let Some(text) = finish_marks(&session, &rx, MARKS_EXIT_LIMIT) {
                 print_error(&text);
             }
-            let panics = PANICS.lock().map(|mut all| std::mem::take(&mut *all));
-            for text in panics.unwrap_or_default() {
-                print_error(&text);
-            }
+            print_panics();
             // Not with what `end_session` says: Ctrl+C may end its waits, and this with them.
             for text in cut_unanswered(&session) {
                 print_error(&text);
@@ -2019,6 +2025,8 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             edit::left_behind()
                 .iter()
                 .for_each(|text| print_error(text));
+            // Again: the ends above can panic too.
+            print_panics();
             result
         }
         Err(err) => {
@@ -2333,7 +2341,7 @@ fn run(
         if fits {
             forget_shown_op(session);
         }
-        panic_for_test();
+        panic_for_test("K8RS_TEST_PANIC");
         // Blocks until a key, a resize or a cluster change, or until the next finding is due:
         // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
         let wake = wake_for(app, session);
