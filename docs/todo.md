@@ -3669,7 +3669,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     This holds only when every stamp ends with `Z`. Check that first; with an offset, compare by hand.
   - `tui-snapshot` at 120×36
 
-- [ ] Copy the `$` command
+- [x] Copy the `$` command
   - Why: the `$` line teaches kubectl, but long lines are cut on the screen and cannot be selected whole.
   - Uses: decision 024; `command(app) -> ShellCommand` (`src/ui.rs:88`), made `pub`; `q_quits` (`src/app.rs`), which is true exactly when no text is typed and no write runs; `say` (`src/app/confirm.rs:187`, already `pub` and re-exported in `src/app.rs:48`); `strip_control` (`src/k8s.rs`); `start_requests` (`src/main.rs:2835`)
   - Produces:
@@ -3680,7 +3680,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Keys: `C`, wherever `q_quits(app)` holds: tabs, views, popups, pickers, help, and dialogs without an input. In an input it is text, and while a write runs it does nothing.
   - How it works:
     - The whole command is copied, also what the screen cuts, without `$ ` and without a line break, so a paste does not run it by itself.
-    - `strip_control` runs once more on the text.
+    - Control characters are taken out of the text once more, but not with `strip_control` as planned: it also changes visible letters and emoji, so a typed filter was copied as another one (found by the review).
     - Above `COPY_MAX` bytes nothing is copied: a command that was cut is another command.
     - The event loop writes the sequence, only while k8rs has the terminal. A request made before another program takes the terminal is dropped, not sent later.
     - Never copied: a revealed value. The `$` line has none, and a test holds that.

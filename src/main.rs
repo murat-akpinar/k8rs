@@ -45,6 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossterm::clipboard::CopyToClipboard;
 use futures::future::{AbortHandle, abortable};
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
@@ -82,11 +83,11 @@ use crate::app::{
     YamlRequest, apply_current_pods, apply_describe, apply_events, apply_followed, apply_hpas,
     apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
     apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
-    apply_version, apply_yaml, cancel_confirm, connect_ops, forward_failed, forward_over,
-    handle_key, handle_paste, open_contexts, ops_for, refresh_follow, refresh_forwards,
-    refresh_owner, refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view,
-    retry_kind, retry_version, saw_confirm, saw_status, say, shell_over, shown_name, wake_in,
-    wants_retry, wants_version_retry, writes_off,
+    apply_version, apply_yaml, cancel_confirm, connect_ops, copy_told, forward_failed,
+    forward_over, handle_key, handle_paste, open_contexts, ops_for, refresh_follow,
+    refresh_forwards, refresh_owner, refresh_problems, refresh_reports, renew_view,
+    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, say,
+    shell_over, shown_name, wake_in, wants_retry, wants_version_retry, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, MarkRequest, edit_over, edit_refused, give_back, lose_login,
@@ -1994,6 +1995,18 @@ fn is_input(msg: &Msg) -> bool {
     matches!(msg, Msg::Terminal(Event::Key(_) | Event::Paste(_)))
 }
 
+// Only between two draws: then k8rs has the terminal.
+fn send_copy(app: &mut App, out: &mut impl std::io::Write) {
+    if let Some(text) = app.copy_request.take() {
+        let sent = write_copy(out, &text);
+        copy_told(app, &text, &sent);
+    }
+}
+
+fn write_copy(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+    execute!(out, CopyToClipboard::to_clipboard_from(text))
+}
+
 fn panic_for_test(name: &str) {
     if cfg!(debug_assertions)
         && let Ok(text) = std::env::var(name)
@@ -2588,6 +2601,7 @@ fn run(
             problems_stale |= take_msg(app, session, msg);
         }
         settle(app, session, problems_stale);
+        send_copy(app, &mut std::io::stdout());
         give_shell(terminal, &mut reader, app, session, rx)?;
         give_editor(terminal, &mut reader, app, session, rx)?;
     }
@@ -3543,6 +3557,47 @@ mod tests {
             .send(Msg::MarkChanged(Marks::default(), Some("full".into())))
             .unwrap();
         assert_eq!(finish_marks(&session, &rx, long).as_deref(), Some("full"));
+    }
+
+    // From `printf %s 'kubectl get pods -A' | base64`.
+    const COPY_OF_PODS: &str = "\x1b]52;c;a3ViZWN0bCBnZXQgcG9kcyAtQQ==\x1b\\";
+
+    #[test]
+    fn a_copy_is_one_osc_52_sequence() {
+        let mut out = Vec::new();
+        write_copy(&mut out, "kubectl get pods -A").unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), COPY_OF_PODS);
+    }
+
+    struct Gone;
+
+    impl std::io::Write for Gone {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("no terminal"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_request_to_copy_is_sent_once_or_dropped_and_said() {
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        let mut out = Vec::new();
+        send_copy(&mut app, &mut out);
+        assert!(out.is_empty() && app.status.is_none(), "nothing was asked");
+        app.copy_request = Some("kubectl get pods -A".into());
+        send_copy(&mut app, &mut out);
+        send_copy(&mut app, &mut out);
+        assert_eq!(String::from_utf8(out).unwrap(), COPY_OF_PODS);
+        let said = |app: &App| app.status.as_ref().map(|s| s.text.clone());
+        let sent = "Sent to your terminal to copy: kubectl get pods -A";
+        assert_eq!(said(&app).as_deref(), Some(sent));
+        app.status = None;
+        app.copy_request = Some("kubectl get pods -A".into());
+        send_copy(&mut app, &mut Gone);
+        assert_eq!(said(&app).as_deref(), Some("Not copied: no terminal"));
+        assert_eq!(app.copy_request, None, "it is not tried again");
     }
 
     fn with_writes_on(marks: Marks) -> App {

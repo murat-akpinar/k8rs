@@ -190,7 +190,10 @@ pub fn say(app: &mut App, mark: impl Into<Option<Mark>>, text: &str) {
         (None, mark) => (mark, text.to_owned()),
         (Some(_), None) => return,
         (Some(old), Some(new)) => {
-            let mark = if new == Mark::Ok { old.mark } else { Some(new) };
+            let mark = match new {
+                Mark::Ok | Mark::None => old.mark,
+                _ => Some(new),
+            };
             (mark, format!("{}. {text}", old.text))
         }
     };

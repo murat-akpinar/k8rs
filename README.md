@@ -146,8 +146,12 @@ list protects a context: writes stay off there until you type its name.
 | `x` | switch context (cluster) |
 | `:` | go to a kind by its name, such as `:pvc`, `:deploy` or `:po` |
 | `r` | try again after a failure |
+| `C` | copy the `$` command |
 | `?` | help |
 | `q` `Ctrl+C` | quit |
+
+`C` works over ssh too, but your terminal has to allow OSC 52, and so does tmux
+(`set -g set-clipboard on`).
 
 **Looking**
 

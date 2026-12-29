@@ -40,7 +40,8 @@ These views only read; writes are under "v2 write scope". Metrics stay out: Capa
   matches a hidden value; `/` filters Pods, Nodes and Resources by name or label; a workload,
   Service, node or ServiceAccount opens its pods and `Esc` comes back; Pods sort by restarts or
   age; describe of a ConfigMap and a claim names the pods that use it; and `:` opens a kind by its
-  name.
+  name; `C` sends the `$` command and `Y` the name of the selected object to the terminal's
+  clipboard, never a revealed value.
 
 ## v2 write scope
 Decision 014. Every write asks first and is recorded in the audit log.

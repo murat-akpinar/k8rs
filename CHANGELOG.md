@@ -187,6 +187,7 @@
 - Read the logs of all containers of a pod at once
 - Keep reading the other containers when one ends or fails
 - Show the lines of all containers in the order of their time
+- Copy the $ command to the terminal's clipboard with C
 
 ### Fixes
 

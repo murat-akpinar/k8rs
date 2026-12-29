@@ -489,7 +489,7 @@ pub(super) mod tests {
         a
     }
 
-    fn dialog(stage: Stage) -> App {
+    pub fn dialog(stage: Stage) -> App {
         let mut a = on_web();
         a.confirm = Some(Confirm {
             owner: None,
@@ -519,7 +519,7 @@ pub(super) mod tests {
         a
     }
 
-    fn answered(allowed: bool, message: &str) -> Stage {
+    pub fn answered(allowed: bool, message: &str) -> Stage {
         Stage::Answered(Verdict {
             allowed,
             message: message.into(),
@@ -1765,7 +1765,7 @@ pub(super) mod tests {
     }
 
     // The Nodes tab with `worker-2` and another node that takes pods, and a drain in `stage`.
-    fn drain(stage: Stage, plan: Option<Plan>) -> App {
+    pub fn drain(stage: Stage, plan: Option<Plan>) -> App {
         use k8s_openapi::serde_json::{from_value, json};
         let mut a = dialog(stage);
         a.tab = Tab::Nodes;

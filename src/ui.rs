@@ -85,7 +85,7 @@ fn title(tab: Tab) -> &'static str {
     }
 }
 
-fn command(app: &App) -> ShellCommand {
+pub fn command(app: &App) -> ShellCommand {
     if let Some(c) = &app.confirm {
         return c.op.kubectl();
     }
@@ -8415,5 +8415,176 @@ mod tests {
         let all = screen(80, 24, &after_p(app)).join("\n");
         let text = " No pod runs as this ServiceAccount. ";
         assert!(all.contains(text), "{all}");
+    }
+
+    // What `C` asks for.
+    fn copied(app: &mut App) -> Option<String> {
+        press(app, 'C');
+        app.copy_request.take()
+    }
+
+    fn passed() -> crate::app::Stage {
+        confirm::tests::answered(true, "Dry-run passed: Kubernetes would accept this.")
+    }
+
+    #[test]
+    fn c_copies_the_whole_command_on_every_tab() {
+        for (tab, start) in [
+            (Tab::Overview, "kubectl cluster-info && "),
+            (Tab::Nodes, "kubectl get nodes -o wide"),
+            (Tab::Pods, "kubectl get pods "),
+            (Tab::Problems, "kubectl get pods "),
+            (Tab::Analysis, "kubectl "),
+            (Tab::Resources, "kubectl get deployments "),
+        ] {
+            let mut app = on_deployment();
+            app.tab = tab;
+            let want = dollar(&app);
+            assert!(want.starts_with(start), "{tab:?}: {want}");
+            assert_eq!(copied(&mut app), Some(want), "{tab:?}");
+            assert!(app.tab == tab && !app.quit);
+        }
+        let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+        assert_eq!(copied(&mut app).as_deref(), Some("kubectl cluster-info"));
+    }
+
+    #[test]
+    fn c_copies_the_command_of_the_view_popup_or_picker_that_is_open() {
+        let mut log = on_logs(&["crash"], 24);
+        press(&mut log, 'l');
+        assert_eq!(
+            copied(&mut log).as_deref(),
+            Some(dollar(&log).as_str()),
+            "opening"
+        );
+        answer(&mut log, &["one"]);
+        let mut popup = on_logs(&["crash"], 24);
+        popup.detail = true;
+        let mut names = on_logs(&["crash"], 24);
+        press(&mut names, 'n');
+        assert!(names.picker.is_some());
+        let mut containers = on_pod(&THREE, 24);
+        press(&mut containers, 'c');
+        assert!(containers.shell_pick.is_some() || containers.log.is_some());
+        for (mut app, want) in [
+            (log, "kubectl logs crash "),
+            (describing(24), "kubectl describe pod crash -n lab"),
+            (on_yaml(config_doc("one".into())), "kubectl get pod crash "),
+            (popup, "kubectl describe pod crash -n lab"),
+            (names, "kubectl get namespaces"),
+            (containers, "kubectl logs "),
+        ] {
+            let line = dollar(&app);
+            assert!(line.starts_with(want), "{want}: {line}");
+            assert_eq!(copied(&mut app), Some(line.clone()));
+            press(&mut app, '?');
+            assert!(app.help);
+            assert_eq!(copied(&mut app), Some(line), "under the help");
+            assert!(app.help, "it stays open");
+        }
+    }
+
+    #[test]
+    fn c_copies_the_command_of_a_dialog_without_an_input_and_nothing_while_it_runs() {
+        use crate::app::Stage;
+        let restart = "kubectl rollout restart deployment web -n lab";
+        for stage in [|| Stage::Asking, passed] {
+            let mut app = confirm::tests::dialog(stage());
+            assert_eq!(copied(&mut app).as_deref(), Some(restart));
+            assert!(app.confirm.is_some_and(|c| c.stage == stage()));
+        }
+        let draining = Stage::Draining {
+            at: Default::default(),
+            stopping: false,
+        };
+        for mut app in [
+            confirm::tests::dialog(Stage::Sending),
+            confirm::tests::drain(draining, None),
+        ] {
+            assert_eq!(copied(&mut app), None);
+        }
+    }
+
+    #[test]
+    fn c_is_text_in_every_input() {
+        use crate::app::{Ask, apply_current_pods, give_ops, saw_confirm};
+        for tab in [Tab::Nodes, Tab::Pods, Tab::Resources] {
+            let mut app = typed_filter(tab, "C");
+            app.typing = true;
+            assert_eq!(copied(&mut app), None, "{tab:?}");
+            let filter = [&app.node_filter, &app.filter, &app.resources.row_filter];
+            assert!(filter.iter().any(|f| *f == "CC"), "{tab:?}: {filter:?}");
+        }
+        let mut search = describing(24);
+        press(&mut search, '/');
+        assert_eq!(copied(&mut search), None);
+        assert_eq!(search.describe.unwrap().search.text, "C");
+        let mut jump = connected();
+        press(&mut jump, ':');
+        assert_eq!(copied(&mut jump), None);
+        assert_eq!(jump.jump.unwrap().text, "C");
+        let mut name = protected();
+        name.name_prompt = Some(prompt(Ask::TurnWritesOn, "prod-eu", ""));
+        assert_eq!(copied(&mut name), None);
+        assert_eq!(name.name_prompt.unwrap().typed, "C");
+        let mut typed = confirm::tests::dialog(passed());
+        typed.confirm.as_mut().unwrap().needs_name = true;
+        saw_confirm(&mut typed, true);
+        assert_eq!(copied(&mut typed), None);
+        assert_eq!(typed.confirm.unwrap().typed, "C");
+        let mut scale = confirm::tests::on_web();
+        press(&mut scale, 's');
+        let id = scale.scale_request.take().unwrap().id;
+        apply_current_pods(&mut scale, id, Ok(2));
+        assert_eq!(copied(&mut scale), None);
+        assert!(scale.scale.is_some());
+        let mut ports = connected();
+        ports.tab = Tab::Pods;
+        give_ops(&mut ports);
+        let pod = json!({"metadata": {"name": "http", "namespace": "lab", "uid": "u"},
+            "spec": {"containers": [{"name": "c", "ports": [{"containerPort": 80}]}]},
+            "status": {"phase": "Running"}});
+        crate::app::apply_pods(
+            &mut ports,
+            KindUpdate::Listed(vec![from_value(pod).unwrap()]),
+        );
+        press(&mut ports, 'w');
+        assert!(ports.confirm.as_ref().is_some_and(|c| c.ports.is_some()));
+        saw_confirm(&mut ports, true);
+        assert_eq!(copied(&mut ports), None);
+    }
+
+    #[test]
+    fn c_copies_a_typed_filter_as_it_was_typed() {
+        for typed in ["\u{ff8a}\u{ff9f}", "\u{270c}\u{1f3fd}", "\u{2764}\u{fe0f}"] {
+            let mut app = on_logs(&["crash"], 24);
+            keys(&mut app, "/");
+            keys(&mut app, typed);
+            push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            let sent = copied(&mut app).unwrap();
+            assert!(sent.contains(typed), "{typed:?}: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn c_never_copies_a_revealed_value() {
+        let mut app = on_yaml(config_doc(HIDDEN_VALUE.into()));
+        app.yaml.as_mut().unwrap().reveal = true;
+        assert!(screen(120, 24, &app).join("\n").contains(HIDDEN_VALUE));
+        let sent = copied(&mut app).unwrap();
+        assert!(sent.starts_with("kubectl get pod crash "), "{sent}");
+        assert!(!sent.contains(HIDDEN_VALUE), "{sent}");
+    }
+
+    #[test]
+    fn what_c_sent_stands_in_the_status_line_and_the_next_key_takes_it_away() {
+        let mut app = on_deployment();
+        crate::app::copy_told(&mut app, "kubectl get pods -A", &Ok(()));
+        let rule = &screen(80, 24, &app)[21];
+        let text = "── · Sent to your terminal to copy: kubectl get pods -A ──";
+        assert!(rule.starts_with(text), "{rule}");
+        crate::app::saw_status(&mut app, true);
+        press(&mut app, 'j');
+        assert!(!screen(80, 24, &app)[21].contains("Sent"));
     }
 }

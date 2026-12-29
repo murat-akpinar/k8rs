@@ -149,8 +149,12 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `x` | context (küme) değiştir |
 | `:` | bir türe adıyla git, örneğin `:pvc`, `:deploy` ya da `:po` |
 | `r` | hatadan sonra yeniden dene |
+| `C` | `$` komutunu kopyala |
 | `?` | yardım |
 | `q` `Ctrl+C` | çıkış |
+
+`C` ssh üzerinden de çalışır, ama terminalinizin OSC 52'ye izin vermesi gerekir, tmux'un da
+(`set -g set-clipboard on`).
 
 **Bakmak**
 
