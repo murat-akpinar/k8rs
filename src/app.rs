@@ -102,8 +102,8 @@ use reports::{
     request_reports,
 };
 pub use resources::{
-    KindRequest, Resources, apply_kind, entry, groups, kind_state, kinds_of, pods_behind,
-    pods_known, retry_kind, visible_rows,
+    KindRequest, Resources, apply_kind, entry, groups, kind_failed, kind_state, kinds_of,
+    pods_behind, pods_known, retry_kind, visible_rows,
 };
 use resources::{request_kind, resources_key};
 use scale::scale_key;
@@ -4092,6 +4092,42 @@ mod tests {
         a.resources.listed = false;
         press(&mut a, KeyCode::Char('r'));
         assert!(a.kind_request.is_none(), "loading");
+    }
+
+    #[test]
+    fn the_filter_prompt_opens_only_where_resources_has_a_table_and_esc_clears_a_kept_filter() {
+        for kind in FAILURES {
+            let mut a = connected(resources());
+            press(&mut a, KeyCode::Char('/'));
+            press(&mut a, KeyCode::Char('w'));
+            press(&mut a, KeyCode::Enter);
+            let id = a.resources.id;
+            apply_kind(&mut a, id, KindUpdate::Failed(failure(kind())));
+            press(&mut a, KeyCode::Char('/'));
+            assert!(!a.typing, "{:?}", kind());
+            assert_eq!(a.resources.row_filter, "w", "{:?}", kind());
+            press(&mut a, KeyCode::Esc);
+            assert_eq!(a.resources.row_filter, "", "{:?}", kind());
+            press(&mut a, KeyCode::Char('/'));
+            assert!(!a.typing, "{:?} without a filter", kind());
+            press(&mut a, KeyCode::Char('r'));
+            assert!(a.kind_request.is_some(), "{:?}: r is a key", kind());
+            press(&mut a, KeyCode::Char('/'));
+            assert!(a.typing, "{:?}: loading again", kind());
+        }
+        let opens = |why: &str, listed: bool, rows, error| {
+            let mut a = connected(resources());
+            (a.resources.listed, a.resources.rows) = (listed, rows);
+            a.resources.error = error;
+            press(&mut a, KeyCode::Char('/'));
+            assert!(a.typing, "{why}");
+        };
+        let rows = || vec![table_row("lab", "web")];
+        opens("loading", false, vec![], None);
+        opens("empty", true, vec![], None);
+        opens("listed", true, rows(), None);
+        let unreadable = Some(failure(ApiFailure::Unreadable));
+        opens("one object unreadable", true, rows(), unreadable);
     }
 
     #[test]

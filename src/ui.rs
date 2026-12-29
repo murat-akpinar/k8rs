@@ -3607,6 +3607,30 @@ mod tests {
     }
 
     #[test]
+    fn help_on_resources_names_the_filter_only_where_the_kind_has_a_table() {
+        use crate::k8s::ApiFailure::{Denied, LoginExpired, NotFound, Unreachable, Unreadable};
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        let without = "← →|Shift+← →|Esc|n";
+        let with = "← →|Shift+← →|Esc|/|n";
+        assert_eq!(help_group(&mut app).1.join("|"), with, "loading");
+        app.resources.listed = true;
+        assert_eq!(help_group(&mut app).1.join("|"), with, "empty");
+        for (kind, keys) in [
+            (Denied, without),
+            (NotFound, without),
+            (LoginExpired, without),
+            (Unreachable, without),
+            (Unreadable, with),
+        ] {
+            let why = format!("{kind:?}");
+            let text = "boom".into();
+            app.resources.error = Some(crate::k8s::Failure { kind, text });
+            assert_eq!(help_group(&mut app).1.join("|"), keys, "{why}");
+        }
+    }
+
+    #[test]
     fn help_in_a_view_leaves_out_the_tab_and_context_keys() {
         let mut app = on_logs(&["crash"], 36);
         press(&mut app, 'l');

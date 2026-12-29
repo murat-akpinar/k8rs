@@ -272,6 +272,7 @@
 - Hide the annotation values of the objects made from a Gateway
 - End a shell in a pod made anew, and stop a drain whose context was left
 - See a quit before the dry-run of an eviction goes out
+- Let / do nothing where Resources has no table
 
 ### Maintenance
 

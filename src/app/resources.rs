@@ -124,6 +124,11 @@ pub fn kind_state(r: &Resources) -> Option<KindLoaded<&[TableRow]>> {
     }
 }
 
+// A failure shown in place of the table; after an unreadable object the table stays.
+pub fn kind_failed(r: &Resources) -> bool {
+    r.error.as_ref().is_some_and(|f| !f.is_unreadable())
+}
+
 // True when the failure heals by asking again and no timer runs yet: the caller stops the
 // watcher (its own backoff would run under ours) and sends `KindRetry` after `RETRY_SECONDS`.
 pub fn apply_kind(app: &mut App, id: u64, update: KindUpdate<TableRow>) -> bool {
@@ -214,12 +219,12 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
     };
     let kind = app.resources.kind;
     let rows = visible_rows(&app.resources).len();
-    let failed = |f: &Failure| !f.is_unreadable();
+    let failed = kind_failed(&app.resources);
     match key.code {
         KeyCode::Left => step(app, -1),
         KeyCode::Right => step(app, 1),
-        KeyCode::Char('/') => app.typing = true,
-        KeyCode::Char('r') if app.resources.error.as_ref().is_some_and(failed) => request_kind(app),
+        KeyCode::Char('/') if !failed => app.typing = true,
+        KeyCode::Char('r') if failed => request_kind(app),
         KeyCode::Enter if kind == KindId::Event => table_key(app, key.code, rows),
         KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
         KeyCode::Enter | KeyCode::Char('y') if has_yaml(kind) => open_yaml(app),

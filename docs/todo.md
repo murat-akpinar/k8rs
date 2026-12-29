@@ -3248,11 +3248,21 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The title counts `1 of 3 match` only once the kind is listed and complete; before that, and after an unreadable object, it has no number, as without a filter (or `0 of 0 match` while loading, as Pods does).
     - The box of the selected row stays while typing (or give its rows to the table: it would jump with `/` and `Esc`).
 
-- [ ] Let `/` do nothing where Resources has no table (from the work on "Show the `/` prompt in Resources", 2026-12-29)
+- [x] Let `/` do nothing where Resources has no table (from the work on "Show the `/` prompt in Resources", 2026-12-29)
   - Why: `docs/screens.md` (In-table states) says that `/` does nothing in a denied, not installed, login expired or failed state, but the key opens the prompt there (seen on `kind-k8rs` as `limited`, Deployments, 403): `r`, `n` and `q` are then text, with nothing to filter.
   - Uses: `resources_key` (`src/app/resources.rs`), `kind_state`
   - Proposed: `/` is taken only while the kind is loading or listed, as the title and the key line already offer it; a filter that was typed before the failure stays, and `Esc` still clears it. If an older test would have to change, stop and ask.
   - Acceptance: a failing test first, through `handle_key`, for each of the four states; loading, empty and listed still open the prompt; `Esc` clears a kept filter in each state
+  - Checked on `kind-k8rs` (2026-12-29) as `limited`, Deployments (403), at 80×24 and 120×36: `/` and `w` change nothing, `?` opens the help, which does not name `/`; as the normal user `/w` filters the list.
+  - Decided by recommendation (unattended run), user to review:
+    - The help popup leaves `/` out in those four states too (or only the key stops: then the help would name a key that does nothing, against the rule in `docs/screens.md`). No older test changed.
+    - A prompt that is already open when the failure comes stays open until `Enter` or `Esc`, as an older test expects (or close it: the next letters typed would then act as keys, `q` among them).
+
+- [ ] Row keys do nothing while a failure stands in place of the Resources table (from the work on "Let `/` do nothing where Resources has no table", 2026-12-29)
+  - Why: a watch that fails after the list keeps its rows in memory. The table is replaced by the failure text, but `d` still opens the describe view of the selected row nobody sees (tried with a throwaway test: listed, then 403, then `d`). From the code `y`, `Enter` and the row keys in the help (`has_rows`, `src/ui/help.rs`) do the same; not tried. The write keys and `P` already ask `kind_state` first.
+  - Uses: `kind_failed`, `resources_key` (`src/app/resources.rs`), `has_rows` (`src/ui/help.rs`)
+  - Proposed: `d`, `y`, `Enter` and the moving keys do nothing in the four failed states, and the help names none of them; the selection is kept for when the list is back.
+  - Acceptance: a failing test first, through `handle_key`, for each of the four states with rows listed before; after one unreadable object the keys still work; the help is checked in the same states
 
 - [ ] Name the new keys in the key line and the help popup
   - It changes what older tests expect (CLAUDE.md, Workflow 2). Approved for the tests in the table below and their new texts only: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. If another older test would have to change, stop and ask. Line numbers may have moved.

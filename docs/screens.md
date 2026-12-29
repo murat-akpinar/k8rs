@@ -1469,7 +1469,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 |---|---|
 | Overview | no own group |
 | `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
-| `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them · `P` pods of this object, where it works |
+| `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/`, unless a failure stands in place of the table · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them · `P` pods of this object, where it works |
 | `On Pods`, over the pods of an object | the keys of Pods without `n`; `Esc` clear filter / back |
 | `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
@@ -2456,7 +2456,7 @@ Loading and empty keep the table's title. The error states replace the title wit
 
 After one unreadable object the table stays and keeps changing; only the count in its title is left out, because one may be missing (user, 2026-12-25, decision 013).
 
-At 120 columns the title's `/ filter · n namespace` is left out in a denied, not installed, login expired or failed state, where `/` does nothing (user, 2026-12-24). Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
+At 120 columns the title's `/ filter · n namespace` is left out in a denied, not installed, login expired or failed state, where `/` does nothing (user, 2026-12-24); the help popup leaves it out there too. A filter typed before the failure stays, and `Esc` clears it; a prompt that is open when the failure comes stays open until `Enter` or `Esc`. Empty is shown only after the list has loaded with zero items. "Not installed" is a kind whose API group the server does not serve (Gateway API), and it is not an error. The wording of the 401 block is the one in `src/ui/failure.rs`.
 
 In-table state **loading**, 80×24:
 

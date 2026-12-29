@@ -6,10 +6,10 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_approve,
-    offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of, offers_restart,
-    offers_scale, offers_shell, offers_undo, offers_writes, selected_subject, table_len,
-    takes_undo,
+    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, kind_failed,
+    offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
+    offers_restart, offers_scale, offers_shell, offers_undo, offers_writes, selected_subject,
+    table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -268,6 +268,7 @@ fn tab_keys(app: &App) -> Keys {
         Tab::Pods => pod_keys(app, rows),
         Tab::Resources => {
             let mut keys = resource_keys(app.resources.kind, rows);
+            keys.retain(|k| *k != FILTER || !kind_failed(&app.resources));
             keys.extend(offers_pods_of(app).then_some(PODS));
             keys.extend(write_keys(app, RESTART, WRITES_KEYS));
             keys.extend(offers_undo(app).then_some(UNDO));
