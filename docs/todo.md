@@ -3396,6 +3396,10 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Line coverage without `ui` and `theme` 97.5% (measured one box before the end); `cargo deny check` clean; no dependency changed. `security-reviewer`: PASS, before the last box; the diff of that box was read afterwards. The built-in `code-review` over the phase diff found nothing important, also before the last box, which had its own.
   - Recurring kind: 6 of the 8 fixes were a key that was taken, or named, in a state where it cannot work or its input is not drawn (`/`, `n`, the row keys, `q` in a small window twice; the lost row after a retry is next to it). Proposal, the user decides: one test that goes through all states and keys and checks that a key is named in the key line or the help only when `handle_key` does something with it, and the other way round.
 
+- [x] Name only the keys that work on Nodes and Pods without a row (user, 2026-12-29)
+  - Found by the test round after the closure: with a filter that matches nothing, the key line of Nodes and Pods named `d`, `y`, `⏎`, `j/k` (Pods also `l` and `b`), and `b` changed the order of an empty table. On a Resources kind that could not be read, `n` worked but was not named.
+  - Acceptance: without a row the key line is `/ filter`, on Pods also `n namespace`, then `? help  q quit`; `b` does nothing there and works again once the filter is gone; a namespaced kind that failed names `n namespace`, a cluster-wide one does not. The mockups in `docs/screens.md` say the same.
+
 ## Phase 8: Logs, copy and CronJob actions
 
 - [ ] Plan this phase

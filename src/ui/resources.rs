@@ -274,13 +274,12 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
             keys.extend((!r.row_filter.is_empty()).then_some("esc clear filter"));
             keys.extend(offers_pods_of(app).then_some(PODS_HINT));
         }
-        Some(KindLoaded::Denied { .. }) => {
+        Some(KindLoaded::Denied { .. } | KindLoaded::Failed(_)) => {
             keys.extend(namespace);
             keys.push("r try again");
         }
         Some(KindLoaded::NotInstalled) => keys.push("r check again"),
         Some(KindLoaded::LoginExpired) => keys = vec!["r try again"],
-        Some(KindLoaded::Failed(_)) => keys.push("r try again"),
     }
     keys.extend(["? help", "q quit"]);
     keys
@@ -1468,6 +1467,12 @@ mod tests {
         );
         assert_eq!(
             table(ApiFailure::Unreachable),
+            "←/→ kind | ⇧←/→ group | n namespace | r try again | ? help | q quit"
+        );
+        let mut cluster_wide = failed(ApiFailure::Unreachable, "x");
+        cluster_wide.resources.kind = KindId::StorageClass;
+        assert_eq!(
+            keys(&cluster_wide),
             "←/→ kind | ⇧←/→ group | r try again | ? help | q quit"
         );
     }

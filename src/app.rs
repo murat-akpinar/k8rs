@@ -934,7 +934,7 @@ fn pod_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('n') if app.pods_of.is_none() => open_picker(app),
-        KeyCode::Char('b') if app.overview.is_some() => sort_key(app),
+        KeyCode::Char('b') if app.overview.is_some() && table_len(app) > 0 => sort_key(app),
         code => table_key(app, code, visible_pods(app).len()),
     }
 }
@@ -3424,6 +3424,21 @@ mod tests {
             press(&mut a, KeyCode::Char('g'));
         }
         a.overview = None;
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!(a.pod_sort, PodSort::Restarts);
+    }
+
+    #[test]
+    fn b_does_nothing_without_a_row_and_works_again_once_the_filter_is_gone() {
+        let mut a = restarted_pods();
+        press(&mut a, KeyCode::Char('/'));
+        for c in "zzz".chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!(a.pod_sort, PodSort::Name);
+        press(&mut a, KeyCode::Esc);
         press(&mut a, KeyCode::Char('b'));
         assert_eq!(a.pod_sort, PodSort::Restarts);
     }

@@ -37,8 +37,8 @@ use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
     offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_undo,
-    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, undo_offer,
-    visible_nodes,
+    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
+    undo_offer, visible_nodes,
 };
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::theme::Theme;
@@ -1036,6 +1036,8 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             &["j/k move", "⏎ pick", "esc close", "q quit"]
         }
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
+        Tab::Nodes if table_len(app) == 0 => &["/ filter", "? help", "q quit"],
+        Tab::Pods if table_len(app) == 0 => &["/ filter", NAMESPACE_HINT, "? help", "q quit"],
         Tab::Nodes => &[
             "d describe",
             "y YAML",
@@ -6821,6 +6823,32 @@ mod tests {
             &mut app,
             "  Esc               close popup / clear filter"
         ));
+    }
+
+    #[test]
+    fn nodes_and_pods_name_no_row_key_without_a_row() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let nodes = "/ filter | ? help | q quit";
+        let pods = "/ filter | n namespace | ? help | q quit";
+        for (mut app, empty) in [(on_node(), nodes), (on_pods(), pods)] {
+            app.read_only = false;
+            let full = hints(&app);
+            assert!(full.contains(&DETAIL_HINT) && full.contains(&MOVE_HINT));
+            press(&mut app, '/');
+            for c in "zzz".chars() {
+                press(&mut app, c);
+            }
+            push(&mut app, Enter);
+            assert_eq!(hints(&app).join(" | "), empty);
+            push(&mut app, Esc);
+            assert_eq!(hints(&app), full);
+            (app.nodes, app.pods) = (vec![], vec![]);
+            assert_eq!(hints(&app).join(" | "), empty);
+        }
+        let mut picking = on_pods();
+        picking.pods.clear();
+        press(&mut picking, 'n');
+        assert!(hints(&picking).contains(&MOVE_HINT));
     }
 
     #[test]

@@ -835,6 +835,7 @@ No pod has the label, and a text without a key, 80×24:
 **Drawn 2026-12-29 in an unattended run, not yet seen by the user.** `b` goes round on Pods: by restarts, newest first, by name again. The title names the order, and nothing for the name.
 
 - By restarts: the most first, then the latest restart, then namespace and name. Newest first: by creation time, a pod without one last, then namespace and name.
+- `b` does nothing while the table has no row (user, 2026-12-29).
 - `b` goes to the first row. After that the selected pod stays selected, wherever an update moves it.
 - The order stays when the tab, the namespace or the filter changes; a context switch takes it back to the name.
 - A title too long for the table is cut with `…` before `/ filter · n namespace`.
@@ -2454,7 +2455,7 @@ Loading and empty keep the table's title. The error states replace the title wit
 | denied (403) | `● connected` (one kind is denied, not the tool) | none on its own; `r`, or `n` to try one namespace | `n` `r` |
 | login expired (401) | `× login expired` | every 30 s, and `r` | `r` |
 | not installed | `● connected` | none on its own; `r` checks again | `r` |
-| failed | `× error` | every 30 s, and `r` | `r` |
+| failed | `× error` | every 30 s, and `r` | `n` `r` |
 | one object unreadable | `◌ data incomplete` | none on its own; `r` asks for a new full list beside the running watch | `r` first, then the kind's keys |
 
 After one unreadable object the table stays and keeps changing; only the count in its title is left out, because one may be missing (user, 2026-12-25, decision 013).
@@ -2687,7 +2688,7 @@ While typing, 120×36:
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get services -A                                       kubectl parity
-  ←/→ kind  ⇧←/→ group  r try again  ? help  q quit
+  ←/→ kind  ⇧←/→ group  n namespace  r try again  ? help  q quit
 ```
 
 ### Workloads: Deployments and StatefulSets
@@ -3322,6 +3323,8 @@ The pod log, describe and YAML views, and describe and YAML for nodes. They use 
 | Pods | `l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit` |
 | Problems | `l logs   d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
 | Nodes | `d describe   y YAML   ⏎ detail   j/k move   / filter   P pods   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  / filter  P pods  ? help  q quit` |
+
+Before the first load only `? help   q quit` is named. After it, without a row (empty, or a filter that matches nothing), only the keys that work are named: `/ filter   n namespace   ? help   q quit` on Pods and `/ filter   ? help   q quit` on Nodes (user, 2026-12-29).
 
 At 80 columns the Pods line leaves out `j/k move` and `b sort`, because a hint that does not fit whole is dropped from the right. With the write keys the Nodes line has no room there for `/ filter` and `P pods`.
 
@@ -5751,7 +5754,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                                                                   kubectl parity
-  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  ? help   q quit
 ```
 
 ```text
@@ -5778,7 +5781,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
-  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  ? help  q quit
 ```
 
 ### Empty
@@ -5821,7 +5824,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n default                                                                           kubectl parity
-  1-4 tabs   j/k move   ⏎ detail   / filter   n namespace   ? help   q quit
+  / filter   n namespace   ? help   q quit
 ```
 
 ```text
@@ -5848,7 +5851,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n default                                   kubectl parity
-  1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+  / filter  n namespace  ? help  q quit
 ```
 
 ### Permission denied (403)
