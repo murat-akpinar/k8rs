@@ -52,6 +52,7 @@
 - Record the review of four unattended decisions
 - Move the Gateway annotations box after the edit boxes
 - Decide how edit works
+- Put the boxes that need no approval first
 
 ### Features
 

@@ -2662,11 +2662,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The text. Taken: `no answer yet about the shell of lab/web-1. A sh may be left in the container c: it runs no command and ends with the container`. It names the container, because a pod may have several, and says that the `sh` does no harm; `check it before you try again` is gone, because a second shell is no risk.
     - A shell that connects after this was said and is then ended by `end_session` (while a forward or a mark is waited for) leaves the text standing. Found by the code review, not fixed: it needs other expectations in two tests of the box before. It has its own box below.
 
-- [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
-  - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
-  - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
-  - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
-  - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
+- [ ] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)
+  - From reading, not reproduced; older than that box. `leave_context` (`src/main.rs`) leaves the steps of writes alone, and `give_shell` does not look at the context. A shell that still connects during a switch opens in the old context while the screen shows the new one.
+  - Reproduce it first with a test; if the context cannot be switched while a shell connects, say why and close the box.
+  - Ask the user what happens to it: ended with a status line, or opened as now. After `Msg::LoginGone` the context is the same one, so the epoch alone does not tell.
+  - Acceptance: a test for a switch to another context and one for a new login in the same context; the audit log has the line of the end in both.
   - security-reviewer
 
 - [ ] A shell that may be left in the container is named while k8rs stays open too (from the security review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
@@ -2677,11 +2677,11 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a test for each place; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)
-  - From reading, not reproduced; older than that box. `leave_context` (`src/main.rs`) leaves the steps of writes alone, and `give_shell` does not look at the context. A shell that still connects during a switch opens in the old context while the screen shows the new one.
-  - Reproduce it first with a test; if the context cannot be switched while a shell connects, say why and close the box.
-  - Ask the user what happens to it: ended with a status line, or opened as now. After `Msg::LoginGone` the context is the same one, so the epoch alone does not tell.
-  - Acceptance: a test for a switch to another context and one for a new login in the same context; the audit log has the line of the end in both.
+- [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
+  - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
+  - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
+  - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
+  - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
