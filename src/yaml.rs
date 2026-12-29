@@ -244,7 +244,9 @@ fn hide_infrastructure_annotations(spec: &mut Value) {
     }
 }
 
+// A Gateway controller may copy the annotations of a Gateway to the Service it makes (Istio does).
 impl Shown for DynamicObject {
+    const HIDES_ANNOTATIONS: bool = true;
     fn mask_values(&mut self) {
         let Some(spec) = self.data.get_mut("spec") else {
             return;

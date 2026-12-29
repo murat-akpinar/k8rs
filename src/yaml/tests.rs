@@ -735,7 +735,7 @@ fn with_snippet() -> serde_json::Value {
 }
 
 #[test]
-fn annotation_values_of_an_ingress_and_a_service_are_hidden_until_revealed() {
+fn annotation_values_of_kinds_that_take_settings_there_are_hidden_until_revealed() {
     fn check<K: Shown + k8s_openapi::serde::de::DeserializeOwned>() {
         let obj: K = from_value(with_snippet()).unwrap();
         let hidden = yaml_doc::<K, false>(&obj);
@@ -751,6 +751,8 @@ fn annotation_values_of_an_ingress_and_a_service_are_hidden_until_revealed() {
     }
     check::<Ingress>();
     check::<Service>();
+    // A Gateway, a GatewayClass and an HTTPRoute.
+    check::<DynamicObject>();
 }
 
 #[test]

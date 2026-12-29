@@ -2802,10 +2802,18 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Acceptance: a unit test with a made-up value, hidden, and shown after `v`; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] Decide: hide the values of a Gateway's own `metadata.annotations` too? (from the security review of the box above, 2026-12-29)
+- [x] Decide: hide the values of a Gateway's own `metadata.annotations` too? (from the security review of the box above, 2026-12-29)
   - They are visible, because `HIDES_ANNOTATIONS` is false for `DynamicObject`. Istio is said to copy them to the Service it makes when `spec.infrastructure` sets none; from memory, check it in Istio's docs or source first.
   - Ask the user: it changes what is shown of a Gateway, a GatewayClass and an HTTPRoute, which share the type.
   - Acceptance: the user's answer; if yes, a unit test as in the box above and `docs/screens.md`
+  - Checked in Istio's source (1.24.0, 1.27.0, master), not run: `extractInfrastructureMetadata` (`deploymentcontroller.go`) returns the Gateway's own annotations when `spec.infrastructure.annotations` is not set, and the `kube-gateway.yaml` template puts them on the Service. Since 1.27 `PILOT_ENABLE_GATEWAY_API_COPY_LABELS_ANNOTATIONS` can turn it off; it is on by default.
+  - Options: (a) hide them on all three kinds; (b) only on a Gateway; (c) leave them visible. Taken (user, 2026-12-29): (a), the same rule as an Ingress and a Service: the YAML shows the keys, and the values after `v`; describe shows the keys only.
+
+- [ ] Decide: hide the annotation values of a Deployment, its pod template, a Pod and an HPA too? (from the code review of the box above, 2026-12-29)
+  - Istio's `kube-gateway.yaml` template (master, read, not run) puts the same Gateway annotations on the Deployment, its pod template and the HorizontalPodAutoscaler as on the Service, so a value hidden on the Gateway and the Service is still shown there, and on the Pods made from it.
+  - Ask the user: (a) hide them on every workload and Pod; (b) only on objects a Gateway made (their owner is a Gateway; a Pod's owner is a ReplicaSet, so find another mark first); (c) leave them visible. (a) also hides harmless ones, such as `deployment.kubernetes.io/revision`.
+  - Acceptance: the user's answer; if yes, a unit test per kind, hidden and revealed, and `docs/screens.md`
+  - security-reviewer
 
 - [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
   - Only with the user present, never in an unattended run: it reads the raw kubeconfig and signs a `system:masters` certificate.

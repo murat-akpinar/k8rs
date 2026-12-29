@@ -52,7 +52,7 @@ pub(super) fn head(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Sectio
 }
 
 // For a kind whose annotation values are hidden (`Shown::HIDES_ANNOTATIONS`).
-fn head_with_note_keys(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Section {
+pub(super) fn head_with_note_keys(meta: &ObjectMeta, facts: Vec<Row>, now: Timestamp) -> Section {
     let (title, mut rows) = head(meta, facts, now);
     for (_, note) in rows.iter_mut().filter(|(key, _)| key == "Annotation") {
         note.truncate(note.find('=').unwrap_or(note.len()));

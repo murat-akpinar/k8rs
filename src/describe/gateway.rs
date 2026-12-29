@@ -5,7 +5,8 @@ use k8s_openapi::serde_json::{Value, from_value};
 use kube::core::DynamicObject;
 
 use super::workloads::{
-    MAX_KEY_COLUMN, finish, head, long_fact, long_row, rule_text, selects_all, wrap_rule,
+    MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, rule_text, selects_all,
+    wrap_rule,
 };
 use super::{Describe, NONE, Row, Section, row, selector_text};
 use crate::k8s::{
@@ -239,7 +240,7 @@ pub fn describe_gateway_api(
         GatewayKind::Gateway => describe_gateway(obj),
         GatewayKind::Route => describe_route(obj),
     };
-    let first = Some(head(&obj.metadata, facts, now));
+    let first = Some(head_with_note_keys(&obj.metadata, facts, now));
     let sections = [first].into_iter().chain(sections).collect();
     finish(kind.api_kind(), &obj.metadata, sections, events, now)
 }

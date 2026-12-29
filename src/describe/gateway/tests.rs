@@ -1,4 +1,5 @@
 use super::*;
+use crate::describe::whole;
 use k8s_openapi::serde_json::{self, json};
 
 fn now() -> Timestamp {
@@ -221,4 +222,22 @@ fn a_condition_from_before_the_last_change_says_so() {
     let d = describe_gateway_api(GatewayKind::Class, &obj, &[], now());
     let want = ["  ✓ Accepted  (before the last change)"];
     assert_eq!(section_of(&d, "Conditions"), want);
+}
+
+#[test]
+fn every_kind_describes_only_the_keys_of_its_annotations() {
+    let notes = json!({"empty": "", "team": "made-up=core"});
+    let meta = json!({"name": "web", "annotations": notes});
+    let obj: DynamicObject = from_value(json!({"metadata": meta})).unwrap();
+    let held = whole(&obj);
+    let kept = &held.metadata.annotations;
+    assert!(!format!("{kept:?}").contains("made-up"), "{kept:?}");
+    for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
+        for obj in [&obj, &held] {
+            let d = describe_gateway_api(kind, obj, &[], now());
+            let notes = section_of(&d, "").into_iter();
+            let notes: Vec<_> = notes.filter(|r| r.starts_with("Annotation")).collect();
+            assert_eq!(notes, ["Annotationempty", "Annotationteam"]);
+        }
+    }
 }

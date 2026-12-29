@@ -247,6 +247,7 @@
 - Say a panic that comes while k8rs ends, and clean its text
 - Clean the text of every panic, also of the main thread and the login helper
 - Say that a shell may be left when it failed after it was open
+- Hide the annotation values of a Gateway, a GatewayClass and an HTTPRoute
 
 ### Maintenance
 
