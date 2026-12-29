@@ -118,6 +118,8 @@ pub struct Shell {
     output: Option<ReadHalf<SimplexStream>>,
     ran: bool,
     told: bool,
+    // It was told to end, but nothing says that it did.
+    left: bool,
 }
 
 pub struct Over {
@@ -137,6 +139,7 @@ impl Shell {
             process,
             ran: false,
             told: false,
+            left: false,
         }
     }
 
@@ -156,7 +159,7 @@ impl Shell {
             return End::CutOff;
         };
         let Ok(keys) = waiting(keys) else {
-            self.close().await;
+            self.close(status).await;
             return End::NotOpened;
         };
         let ended = tokio::select! {
@@ -167,7 +170,7 @@ impl Shell {
             () = tell_sizes(sizes) => false,
         };
         if !ended {
-            self.close().await;
+            self.close(status).await;
             return End::Stopped;
         }
         let status = tokio::time::timeout(STATUS_WAIT, status).await;
@@ -181,30 +184,50 @@ impl Shell {
 
     // A shell whose connection only goes away stays in the container, also with its input closed.
     // This ends one that waits for a command; a program in it goes on, as with kubectl.
-    async fn close(&mut self) {
+    // Only its status tells that it ended: the output is over when the connection breaks too.
+    async fn close(&mut self, status: impl Future<Output = Option<Status>>) {
         let (Some(input), Some(output)) = (&mut self.input, &mut self.output) else {
             return;
         };
         let leave = async {
-            input.write_all(END_OF_INPUT).await?;
-            copy(output, tokio::io::sink()).await
+            // One that ended before takes no input, but has a status.
+            let _ = input.write_all(END_OF_INPUT).await;
+            let _ = copy(output, tokio::io::sink()).await;
+            status.await
         };
-        let _ = tokio::time::timeout(STATUS_WAIT, leave).await;
+        let ended = tokio::time::timeout(STATUS_WAIT, leave).await;
+        // The server also has a status for its own trouble with the node.
+        self.left = match ended.ok().flatten() {
+            Some(status) => matches!(End::of(Some(&status)), End::Failed(_)),
+            None => true,
+        };
     }
 
     // Connected, but it never gets the terminal.
     pub async fn give_up(mut self, end: &End) -> Over {
-        self.close().await;
+        if let Some(status) = self.process.take_status() {
+            self.close(status).await;
+        }
         self.end(end)
     }
 
     // The line in the audit log, and what the user reads.
     pub fn end(mut self, end: &End) -> Over {
         self.told = true;
-        let text = end.text(&self.op);
+        // First, because one row of the status may cut the rest off.
+        let (mark, text) = match (&self.op, end.text(&self.op)) {
+            (Op::Exec { container, .. }, text) if self.left => (
+                Mark::Warn,
+                format!(
+                    "A sh may be left in the container {}. {text}",
+                    bounded(container)
+                ),
+            ),
+            (_, text) => (end.mark(), text),
+        };
         match self.ops.ended(&self.op, &text) {
             Ok(()) => Over {
-                mark: end.mark(),
+                mark,
                 text,
                 lost: None,
             },
@@ -307,6 +330,10 @@ pub mod tests {
         // Its shell gets SIGKILL, and the pod itself is on its way out or not.
         Killed { leaving: bool },
         Silent,
+        // The connection goes at Ctrl+D, without a word about the shell.
+        BreaksAtCtrlD,
+        // The server loses the node at Ctrl+D, and says so.
+        FailsAtCtrlD,
         // As `EndsAtCtrlD`, but it takes `CONNECTS` to answer.
         Slow,
     }
@@ -448,6 +475,13 @@ pub mod tests {
                             continue;
                         };
                         let _ = tx.send(keys.to_vec());
+                        if does == Pod::BreaksAtCtrlD && keys.contains(&4) {
+                            break;
+                        }
+                        if does == Pod::FailsAtCtrlD && keys.contains(&4) {
+                            say(&mut stream, 3, br#"{"status":"Failure","reason":"InternalError","message":"broken pipe"}"#);
+                            break;
+                        }
                         if does != Pod::Silent && keys.contains(&4) {
                             say(&mut stream, 3, br#"{"status":"Success"}"#);
                             break;
@@ -552,6 +586,70 @@ pub mod tests {
         assert!(text.starts_with("The shell did not open: a key was half read."));
         assert_eq!(t.typed.try_iter().flatten().collect::<Vec<_>>(), [21, 4]);
         assert_eq!(outcomes(&t.log).len(), 2);
+        clean(&t.log);
+    }
+
+    #[test]
+    fn a_shell_that_does_not_say_that_it_ended_may_be_left_in_the_container() {
+        for (name, does) in [
+            ("deaf", Pod::Silent),
+            ("breaks", Pod::BreaksAtCtrlD),
+            ("fails", Pod::FailsAtCtrlD),
+        ] {
+            let t = open(&format!("{name}-unopened"), does);
+            let over = t.runtime.block_on(t.shell.give_up(&End::NotOpened));
+            let says = "A sh may be left in the container c. The shell did not open.";
+            assert_eq!(
+                (over.mark, over.text.as_str()),
+                (Mark::Warn, says),
+                "{name}"
+            );
+            assert_eq!(outcomes(&t.log), ["sending", says], "{name}");
+            clean(&t.log);
+
+            let mut t = open(&format!("{name}-stopped"), does);
+            let (_hand, keys) = keys();
+            let (_halt, stop) = watch::channel(true);
+            let end = t
+                .runtime
+                .block_on(t.shell.run(keys, tokio::io::sink(), stop));
+            assert_eq!(end, End::Stopped);
+            let over = t.shell.end(&end);
+            let says =
+                "A sh may be left in the container c. The shell in lab/web-1 ended with k8rs.";
+            assert_eq!(
+                (over.mark, over.text.as_str()),
+                (Mark::Warn, says),
+                "{name}"
+            );
+            assert_eq!(outcomes(&t.log), ["sending", says], "{name}");
+            clean(&t.log);
+        }
+    }
+
+    #[test]
+    fn a_shell_that_said_that_it_ended_is_not_said_to_be_left() {
+        let t = open("ended-unopened", Pod::EndsAtCtrlD);
+        let over = t.runtime.block_on(t.shell.give_up(&End::NotOpened));
+        assert_eq!(over.text, "The shell did not open.");
+        clean(&t.log);
+
+        // It ended before anyone told it to.
+        let t = open("ended-before", Pod::Killed { leaving: false });
+        std::thread::sleep(Duration::from_millis(100));
+        let over = t.runtime.block_on(t.shell.give_up(&End::NotOpened));
+        assert_eq!(over.text, "The shell did not open.");
+        clean(&t.log);
+
+        let mut t = open("ended-stopped", Pod::EndsAtCtrlD);
+        let (_hand, keys) = keys();
+        let (_halt, stop) = watch::channel(true);
+        let end = t
+            .runtime
+            .block_on(t.shell.run(keys, tokio::io::sink(), stop));
+        let over = t.shell.end(&end);
+        let says = "The shell in lab/web-1 ended with k8rs.";
+        assert_eq!((over.mark, over.text.as_str()), (Mark::Ok, says));
         clean(&t.log);
     }
 

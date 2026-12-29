@@ -3542,7 +3542,7 @@ The verdict row:
 | not answered | `× Kubernetes did not answer the dry-run, so nothing was changed.` and the reason |
 | sending | `◌ Sending…` |
 | failed after an accepted dry-run | `× Not done.` and the reason |
-| no answer after sending | `× No answer. It may have been done; check the list before you try again.` and the reason |
+| no answer after sending | `× No answer. It may have been done; check the list before you try again.` and the reason; for a shell see "Shell" |
 | the object was made anew under the same name | `× lab/web was deleted and made again since you chose it. Close this and choose it again.`; as the reason under `Dry-run rejected…` or `Not done.` when the server is the one that says it |
 | the object is gone, or cannot be read | `× lab/web no longer exists.` · `× You may not do this: 403, get deployments in namespace lab.` · `× lab/web could not be read, so nothing was changed.` and the reason (no dry-run) |
 | writes went off while the dialog was open | `× Not sent: writes are off in this context now.` |
@@ -3996,7 +3996,7 @@ A pod with more than one running container first shows the container picker of t
 ╰──────────────────────────────────────────────── ⏎ open   esc cancel ─╯
 ```
 
-Not allowed, or the connection failed: the dialog stays open and says `Not allowed: your user needs create on pods/exec.`, or `Not done.` and the reason; without an answer in 10 s `No answer. It may have been done; …`, as for every write. How a shell ended is said on the status line (user, 2026-12-28):
+Not allowed, or the connection failed: the dialog stays open and says `Not allowed: your user needs create on pods/exec.`, or `Not done.` and the reason; without an answer in 10 s `No answer. It may have been done; then a sh is left in the container c: it runs no command and ends with the container.` and the reason (added 2026-12-29 in an unattended run, user to review). How a shell ended is said on the status line (user, 2026-12-28):
 
 - `✓ The shell in lab/web-1 ended.` also when its last command failed
 - `◷ The shell in lab/web-1 was cut off: the pod is gone or the connection broke.`
@@ -4005,6 +4005,8 @@ Not allowed, or the connection failed: the dialog stays open and says `Not allow
 - `◷ The shell did not open: a key was half read. Press e again.`
 - `◷ The shell did not open.` when k8rs has no terminal of its own to read from
 - `◷ The shell in lab/web-1 did not open: its connection was left meanwhile.` when k8rs logged in anew or went to another context while the shell was still connecting (added 2026-12-29 in an unattended run, user to review)
+
+A shell that k8rs told to end, but that did not say within 1 s that it did, may stay in the container. Then the line starts with that, in the audit log too, because one row may cut the rest off (added 2026-12-29 in an unattended run, user to review): `◷ A sh may be left in the container c. The shell did not open.`
 
 Keys the shell did not read are dropped on the way back. When k8rs is ended by a signal it clears the shell's line and sends Ctrl+D; a program that runs in it goes on in the container, as with kubectl.
 

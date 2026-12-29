@@ -234,6 +234,7 @@
 - End a shell in the pod that connects while k8rs is being left
 - Say on leaving that a shell without an answer may stay in the container
 - End a shell whose connection was left before it could open
+- Name the container a shell may be left in
 
 ### Maintenance
 

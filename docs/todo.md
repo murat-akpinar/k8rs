@@ -2677,19 +2677,36 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The text. Options: (a) one for both cases, `The shell in lab/web-1 did not open: its connection was left meanwhile.`; (b) `… the context was left`, as for a port-forward. Taken: (a): after a new login the context is still the same one.
     - The sentence in `docs/screens.md` that a second shell waits for the first is gone. A second one can only be asked for after the connection of the first was left, so the first is now ended as soon as it has connected, and the second connects after that. This replaces "both wait in a row" of the box "A second shell that connects does not displace one that still waits"; only leaving k8rs still ends several.
 
-- [ ] A shell that may be left in the container is named while k8rs stays open too (from the security review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
+- [x] A shell that may be left in the container is named while k8rs stays open too (from the security review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
   - From reading, not reproduced; older than that box. Two places:
     - An exec without an answer in 10 s says `No answer. It may have been done; check the list before you try again.` (`NO_ANSWER`, `src/ops.rs`); no list shows a `sh`.
     - `close` (`src/shell.rs`) ignores that its 1 s ran out: a pod that does not react to Ctrl+D may keep the `sh`, and the text and the audit line say only `The shell did not open.` or `… ended with k8rs.`
   - Ask the user for the texts.
   - Acceptance: a test for each place; `docs/screens.md` says it
   - security-reviewer
+  - Reproduced with a test for each place. `close` now counts a shell as ended only when its status says so: the output is over when the connection breaks too.
+  - Tried on kind v1.37.0: through a proxy that holds the answer to the exec for 14 s the dialog named the container, and an idle `sh` was in it; a shell that ran `sleep 300` when k8rs got SIGTERM had `A sh may be left in the container web. …` in the audit log, and its `sh` was still there. Both were killed afterwards. A shell that never opened and does not react was only tried in tests.
+  - Decided by recommendation (unattended run), user to review:
+    - The text without an answer. Options: (a) `No answer. It may have been done; then a sh is left in the container c: it runs no command and ends with the container.`; (b) `No answer. A sh may be left in the container c: …`, as on leaving. Taken: (a): it begins as for every other write, and the test of an earlier box expects that beginning.
+    - The text when Ctrl+D got no reaction. Options: (a) `A sh may be left in the container c.` before the sentence of the end; (b) after it; (c) a new sentence for each end. Taken: (a): one row of 80 columns would cut it off in (b), and (c) is five texts for one fact. It does not say that the `sh` runs no command, because a program may run in it.
+    - The mark. Options: (a) `◷` whenever a `sh` may be left; (b) the mark of the end. Taken: (a): only the end by a signal had `✓`, and that is wrong when it did not end.
+    - A connection that breaks within that 1 s. Options: (a) counts as "may be left"; (b) counts as ended, as before. Taken: (a), also when the server says an error of its own: nothing says that the shell ended.
 
 - [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
   - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.
   - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
   - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
   - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
+  - security-reviewer
+
+- [ ] A shell that may be left in the container is named at its other ends too (from the work on "A shell that may be left in the container is named while k8rs stays open too", 2026-12-29)
+  - From reading, not reproduced; older than that box. Three places in `src/shell.rs` and `src/main.rs`:
+    - A shell whose connection breaks while it is open (`End::CutOff` without a status) says `… was cut off: the pod is gone or the connection broke.`; when the pod is still there, so may be its `sh`.
+    - A shell that is ended while k8rs is left and does not react to Ctrl+D has it only in the audit log: `shell_line` says nothing on the terminal.
+    - A shell that is dropped without `close` (a panic, or no time left on leaving) says `The shell did not open.` or `… was cut off: k8rs failed.` in the audit log.
+  - A fourth in `no_connection` (`src/ops.rs`), from the security review: a 502 or 504 of a load balancer after the exec was passed on says `Not done.`, although a `sh` may have started. A 500 of the API server stays `Not done.`, as a test expects.
+  - Needs the user's approval first: `a_shell_that_is_dropped_says_whether_it_ran` and `each_end_has_its_sentence` expect the texts of today.
+  - Acceptance: a test for each place; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] A port-forward that was asked for in a context that was left does not open without a row (from the code review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)

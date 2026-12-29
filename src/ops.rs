@@ -1656,6 +1656,18 @@ fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
     }
 }
 
+// No list shows a shell.
+fn no_answer(op: &Op) -> String {
+    match op {
+        Op::Exec { container, .. } => format!(
+            "No answer. It may have been done; then a sh is left in the container {}: \
+             it runs no command and ends with the container.",
+            bounded(container)
+        ),
+        _ => NO_ANSWER.into(),
+    }
+}
+
 fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
     let message = match result.map_err(|err| refusal(op, err)) {
         Ok(template) => {
@@ -1667,7 +1679,7 @@ fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
         Err(Refusal::NotAllowed(text)) => text,
         Err(Refusal::Rejected(reason)) => format!("{NOT_DONE}\n{reason}"),
         Err(Refusal::Failed(reason) | Refusal::NoAnswer(reason)) => {
-            format!("{NO_ANSWER}\n{reason}")
+            format!("{}\n{reason}", no_answer(op))
         }
     };
     Outcome {
@@ -2117,6 +2129,21 @@ pub mod tests {
         assert!(
             said.starts_with("No answer. It may have been done;"),
             "{said}"
+        );
+    }
+
+    #[test]
+    fn a_shell_that_got_no_answer_names_the_container_it_may_be_left_in() {
+        let late =
+            || kube::Error::Service(Box::new(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        let mut op = exec();
+        if let Op::Exec { container, .. } = &mut op {
+            *container = "side\u{1b}\ncar".into();
+        }
+        assert_eq!(
+            outcome(&op, Err(late())).message,
+            "No answer. It may have been done; then a sh is left in the container sidecar: \
+             it runs no command and ends with the container.\ntimed out"
         );
     }
 
