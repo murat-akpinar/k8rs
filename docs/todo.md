@@ -3231,24 +3231,20 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The column of the kinds starts three cells after the longest short name of the rows found, as drawn above (or at one fixed place: calmer, but wider than this drawing).
     - Text that is too long keeps its end, with `…` before it, in the prompt and in `No kind is called "…".`, as the `/` prompt does.
 
-- [ ] Plan this phase
+- [x] Plan this phase
   - Planned 2026-12-29 by `architect`, checked by `plan-reviewer` (ten findings, all corrected in the plan). It stands here, below the boxes it made, because its acceptance is the user's.
   - The user was away and had left the decisions to Claude ("sen yönet", 2026-12-29), so the boxes above were built before the user read them. What was chosen is under each box as "Decided by recommendation (unattended run), user to review".
   - Acceptance (manual): the user approved the boxes of this phase
-
-- [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
-  - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
-  - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
-  - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
+  - Approved: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. The source test that keeps `exec` and `portforward` inside `Ops::connect` stays, too; no clippy exception per function.
 
 - [ ] Show the `/` prompt in Resources (from the work on "Filter the Resources tables by label", 2026-12-29)
   - Why: Pods and Nodes draw the typed text with its cursor in the last row and count `4 of 33 match`; Resources shows it only in the `$` line, which writes labels the short way. A comma or space at the end of `app=web,` is typed but seen nowhere, and nothing says that a label can be typed.
   - Uses: `draw_filter_prompt` (`src/ui.rs`), `draw_table_pane`, `draw_rows`, `kind_title` (`src/ui/resources.rs`)
-  - Ask the user first: the prompt takes one row of the table at 80×24, where the summary is already below it (proposed: draw it as on Pods, only while a filter is typed or kept), and the title counts `1 of 4 match`.
+  - Decided by Claude (2026-12-29), as proposed; no older test may change for it: the prompt takes one row of the table at 80×24, where the summary is already below it (proposed: draw it as on Pods, only while a filter is typed or kept), and the title counts `1 of 4 match`.
   - Acceptance: a failing test first at 80×24 and 120×36: the prompt while typing and after `Enter`, gone after `Esc`; the note of hidden columns and the last row stay visible; `docs/screens.md` drawn in the same commit
 
 - [ ] Name the new keys in the key line and the help popup
-  - **Needs the user** before the commit: it changes what older tests expect (CLAUDE.md, Workflow 2). No other box waits for it, only the closure.
+  - It changes what older tests expect (CLAUDE.md, Workflow 2). Approved for the tests in the table below and their new texts only: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. If another older test would have to change, stop and ask. Line numbers may have moved.
   - Why: the boxes above add only the hints no older test forbids. Until this box the other keys are in both READMEs and in `docs/screens.md`.
   - Uses: `tab_hints` (`src/ui.rs:790`), `hints` (`src/ui/resources.rs:238`), `log_keys`, `tab_keys`, `in_room` (`src/ui/help.rs`)
   - Old → new:
@@ -3263,14 +3259,19 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     | `service_accounts_are_a_list_only…` (`src/ui/resources.rs:1326`) | `… n namespace \| ? help …` | `… n namespace \| P pods \| ? help …` |
 
   - How it works: at 80 columns the key lines do not change, the new hints are the first to go (`src/ui.rs:3313`, 3369 and `src/ui/confirm.rs:2040` stay). In the help of Pods with writes `/ · n · b` share a row when there are more than 9, and `/ · b` over the pods of an object. The help of a log gets `/` once there are lines and `n · N` with a search, as describe and YAML have since their boxes; the help of ServiceAccounts gets `P`. The new hints stand after `j/k move`, so the old ones keep their place.
-  - Decide with it: with a kept search the help still says `Esc  close view`, in a log and in describe, although the first `Esc` clears the search (found 2026-12-29). Proposal: `clear search / close view`.
+  - Decided by Claude, as proposed: with a kept search the help still says `Esc  close view`, in a log and in describe, although the first `Esc` clears the search (found 2026-12-29). Proposal: `clear search / close view`.
   - Acceptance: the user approved the table; only these expectations changed; no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only` (test over all of them)
   - Acceptance: `tui-snapshot` of the help over Pods, Nodes, Deployments and a log at 80×24
 
 - [ ] Say in describe when an event's message was cut (from `code-review` of "Search in the describe view", 2026-12-29)
   - Why: `slim_event` (`src/k8s/events.rs`) and `event_row` (`src/describe.rs`) keep the first line of a message, at most 400 characters, and nothing on screen says that more followed. A search for a word after the cut says `no match`, although `kubectl describe` prints it. No event on `kind-k8rs` is that long (longest 272 characters, 2026-12-29).
-  - Ask the user first: end the kept text with `…` (proposed: no more memory, and the full text is one key away in the Events kind), or keep more of the message for an open describe view.
+  - Decided by Claude (2026-12-29): end the kept text with `…` (no more memory, and the full text is one key away in the Events kind), not keep more of the message for an open describe view.
   - Acceptance: a failing test first with a message of 401 characters, one of 400 and one of two lines; the rules still read the message as before
+
+- [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
+  - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
+  - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
+  - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
