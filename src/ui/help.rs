@@ -204,7 +204,8 @@ fn popup_keys(app: &App) -> Keys {
 }
 
 fn has_rows(app: &App) -> bool {
-    app.overview.is_some() && table_len(app) > 0
+    let failed = app.tab == Tab::Resources && kind_failed(&app.resources);
+    app.overview.is_some() && !failed && table_len(app) > 0
 }
 
 fn log_keys(app: &App, view: &LogView) -> Keys {

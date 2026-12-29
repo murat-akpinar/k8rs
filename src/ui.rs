@@ -3631,6 +3631,44 @@ mod tests {
     }
 
     #[test]
+    fn help_on_resources_names_no_row_key_while_a_failure_stands_in_place_of_the_table() {
+        use crate::k8s::ApiFailure::{Denied, LoginExpired, NotFound, Unreachable, Unreadable};
+        use crate::k8s::KindId;
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.resources.listed = true;
+        app.resources.rows = vec![crate::k8s::TableRow {
+            namespace: Some("lab".into()),
+            name: "web".into(),
+            cells: vec!["web".into(); 6],
+            ..Default::default()
+        }];
+        let failed = "← →|Shift+← →|Esc|n";
+        for (kind, deployments, events, moves) in [
+            (Denied, failed, failed, false),
+            (NotFound, failed, failed, false),
+            (LoginExpired, failed, failed, false),
+            (Unreachable, failed, failed, false),
+            (
+                Unreadable,
+                "← →|Shift+← →|Enter|Esc|/|n|d · y",
+                "← →|Shift+← →|Enter|Esc|/|n",
+                true,
+            ),
+        ] {
+            let why = format!("{kind:?}");
+            let text = "boom".into();
+            app.resources.error = Some(crate::k8s::Failure { kind, text });
+            for (id, keys) in [(KindId::Deployment, deployments), (KindId::Event, events)] {
+                app.resources.kind = id;
+                assert_eq!(help_group(&mut app).1.join("|"), keys, "{why} {id:?}");
+                let all = help_rows(&mut app, 80, 24).join("\n");
+                assert_eq!(all.contains("j k"), moves, "{why} {id:?}\n{all}");
+            }
+        }
+    }
+
+    #[test]
     fn help_in_a_view_leaves_out_the_tab_and_context_keys() {
         let mut app = on_logs(&["crash"], 36);
         press(&mut app, 'l');

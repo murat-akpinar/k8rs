@@ -810,6 +810,9 @@ fn step_filtered(app: &mut App, by: isize) {
     if view_open(app) {
         return step_match(app, by > 0);
     }
+    if app.tab == Tab::Resources && kind_failed(&app.resources) {
+        return;
+    }
     app.selected = moved(app.selected, table_len(app), by);
 }
 
@@ -4128,6 +4131,96 @@ mod tests {
         opens("listed", true, rows(), None);
         let unreadable = Some(failure(ApiFailure::Unreadable));
         opens("one object unreadable", true, rows(), unreadable);
+    }
+
+    // Three listed rows with the second selected, then the watch fails.
+    fn failed_after_list(id: KindId, kind: ApiFailure) -> App {
+        let mut a = connected(resources());
+        a.resources.kind = id;
+        let rows = ["a", "b", "c"].map(|name| table_row("lab", name)).to_vec();
+        let watch = a.resources.id;
+        apply_kind(&mut a, watch, KindUpdate::Listed(rows));
+        a.selected = 1;
+        apply_kind(&mut a, watch, KindUpdate::Failed(failure(kind)));
+        a
+    }
+
+    fn open_views(a: &App) -> (bool, bool, bool) {
+        (a.describe.is_some(), a.yaml.is_some(), a.detail)
+    }
+
+    #[test]
+    fn row_keys_do_nothing_while_a_failure_stands_in_place_of_the_table() {
+        let keys = [
+            KeyCode::Char('d'),
+            KeyCode::Char('y'),
+            KeyCode::Enter,
+            KeyCode::Char('j'),
+            KeyCode::Down,
+            KeyCode::Char('k'),
+            KeyCode::Up,
+            KeyCode::Char('g'),
+            KeyCode::Char('G'),
+        ];
+        for kind in FAILURES {
+            for id in [KindId::Deployment, KindId::StorageClass, KindId::Event] {
+                for key in keys {
+                    let mut a = failed_after_list(id, kind());
+                    press(&mut a, key);
+                    let why = format!("{:?} {id:?} {key:?}", kind());
+                    assert_eq!(open_views(&a), (false, false, false), "{why}");
+                    assert_eq!(a.selected, 1, "{why}");
+                }
+            }
+            let mut a = failed_after_list(KindId::Deployment, kind());
+            a.typing = true;
+            press(&mut a, KeyCode::Down);
+            assert_eq!(a.selected, 1, "{:?}: a prompt still open", kind());
+            a.typing = false;
+            let rows = ["0", "a", "b"].map(|name| table_row("lab", name)).to_vec();
+            let watch = a.resources.id;
+            apply_kind(&mut a, watch, KindUpdate::Listed(rows));
+            assert_eq!(a.selected, 2, "{:?}: b is still selected", kind());
+            press(&mut a, KeyCode::Char('d'));
+            assert_eq!(open_views(&a), (true, false, false), "{:?}: back", kind());
+        }
+    }
+
+    #[test]
+    fn row_keys_work_after_one_unreadable_object() {
+        for (id, key, open) in [
+            (KindId::Deployment, KeyCode::Char('d'), (true, false, false)),
+            (KindId::Deployment, KeyCode::Char('y'), (false, true, false)),
+            (KindId::Deployment, KeyCode::Enter, (true, false, false)),
+            (KindId::Event, KeyCode::Enter, (false, false, true)),
+        ] {
+            let mut a = failed_after_list(id, ApiFailure::Unreadable);
+            press(&mut a, key);
+            assert_eq!(open_views(&a), open, "{id:?} {key:?}");
+        }
+        for (key, at) in [
+            (KeyCode::Char('j'), 2),
+            (KeyCode::Down, 2),
+            (KeyCode::Char('k'), 0),
+            (KeyCode::Up, 0),
+            (KeyCode::Char('g'), 0),
+            (KeyCode::Char('G'), 2),
+        ] {
+            let mut a = failed_after_list(KindId::Deployment, ApiFailure::Unreadable);
+            press(&mut a, key);
+            assert_eq!(a.selected, at, "{key:?}");
+        }
+    }
+
+    // The error of Resources outlives a change of tab.
+    #[test]
+    fn a_failed_kind_does_not_stop_the_arrows_in_the_filter_of_another_tab() {
+        let mut a = failed_after_list(KindId::Deployment, ApiFailure::Denied);
+        go_to(&mut a, Tab::Pods);
+        a.pods = vec![pod("lab", "a"), pod("lab", "b")];
+        press(&mut a, KeyCode::Char('/'));
+        press(&mut a, KeyCode::Down);
+        assert_eq!(a.selected, 1);
     }
 
     #[test]

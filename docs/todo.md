@@ -3258,11 +3258,16 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The help popup leaves `/` out in those four states too (or only the key stops: then the help would name a key that does nothing, against the rule in `docs/screens.md`). No older test changed.
     - A prompt that is already open when the failure comes stays open until `Enter` or `Esc`, as an older test expects (or close it: the next letters typed would then act as keys, `q` among them).
 
-- [ ] Row keys do nothing while a failure stands in place of the Resources table (from the work on "Let `/` do nothing where Resources has no table", 2026-12-29)
+- [x] Row keys do nothing while a failure stands in place of the Resources table (from the work on "Let `/` do nothing where Resources has no table", 2026-12-29)
   - Why: a watch that fails after the list keeps its rows in memory. The table is replaced by the failure text, but `d` still opens the describe view of the selected row nobody sees (tried with a throwaway test: listed, then 403, then `d`). From the code `y`, `Enter` and the row keys in the help (`has_rows`, `src/ui/help.rs`) do the same; not tried. The write keys and `P` already ask `kind_state` first.
   - Uses: `kind_failed`, `resources_key` (`src/app/resources.rs`), `has_rows` (`src/ui/help.rs`)
   - Proposed: `d`, `y`, `Enter` and the moving keys do nothing in the four failed states, and the help names none of them; the selection is kept for when the list is back.
   - Acceptance: a failing test first, through `handle_key`, for each of the four states with rows listed before; after one unreadable object the keys still work; the help is checked in the same states
+  - Checked on `kind-k8rs` (2026-12-29) at 80×24 and 120×36, Deployments, with the connection cut after the list (a local proxy that was stopped): `d`, `y`, `Enter`, `j` and `G` change nothing, the help names none of them, and `d` works again once the list is back. The other three states are covered by tests only.
+  - Decided by recommendation (unattended run), user to review:
+    - The keys do nothing and say nothing, as `/` does there (or a line that says why: the failure text is already on screen).
+    - `↑` `↓` do nothing either in a `/` prompt that was open when the failure came (or let them move a selection nobody sees).
+    - The selected row is kept while the failure stands and when the same watch lists again. `r` and the retry after 30 s clear the rows and start at the first one, as before; changing that touches how every tab keeps its selection, so it is a box of its own (or do it here).
 
 - [ ] Name the new keys in the key line and the help popup
   - It changes what older tests expect (CLAUDE.md, Workflow 2). Approved for the tests in the table below and their new texts only: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. If another older test would have to change, stop and ask. Line numbers may have moved.
@@ -3293,6 +3298,12 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
   - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
   - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
+
+- [ ] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
+  - Why: `request_kind` (`src/app/resources.rs`) clears the rows, so after `r` or the retry after 30 s the first row is selected. Seen on `kind-k8rs`: `kube-system/coredns` was selected, the connection was cut and came back, and `d` opened `demo/web`.
+  - Uses: `request_kind`, `retry_kind` (`src/app/resources.rs`), `keeping_selection`, `lost_row` (`src/app.rs`)
+  - Proposed: `r` and the timer remember the row and select it again when the list has it; another kind, tab, namespace or filter forgets it, and so does a moving key. `lost_row` cannot be used as it is: any update while the list loads drops it unless a view is open.
+  - Acceptance: a failing test first, for `r` and for the timer: the row is selected again, also when an update of another watch comes in between; the first row when it is gone; each way of forgetting it has a test. The sentence on `r` in `docs/screens.md` (In-table states) is changed
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

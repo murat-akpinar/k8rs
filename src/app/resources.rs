@@ -225,6 +225,12 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
         KeyCode::Right => step(app, 1),
         KeyCode::Char('/') if !failed => app.typing = true,
         KeyCode::Char('r') if failed => request_kind(app),
+        // The rows are kept but not drawn.
+        KeyCode::Enter
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Char('d' | 'y' | 'j' | 'k' | 'g' | 'G')
+            if failed => {}
         KeyCode::Enter if kind == KindId::Event => table_key(app, key.code, rows),
         KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
         KeyCode::Enter | KeyCode::Char('y') if has_yaml(kind) => open_yaml(app),
