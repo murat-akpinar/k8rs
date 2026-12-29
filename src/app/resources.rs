@@ -2,7 +2,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{
     App, Tab, clamp_selection, filter_rows, keeping_selection, moved, open_describe, open_picker,
-    open_yaml, table_key,
+    open_pods_of, open_yaml, table_key,
 };
 use crate::k8s::{
     Failure, KINDS, KindEntry, KindGroup, KindId, KindLoaded, KindUpdate, ServicePods, TableRow,
@@ -224,6 +224,7 @@ pub fn resources_key(app: &mut App, key: KeyEvent) {
         KeyCode::Enter | KeyCode::Char('d') if has_describe(kind) => open_describe(app),
         KeyCode::Enter | KeyCode::Char('y') if has_yaml(kind) => open_yaml(app),
         KeyCode::Enter | KeyCode::Char('d' | 'y') => {}
+        KeyCode::Char('P') => open_pods_of(app),
         KeyCode::Char('n') if entry(kind).namespaced => open_picker(app),
         code => table_key(app, code, rows),
     }

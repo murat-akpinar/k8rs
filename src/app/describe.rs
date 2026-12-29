@@ -49,7 +49,7 @@ pub enum Subject {
 }
 
 // The API kind of a Resources kind, as `involvedObject.kind` and the title name it.
-fn api_kind(id: KindId) -> &'static str {
+pub(super) fn api_kind(id: KindId) -> &'static str {
     match id {
         KindId::Deployment => "Deployment",
         KindId::StatefulSet => "StatefulSet",

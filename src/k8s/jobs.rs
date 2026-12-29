@@ -1,8 +1,10 @@
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition, JobStatus};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
+use kube::core::Selector;
 
 use super::kinds::{KindRow, Mark};
+use super::label_filter::usable_selector;
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
 use super::{bounded, bounded_message};
@@ -139,6 +141,9 @@ impl KindRow for JobRow {
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::job(obj, self)
+    }
+    fn pods(&self, obj: &Self::Obj) -> Option<Selector> {
+        usable_selector(obj.spec.as_ref()?.selector.as_ref()?)
     }
 }
 // --- END FEATURE: job-row ---

@@ -7,8 +7,9 @@ use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, offers_approve,
-    offers_cordon, offers_delete, offers_drain, offers_forward, offers_restart, offers_scale,
-    offers_shell, offers_undo, offers_writes, selected_subject, table_len, takes_undo,
+    offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of, offers_restart,
+    offers_scale, offers_shell, offers_undo, offers_writes, selected_subject, table_len,
+    takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -60,9 +61,14 @@ const PROTECT: (&str, &str) = ("p", "protect / unprotect");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
 const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
+const CLEAR_OR_BACK: (&str, &str) = ("Esc", "clear filter / back");
 const FILTER: (&str, &str) = ("/", "filter by name");
 const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
 const FILTER_NAMESPACE: (&str, &str) = ("/ · n", "filter · pick namespace, or all");
+const KIND: (&str, &str) = ("← →", "previous / next kind");
+const GROUP: (&str, &str) = ("Shift+← →", "previous / next group");
+const KIND_GROUP: (&str, &str) = ("← → · Shift+← →", "kind · group, previous / next");
+const PODS: (&str, &str) = ("P", "pods of this object");
 const SEARCH: (&str, &str) = ("/", "search");
 const MATCHES: (&str, &str) = ("n · N", "next / previous match");
 const LOGS: (&str, &str) = ("l", "logs of the selected pod");
@@ -215,6 +221,24 @@ fn log_keys(app: &App, view: &LogView) -> Keys {
     keys
 }
 
+fn pod_keys(app: &App, rows: bool) -> Keys {
+    let of_object = app.pods_of.is_some();
+    let esc = if of_object {
+        CLEAR_OR_BACK
+    } else {
+        CLOSE_OR_CLEAR
+    };
+    let mut keys = vec![DETAIL, esc, FILTER];
+    keys.extend((!of_object).then_some(NAMESPACE));
+    keys.extend([LOGS, DESCRIBE_YAML]);
+    keys.extend(into_pod_key(app));
+    keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
+    keys.extend((rows && offers_writes(app)).then_some(EDIT_OWNER));
+    keys.extend(offers_delete(app).then_some(DELETE));
+    keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
+    in_room(keys)
+}
+
 fn tab_keys(app: &App) -> Keys {
     let rows = has_rows(app);
     match app.tab {
@@ -241,24 +265,10 @@ fn tab_keys(app: &App) -> Keys {
             keys
         }
         Tab::Overview | Tab::Nodes | Tab::Problems => vec![],
-        Tab::Pods => {
-            let mut keys = vec![
-                DETAIL,
-                CLOSE_OR_CLEAR,
-                FILTER,
-                NAMESPACE,
-                LOGS,
-                DESCRIBE_YAML,
-            ];
-            keys.extend(into_pod_key(app));
-            keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
-            keys.extend((rows && offers_writes(app)).then_some(EDIT_OWNER));
-            keys.extend(offers_delete(app).then_some(DELETE));
-            keys.retain(|k| rows || ![DETAIL, LOGS, DESCRIBE_YAML].contains(k));
-            in_room(keys)
-        }
+        Tab::Pods => pod_keys(app, rows),
         Tab::Resources => {
             let mut keys = resource_keys(app.resources.kind, rows);
+            keys.extend(offers_pods_of(app).then_some(PODS));
             keys.extend(write_keys(app, RESTART, WRITES_KEYS));
             keys.extend(offers_undo(app).then_some(UNDO));
             keys.extend(offers_restart(app).then_some(EDIT));
@@ -267,13 +277,19 @@ fn tab_keys(app: &App) -> Keys {
     }
 }
 
-// Two rows become one when a terminal of 80×24 would cut the last.
+// Two rows become one, then two more, when a terminal of 80×24 would cut the last.
 fn in_room(mut keys: Keys) -> Keys {
-    if keys.len() > TAB_ROWS {
-        keys.retain(|k| *k != NAMESPACE);
-        keys.iter_mut()
-            .filter(|k| **k == FILTER)
-            .for_each(|k| *k = FILTER_NAMESPACE);
+    let joined = [
+        (FILTER, NAMESPACE, FILTER_NAMESPACE),
+        (KIND, GROUP, KIND_GROUP),
+    ];
+    for (first, second, both) in joined {
+        if keys.len() > TAB_ROWS && keys.contains(&second) {
+            keys.retain(|k| *k != second);
+            keys.iter_mut()
+                .filter(|k| **k == first)
+                .for_each(|k| *k = both);
+        }
     }
     keys
 }
@@ -286,10 +302,7 @@ fn resource_keys(kind: KindId, rows: bool) -> Keys {
         _ if kind == KindId::Event => (Some(("Enter", "open the full message")), None),
         _ => (None, None),
     };
-    let mut keys = vec![
-        ("← →", "previous / next kind"),
-        ("Shift+← →", "previous / next group"),
-    ];
+    let mut keys = vec![KIND, GROUP];
     keys.extend(enter);
     keys.push(if kind == KindId::Event && rows {
         CLOSE_OR_CLEAR

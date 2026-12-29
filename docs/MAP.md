@@ -29,6 +29,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | shell-command | src/k8s/command.rs |
 | label-filter | src/k8s/label_filter.rs |
 | pod-sort | src/app.rs |
+| pods-of | src/app/pods_of.rs |
 | kubeconfig-certs | src/certs.rs |
 | pod-groups | src/k8s.rs |
 | node-row | src/k8s/nodes.rs |
@@ -209,6 +210,7 @@ Look here before writing something new. If something already does the job, don't
 | whether a node is Ready (`is_ready`) or closed to new pods (`cordoned`) | src/k8s.rs, src/k8s/nodes.rs |
 | whether a Service has a selector that no live pod of its namespace matches (`matches_no_pod`); the same rule as the pod count of Resources; Waste judges Services and Ingress backends with it | src/k8s/services.rs |
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |
+| the pods of one object in the Pods tab (`App.pods_of`): `open_pods_of`, `leave_pods_of` (keeps the rows it goes back to), `go_to` ends it; the namespace and the `/` text of the Pods tab are `pod_scope` and `pod_filter`, never `App.scope` and `App.filter`; a kind gives its selector with `KindRow::pods` through `usable_selector`, which refuses an empty, too big or unknown one | src/app/pods_of.rs, src/k8s/label_filter.rs |
 | pasted text: `handle_paste`, the only way in; a new text input takes a paste only if it is added there | src/app.rs |
 | tests: a function's time grows linearly with its input, two sizes compared instead of a fixed limit (`assert_linear`) | src/k8s.rs |
 | tests: a local port that nothing else takes before the test opens it (`free_port`); never bind port 0 and give it back | src/forward.rs |

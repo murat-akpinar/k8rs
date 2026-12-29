@@ -1,9 +1,11 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
+use kube::core::Selector;
 
 use super::bounded;
 use super::kinds::{KindRow, Mark, ready_mark};
+use super::label_filter::usable_selector;
 use super::summary::{self, Summary};
 
 #[derive(Debug, PartialEq)]
@@ -83,6 +85,9 @@ impl KindRow for DeploymentRow {
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::deployment(obj, self.mark(), self.ready)
     }
+    fn pods(&self, obj: &Self::Obj) -> Option<Selector> {
+        usable_selector(&obj.spec.selector)
+    }
 }
 // --- END FEATURE: deployment-row ---
 
@@ -122,6 +127,9 @@ impl KindRow for StatefulSetRow {
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
         summary::statefulset(obj, self.mark(), self.ready)
+    }
+    fn pods(&self, obj: &Self::Obj) -> Option<Selector> {
+        usable_selector(&obj.spec.selector)
     }
 }
 // --- END FEATURE: statefulset-row ---
@@ -204,6 +212,9 @@ impl KindRow for DaemonSetRow {
     fn summary(&self, obj: &Self::Obj) -> Summary {
         let [desired, _, ready, ..] = self.counts;
         summary::daemonset(obj, self.mark(), (ready, desired), &self.node_selector)
+    }
+    fn pods(&self, obj: &Self::Obj) -> Option<Selector> {
+        usable_selector(&obj.spec.selector)
     }
 }
 // --- END FEATURE: daemonset-row ---

@@ -3104,7 +3104,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - At 80 columns the restarts command fills the `$` line, and a filter after it is not seen (or a shorter field: there is none). The prompt row still shows the filter.
     - `b` is named in both READMEs and in `docs/screens.md`, not yet in the key line or the help: only "Name the new keys" may change the tests that hold them.
 
-- [ ] From a workload or a Service to its pods
+- [x] From a workload or a Service to its pods
   - Why: "which pods are these?" now needs a look at the selector and a filter typed by hand.
   - Uses: `in_scope`, `visible_pods`, `filter_mut`, `close`, `go_to`, `tab_key` (`src/app.rs`); `resources_key`, `ask_for_kind`, `visible_rows` (`src/app/resources.rs`); `row_of`, `KindRow`, `mark_deleted` (`src/k8s/kinds.rs`); `MAX_SELECTOR_LABELS`, `pod_selector` (`src/k8s/services.rs`); `PodRow.labels` (label box); `scope` (`src/ui.rs:281`)
   - Produces:
@@ -3134,9 +3134,18 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a test for every way out named above; the Pods filter and the picked namespace are the same before and after; coming back, the row and the `/` text of Resources are the same
   - Acceptance: with `P` and a filter open, `Delete`, `e`, `w` and `t` name the highlighted pod; a pod of another namespace with the same labels is not listed; `P` is offered only where it works; the help over the pods of an object, with and without writes, names no `n` and says `back` for `Esc`, and after `Esc` the help of Pods has `n` again; at 80 columns the key line of a Deployment with `P` keeps every hint it had without it
   - security-reviewer
+  - Checked on `kind-k8rs` (2026-12-29): the names on screen equal those of the `$` line for `lab/web`, `lab/db`, `lab/broken-job`, `kube-system/kube-proxy` and `kube-system/kube-dns`.
   - Decided by recommendation (unattended run), user to review:
     - by labels, as `kubectl get pods -l` (or by owner, `belongs_to`: more exact when two workloads share labels, but there is no kubectl line for it). The title says whose labels they are.
     - `P` for the key (or `Enter`: but it opens describe since 2026-12-23)
+    - `P` is not offered while the pod list cannot speak for the namespace: not read yet, refused, or of another namespace (or open it: it would say `No pod matches` about pods nobody read).
+    - The limit of 64 counts the values of `In` and `NotIn` too (or the rules only: one rule can hold thousands of values, compared with every pod on each draw).
+    - With a `/` text the hint reads `esc clear`, not `esc back`, because that is what `Esc` does then (or always `esc back`).
+    - A label filter joins the selector in one `-l`, before `--sort-by` (or a second `-l`: kubectl reads only the last one).
+    - The columns are as wide as this object's pods need (or as all pods: then the names are cut at 80 columns, unlike in the mockup).
+    - When a key line is too wide, `P pods` goes before the group hint (or after it, as every other hint: then `P` would push out an older hint at some widths).
+    - The shared help row reads `← → · Shift+← →   kind · group, previous / next`; it is used only when joining `/` and `n` is not enough.
+    - Without a match while the pod list is out of date, the block adds `The pod list is out of date, so one may be missing.` (or no `P` then: but the pods it does know are still useful).
 
 - [ ] From a node or a ServiceAccount to its pods
   - Why: the second half of the notes "pods of a node" and "who uses this ServiceAccount". A ServiceAccount has no describe view to put a section in (`has_yaml`, `src/k8s/kinds.rs:394`).

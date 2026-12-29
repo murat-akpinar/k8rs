@@ -6,6 +6,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::DeserializeOwned;
 use kube::Resource;
+use kube::core::Selector;
 
 use super::access::{
     ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow, ServiceAccountRow,
@@ -57,6 +58,8 @@ pub struct TableRow {
     pub summary: Summary,
     // The pod labels a Service sends its traffic to; its mark and pod count come from the pod store.
     pub selector: Option<PodSelector>,
+    // The pods `P` shows: those of a workload, or of a Service, finished ones too.
+    pub pods: Option<Selector>,
     pub created: Option<Timestamp>,
     pub cells: Vec<String>,
     // Columns drawn as an age from a timestamp at draw time, over the placeholder in `cells`.
@@ -351,6 +354,9 @@ pub trait KindRow: Sized {
     fn selector(&self) -> Option<PodSelector> {
         None
     }
+    fn pods(&self, _: &Self::Obj) -> Option<Selector> {
+        None
+    }
     fn ages(&self) -> Vec<(&'static str, Timestamp)> {
         Vec::new()
     }
@@ -416,6 +422,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         mark: row.mark(),
         summary: Summary::default(),
         selector: row.selector(),
+        pods: None,
         created: row.created(),
         cells: row.cells(),
         ages: row.ages(),
@@ -429,6 +436,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let typed = R::from_obj(obj);
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
+    row.pods = typed.pods(obj);
     row.uid.clone_from(&obj.meta().uid);
     row.labels = bounded_labels(obj.meta().labels.as_ref());
     mark_deleted(&mut row, obj.meta());

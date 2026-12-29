@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, LabelSelectorRequirement};
 use kube::core::{Expression, Selector, SelectorExt};
 
+use super::services::MAX_SELECTOR_LABELS;
 use super::{ShellCommand, bounded, filtered_command};
 
 fn name_matches(name: &str, query: &str) -> bool {
@@ -68,6 +70,28 @@ pub fn filtered_list(base: ShellCommand, text: &str) -> ShellCommand {
         RowFilter::Labels(selector) => base.then(" -l").word(&selector.to_string()),
         RowFilter::Name(_) | RowFilter::Unfinished => filtered_command(base, text),
     }
+}
+
+// The selector as a list of pods can use it: cleaned and cut like the labels of a row, which it is
+// compared with. None when it is empty (it would take every pod), too big, or has an unknown operator.
+pub(super) fn usable_selector(selector: &LabelSelector) -> Option<Selector> {
+    let rules = selector.match_expressions.as_deref().unwrap_or_default();
+    let values = |r: &LabelSelectorRequirement| r.values.as_ref().map_or(1, |v| v.len().max(1));
+    let labels = selector.match_labels.as_ref().map_or(0, BTreeMap::len);
+    let size = labels + rules.iter().map(values).sum::<usize>();
+    if !(1..=MAX_SELECTOR_LABELS).contains(&size) {
+        return None;
+    }
+    let cleaned = |r: &LabelSelectorRequirement| LabelSelectorRequirement {
+        key: bounded(&r.key),
+        operator: r.operator.clone(),
+        values: (r.values.as_ref()).map(|all| all.iter().map(|v| bounded(v)).collect()),
+    };
+    let cleaned = LabelSelector {
+        match_labels: Some(bounded_labels(selector.match_labels.as_ref())),
+        match_expressions: Some(rules.iter().map(cleaned).collect()),
+    };
+    Selector::try_from(cleaned).ok()
 }
 
 pub(super) fn bounded_labels(

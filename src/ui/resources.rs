@@ -10,11 +10,12 @@ use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap}
 use super::failure::{NO_LOGIN, retrying};
 use super::pods::draw_picker;
 use super::{
-    MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, format_age, inset, no_match_lines,
-    popup_block, selectable_table, tab_row, titled_block,
+    MARKER_WIDTH, NAMESPACE_HINT, PODS_HINT, WIDE, draw_message, draw_scrollbar, fit_text,
+    format_age, inset, no_match_lines, popup_block, selectable_table, tab_row, titled_block,
 };
 use crate::app::{
-    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, pods_behind, visible_rows,
+    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, offers_pods_of, pods_behind,
+    visible_rows,
 };
 use crate::k8s::{
     Fact, KindEntry, KindId, KindLoaded, Mark, RowFilter, ShellCommand, TableRow, columns,
@@ -250,7 +251,7 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
         return vec!["esc close", "? help", "q quit"];
     }
     let (r, kind) = (&app.resources, entry(app.resources.kind));
-    let namespace = kind.namespaced.then_some("n namespace");
+    let namespace = kind.namespaced.then_some(NAMESPACE_HINT);
     let mut keys = vec!["←/→ kind", GROUP_HINT];
     match kind_state(r) {
         Some(KindLoaded::Ready(_)) | None => {
@@ -259,6 +260,7 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
             keys.push("/ filter");
             keys.extend(namespace);
             keys.extend((!r.row_filter.is_empty()).then_some("esc clear filter"));
+            keys.extend(offers_pods_of(app).then_some(PODS_HINT));
         }
         Some(KindLoaded::Denied { .. }) => {
             keys.extend(namespace);

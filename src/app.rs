@@ -33,6 +33,7 @@ mod guard;
 mod login;
 mod logs;
 mod owner;
+mod pods_of;
 mod reports;
 mod resources;
 mod scale;
@@ -84,6 +85,10 @@ pub use logs::{
 };
 use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
+#[cfg(test)]
+pub use pods_of::tests as pods_of_tests;
+pub use pods_of::{PodPick, PodsOf, offers_pods_of, pod_filter, pod_scope};
+use pods_of::{leave_pods_of, open_pods_of};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
     certificates_unread, judged_ingresses, no_cert_manager, open_rows, out_of_date,
@@ -245,6 +250,8 @@ pub struct App {
     pub relist: bool,
     pub scope: Option<String>,
     pub filter: String,
+    // Pods shows only those of one object, with a filter of its own; `filter` and `scope` wait.
+    pub pods_of: Option<PodsOf>,
     pub pod_sort: PodSort,
     pub node_filter: String,
     pub typing: bool,
@@ -360,10 +367,11 @@ pub fn findings_of<'a>(
 }
 
 pub fn in_scope(app: &App) -> impl Iterator<Item = &PodRow> {
-    let scope = app.scope.as_deref();
+    let (scope, of) = (pod_scope(app), app.pods_of.as_ref());
     app.pods
         .iter()
         .filter(move |p| scope.is_none_or(|ns| ns == p.namespace))
+        .filter(move |p| of.is_none_or(|of| of.pick.takes(p)))
 }
 
 // --- START FEATURE: pod-sort ---
@@ -394,7 +402,7 @@ fn sort_key(app: &mut App) {
 // --- END FEATURE: pod-sort ---
 
 pub fn visible_pods(app: &App) -> Vec<&PodRow> {
-    let filter = RowFilter::of(&app.filter);
+    let filter = RowFilter::of(pod_filter(app));
     let mut rows: Vec<&PodRow> = in_scope(app)
         .filter(|p| filter.takes(&p.name, &p.labels))
         .collect();
@@ -743,6 +751,8 @@ fn close(app: &mut App) {
         close_node(app);
     } else if app.detail || app.picker.is_some() || app.contexts.is_some() {
         (app.detail, app.picker, app.contexts) = (false, None, None);
+    } else if app.pods_of.is_some() && filter_mut(app).is_empty() {
+        leave_pods_of(app);
     } else if app.tab == Tab::Pods
         || (matches!(app.tab, Tab::Nodes | Tab::Resources) && !filter_mut(app).is_empty())
     {
@@ -762,7 +772,10 @@ fn filter_mut(app: &mut App) -> &mut String {
         (None, None, Some(view), _) => &mut view.search.text,
         (None, None, None, Tab::Resources) => &mut app.resources.row_filter,
         (None, None, None, Tab::Nodes) => &mut app.node_filter,
-        (None, None, None, _) => &mut app.filter,
+        (None, None, None, _) => match &mut app.pods_of {
+            Some(of) => &mut of.filter,
+            None => &mut app.filter,
+        },
     }
 }
 
@@ -887,7 +900,7 @@ fn pod_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('d') => open_describe(app),
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('/') => app.typing = true,
-        KeyCode::Char('n') => open_picker(app),
+        KeyCode::Char('n') if app.pods_of.is_none() => open_picker(app),
         KeyCode::Char('b') if app.overview.is_some() => sort_key(app),
         code => table_key(app, code, visible_pods(app).len()),
     }
@@ -936,12 +949,13 @@ fn table_key(app: &mut App, code: KeyCode, len: usize) {
 // Each tab's rows differ, so a new tab starts at its first row.
 fn tab_key(app: &mut App, code: KeyCode) {
     let tab = match code {
-        KeyCode::Char(c) => numbered(c).unwrap_or(app.tab),
-        KeyCode::Tab => tab_after(app.tab, 1),
-        KeyCode::BackTab => tab_after(app.tab, TABS.len() - 1),
-        _ => app.tab,
+        KeyCode::Char(c) => numbered(c),
+        KeyCode::Tab => Some(tab_after(app.tab, 1)),
+        KeyCode::BackTab => Some(tab_after(app.tab, TABS.len() - 1)),
+        _ => None,
     };
-    if tab != app.tab {
+    // Over the pods of an object, `3` is a way to all pods.
+    if let Some(tab) = tab.filter(|&tab| tab != app.tab || app.pods_of.is_some()) {
         go_to(app, tab);
     }
 }
@@ -950,6 +964,7 @@ fn go_to(app: &mut App, tab: Tab) {
     if app.tab == Tab::Analysis {
         close_reports(app);
     }
+    app.pods_of = None;
     app.drain.stale |= tab == Tab::Overview;
     (app.tab, app.selected) = (tab, 0);
     resume_view(app);
@@ -1351,6 +1366,7 @@ mod tests {
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
         assert!(a.node_filter.is_empty());
         assert_eq!(a.pod_sort, PodSort::Name);
+        assert!(a.pods_of.is_none());
         assert!(!a.typing && a.log.is_none(), "a search goes with its view");
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
         assert!(a.resources.rows.is_empty() && !a.resources.listed);
@@ -1943,6 +1959,13 @@ mod tests {
         a.filter = "web".into();
         a.node_filter = "worker".into();
         a.pod_sort = PodSort::Age;
+        a.pods_of = Some(PodsOf {
+            what: "Deployment lab/web".into(),
+            namespace: Some("lab".into()),
+            pick: PodPick::Labels(Default::default()),
+            filter: "x".into(),
+            back: (Tab::Resources, "lab/web".into()),
+        });
         a.typing = true;
         a.log = Some(failed_log());
         a.picker = Some(Picker { at: 0, name: None });

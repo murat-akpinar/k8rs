@@ -132,12 +132,13 @@ One table for every read key. A key listed under a state works only there, and a
 | `Shift+←` `Shift+→` | previous / next group, at the kind last seen there | Resources |
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
-| `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
+| `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) · go back from the pods of an object (its filter first) | popup, picker, view, filter, search, the pods of an object |
 | `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
-| `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
+| `n` | pick a namespace, or all | Pods, but not over the pods of an object; Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `b` | sort by restarts, then newest first, then by name again | Pods |
+| `P` | the pods of this object, in the Pods tab; `Esc` goes back | Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
@@ -151,7 +152,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `q` | quit | everywhere; inside the filter or search prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G` and `N`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G`, `N` and `P`. Nothing else is bound, so a new read key takes a letter outside this list.
 - **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
@@ -921,6 +922,89 @@ Newest first, the same two sizes:
   l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
+### The pods of an object (`P`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** `P` on a Deployment, StatefulSet, DaemonSet, Job or Service in Resources opens the Pods tab with the pods its selector matches, in the namespace of the object, whatever namespace is picked.
+
+- Every key of Pods works on the highlighted pod, the write keys too. Only `n` does nothing. The sort (`b`) applies.
+- `/` has a text of its own here. The filter and the namespace of Pods are not touched and are back afterwards.
+- `Esc` clears the `/` text first, then goes back to the same kind, filter and row of Resources. If the object is gone, the nearest row is selected.
+- `1`–`6`, `Tab`, `Shift+Tab` and a context switch end it too. `3` shows all pods, although the tab is already Pods.
+- By labels, as `kubectl get pods -l`: pods of another workload with the same labels are in the list, and the title says whose labels they are. Finished pods are listed, so there can be more than the `Pods` number of a Service, which leaves them out.
+- A `/` text with a `=` joins the selector in one `-l`, because kubectl reads only the last `-l`. `-l` stands before `--sort-by`.
+- `P` is not offered without a selector, with an empty one, with more than 64 labels and values, with an operator k8rs does not know, for an `ExternalName` Service, and while the pod list cannot speak for the namespace (not read yet, refused, or of another namespace).
+- The key line and the top border say `esc back` where Pods says `n namespace`, and `esc clear` while there is a `/` text. In Resources `P pods` is the last hint and the first to go.
+- The columns are as wide as the pods of the object need, not all pods.
+
+The pods of `lab/web`, captured on `kind-k8rs`, 80×24 and 120×36 (empty rows left out):
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────╮
+│ NAMESPACE NAME                 READY STATUS  RESTARTS      AGE               │
+│▶lab       web-694d96cbdc-54k2b 1/1   Running 1 (4h44m ago) 17h               │
+│ lab       web-694d96cbdc-87lkf 1/1   Running 1 (4h44m ago) 17h               │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab -l app=web                            kubectl parity
+  l logs  d describe  y YAML  ⏎ detail  / filter  esc back  ? help  q quit
+```
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0  ns lab        read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────────────────────── / filter · esc back ─╮
+│ NAMESPACE NAME                 READY STATUS  RESTARTS      AGE                                                       │
+│▶lab       web-694d96cbdc-54k2b 1/1   Running 1 (4h44m ago) 17h                                                       │
+│ lab       web-694d96cbdc-87lkf 1/1   Running 1 (4h44m ago) 17h                                                       │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab -l app=web                                                                    kubectl parity
+  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   ? help   q quit
+```
+
+The help over them, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────╮
+│ NAMESPACE NAME                 READY STATUS  RESTARTS      AGE               │
+│▶lab       w╭─ Keys ─────────────────────────────────────────────╮            │
+│ lab       w│  Everywhere                                        │            │
+│            │  1-6 · Tab         switch tab                      │            │
+│            │  j k · ↑ ↓ · g G   move · first / last row         │            │
+│            │  x                 switch context                  │            │
+│            │  r                 try again after a failure       │            │
+│            │  ? · q             help · quit                     │            │
+│            │  On Pods                                           │            │
+│            │  Enter             open detail                     │            │
+│            │  Esc               clear filter / back             │            │
+│            │  /                 filter by name                  │            │
+│            │  l                 logs of the selected pod        │            │
+│            │  d · y             describe · YAML                 │            │
+│            ╰────────────────────────────────────────────────────╯            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -n lab -l app=web                            kubectl parity
+  ? close help  q quit
+```
+
+Without a pod the block says `No pod matches Deployment lab/web.` and `esc  go back`; while the pod list is out of date also `The pod list is out of date, so one may be missing.` The key line of Resources at 120 columns, on a Deployment:
+
+```text
+  ←/→ kind   ⇧←/→ group   j/k move   d describe   y YAML   / filter   n namespace   esc clear filter   ? help   q quit
+```
+
 ## Problems (tab 4)
 
 Everything the rules flag, and nothing healthy, in one list. The rules are the ones in `src/rules.rs`; this file fixes only how they look. A row is `× namespace/pod[/container]  STATUS · one-line why`:
@@ -1298,7 +1382,7 @@ Events denied (403):
 
 ## Help popup (`?`)
 
-The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
+The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With more than 9 own keys `/` and `n` share a row, and in Resources then `← →` and `Shift+← →` too. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
 
 A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x` or `r` there. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
 
@@ -1306,7 +1390,8 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 |---|---|
 | Overview | no own group |
 | `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
-| `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them |
+| `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them · `P` pods of this object, where it works |
+| `On Pods`, over the pods of an object | the keys of Pods without `n`; `Esc` clear filter / back |
 | `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |

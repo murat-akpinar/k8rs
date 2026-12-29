@@ -8,15 +8,18 @@ use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, 
 use super::problems::{sentence, wrap};
 use super::resources::TITLE_FRAME;
 use super::{
-    MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
-    fit_popup, fit_text, format_age, height, no_match_lines, popup_block, popup_chrome,
-    selectable_table, titled_block,
+    MARKER_WIDTH, NAMESPACE_HINT, PopupText, WIDE, back_hint, draw_filter_prompt, draw_message,
+    draw_popup, draw_scrollbar, fit_popup, fit_text, format_age, height, no_match_lines,
+    popup_block, popup_chrome, selectable_table, titled_block,
 };
 use crate::app::{
-    App, Picker, PodSort, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
-    visible_pods,
+    App, Picker, PodPick, PodSort, findings_of, in_scope, namespaces, owner_text, picker_row,
+    pod_filter, pod_object, pod_scope, visible_pods,
 };
-use crate::k8s::{Health, PodRow, ShellCommand, filtered_list, named_command};
+use crate::k8s::{
+    Health, PodRow, RowFilter, ShellCommand, filtered_command, filtered_list, named_command,
+    strip_control,
+};
 use crate::rules::{Finding, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -94,7 +97,7 @@ fn scope_text(scope: Option<&str>) -> String {
 }
 
 fn title(app: &App, shown: usize, total: usize) -> String {
-    let count = if app.filter.is_empty() {
+    let count = if pod_filter(app).is_empty() {
         total.to_string()
     } else {
         format!("{shown} of {total} match")
@@ -104,8 +107,11 @@ fn title(app: &App, shown: usize, total: usize) -> String {
         PodSort::Restarts => " · by restarts",
         PodSort::Age => " · newest first",
     };
-    let scope = scope_text(app.scope.as_deref());
-    format!("Pods · {scope} · {count}{sort}")
+    let whose = match &app.pods_of {
+        Some(of) => format!("of {}", of.what),
+        None => scope_text(app.scope.as_deref()),
+    };
+    format!("Pods · {whose} · {count}{sort}")
 }
 
 // kubectl sorts the other way round, and by the first container only (docs/screens.md).
@@ -122,21 +128,45 @@ pub(super) fn command(app: &App) -> ShellCommand {
     match pods.get(app.selected) {
         _ if app.picker.is_some() => "kubectl get namespaces".into(),
         Some(p) if app.detail => describe_command(p),
-        _ => {
-            let base = match app.scope.as_deref() {
-                None => "kubectl get pods -A".into(),
-                scope => ShellCommand::from("kubectl get pods").namespace(scope),
-            };
-            filtered_list(base.then(sort_flag(app.pod_sort)), &app.filter)
-        }
+        _ => list_command(app),
     }
+}
+
+fn list_command(app: &App) -> ShellCommand {
+    let base = match pod_scope(app) {
+        None => "kubectl get pods -A".into(),
+        scope => ShellCommand::from("kubectl get pods").namespace(scope),
+    };
+    let (sort, text) = (sort_flag(app.pod_sort), pod_filter(app));
+    let Some(PodPick::Labels(selector)) = app.pods_of.as_ref().map(|of| &of.pick) else {
+        return filtered_list(base.then(sort), text);
+    };
+    // kubectl reads only the last `-l`, so a label filter joins the selector.
+    let mut selector = selector.clone();
+    let name = match RowFilter::of(text) {
+        RowFilter::Labels(more) => {
+            selector.extend(more);
+            ""
+        }
+        RowFilter::Name(_) | RowFilter::Unfinished => text,
+    };
+    let labels = strip_control(&selector.to_string());
+    filtered_command(base.then(" -l").word(&labels).then(sort), name)
+}
+
+fn border_hint(app: &App) -> String {
+    let other = match app.pods_of {
+        Some(_) => back_hint(app),
+        None => NAMESPACE_HINT,
+    };
+    format!(" / filter · {other} ")
 }
 
 pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp) {
     let t = &app.theme;
     let pods = visible_pods(app);
-    let hint = (area.width >= WIDE).then_some(" / filter · n namespace ");
-    let reserved = hint.map_or(0, |text| text.chars().count() + 1);
+    let hint = (area.width >= WIDE).then(|| border_hint(app));
+    let reserved = hint.as_ref().map_or(0, |text| text.chars().count() + 1);
     let room = usize::from(area.width).saturating_sub(TITLE_FRAME + reserved);
     let title = title(app, pods.len(), in_scope(app).count());
     let mut block = titled_block(fit_text(&title, room), t);
@@ -146,15 +176,19 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let prompt = app.typing || !app.filter.is_empty();
+    let filter = pod_filter(app);
+    let prompt = app.typing || !filter.is_empty();
     let body = Rect {
         height: inner.height.saturating_sub(u16::from(prompt)),
         ..inner
     };
     let rows: Vec<(&PodRow, Cells)> = pods.iter().map(|&p| (p, cells(p, now))).collect();
     let room = usize::from(body.width).saturating_sub(MARKER_WIDTH);
-    // Sized from every pod, so filtering or an empty namespace does not move the columns.
-    let all: Vec<Cells> = app.pods.iter().map(|p| cells(p, now)).collect();
+    // Sized from every pod (of the object), so filtering or an empty namespace does not move the columns.
+    let all: Vec<Cells> = match &app.pods_of {
+        Some(_) => in_scope(app).map(|p| cells(p, now)).collect(),
+        None => app.pods.iter().map(|p| cells(p, now)).collect(),
+    };
     let widths = widths(&all, room);
     draw_table(frame, body, app, &rows, &widths);
     let rows_room = usize::from(body.height.saturating_sub(1));
@@ -165,7 +199,7 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
         draw_empty(frame, body, app);
     }
     if prompt {
-        draw_filter_prompt(frame, inner, (&app.filter, app.typing), t);
+        draw_filter_prompt(frame, inner, (filter, app.typing), t);
     }
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
         draw_detail(frame, inner, app, pod);
@@ -211,8 +245,16 @@ fn spoken_list(items: &[String]) -> String {
 
 fn empty_lines(app: &App, width: usize) -> Vec<(String, bool)> {
     let loaded = "The list is loaded; there is just nothing running here.";
-    if !app.filter.is_empty() {
-        return no_match_lines("pod", &app.filter);
+    let filter = pod_filter(app);
+    if !filter.is_empty() {
+        return no_match_lines("pod", filter);
+    }
+    if let Some(of) = &app.pods_of {
+        let stale = "The pod list is out of date, so one may be missing.";
+        let mut lines = vec![(format!("No pod matches {}.", of.what), true)];
+        lines.extend(app.pods_error.as_ref().map(|_| (stale.into(), false)));
+        lines.extend([(String::new(), false), ("esc  go back".into(), false)]);
+        return lines;
     }
     let Some(ns) = &app.scope else {
         return vec![

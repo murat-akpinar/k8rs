@@ -155,6 +155,7 @@ list protects a context: writes stay off there until you type its name.
 | `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources |
 | `n` | pick a namespace, or all | Pods, Resources |
 | `b` | sort by restarts, newest first, or by name | Pods |
+| `P` | the pods of this object, `Esc` goes back | Deployments, StatefulSets, DaemonSets, Jobs, Services |
 | `l` | logs | a pod in Pods or Problems |
 | `d` | describe | Nodes, Pods, Problems, most kinds in Resources |
 | `y` | YAML | Nodes, Pods, Problems, most kinds in Resources |

@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
 use k8s_openapi::api::core::v1::{Pod, Service, ServicePort, ServiceSpec};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::jiff::Timestamp;
+use kube::core::Selector;
 
 use super::bounded;
 use super::kinds::KindRow;
+use super::label_filter::usable_selector;
 use super::pods::condition_true;
 use super::summary::{self, Summary};
 
@@ -146,6 +149,12 @@ impl KindRow for ServiceRow {
     }
     fn selector(&self) -> Option<PodSelector> {
         self.selector.clone()
+    }
+    fn pods(&self, _: &Self::Obj) -> Option<Selector> {
+        usable_selector(&LabelSelector {
+            match_labels: Some(self.selector.as_ref()?.labels.clone()),
+            match_expressions: None,
+        })
     }
 }
 // --- END FEATURE: service-row ---

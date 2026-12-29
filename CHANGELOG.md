@@ -172,6 +172,7 @@
 - Filter pods and nodes by label
 - Filter the Resources tables by label
 - Sort the pods by restarts or age
+- Open the pods of a workload or a Service
 
 ### Fixes
 

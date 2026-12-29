@@ -35,8 +35,8 @@ use ratatui::widgets::{
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, restart_owner,
-    selected_subject, shown_status, undo_offer, visible_nodes,
+    offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, pod_filter, pod_scope,
+    restart_owner, selected_subject, shown_status, undo_offer, visible_nodes,
 };
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::theme::Theme;
@@ -286,7 +286,8 @@ fn scope(app: &App) -> Option<&str> {
         Tab::Resources => entry(app.resources.kind).namespaced,
         // The reports ignore the namespace picked on Pods.
         Tab::Analysis => app.fallback.is_some(),
-        Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => true,
+        Tab::Pods => return pod_scope(app),
+        Tab::Overview | Tab::Nodes | Tab::Problems => true,
     };
     app.scope.as_deref().filter(|_| scoped)
 }
@@ -912,6 +913,10 @@ const DRAIN_HINT: &str = "i drain";
 const APPROVE_HINT: &str = "a approve";
 const MOVE_HINT: &str = "j/k move";
 const DETAIL_HINT: &str = "⏎ detail";
+const NAMESPACE_HINT: &str = "n namespace";
+const BACK_HINT: &str = "esc back";
+const CLEAR_HINT: &str = "esc clear";
+const PODS_HINT: &str = "P pods";
 
 // The write keys of the row, after its read keys.
 fn write_hints(app: &App) -> impl Iterator<Item = &'static str> {
@@ -958,6 +963,11 @@ fn hints(app: &App) -> Vec<&'static str> {
     if let Some(at) = hints.iter().position(|h| *h == DETAIL_HINT) {
         hints.splice(at + 1..at + 1, write_hints(app));
     }
+    if app.pods_of.is_some()
+        && let Some(at) = hints.iter().position(|h| *h == NAMESPACE_HINT)
+    {
+        hints[at] = back_hint(app);
+    }
     if let Some(at) = hints.iter().position(|h| *h == MOVE_HINT)
         && offers_approve(app)
     {
@@ -968,6 +978,15 @@ fn hints(app: &App) -> Vec<&'static str> {
         hints.insert(0, RETRY_HINT);
     }
     hints
+}
+
+// What `Esc` does over the pods of an object.
+fn back_hint(app: &App) -> &'static str {
+    if pod_filter(app).is_empty() {
+        BACK_HINT
+    } else {
+        CLEAR_HINT
+    }
 }
 
 // No popup, view, picker or prompt is open, so the keys are the tab's own.
@@ -1018,7 +1037,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "y YAML",
             DETAIL_HINT,
             "/ filter",
-            "n namespace",
+            NAMESPACE_HINT,
             "j/k move",
             "? help",
             "q quit",
@@ -1031,11 +1050,13 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
 const RETRY_HINT: &str = "r try again";
 const KEY_LINE_TAIL: [&str; 3] = ["? help", "? close help", "q quit"];
 
-// A line that is too wide gives up the group hint first (docs/screens.md), then hints from the right.
+// A line that is too wide gives up `P pods` first, then the group hint (docs/screens.md), then hints
+// from the right.
 fn fit_hints(hints: &[&str], width: usize, sep: &str) -> String {
-    let all = hints.join(sep);
-    if all.chars().count() <= width {
-        return all;
+    let older: Vec<&str> = hints.iter().copied().filter(|h| *h != PODS_HINT).collect();
+    let whole = [hints.join(sep), older.join(sep)];
+    if let Some(line) = whole.into_iter().find(|l| l.chars().count() <= width) {
+        return line;
     }
     let hints: Vec<&str> = hints
         .iter()
@@ -6281,5 +6302,210 @@ mod tests {
         keys(&mut app, "/tick");
         push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
         assert_eq!(help_group(&mut app).1, ["Esc", "v", "/", "n · N"]);
+    }
+
+    use crate::app::pods_of_tests::{on_web as on_deployment, over_web};
+
+    fn dollar(app: &App) -> String {
+        command(app).to_string()
+    }
+
+    fn key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        crate::app::handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn the_pods_of_an_object_say_whose_they_are_at_both_sizes() {
+        let mut app = over_web();
+        app.read_only = true;
+        let narrow = screen(80, 24, &app);
+        assert!(
+            narrow[0].contains("dev · v1.37.0  ns lab "),
+            "{}",
+            narrow[0]
+        );
+        assert!(narrow[3].starts_with("╭─ Pods · of Deployment lab/web · 3 ──"));
+        assert!(narrow[4].starts_with("│ NAMESPACE NAME  READY STATUS    RESTARTS AGE"));
+        assert!(narrow[5].starts_with("│▶lab       web-1 "), "{}", narrow[5]);
+        assert!(narrow[22].starts_with(" $ kubectl get pods -n lab -l app=web  "));
+        assert_eq!(
+            narrow[23].trim_end(),
+            "  l logs  d describe  y YAML  ⏎ detail  / filter  esc back  ? help  q quit"
+        );
+        let wide = screen(120, 36, &app);
+        assert!(wide[3].ends_with(" / filter · esc back ─╮"), "{}", wide[3]);
+        assert_eq!(
+            wide[35].trim_end(),
+            "  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   ? help   q quit"
+        );
+        press(&mut app, '/');
+        press(&mut app, '2');
+        enter(&mut app);
+        let wide = screen(120, 36, &app);
+        assert!(wide[3].starts_with("╭─ Pods · of Deployment lab/web · 1 of 3 match ─"));
+        assert!(wide[3].ends_with(" / filter · esc clear ─╮"));
+        assert!(wide[35].contains("/ filter   esc clear   j/k move"));
+        assert!(wide.iter().any(|r| r.contains("│ / 2 ")));
+        press(&mut app, 'b');
+        assert!(screen(120, 36, &app)[3].contains(" · 1 of 3 match · by restarts ─"));
+    }
+
+    #[test]
+    fn the_command_of_an_objects_pods_has_one_l_before_the_sort_and_the_grep() {
+        let mut app = over_web();
+        let filter = |app: &mut App, text: &str| {
+            app.pods_of.as_mut().expect("the pods of an object").filter = text.into();
+        };
+        for (text, end) in [
+            ("", "-l app=web"),
+            ("front", "-l app=web | grep -i front"),
+            ("tier=front", "-l 'app=web,tier=front'"),
+            ("=x", "-l app=web | grep -i '=x'"),
+        ] {
+            filter(&mut app, text);
+            assert_eq!(dollar(&app), format!("kubectl get pods -n lab {end}"));
+        }
+        filter(&mut app, "front");
+        app.pod_sort = crate::app::PodSort::Age;
+        assert_eq!(
+            dollar(&app),
+            "kubectl get pods -n lab -l app=web --sort-by=.metadata.creationTimestamp | grep -i front"
+        );
+        filter(&mut app, "");
+        app.detail = true;
+        assert_eq!(dollar(&app), "kubectl describe pod web-1 -n lab");
+    }
+
+    #[test]
+    fn a_selector_with_expressions_is_quoted_in_the_command() {
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+        let selector: LabelSelector = from_value(json!({"matchLabels": {"app": "a; rm b"},
+            "matchExpressions": [{"key": "t", "operator": "NotIn", "values": ["x", "y"]},
+                {"key": "old", "operator": "DoesNotExist"}]}))
+        .unwrap();
+        let mut app = over_web();
+        app.pods_of.as_mut().expect("the pods of an object").pick =
+            crate::app::PodPick::Labels(selector.try_into().unwrap());
+        assert_eq!(
+            dollar(&app),
+            "kubectl get pods -n lab -l 'app=a; rm b,t notin (x,y),!old'"
+        );
+    }
+
+    #[test]
+    fn an_object_without_a_pod_says_so_and_how_to_go_back() {
+        let mut app = on_deployment();
+        app.selected = 0;
+        press(&mut app, 'P');
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains(" No pod matches Deployment lab/api. "),
+            "{all}"
+        );
+        assert!(all.contains(" esc  go back "), "{all}");
+        assert!(!all.contains("out of date"), "{all}");
+        app.pods_error = Some(Failure {
+            kind: ApiFailure::Unreachable,
+            text: "x".into(),
+        });
+        let all = screen(80, 24, &app).join("\n");
+        let stale = " The pod list is out of date, so one may be missing. ";
+        assert!(all.contains(stale), "{all}");
+        app.pods_error = None;
+        press(&mut app, '/');
+        press(&mut app, 'x');
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("No pod name contains \"x\"."), "{all}");
+    }
+
+    #[test]
+    fn p_is_the_last_hint_of_resources_and_the_first_to_go() {
+        let without = |app: &App, width| {
+            let line = screen(width, 36, app)[35].trim_end().to_owned();
+            line.replace("   P pods", "").replace("  P pods", "")
+        };
+        let bare = |mut app: App| {
+            app.resources.rows.iter_mut().for_each(|r| r.pods = None);
+            app
+        };
+        for (kind, read_only) in [
+            (crate::k8s::KindId::Deployment, true),
+            (crate::k8s::KindId::Deployment, false),
+            (crate::k8s::KindId::Service, true),
+        ] {
+            for filter in ["", "web"] {
+                let set = |mut app: App| {
+                    (app.resources.kind, app.read_only) = (kind, read_only);
+                    app.resources.row_filter = filter.into();
+                    app.selected = 0;
+                    app
+                };
+                let (with, old) = (set(on_deployment()), set(bare(on_deployment())));
+                assert!(crate::app::offers_pods_of(&with) && !crate::app::offers_pods_of(&old));
+                for width in 80..=200 {
+                    assert_eq!(
+                        without(&with, width),
+                        without(&old, width),
+                        "{kind:?} {width}"
+                    );
+                }
+                assert!(screen(200, 36, &with)[35].contains("   P pods   ? help   q quit"));
+            }
+        }
+        let mut app = on_deployment();
+        app.read_only = true;
+        assert!(screen(120, 36, &app)[35].contains("n namespace   P pods   ? help"));
+    }
+
+    // Also in write mode, whose closing note is another one.
+    fn own_keys(app: &mut App) -> Vec<String> {
+        let rows = help_rows(app, 80, 24);
+        let own = rows.iter().skip_while(|r| !r.starts_with("  On ")).skip(1);
+        let key = |r: &String| r.trim().split("  ").next().unwrap_or("").to_owned();
+        own.map(key).collect()
+    }
+
+    #[test]
+    fn the_help_names_p_and_over_the_pods_of_an_object_no_n() {
+        let mut app = on_deployment();
+        let rows = help_rows(&mut app, 80, 24);
+        for row in [
+            "  ← → · Shift+← →   kind · group, previous / next",
+            "  / · n             filter · pick namespace, or all",
+            "  P                 pods of this object",
+            "  m                 edit, shows hidden values",
+        ] {
+            assert!(rows.iter().any(|r| r == row), "{row}: {rows:#?}");
+        }
+        assert_eq!(own_keys(&mut app).len(), 9);
+        app.read_only = true;
+        assert_eq!(
+            help_group(&mut app).1.join("|"),
+            "← →|Shift+← →|Enter|Esc|/|n|d · y|P"
+        );
+        for read_only in [true, false] {
+            let mut app = over_web();
+            key(&mut app, ratatui::crossterm::event::KeyCode::Down);
+            app.read_only = read_only;
+            let writes = if read_only {
+                ""
+            } else {
+                "|e · w|t · s|m|Delete"
+            };
+            let own = own_keys(&mut app).join("|");
+            assert_eq!(own, format!("Enter|Esc|/|l|d · y{writes}"));
+            let rows = help_rows(&mut app, 80, 24);
+            let esc = "  Esc               clear filter / back";
+            assert!(rows.iter().any(|r| r == esc), "{rows:#?}");
+            assert!(!rows.iter().any(|r| r.contains("namespace")), "{rows:#?}");
+            key(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+            press(&mut app, '3');
+            app.filter.clear();
+            app.scope = None;
+            let rows = help_rows(&mut app, 80, 24).join("\n");
+            assert!(rows.contains("pick namespace"), "{rows}");
+            assert!(rows.contains("close popup / clear filter"), "{rows}");
+        }
     }
 }
