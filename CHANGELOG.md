@@ -63,6 +63,7 @@
 - Add screenshots to both READMEs and show all six tabs in the gif
 - Explain why, first run, safety and the test cluster in both READMEs
 - Say that k8rs is still being developed in both READMEs
+- Plan the boxes of phase 7
 
 ### Features
 

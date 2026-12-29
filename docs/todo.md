@@ -2909,30 +2909,283 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - `src/ops.rs`: `apply` gets a body that is not a Kubernetes answer: 200 and 502 with HTML, 504 with other JSON; each is `NO_ANSWER`, never done or not done. Today `a_refused_write_is_recorded_and_never_sent_again` has only JSON with a `message`.
   - Acceptance: both tests are in and green; no change outside the tests (green from the start: they pin what the code does)
 
-- [ ] Plan this phase
-  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
-  - Acceptance (manual): the user approved the boxes of this phase
+- **For every box of this phase** (planned 2026-12-29)
+  - `docs/screens.md` first, then the failing test, then the code. In the same commit: `docs/MAP.md`, and the key tables of `README.md` and `README_TR.md` when a key is new or works in a new place.
+  - Read-only: no call in `src/ops.rs`, no new package, no new request to the API server.
+  - The mockups below show what is new; the box puts the captured 120×36 and 80×24 screens into `docs/screens.md`.
+  - No box but "Name the new keys" changes what an older test expects. If an older test fails and is not listed there, stop and ask.
+  - Everything that is set (search, filter, sort, pods of an object, the `:` box) has a test for each way it is undone, a context switch included (`every_store_filled`, `a_context_switch_clears_every_store_and_keeps_the_counters`, `src/app.rs`).
 
-- [ ] Search in the log, describe and YAML views
-  - `/` in an open view: matches marked, next and previous. Hidden values are never matched, or the search would give them away.
+- [ ] Search in an open log
+  - Why: a log view holds up to 5000 lines and can only be scrolled. This box also makes the parts the next two boxes use.
+  - Uses: `App.typing`, `filter_mut`, `set_filter`, `filter_key`, `handle_paste`, `close` (`src/app.rs`); `LogView`, `log_rows`, `log_key`, `scroll_up`, `restart` (`src/app/logs.rs`); `LogBuffer::lines`, `dropped` (`src/k8s/logs.rs`); `draw_prompt` (`src/ui/pods.rs`), `fit_text` (`src/ui.rs`), `Theme.selected` (`src/theme.rs`); `assert_linear` (tests)
+  - Produces: `src/app/search.rs`, marker `search-view`:
+    - `Search { text: String, line: Option<u64> }` (`Default`), a field of `LogView`, so it goes with the view
+    - `match_ranges(text: &str, query: &str) -> Vec<Range<usize>>`: ignores case, byte positions of `text`, no overlaps, empty for an empty query
+    - `next_match(matches: &[u64], from: u64, forward: bool) -> Option<u64>`: wraps around
+    - `open_search(app: &mut App) -> Option<&mut Search>` and `clear_search(app: &mut App) -> bool` (true when there was one)
+    - in `src/ui.rs`: `marked_line(text, query, width, style, t) -> Line` (matches in `Theme.selected`; the same as `fit_text` for an empty query) and `draw_prompt(frame, inner, text, typing, note, t)`, moved from `src/ui/pods.rs`
+  - Produces: a line in "v2 read scope" of `docs/PROJECT.md`: "Find and move around: works when `/` searches an open log, describe or YAML view and never matches a hidden value; `/` filters Pods, Nodes and Resources by name or label; a workload, Service, node or ServiceAccount opens its pods and `Esc` comes back; Pods sort by restarts or age; describe of a ConfigMap and a claim names the pods that use it; and `:` opens a kind by its name."
+  - Keys: `/` opens the prompt; in it `↑` `↓` go to the previous / next match, `Enter` keeps the search, `Esc` clears it. After `Enter`: `n` next, `N` previous, `/` edits the text, the first `Esc` clears, the second closes the view. Free: `log_key` binds `k j g G f p c r` (`src/app/logs.rs:314-329`), `n` is a table key only (`src/app.rs:811`, `src/app/resources.rs:227`), and `N` is bound nowhere in `src`. `docs/screens.md:136-137` name `/` and `n` for Pods and Resources only.
+  - How it works
+    - Plain text, not a pattern. A line that matches counts once: `3 of 12 lines`; while no line is current, `12 lines`.
+    - While typing, the first match from the top of the window down is current; without one, the search starts again at the top. A match on screen does not scroll the view.
+    - A current match pauses following, as `k` does; `f` or `G` follow again. Clearing the search does not start following again.
+    - `line` is `dropped() + index`, so it stays on its text while old lines fall off. When it has been dropped, `n` goes on from the top of the window.
+    - Another container, the previous run or `r` keep the text and drop the current line.
+    - `▶` in the free first column marks the current line, so colour is not the only sign. A match right of the edge: the line starts with `…` a little before it.
+    - The prompt takes the last body row; `log_rows` takes it off, also with a 403 or login notice above.
+    - With the container list open `/` does nothing, and `Esc` closes the list first.
+  - Edge cases: `İ` and other letters whose lower case has another length; an empty log, or one still being read (`/` does nothing); a paste goes into the prompt (`handle_paste`); `set_filter` leaves `App.selected` alone while a view is open, or `Esc` would come back to another row.
+  - Screen text: `/ search` before `j/k scroll`; while typing `type to search   ⏎ keep   esc clear   ↑↓ previous / next`; with a kept search `n/N next / previous` first, and `esc clear search` instead of `esc close`, in the border too; without a match ` / zzz   no match`. The `$` line stays: all lines are still shown. No help row in this box: `help_in_a_view_leaves_out…` (`src/ui.rs:3208-3211`) lists the log keys exactly, so "Name the new keys" adds them.
+  - `docs/screens.md`: "Timestamps, search and `--since` are not offered" (2716) loses "search"; key table rows for `/`, `n`, `N`; the letter list (151) gets `N`; a "Search" part under Logs that the other two views refer to:
+    ~~~text
+    ╭─ Logs · lab/chatty · container c ───────────────────────────────── ○ paused ─╮
+    │ line 10139                                                                   ║
+    │▶line 10140                                                                   ║
+    │ line 10141                                                                   ║
+    │ / line 1014█   1 of 10 lines                                                 ║
+    ╰────────────────────────────────────────────────────────────────── esc clear ─╯
+     $ kubectl logs chatty -n lab -c c --tail=1000 -f                kubectl parity
+      type to search  ⏎ keep  esc clear  ↑↓ previous / next
+    ~~~
+  - Acceptance: tests that fail first, keys through `handle_key`: `/`, text, `Enter`, `n`, `N`, both `Esc`; `↑` `↓` in the prompt; the end of the list wraps; follow is paused, and `f` undoes it; a new view starts without a search; the row under the view is still selected after closing; `match_ranges("İx", "x")` is `[2..3]`; a match at column 300 is on screen at 80 columns
+  - Acceptance: `match_ranges` passes `assert_linear`; a draw with 5000 lines of 4 KiB is measured in a release build (`cargo test --locked --release`; a debug build is much slower and says nothing about the program people run) and written here, and over 50 ms the matches are kept in the view instead of being counted on each draw
+  - Acceptance: `tui-snapshot` of `lab/chatty` on `kind-k8rs`: while typing, kept, and without a match
+  - Decided by recommendation (unattended run), user to review:
+    - `n` / `N` as in `less` and vim (or `↑↓` only: but they scroll)
+    - marking, not hiding the other lines (or a filter: but the lines around a match explain it)
+    - the matching row in the title style of a selected row, no new colour
 
-- [ ] From an object to its pods
-  - Pods of the selected Deployment, StatefulSet, DaemonSet, Job, Service or node, as a filtered Pods tab; `Esc` goes back. From a pod to its owner is in Phase 6.
+- [ ] Search in the describe view
+  - Uses: `Search`, `match_ranges`, `next_match`, `open_search`, `clear_search`, `marked_line`, `draw_prompt` (box above); `describe_of`, `line_count`, `describe_key` (`src/app/describe.rs`); `lines`, `row_lines`, `event_lines` (`src/ui/describe.rs`)
+  - Produces: `DescribeView.search: Search`; `describe_texts(d: &Describe, events: &EventsState) -> Vec<String>` (`src/app/describe.rs`), one text per screen line, as many as `line_count`
+  - Keys: as in a log. Free: `describe_key` binds only `j k g G` and the arrows (`src/app/describe.rs:433-439`).
+  - How it works: the text is what `describe_of` gives, which holds no env value, command or ConfigMap value. An event's whole message counts, also the part cut with `…`; a match there is brought on screen as in a log.
+  - Edge cases: the view changes while a search is kept (an age, a new event): a current line that no longer matches loses its `▶`, and `n` goes on from there; `/` does nothing before the object has arrived.
+  - Screen text: `/ search` after `esc close` (`src/ui.rs:4536` expects that start of the line); help row `/` once there is text, `n · N` with a search.
+  - Acceptance: a failing test first for each key, for both `Esc`, and for `describe_texts(..).len() == line_count(..)` over a pod, a node and a ConfigMap
+  - Acceptance: a pod with `dummy-value-k8rs` in an env value, a command and a probe header, and a ConfigMap with it as a value: searching for it gives `no match`
+  - Acceptance: `tui-snapshot` of `lab/crash`, searching for `back`
+  - security-reviewer
 
-- [ ] Filter by label, and a filter on Nodes
-  - `/` matches names only (`name_matches`). `docs/screens.md` already says "Nodes later".
+- [ ] Search in the YAML view, which never matches a hidden value
+  - Why: a search that said "1 match" for a hidden value would give the value away, one letter at a time.
+  - Uses: the search parts of the log box; `YamlView`, `yaml_rows`, `row_count`, `line_at`, `yaml_key`, `restart` (`src/app/yaml.rs`); `YamlDoc.hidden`, `YamlLine` (`src/yaml.rs`); `yaml_lines`, `window` (`src/ui/yaml.rs`)
+  - Produces: `YamlView.search: Search`
+  - Keys: as in a log. Free: `yaml_key` binds only `j k g G v` and the arrows (`src/app/yaml.rs:173-183`).
+  - How it works
+    - Only `YamlDoc.lines` is searched. The hidden document never held the values (`yaml_doc`, `src/yaml.rs:444`), so there is nothing to leave out by hand. No list of matches is kept anywhere.
+    - `v` keeps the text and drops the current line. Hiding again throws the document away (`src/app/yaml.rs:185-187`), so until the hidden one arrives nothing matches.
+    - A match in a long line scrolls to the screen row it starts in; a match over two rows is marked in both. The part of a line over 4 KiB that is cut is not searched.
+  - Screen text: `/ search` before `j/k scroll`; without a match while values are hidden: ` / s3cret   no match · hidden values are not searched`. That note depends on `doc.hidden` and `reveal` only, never on the value. Help rows as in describe: `/` once there is text, `n · N` with a search (`src/ui.rs:3233` has a document without lines, so it stays).
+  - Acceptance: a failing test first: `dummy-value-k8rs` in an env value, a command, a ConfigMap value and an Ingress annotation gives no match while hidden, a match after `v`, and none right after the second `v`, both before and after the new document arrives
+  - Acceptance: the screen of a hidden view is the same for a search text that is a hidden value and for one of the same length that is not, apart from the typed text
+  - Acceptance: tests for each key, both `Esc`, a match in the third row of a wrapped line, a resize with a kept search
+  - Acceptance: `tui-snapshot` of `lab/app-settings`: `dummy` before `v`, after it, and hidden again
+  - security-reviewer
 
-- [ ] Sort the Pods table by restarts or age
-  - Sorts the value, never the text on screen: sorting text is behind most sorting bugs of k9s (PRIOR-ART F1).
+- [ ] Filter the nodes by name
+  - Why: `docs/screens.md:136` says "Nodes later, when clusters have many".
+  - Uses: `name_matches`, `filter_mut`, `close`, `table_len`, `row_keys`, `node_key` (`src/app.rs`); `selected_node` (`src/app/confirm.rs:390`), `node_subject` (`src/app/describe.rs:280`), `command` (`src/ui.rs:110`), `draw_nodes` (`src/ui/nodes.rs`), `draw_prompt`, `filtered_command` (`src/k8s/command.rs`)
+  - Produces: `App.node_filter: String`; `visible_nodes(app: &App) -> Vec<&NodeRow>` (`src/app.rs`)
+  - **What must not break:** `App.selected` counts the rows on screen, so a place that still reads `app.nodes.get(app.selected)` would cordon or drain another node. All places that index or draw it today: `src/app.rs` 492, 563, 792; `src/app/confirm.rs:393`; `src/app/describe.rs:282`; `src/ui.rs:110`; `src/ui/nodes.rs` 111-153. The ready number counts all nodes, also with a filter.
+  - Keys: `/`, and `Esc` clears. Free: `node_key` binds `d y o i` and the table keys (`src/app.rs:786-793`).
+  - How it works: as on Pods; the filter stays when the tab changes. `step_filtered` uses `table_len`. Column widths come from all nodes, so filtering does not move them.
+  - Screen text: title `Nodes · 1 of 3 match · 3/3 ready` with a filter, `Nodes · 3/3 ready` without one, as today; ` / filter ` in the top border from 120 columns; `No node name contains "zzz".` with `esc  clear the filter`; `$ kubectl get nodes -o wide | grep -i web`. "`/` and `n` are Pods keys" (`docs/screens.md:294`) is corrected.
+    ~~~text
+    ╭─ Nodes · 1 of 3 match · 3/3 ready ───────────────────────────────────────────╮
+    │ NAME     STATUS ROLES  AGE VERSION INTERNAL-IP EXTERNAL-IP                   │
+    │▶worker-2 Ready  <none> 5m  v1.37.0 172.18.0.4  <none>                        │
+    │ / er-2█                                                                      │
+    ╰──────────────────────────────────────────────────────────────────────────────╯
+     $ kubectl get nodes -o wide | grep -i er-2                      kubectl parity
+      type to filter  ⏎ keep filter  esc clear  ↑↓ move
+    ~~~
+  - Edge cases: the selected node stops matching or is deleted; no node matches, then `o`, `i`, `d`, `y`, `Enter` do nothing; the popup is open while the list changes.
+  - Acceptance: a failing test first: three nodes, a filter that leaves the third, then `o`, `i`, `d`, `y`, `Enter` and the `$` line all name the third
+  - Acceptance: undone by `Esc` in the prompt, `Esc` after `Enter`, and a context switch; the Pods filter is not touched; `grep -rPzl 'app\s*\.nodes\s*\.(get\(|iter\(\)\s*\.nth\()' src` prints nothing. Run it before the change too: it must name `src/app/confirm.rs`, `src/app/describe.rs`, `src/ui.rs` and `src/ui/nodes.rs`. `-z` lets it look over line ends; `app.drain.nodes`, the list of Drain safety, is another list and is not matched
+  - Acceptance: `tui-snapshot` on `kind-k8rs` with a match and without
+  - security-reviewer (which node a drain or cordon acts on)
 
-- [ ] Who uses this ConfigMap, claim or ServiceAccount?
-  - Pods that name it, as a section of describe. From the pod store, no new read.
+- [ ] Filter pods and nodes by label
+  - Why: a label is how Kubernetes groups pods, and `-l` is worth learning.
+  - Uses: `visible_pods`, `visible_nodes`, `PodRow`, `NodeRow`; `Selector`, `SelectorExt`, `Expression` of `kube::core` (the first two are in use in `src/k8s.rs:15`); `ShellCommand::word`, `filtered_command`
+  - Produces: `src/k8s/label_filter.rs`, marker `label-filter`:
+    - `enum RowFilter { Name(String), Labels(Selector), Unfinished }`, `RowFilter::of(text: &str) -> Self`, `RowFilter::takes(&self, name: &str, labels: &BTreeMap<String, String>) -> bool`
+    - `filtered_list(base: ShellCommand, text: &str) -> ShellCommand`: `-l …` for labels, else `filtered_command`
+    - `PodRow.labels` and `NodeRow.label_map: BTreeMap<String, String>`: for matching only, never drawn (`NodeRow.labels` stays what the popup draws). Keys and values go through `bounded` (`src/k8s.rs:348`), as all API text in a row. The match stays that of `kubectl -l`: a label the API server accepts has at most 317 characters in its key and 63 in its value, all plain ASCII, and `bounded` changes nothing below 400 (`MAX_ERROR_CHARS`). A test holds this with the longest key and value.
+  - Keys: none new; a text with `=` in the `/` prompt is a label filter.
+  - How it works
+    - `app=web`, `app==web`, `app!=web`; a comma means "and". Whole key and value, case counts, as in kubectl; `app!=web` also takes rows without `app` (`Expression::NotEqual`).
+    - `RowFilter::of` once per list, not once per row. `labels_match` is not used here: it copies and converts the selector for each row.
+    - Without a key (`=web`) nothing is shown and the screen says what is missing. A comma at the end is ignored, so the list does not go empty while the next label is typed.
+  - Screen text: `No pod has the label app=we.` / `No node has …` with `A label needs its whole value: app=web.` and `esc  clear the filter`; for `=web`: `Write a label as key=value.`; the empty prompt shows ` / █ a name, or a label: app=web` (muted). `$ kubectl get pods -A -l app=web`, `$ kubectl get nodes -o wide -l 'a!=b'`.
+  - Acceptance: a failing test first; a table of texts and labels, with a missing key, an empty value (`app=`), two labels, `!=`, upper case, spaces around the comma; the expected rows come from kubectl on `kind-k8rs` with the same `-l`
+  - Acceptance: a value `a; rm b` in the filter is quoted in the `$` line; the older name-filter tests stay as they are
+  - Acceptance: undone as the name filter, tested with a label text; `tui-snapshot` of `app=web` on Pods and `kubernetes.io/os=linux` on Nodes
+  - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - one prompt, told by `=` (or a second key such as `L`: one more key, and two filters to undo). A pod or node name cannot hold `=`.
+    - exact values (or part of a value: but then the `$` line would show other rows)
+    - no `in (a,b)` and no `key` alone; a text without `=` stays a name filter
+
+- [ ] Filter the Resources tables by label
+  - Uses: `RowFilter`, `filtered_list` (box above); `filter_rows`, `visible_rows`, `row_of` (`src/k8s/kinds.rs:423`), `gateway_row` (`src/k8s/gateway.rs:500`), `message`, `command` (`src/ui/resources.rs`)
+  - Produces: `TableRow.labels: BTreeMap<String, String>`, set in `row_of` and `gateway_row`, never drawn, keys and values through `bounded` as in the box above
+  - Keys: none new.
+  - Screen text: `No row has the label app=we.` with the same hint as on Pods; `$ kubectl get deployments -A -l app=web`. For Events the `-l` goes before `--sort-by`.
+  - Edge cases: Events are filtered like every other kind: their rows are made from the whole object (`row_of::<EventListRow>`, `src/main.rs:1367`). `slim_event`, which drops the labels, is only used for the describe view and the Problems store (`src/main.rs:492`, 1585). An RBAC name may hold `=`: such a name can then only be found by its other parts.
+  - Acceptance: a failing test first for one built-in kind, an event with a label and one Gateway API kind; the older `filter_rows` tests stay; undone by `Esc`, a kind change and a group change with a label text
+  - Acceptance: compared live with `kubectl get deployments -A -l …` and `kubectl get services -A -l …`; `tui-snapshot` of one
+
+- [ ] Sort the pods by restarts or age
+  - Why: "what restarts most" and "what is new" are the two questions a long pod list is read for.
+  - Uses: `visible_pods`, `pod_key`, `row_keys`, `keeping_selection` (`src/app.rs`); `PodRow.restarts: i32`, `last_restart`, `created` (`src/k8s/pods.rs:48-60`); `title`, `command` (`src/ui/pods.rs`)
+  - Produces: `enum PodSort { Name, Restarts, Age }` (`Default` = `Name`), `App.pod_sort`, `sort_pods(rows: &mut [&PodRow], by: PodSort)`, called only in `visible_pods`; marker `pod-sort`
+  - Keys: `b` (sort **b**y) on Pods: name → restarts → age → name. Free: `pod_key` binds `l d y / n` and the table keys (`src/app.rs:805-813`); `b` lost its meaning with the kind list (`docs/screens.md:1830`), and `src/app.rs:3188` only checks that it does nothing in Resources.
+  - How it works
+    - By value, never by the text on screen. Restarts: most first, then the latest restart, then namespace and name. Age: newest first, unknown last, then namespace and name.
+    - `b` goes to the first row. After that an update keeps the selected pod, wherever it moves.
+    - The sort stays when the tab changes, as the filter does.
+  - Screen text: title `Pods · all namespaces · 14 · by restarts` / `· newest first`, nothing for name. `$ kubectl get pods -A --sort-by=.metadata.creationTimestamp` and `$ kubectl get pods -A --sort-by='.status.containerStatuses[0].restartCount'`, before a `| grep`. `docs/screens.md` says that kubectl sorts the other way round and counts the first container only.
+  - Acceptance: a failing test first: restarts 9, 10 and 100 give 100, 10, 9; `5 (2m ago)` against `5 (1h ago)`; ages of 9m, 10h and none; ties by name
+  - Acceptance: undone by a third `b` and by a context switch; with a sort on, `l`, `d`, `Delete` and `Enter` act on the pod of the highlighted row; an update that moves the selected pod keeps it selected; `b` does nothing in the popup and is text in the prompt
+  - Acceptance: both `$` lines run on `kind-k8rs`, also with a pod that has no `containerStatuses`; what kubectl does there is written into `docs/screens.md`; `tui-snapshot` of both
+  - security-reviewer (which pod a write acts on)
+  - Decided by recommendation (unattended run), user to review: one key that goes round (or one key per column, as k9s: two more keys); the interesting end first, not kubectl's order
+
+- [ ] From a workload or a Service to its pods
+  - Why: "which pods are these?" now needs a look at the selector and a filter typed by hand.
+  - Uses: `in_scope`, `visible_pods`, `filter_mut`, `close`, `go_to`, `tab_key` (`src/app.rs`); `resources_key`, `ask_for_kind`, `visible_rows` (`src/app/resources.rs`); `row_of`, `KindRow`, `mark_deleted` (`src/k8s/kinds.rs`); `MAX_SELECTOR_LABELS`, `pod_selector` (`src/k8s/services.rs`); `PodRow.labels` (label box); `scope` (`src/ui.rs:281`)
+  - Produces:
+    - `KindRow::pods(&self, obj: &Self::Obj) -> Option<Selector>` (default `None`) and `TableRow.pods: Option<Selector>`, for Deployments, StatefulSets, DaemonSets, Jobs and Services. `TableRow.selector` stays what a Service's mark is made from.
+    - `App.pods_of: Option<PodsOf>`, `PodsOf { what: String, namespace: Option<String>, pick: PodPick, filter: String, back: (Tab, String) }`, `enum PodPick { Labels(Selector) }`; `open_pods_of(app)`, `leave_pods_of(app)`, `offers_pods_of(app) -> bool` in `src/app/pods_of.rs`, marker `pods-of`
+  - Keys: `P` on the row; `Esc` goes back. Free: no handler in `src` has `'P'`; `p` is the previous run of a log and "protect" (`docs/screens.md:144`, 173). `Enter` is taken by describe there (`docs/screens.md:133`).
+  - How it works
+    - The Pods tab with the pods the selector matches in the object's namespace, whatever namespace is picked. All Pods keys work, writes included, on the highlighted pod. `n` does nothing here.
+    - `/` filters inside it with a text of its own; the user's Pods filter and namespace are untouched and are back afterwards. The sort applies.
+    - `Esc`: first the `/` text, then back to the same tab, kind, filter and row. Going back uses `ask_for_kind`, which keeps the rows until the answer comes; `go_to` would empty the table and lose the row. If the object is gone, the nearest row is selected.
+    - `1`-`6`, `Tab`, `Shift+Tab` and a context switch end it. `3` does too, although the tab is already Pods: it shows all pods.
+    - Finished pods are listed, as kubectl does, so there can be more than the Service's `Pods` number.
+    - Not offered without a selector, with an empty one, with more than 64 labels or with an unknown operator.
+  - Screen text: title `Pods · of Deployment lab/web · 2`; the header shows `ns lab`; key line and top border say `esc back` instead of `n namespace`; `No pod matches Deployment lab/web.` with `esc  go back`; `$ kubectl get pods -n lab -l app=web`. The selector in the `$` line goes through `strip_control` and `word`. In Resources `P pods` is the last hint before `? help`, after `n namespace` and `esc clear filter` (`hints`, `src/ui/resources.rs:248-251`), so at 80 columns it is the first to go and no older hint is pushed out.
+    ~~~text
+    ╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────╮
+    │ NAMESPACE NAME                READY STATUS  RESTARTS AGE                     │
+    │▶lab       web-6f5c9d7b8-4x2lp 1/1   Running 0        5m                      │
+    │ lab       web-6f5c9d7b8-kq9tz 1/1   Running 0        5m                      │
+    ╰──────────────────────────────────────────────────────────────────────────────╯
+     $ kubectl get pods -n lab -l app=web                            kubectl parity
+      l logs  d describe  y YAML  ⏎ detail  / filter  esc back  ? help  q quit
+    ~~~
+  - Help in Resources: a row `P` pods of this object, where `P` works, except on ServiceAccounts (next box); `in_room` (`src/ui/help.rs:264`) also joins the kind and group rows when a Deployment with writes would have more than 9.
+  - Help while the pods of an object are open (`src/ui/help.rs:237-251`): no `n` row, and `Esc` reads `clear filter / back` instead of `close popup / clear filter`. `in_room` must not turn `/` into `/ · n` here.
+  - Acceptance: a failing test first per kind; the names equal those of the `$` line run on `kind-k8rs` for `lab/web` (Deployment), `lab/db`, `lab/broken-job`, `kube-system/kube-proxy` and `kube-system/kube-dns` (Service)
+  - Acceptance: a test for every way out named above; the Pods filter and the picked namespace are the same before and after; coming back, the row and the `/` text of Resources are the same
+  - Acceptance: with `P` and a filter open, `Delete`, `e`, `w` and `t` name the highlighted pod; a pod of another namespace with the same labels is not listed; `P` is offered only where it works; the help over the pods of an object, with and without writes, names no `n` and says `back` for `Esc`, and after `Esc` the help of Pods has `n` again; at 80 columns the key line of a Deployment with `P` keeps every hint it had without it
+  - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - by labels, as `kubectl get pods -l` (or by owner, `belongs_to`: more exact when two workloads share labels, but there is no kubectl line for it). The title says whose labels they are.
+    - `P` for the key (or `Enter`: but it opens describe since 2026-12-23)
+
+- [ ] From a node or a ServiceAccount to its pods
+  - Why: the second half of the notes "pods of a node" and "who uses this ServiceAccount". A ServiceAccount has no describe view to put a section in (`has_yaml`, `src/k8s/kinds.rs:394`).
+  - Uses: `PodsOf`, `PodPick`, `open_pods_of`, `offers_pods_of` (box above); `visible_nodes`, `node_key`; `PodRow.node`, `NodeRow.name` (both through `bounded`)
+  - Produces: `PodPick::Node(String)`, `PodPick::Account(String)`; `PodRow.account: String` (`spec.serviceAccountName`, `default` when missing, through `bounded`)
+  - Keys: `P` on Nodes and on ServiceAccounts, not in the node popup. This box adds no hint to the key line and no help row for either: `src/ui.rs:1720`, 3110 and `src/ui/resources.rs:1324-1327` list those keys exactly. So the `P pods` hint of the box above leaves ServiceAccounts out until "Name the new keys" adds all of them. Free: `node_key` binds `d y o i` (`src/app.rs:786-793`).
+  - How it works: a node's pods come from all namespaces, or from the one k8rs may read (`App.fallback`), and the title says which. A pod without a node (`<none>`) is on no node, also not on one with that name.
+  - Screen text: `Pods · on node k8rs-control-plane · all namespaces · 9`, `Pods · run as ServiceAccount lab/limited · 0`; `No pod runs on this node.`, `No pod runs as this ServiceAccount.`; `$ kubectl get pods -A --field-selector spec.nodeName=k8rs-control-plane`, `$ kubectl get pods -n lab --field-selector spec.serviceAccountName=limited`.
+  - Acceptance: a failing test first; both `$` lines run on `kind-k8rs` and give the same names; if the API server does not take the second field selector, stop and say so
+  - Acceptance: the ways out of the box above, tested from Nodes with a node filter set: the same node is selected afterwards; `P` in the popup does nothing
+  - Acceptance: `tui-snapshot` of both
+
+- [ ] Who uses this ConfigMap or claim?
+  - Why: before changing or deleting one, this is the question.
+  - Uses: `slim` (`src/k8s/pods.rs:312`), `pods_known` (`src/app/resources.rs:56`), `describe_of` and how it adds `policies_section` (`src/app/describe.rs:224-228`), the rows of `pods_section` (`src/describe/workloads.rs:321`)
+  - Produces:
+    - `slim` also keeps the names of the ConfigMaps and claims a pod uses, as volumes that hold a name and nothing else. ConfigMaps: volumes, projected volumes, `envFrom`, `env.valueFrom.configMapKeyRef`; containers, init and ephemeral containers. Claims: volumes, and `<pod>-<volume>` for a generic ephemeral volume. Each name once.
+    - `enum Used<'a> { ConfigMap(&'a str), Claim(&'a str) }`, `pods_using(used, namespace, pods: &[Pod]) -> Vec<&Pod>`, `used_by_section(&[&Pod]) -> Section`; marker `used-by`
+  - **What must not break:** no value, key name, mount path, volume name or Secret name reaches the store. `has an emptyDir` still means that (`src/drain.rs:95-98` asks only for `empty_dir`).
+  - Keys: none new.
+  - How it works: a section `Used by` before Events, pod names in order, at most 20, then `+12 more`. Pods only: a workload scaled to zero does not count, and an empty section reads `no pod right now`. The section is left out when the pod list cannot speak for the namespace, as for a Job's pods, and also when nothing matches while that list is out of date.
+    ~~~text
+    │  Data                                                                        │
+    │    greeting  16 bytes                                                        │
+    │                                                                              │
+    │  Used by                                                                     │
+    │    no pod right now                                                          │
+    │                                                                              │
+    │  Events  none                                                                │
+    ~~~
+  - `$` line: unchanged. `docs/screens.md` says that `kubectl describe pvc` prints "Used By" and that a ConfigMap's describe does not, once both were read live.
+  - Acceptance: a failing test first per way of use, each once, for the name and for another namespace
+  - Acceptance: a pod with `dummy-value-k8rs` in an env value, a ConfigMap key, a volume name, a mount path and a Secret name: the slim pod as JSON does not hold it. The older `slim_*` tests stay as they are.
+  - Acceptance: live, `lab/data` is used by `with-volume`, the same as in `kubectl describe pvc`; `lab/unbound` and `lab/app-settings` by no pod; a drain of a pod with such a volume gives the same warnings as before (test)
+  - security-reviewer
+  - Decided by recommendation (unattended run), user to review: a missing ConfigMap that a pod names is not shown anywhere new (Problems has it already)
 
 - [ ] Go to a kind by typing its name
-  - For example `:pvc`, by the short names the Resources tab shows, instead of walking the sub-tabs.
+  - Why: 23 kinds are up to 22 presses of `→` apart; `:pvc` is five keys, and it teaches the short names.
+  - Uses: `KINDS`, `KindEntry.short`, `kubectl` (`src/k8s/kinds.rs`), `api_kind` (`src/app/describe.rs:44`, gets `pub(super)`), `go_to`, `select_kind`, `change_kind` (`src/app/resources.rs:182`, gets `pub(super)`), `popup_block`, `selectable_table`
+  - Produces: `src/app/jump.rs`, marker `go-to-kind`: `App.jump: Option<Jump>`, `Jump { text: String, at: usize }`, `enum Place { Pods, Nodes, Kind(KindId) }`, `places(text: &str) -> Vec<Place>`, `jump_key(app, code)`; `src/ui/jump.rs`; `nothing_open(app) -> bool`, the guard of `x`, now shared
+  - Keys: `:` wherever `x` works (`src/app.rs:611-620`): every tab, nothing open. Inside: text, `Backspace`, `↑` `↓`, `Enter` goes, `Esc` closes, `Ctrl+C` quits. Free: no handler in `src` has `':'`, and it is not in `docs/screens.md:118-173`.
+  - How it works
+    - Matches the short name, the singular and the plural (`pvc`, `persistentvolumeclaim`, `persistentvolumeclaims`), also `po` and `no` for the Pods and Nodes tabs. Ignores case. An exact match first, then names that start with the text, then names that hold it, each in the order of the sub-tabs; without text all of them.
+    - The arm in `handle_key` stands beside `typing`, so `q`, `?`, `r` and `1`-`6` are text. At most 63 characters. A paste does nothing.
+    - On the Resources tab the kind that is already open only closes the box: row and filter stay, nothing is asked for. From another tab, and from the pods of an object, the same kind goes there with one kind request and keeps its row filter, as `6` does (`app.resources.kind` stays set on every tab, so `change_kind` alone would do nothing).
+    - Another kind drops the row filter, as `→` does. The picked namespace stays.
+    - `:po` on Pods and `:no` on Nodes only close the box. From the pods of an object `:po` ends that view and shows all pods, as `3` does, although the tab is already Pods.
+    - Nothing before the first load (`overview` is `None`).
+  - Screen text:
+    ~~~text
+    ╭─ Go to a kind ───────────────────────────╮
+    │ : pv█                                    │
+    │▶pv    PersistentVolumes                  │
+    │ pvc   PersistentVolumeClaims             │
+    ╰────────────────────────── ⏎ open  esc ───╯
+      type a kind  ↑↓ move  ⏎ open  esc close
+    ~~~
+    Without a match: `No kind is called "xyz".`, and `Enter` does nothing. The `$` line stays that of the tab below.
+  - Acceptance: a failing test first; for every entry of `KINDS` its short name, singular and plural open it (one loop, so a new kind is covered); `pv` opens PersistentVolumes, not the claims; `:` `p` `o` `Enter` opens Pods
+  - Acceptance: undone by `Esc`, `Enter` and a context switch; from the pods of an object a jump ends that view, while `Esc` in the box leaves it open; `:` does nothing in each popup, picker, view and prompt, and is text in `/`; every key of the box is pressed through `handle_key`
+  - Acceptance: with Deployments the last kind, `:deploy` from Pods and from the pods of a Deployment opens the Resources tab with exactly one kind request, on Resources it sends none; another kind sends one from every tab; `:po` from the pods of a Deployment shows all pods and sends none; `tui-snapshot` at both sizes
+
+- [ ] Plan this phase
+  - Planned 2026-12-29 by `architect`, checked by `plan-reviewer` (ten findings, all corrected in the plan). It stands here, below the boxes it made, because its acceptance is the user's.
+  - The user was away and had left the decisions to Claude ("sen yönet", 2026-12-29), so the boxes above were built before the user read them. What was chosen is under each box as "Decided by recommendation (unattended run), user to review".
+  - Acceptance (manual): the user approved the boxes of this phase
+
+- [ ] Name the new keys in the key line and the help popup
+  - **Needs the user** before the commit: it changes what older tests expect (CLAUDE.md, Workflow 2). No other box waits for it, only the closure.
+  - Why: the boxes above add only the hints no older test forbids. Until this box the other keys are in both READMEs and in `docs/screens.md`.
+  - Uses: `tab_hints` (`src/ui.rs:790`), `hints` (`src/ui/resources.rs:238`), `log_keys`, `tab_keys`, `in_room` (`src/ui/help.rs`)
+  - Old → new:
+
+    | Test | Now | Then |
+    |---|---|---|
+    | `nodes_table_hides_columns…` (`src/ui.rs:1720`) | `… ⏎ detail   j/k move   ? help …` | `… ⏎ detail   j/k move   / filter   P pods   ? help …` |
+    | `help_names_only_the_keys_of_each_tab` (3110) | `Enter, Esc, d · y` | `Enter, Esc, /, d · y, P` |
+    | `fit_hints_drops_whole_hints…` (3317), `pods_table_draws_kubectl_columns…` (3399) | `… n namespace   j/k move   ? help …` | `… n namespace   j/k move   b sort   ? help …` |
+    | `help_over_pods_is_drawn_as_designed_at_80x24` (1827) | `x` switch context; `/` filter by name; no `b` | `x · :` switch context · go to a kind; `/` filter by name or label; `b` sort by restarts or age |
+    | `help_in_a_view_leaves_out…` (3210) | log view: `Esc, p` | `Esc, /, p` |
+    | `service_accounts_are_a_list_only…` (`src/ui/resources.rs:1326`) | `… n namespace \| ? help …` | `… n namespace \| P pods \| ? help …` |
+
+  - How it works: at 80 columns the key lines do not change, the new hints are the first to go (`src/ui.rs:3313`, 3369 and `src/ui/confirm.rs:2040` stay). In the help of Pods with writes `/ · n · b` share a row when there are more than 9, and `/ · b` over the pods of an object. The help of a log gets `/` once there are lines and `n · N` with a search, as describe and YAML have since their boxes; the help of ServiceAccounts gets `P`. The new hints stand after `j/k move`, so the old ones keep their place.
+  - Acceptance: the user approved the table; only these expectations changed; no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only` (test over all of them)
+  - Acceptance: `tui-snapshot` of the help over Pods, Nodes, Deployments and a log at 80×24
 
 - [ ] Phase closure: security and tests
-  - Same as the Phase 1 closure box; `architect` adds what this phase needs.
+  - Same as the Phase 1 closure box, plus:
+    - no write was added: `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing; `git diff <last closure commit>..HEAD -- Cargo.toml Cargo.lock` is empty, or each change has a decision
+    - on `kind-k8rs`, `dummy-value-k8rs` is searched for in the describe and the YAML view of `lab/app-settings`: no match until `v`, and none after hiding again
+    - each of these has a test for every way it is undone: the search in three views, the filters of Pods, Nodes and Resources by name and by label, the sort, the pods of an object, the `:` box. List the test names here.
+    - with a filter, a sort and the pods of an object on, the dialogs of `Delete`, `o` and `i` name the highlighted row (`tui-snapshot` of the dialog, then `Esc`; nothing is written)
+    - each `$` line of the phase was run once on `kind-k8rs` and gave the rows on screen
+    - `security-reviewer` covers the whole phase, with these named: `slim` in `src/k8s/pods.rs`, `src/app/search.rs`, `src/app/pods_of.rs`, `src/k8s/label_filter.rs`, `visible_nodes`
+    - the built-in `code-review` over the phase diff; every new screen compared with `docs/screens.md` at 120×36 and 80×24; recurring kinds of findings grouped (CLAUDE.md, End of phase)
+    - the Phase 7 line of the roadmap is ticked in `README.md` and `README_TR.md`; both key tables have `n` `N`, `b`, `P` and `:`
+  - Commit title: `chore: close phase 7`; no tag and no release
 
 ## Phase 8: Logs, copy and CronJob actions
 
