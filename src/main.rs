@@ -3003,7 +3003,10 @@ mod tests {
     use std::io::Read;
     use std::sync::Barrier;
 
-    const LOG_OPEN: &str = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+    // `log_server` closes after one answer: without the header the client may send its next request
+    // on that connection, and it is lost.
+    const LOG_OPEN: &str =
+        "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n";
     const LOG_OVER: &str = "0\r\n\r\n";
 
     fn chunk(text: &str) -> String {
@@ -3123,7 +3126,7 @@ mod tests {
             if request.contains("container=web") {
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 403 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 403 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
             } else {
@@ -3161,7 +3164,7 @@ mod tests {
             );
             let _ = write!(
                 stream,
-                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
         });

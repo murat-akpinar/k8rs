@@ -332,6 +332,7 @@
 - Measure the two sizes of assert_linear in turns
 - Hold the free port of a port-forward test until the test is over
 - Cover a write whose answer is lost or cannot be read
+- Tell the client that the log server closes its connections
 
 ## 0.1.0 — 2026-12-13
 

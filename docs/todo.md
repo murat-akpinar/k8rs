@@ -3580,10 +3580,10 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided (user, 2026-12-29): `p` goes away until the log is read again
   - Acceptance: see it on `kind-k8rs` first; then a failing test: opened on an ended run, the container starts again: no "p shows the run before it."; after another read `p` is offered again
 
-- [ ] Tests: the log server test for all containers does not fail now and then
+- [x] Tests: the log server test for all containers does not fail now and then
   - Why: seen while doing the box above (2026-12-29): `tests::all_containers_are_asked_for_with_their_share_of_the_buffer` (`src/main.rs`) fails with "a request: Timeout", some runs also with an index panic in `log_server`, which gets a connection without a request. Alone 0 of 40 runs; 8 at once 9 of 400 before that box and 7 of 400 after it, so that box is not the cause.
   - Uses: `log_server`, `all_logs` (`src/main.rs`)
-  - Not checked yet: the server closes each connection after its answer without `Connection: close`, so the second read may be sent on a connection that is already closed
+  - Cause: the server closed each connection after its answer without `connection: close`, so the client could send the next request on a closed connection, in the first read too. With the close held back 200 ms: 40 of 40 runs fail without the header, 0 of 400 with it.
   - Acceptance: the cause is shown first; then 0 failures in 2000 runs, 8 at once; no assertion is weakened
 
 - [ ] Log view: one container ends or fails while the others go on
