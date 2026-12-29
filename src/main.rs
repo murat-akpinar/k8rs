@@ -275,7 +275,7 @@ struct Session {
     watch_tasks: RefCell<Vec<JoinHandle<()>>>,
     // Aborted when the context is left: that ends its login program too.
     connect_task: RefCell<Option<JoinHandle<()>>>,
-    // Of every connection until k8rs ends: a drain goes on after its context was left.
+    // Of every connection until k8rs ends: a drain ends its last pod after its context was left.
     logins: RefCell<Vec<Arc<login::Gate>>>,
     // Asks the open watches for a new LIST; each ignores it unless it could not read an object.
     relist: watch::Sender<()>,
@@ -771,7 +771,12 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     };
     let (cluster, left) = (session.cluster(), session.left_dialog.clone());
     let mut tasks = session.op_tasks.borrow_mut();
-    let before = tasks.last_mut().and_then(|t| t.over.take());
+    // A drain waits for its last pod for up to two minutes after its context was left.
+    let holds_up = |t: &&mut OpTask| {
+        !(matches!(t.asked.0, Op::Drain { .. }) && t.step == Step::Send && is_left(session, t.id))
+    };
+    let before = tasks.last_mut().filter(holds_up);
+    let before = before.and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
     check.inspect(|check| check.cut.abort());
     let (tx, asked) = (session.tx.clone(), (op.clone(), app.raw_context.clone()));
@@ -784,7 +789,9 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
                 run_drain(&ops, (node, uid), halted, (id, &tx)).await
             }
             // Of these only a refusal is an answer.
-            (Op::Exec { .. }, Step::Send) => connect_shell(&ops, &op, id, (&shells, &tx)).await?,
+            (Op::Exec { .. }, Step::Send) => {
+                connect_shell(&ops, &op, (id, &halted), (&shells, &tx)).await?
+            }
             (Op::PortForward { .. }, Step::Send) => {
                 begin_forward(&ops, &op, (id, &halted), (&forwards, &left, &tx)).await?
             }
@@ -831,10 +838,10 @@ type WaitingShells = Mutex<Vec<(u64, Shell)>>;
 async fn connect_shell(
     ops: &Arc<Ops>,
     op: &Op,
-    id: u64,
+    (id, halt): (u64, &watch::Receiver<Halt>),
     (shells, tx): (&WaitingShells, &mpsc::Sender<Msg>),
 ) -> Option<OpAnswer> {
-    match ops.open_shell(op).await {
+    match ops.open_shell(op, halt).await {
         Ok(Ok(shell)) => {
             lock(shells).push((id, shell));
             let _ = tx.send(Msg::Shell);
@@ -938,12 +945,19 @@ fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// By `Esc` one drain, by leaving k8rs all of them; no other eviction is sent.
+// By `Esc` one drain, by leaving its context or k8rs all of them; no other eviction is sent.
 fn halt_drains(session: &Session, id: Option<u64>, halt: Halt) {
     let tasks = session.op_tasks.borrow();
     let meant = tasks.iter().filter(|t| id.is_none_or(|id| t.id == id));
     for sender in meant.filter_map(|t| t.halt.as_ref()) {
-        sender.send_replace(halt);
+        // A stop by the user stays theirs; leaving k8rs is by the user too, so it replaces both.
+        sender.send_if_modified(|now| {
+            let changes = halt != Halt::Left || *now == Halt::Go;
+            if changes {
+                *now = halt;
+            }
+            changes
+        });
     }
 }
 
@@ -997,14 +1011,20 @@ async fn run_step(ops: &Ops, client: &Client, op: &Op, step: Step) -> OpAnswer {
     }
 }
 
+fn refused_text(logged: &Result<(), String>, op: &Op) -> String {
+    let why = writes_off(logged.clone()).replace('\n', " ");
+    format!("the {} of {}: {why}", op.what(), op.object().label())
+}
+
 // Of a cancel only the reason: `finish_op` counts them.
 fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
     let name = op.object().label();
     match answer {
         OpAnswer::Checked(_)
         | OpAnswer::Cancelled(Ok(()))
-        | OpAnswer::Refused(_)
+        | OpAnswer::Refused(Ok(()))
         | OpAnswer::Draining(_) => None,
+        OpAnswer::Refused(logged) => Some(refused_text(logged, op)),
         OpAnswer::Drained(drained) => {
             let lost = drained.unlogged.iter().map(|line| format!(" {line}"));
             let lost: String = lost.collect();
@@ -1057,9 +1077,7 @@ fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
             return None;
         }
         OpAnswer::Refused(logged) => {
-            let why = writes_off(logged.clone()).replace('\n', " ");
-            let name = op.object().label();
-            return Some((Mark::Error, format!("the {} of {name}: {why}", op.what())));
+            return Some((Mark::Error, refused_text(logged, op)));
         }
         OpAnswer::Sent(Ok(outcome)) if outcome.ok => {
             let is_logged = !outcome.message.contains('\n');
@@ -1204,7 +1222,15 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
             let done = tokio::time::timeout_at(end, &mut task.handle).await;
             let text = done.map(|done| done.ok().flatten());
             match (task.step, text) {
-                (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop | Step::Refuse, Err(_)) => {}
+                (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop, Err(_)) => {}
+                (Step::Refuse, Err(_)) => {
+                    let op = &task.asked.0;
+                    told.push(format!(
+                        "the audit log may have no line for the refused {} of {}",
+                        op.what(),
+                        op.object().label()
+                    ));
+                }
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
                 (_, Ok(text)) => told.extend(text),
                 (_, Err(_)) if task.ends => told.extend(shell_line(&task.asked.0, None)),
@@ -1572,6 +1598,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     // Before the forwards end: one that opens from here on sees it, see `serve_forward`.
     session.left_dialog.store(app.confirm_ids, Ordering::SeqCst);
     end_forwards(session, None, ForwardEnd::ContextLeft);
+    halt_drains(session, None, Halt::Left);
     session.epoch.set(session.epoch.get() + 1);
     session.connected.set(false);
     session.draft.take();
@@ -3513,6 +3540,19 @@ mod tests {
     }
 
     #[test]
+    fn leaving_the_context_stops_its_drain_unless_the_user_did() {
+        for (before, wanted) in [(Halt::Go, Halt::Left), (Halt::Stop, Halt::Stop)] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let (halt, halted) = watch::channel(before);
+            running(&session, Step::Send, std::future::pending());
+            session.op_tasks.borrow_mut()[0].halt = Some(halt);
+            leave_context(&mut app, &session, "dev");
+            assert_eq!(*halted.borrow(), wanted);
+        }
+    }
+
+    #[test]
     fn a_drain_that_was_left_says_how_far_it_came() {
         let op = Op::Drain {
             node: "n1".into(),
@@ -3533,6 +3573,52 @@ mod tests {
         let says = "the drain of n1: Stopped by you after 1 of 2 pods.";
         assert!(text.starts_with(says), "{text}");
         assert!(text.ends_with("for this result: disk full"), "{text}");
+    }
+
+    #[test]
+    fn a_drain_whose_context_was_left_does_not_hold_up_the_next_write() {
+        let mut session = session();
+        let (tx, rx) = mpsc::channel();
+        session.tx = tx;
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        let (_goes_on, over) = oneshot::channel::<()>();
+        running(&session, Step::Send, std::future::pending());
+        {
+            let task = &mut session.op_tasks.borrow_mut()[0];
+            task.over = Some(over);
+            task.asked.0 = Op::Drain {
+                node: "n1".into(),
+                uid: "u".into(),
+            };
+        }
+        leave_context(&mut app, &session, "other");
+        give_ops(&mut app);
+        begin_op(&app, &session, restart_web(2, Step::Check));
+        let checked = |msg: &Msg| matches!(msg, Msg::Op(2, answer) if matches!(**answer, OpAnswer::Checked(_)));
+        let end = Instant::now() + Duration::from_secs(3);
+        let answered = std::iter::from_fn(|| {
+            rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+                .ok()
+        })
+        .any(|msg| checked(&msg));
+        assert!(answered, "the dry-run waits for the drain that was left");
+    }
+
+    #[test]
+    fn a_refused_write_without_its_line_is_said_on_leaving() {
+        let op = restart_web(1, Step::Refuse).op;
+        assert_eq!(unseen(&OpAnswer::Refused(Ok(())), &op), None);
+        let lost = unseen(&OpAnswer::Refused(Err("disk full".into())), &op);
+        let says = "the restart of lab/web: Not sent: writes are off in this context now. \
+            The audit log has no line for this: disk full";
+        assert_eq!(lost.as_deref(), Some(says));
+
+        let session = session();
+        running(&session, Step::Refuse, std::future::pending());
+        let told = finish_op(&session, Duration::from_millis(50));
+        let says = "the audit log may have no line for the refused restart of lab/web";
+        assert_eq!(told.as_deref(), Some(says));
     }
 
     // A forward that ends as it is told to, and gives `lost` on leaving.

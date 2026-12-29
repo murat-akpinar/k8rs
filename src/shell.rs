@@ -40,6 +40,8 @@ pub enum End {
     Stopped,
     HalfKey,
     NotOpened,
+    // The pod is not the chosen one, or cannot be read.
+    Refused(String),
     // Also by a new login in the same context.
     ContextLeft,
     // Dropped while it ran, which only a panic does.
@@ -75,7 +77,7 @@ impl End {
         match self {
             Self::Exited | Self::Stopped => Mark::Ok,
             Self::CutOff | Self::HalfKey | Self::NotOpened | Self::ContextLeft => Mark::Warn,
-            Self::NoProgram | Self::Failed(_) | Self::Crashed => Mark::Error,
+            Self::NoProgram | Self::Failed(_) | Self::Refused(_) | Self::Crashed => Mark::Error,
         }
     }
 
@@ -98,6 +100,7 @@ impl End {
             Self::Stopped => format!("The shell in {name} ended with k8rs."),
             Self::HalfKey => "The shell did not open: a key was half read. Press e again.".into(),
             Self::NotOpened => "The shell did not open.".into(),
+            Self::Refused(why) => format!("The shell did not open. {why}"),
             Self::ContextLeft => {
                 format!("The shell in {name} did not open: its connection was left meanwhile.")
             }
@@ -322,7 +325,9 @@ async fn tell_sizes(mut to: futures::channel::mpsc::Sender<TerminalSize>) {
 pub mod tests {
     use super::*;
     use crate::audit::AuditLog;
+    use crate::evict::Halt;
     use crate::k8s::shell_config;
+    use crate::ops::Outcome;
     use crate::ops::tests::{clean, outcomes, scratch};
     use k8s_openapi::serde_json::from_str;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -330,7 +335,9 @@ pub mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use std::time::Instant;
     use tokio::runtime::Runtime;
 
     pub fn op() -> Op {
@@ -367,7 +374,13 @@ pub mod tests {
         NeverStarts,
         // As `EndsAtCtrlD`, but it takes `CONNECTS` to answer.
         Slow,
+        // As `EndsAtCtrlD`, but another pod got its name before the exec reached it.
+        MadeAnew,
+        // As `EndsAtCtrlD`, but the read after the exec takes `HANGS`.
+        ReadHangs,
     }
+
+    const HANGS: Duration = Duration::from_secs(3);
 
     fn sha1(text: &[u8]) -> [u8; 20] {
         let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
@@ -459,9 +472,11 @@ pub mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, typed) = mpsc::channel();
+        let taken = Arc::new(AtomicBool::new(false));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mut stream, tx) = (stream.unwrap(), tx.clone());
+                let taken = taken.clone();
                 std::thread::spawn(move || {
                     let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
                     let head: Vec<String> = lines
@@ -475,9 +490,15 @@ pub mod tests {
                             .then_some(value)
                     });
                     let Some(key) = key else {
+                        if does == Pod::ReadHangs && taken.load(Ordering::SeqCst) {
+                            std::thread::sleep(HANGS);
+                        }
                         let body = match does {
                             Pod::Killed { leaving: true } => {
                                 r#"{"metadata":{"name":"web-1","uid":"u","deletionTimestamp":"2026-12-28T19:00:00Z"}}"#
+                            }
+                            Pod::MadeAnew if taken.load(Ordering::SeqCst) => {
+                                r#"{"metadata":{"name":"web-1","uid":"u-2"}}"#
                             }
                             _ => r#"{"metadata":{"name":"web-1","uid":"u"}}"#,
                         };
@@ -489,6 +510,7 @@ pub mod tests {
                         return;
                     };
                     let accept = accept(key);
+                    taken.store(true, Ordering::SeqCst);
                     if does == Pod::Slow {
                         std::thread::sleep(CONNECTS);
                     }
@@ -554,6 +576,26 @@ pub mod tests {
     }
 
     fn open_with(name: &str, does: Pod, stall: Duration) -> Try {
+        let (runtime, typed, log, opened) = try_open(name, does, stall, Halt::Go);
+        let Ok(shell) = opened else {
+            panic!("no shell");
+        };
+        Try {
+            runtime,
+            typed,
+            log,
+            shell,
+        }
+    }
+
+    type Tried = (
+        Runtime,
+        mpsc::Receiver<Vec<u8>>,
+        PathBuf,
+        std::result::Result<Shell, Outcome>,
+    );
+
+    fn try_open(name: &str, does: Pod, stall: Duration, halt: Halt) -> Tried {
         let runtime = Runtime::new().unwrap();
         let (url, typed) = pod(does);
         let log = scratch(name);
@@ -566,15 +608,27 @@ pub mod tests {
         let audit = AuditLog::new(Some(log.clone()));
         *audit.stalls.lock().unwrap() = [Duration::ZERO, stall].into();
         let ops = Arc::new(Ops::new("kind".into(), client, audit));
-        let Ok(shell) = runtime.block_on(ops.open_shell(&op())).unwrap() else {
-            panic!("no shell");
+        let opened = runtime
+            .block_on(ops.open_shell(&op(), &watch::channel(halt).1))
+            .unwrap();
+        (runtime, typed, log, opened)
+    }
+
+    #[test]
+    fn a_shell_that_reached_a_pod_made_anew_is_ended_and_never_gets_the_terminal() {
+        let (_runtime, typed, log, opened) =
+            try_open("anew", Pod::MadeAnew, Duration::ZERO, Halt::Go);
+        let Err(outcome) = opened else {
+            panic!("a shell opened in another pod");
         };
-        Try {
-            runtime,
-            typed,
-            log,
-            shell,
-        }
+        let says = "The shell did not open. \
+            lab/web-1 was deleted and made again since you chose it. \
+            Close this and choose it again.";
+        assert_eq!((outcome.ok, outcome.message.as_str()), (false, says));
+        assert_eq!(outcomes(&log), ["sending", says]);
+        let typed: Vec<u8> = typed.try_iter().flatten().collect();
+        assert_eq!(typed, END_OF_INPUT);
+        clean(&log);
     }
 
     // Keys as from a terminal; what is written into the other end is typed.
@@ -582,6 +636,21 @@ pub mod tests {
         let (hand, keys) = UnixStream::pair().unwrap();
         keys.set_nonblocking(true).unwrap();
         (hand, File::from(OwnedFd::from(keys)))
+    }
+
+    #[test]
+    fn a_shell_whose_pod_is_still_read_when_k8rs_is_left_can_be_ended() {
+        let began = Instant::now();
+        let (runtime, typed, log, opened) =
+            try_open("left-read", Pod::ReadHangs, Duration::ZERO, Halt::Quit);
+        assert!(began.elapsed() < HANGS, "leaving waits for the read");
+        let Ok(shell) = opened else {
+            panic!("nobody can end the shell");
+        };
+        let over = runtime.block_on(shell.give_up(&End::NotOpened));
+        assert_eq!(over.text, "The shell did not open.");
+        assert_eq!(typed.try_iter().flatten().collect::<Vec<_>>(), END_OF_INPUT);
+        clean(&log);
     }
 
     #[test]

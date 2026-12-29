@@ -36,6 +36,8 @@ pub const PACE: Pace = Pace {
 pub enum Halt {
     Go,
     Stop,
+    // Its context was left, so no dialog can stop it any more.
+    Left,
     Quit,
 }
 
@@ -65,6 +67,7 @@ pub struct Progress {
 pub enum End {
     Done,
     Stopped,
+    Left,
     TimedOut(PodRef),
     // Without a pod it stopped before the first one.
     Refused(Option<PodRef>, String),
@@ -197,6 +200,13 @@ impl Drained {
                 Mark::Warn,
                 format!("Stopped by you after {}.", self.so_far()),
             ),
+            End::Left if self.total == 0 => {
+                (Mark::Warn, "Stopped: its connection was left.".into())
+            }
+            End::Left => {
+                let text = format!("Stopped after {}: its connection was left.", self.so_far());
+                (Mark::Warn, text)
+            }
             End::TimedOut(pod) => {
                 let (pod, limit) = (label(pod), EVICT_WAIT.as_secs());
                 let text = format!("Timed out: {pod} was still there after {limit} s.");
@@ -291,6 +301,11 @@ async fn quit(halt: &mut watch::Receiver<Halt>) {
     let _ = halt.wait_for(|halt| *halt == Halt::Quit).await;
 }
 
+// Until a write is sent, every halt takes it back.
+async fn halted(halt: &mut watch::Receiver<Halt>) {
+    let _ = halt.wait_for(|halt| *halt != Halt::Go).await;
+}
+
 // What `work` gave, or nothing when k8rs was left first.
 pub async fn unless_quit<T>(
     halt: &watch::Receiver<Halt>,
@@ -308,6 +323,10 @@ impl<T: Fn(Progress)> Run<'_, T> {
 
     fn over(self, end: End, plan: &Plan, queue: &[PodRef]) -> Drained {
         let Progress { gone, total, .. } = self.at;
+        let end = match end {
+            End::Stopped if *self.halt.borrow() == Halt::Left => End::Left,
+            end => end,
+        };
         Drained {
             node: node_label(self.node),
             end,
@@ -368,7 +387,7 @@ impl<T: Fn(Progress)> Run<'_, T> {
             return Some(End::Stopped);
         }
         let mut halt = self.halt.clone();
-        let outcome = match self.ops.apply_unless(&op, quit(&mut halt)).await {
+        let outcome = match self.ops.apply_unless(&op, halted(&mut halt)).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return Some(End::Stopped),
             Err(err) => return Some(self.no_log(pod, &err)),
@@ -479,7 +498,7 @@ async fn close_node(
         return Ok(Err((Outcome::refused(tried.message), None)));
     }
     let mut leaves = halt.clone();
-    match ops.apply_unless(&closing, quit(&mut leaves)).await? {
+    match ops.apply_unless(&closing, halted(&mut leaves)).await? {
         Some(closed) if closed.ok => Ok(Ok((plan, closed.unlogged()))),
         Some(refused) => Ok(Err((refused, None))),
         None => left(),
@@ -861,17 +880,25 @@ mod tests {
         clean(&path);
     }
 
-    // Quits while the server answers the `nth` read of the pod.
-    fn quit_at_read(test: &str, nth: usize) -> (Drained, Vec<String>, Vec<String>) {
+    type Halted = (
+        Result<Result<Drained, NotDrained>>,
+        Vec<String>,
+        Vec<String>,
+    );
+
+    // Halts while the server answers the first request that `at` takes; with the writes it got.
+    fn halted_at(
+        test: &str,
+        how: Halt,
+        mut at: impl FnMut(&str) -> bool + Send + 'static,
+    ) -> Halted {
         let runtime = Runtime::new().unwrap();
         let path = scratch(&format!("drain-quit-{test}"));
         let mut fake = Fake::of(vec![pod("a"), pod("b")]);
         let (stop, halt) = watch::channel(Halt::Go);
-        let mut reads = 0;
         let (url, requests) = stub_with(move |request| {
-            reads += usize::from(request.starts_with("GET ") && request.contains("/pods/a"));
-            if reads == nth {
-                stop.send_replace(Halt::Quit);
+            if at(request) {
+                stop.send_replace(how);
             }
             fake.answer(request)
         });
@@ -880,8 +907,40 @@ mod tests {
         let result = runtime.block_on(drain(&ops, node, halt, QUICK, |_| {}));
         let lines = outcomes(&path);
         clean(&path);
-        let posts = requests.try_iter().filter(|r| r.starts_with("POST "));
-        (result.unwrap().unwrap(), posts.collect(), lines)
+        let writes = requests.try_iter().filter(|r| !r.starts_with("GET "));
+        (result, writes.collect(), lines)
+    }
+
+    fn nth_read(nth: usize) -> impl FnMut(&str) -> bool + Send + 'static {
+        let mut reads = 0;
+        move |request| {
+            reads += usize::from(request.starts_with("GET ") && request.contains("/pods/a"));
+            reads == nth
+        }
+    }
+
+    fn quit_at_read(test: &str, nth: usize) -> (Drained, Vec<String>, Vec<String>) {
+        let (result, mut writes, lines) = halted_at(test, Halt::Quit, nth_read(nth));
+        writes.retain(|r| r.starts_with("POST "));
+        (result.unwrap().unwrap(), writes, lines)
+    }
+
+    #[test]
+    fn a_stop_right_before_a_call_is_sent_takes_it_back() {
+        for how in [Halt::Stop, Halt::Left] {
+            let (result, writes, _) = halted_at(&format!("evict-{how:?}"), how, nth_read(2));
+            let drained = result.unwrap().unwrap();
+            assert_eq!((drained.evicted, drained.total), (0, 2), "{how:?}");
+            let evicted = |r: &String| r.starts_with("POST ") && !r.contains("dryRun=All");
+            assert!(!writes.iter().any(evicted), "{how:?}: {writes:?}");
+
+            let dry_cordon = |r: &str| r.starts_with("PATCH ") && r.contains("dryRun=All");
+            let (result, writes, lines) = halted_at(&format!("cordon-{how:?}"), how, dry_cordon);
+            assert_eq!(writes.len(), 1, "{how:?}: the node was closed: {writes:?}");
+            assert_eq!(lines.last().map(String::as_str), Some("cancelled"));
+            let (refused, _) = result.unwrap().unwrap_err();
+            assert_eq!(refused.message, NOTHING);
+        }
     }
 
     #[test]
@@ -1011,6 +1070,23 @@ mod tests {
         assert_eq!(ran.headline(), "Stopped by you after 1 of 2 pods.");
         assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
         assert_eq!(names(&ran.drained().left), ["b"]);
+    }
+
+    #[test]
+    fn a_drain_whose_context_was_left_stops_and_does_not_say_that_the_user_did_it() {
+        let left = |p: &Progress| p.waited.map(|_| Halt::Left);
+        let ran = run("left", Fake::of(vec![pod("a"), pod("b")]), left);
+        let says = "Stopped after 1 of 2 pods: its connection was left.";
+        assert_eq!(ran.headline(), says);
+        assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
+        assert!(ran.lines.last().unwrap().starts_with(says));
+        let nothing_to_move = Drained {
+            total: 0,
+            evicted: 0,
+            ..drained(End::Left)
+        };
+        let says = "Stopped: its connection was left.";
+        assert_eq!(nothing_to_move.headline().1, says);
     }
 
     #[test]

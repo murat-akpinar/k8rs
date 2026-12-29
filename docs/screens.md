@@ -3970,6 +3970,7 @@ The end, in the same dialog:
 The first row for the other ends; the rest is as in "stopped":
 
 - by `Esc`: `◷ Stopped by you after 5 of 8 pods.`
+- its context was left, by a new login: `◷ Stopped after 5 of 8 pods: its connection was left.` The eviction already sent is finished, no other one is sent; with no dialog any more it is said on the status line (user, 2026-12-29)
 - timed out: `× Timed out: shop/web-6b8f9d7c5-xw2vd was still there after 120 s.`
 - any other error: `× Stopped at shop/db-0: <reason>.`
 - the pod lost its controller while the drain ran: `× Stopped at shop/db-0: nothing would start it again now.`
@@ -4008,6 +4009,8 @@ Not allowed, or the connection failed: the dialog stays open and says `Not allow
 - `◷ The shell in lab/web-1 did not open: its connection was left meanwhile.` when k8rs logged in anew or went to another context while the shell was still connecting (added 2026-12-29 in an unattended run, user to review)
 
 A shell that k8rs told to end, but that did not say within 1 s that it did, may stay in the container. Then the line starts with that, in the audit log too, because one row may cut the rest off (added 2026-12-29 in an unattended run, user to review): `◷ A sh may be left in the container c. The shell did not open.` The same goes for every end without a word of the server that the shell is over (user, 2026-12-29): a connection that breaks while the shell is open, and, in the audit log only, a shell that k8rs dropped because it failed or had no time left. When k8rs fails while it ends a shell, the status line says so (2026-12-29, user to review): `◷ A sh may be left in the container c. The shell in lab/web-1 was cut off: k8rs failed.` The failure itself is said on leaving.
+
+The pod is read again once the shell is connected and before it gets the terminal. When another pod has its name by then, or it cannot be read, the shell is ended and the dialog says so with the reason of the verdict table: `The shell did not open. lab/web-1 was deleted and made again since you chose it. Close this and choose it again.`
 
 Keys the shell did not read are dropped on the way back. When k8rs is ended by a signal it clears the shell's line and sends Ctrl+D; a program that runs in it goes on in the container, as with kubectl.
 
@@ -4314,9 +4317,10 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | `t`, `s` or `m` on a pod whose ReplicaSet is still to be read | `◌ web-55ff88695f-l9gft: reading what it belongs to…`, then the dialog or the editor opens; any key stops the waiting |
 | that read finds nothing to restart, scale or edit, or fails | `× web-1-x belongs to the ReplicaSet web-1, which k8rs cannot restart` (or `scale`, `edit`) · `× web-1-x: owner unknown: you may not get replicasets (403)` |
 | a write key on a context with a name clash | `× Writes are off: two kubeconfig files use the same name (x shows which)` |
+| on the terminal, when k8rs is left before the audit line of a refused write is known (user, 2026-12-29) | `the audit log may have no line for the refused restart of lab/web` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
-| the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped by you after 1 of 2 pods. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
-| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/web was changed` |
+| the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped after 1 of 2 pods: its connection was left. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
+| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 
 - A `✓`, and any line about something that is over, goes away with the next key press after it was on the screen. `◌` and stuck stay until they change.

@@ -44,7 +44,7 @@ use crate::owner::{
 };
 use crate::restart::{consequence, pods};
 use crate::scale::{deletes_disks, disks_consequence, scale_consequence};
-use crate::shell::Shell;
+use crate::shell::{End, Shell};
 use crate::ui::fit_text;
 use crate::undo::{FailingPod, GoBack, choose, go_back, not_read_yet, ready, revision};
 
@@ -914,13 +914,29 @@ impl Ops {
         Ok(Some(outcome))
     }
 
-    // The line for its end is written by the `Shell`.
-    pub async fn open_shell(self: &Arc<Self>, op: &Op) -> Result<Result<Shell, Outcome>> {
+    // The line for its end is written by the `Shell`. The exec goes by the pod's name, so the pod is
+    // read again once it is made and before the shell gets the terminal.
+    // One that is read while k8rs is being left is given back unchecked: it is only ended then, never
+    // given the terminal.
+    pub async fn open_shell(
+        self: &Arc<Self>,
+        op: &Op,
+        halt: &watch::Receiver<Halt>,
+    ) -> Result<Result<Shell, Outcome>> {
         self.record(op, "sending")?;
         let opened = match self.consequence(op).await {
             Err(why) => Err(self.not_opened(op, Outcome::refused(why), "refused: ")),
             Ok(_) => match self.exec(op).await {
-                Ok(process) => Ok(Shell::new(self.clone(), op.clone(), process)),
+                Ok(process) => {
+                    let shell = Shell::new(self.clone(), op.clone(), process);
+                    match unless_quit(halt, self.consequence(op)).await {
+                        None | Some(Ok(_)) => Ok(shell),
+                        Some(Err(why)) => {
+                            let over = shell.give_up(&End::Refused(why)).await;
+                            Err(Outcome::refused(over.text))
+                        }
+                    }
+                }
                 Err(err) => Err(self.not_opened(op, outcome(op, Err(err)), "")),
             },
         };
@@ -2082,7 +2098,10 @@ pub mod tests {
         });
         let path = scratch(name);
         let ops = Arc::new(ops(&runtime, &url, AuditLog::new(Some(path.clone()))));
-        let Err(outcome) = runtime.block_on(ops.open_shell(&exec())).unwrap() else {
+        let Err(outcome) = runtime
+            .block_on(ops.open_shell(&exec(), &watch::channel(Halt::Go).1))
+            .unwrap()
+        else {
             panic!("a shell opened");
         };
         assert!(!outcome.ok);

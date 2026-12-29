@@ -139,7 +139,7 @@ Look here before writing something new. If something already does the job, don't
 | the pods of a Deployment, StatefulSet or DaemonSet, without a read of its ReplicaSets (`belongs_to`) | src/follow.rs |
 | an object's name for a sentence, cleaned and cut (`Target::label`, `object_label`); what a write changes, whatever its kind (`Op::object`, `ObjectRef`), and the workload behind it when there is one (`Op::workload`) | src/ops.rs |
 | end a call to the API server at a limit of its own (`within`) | src/k8s.rs |
-| work that a stop takes back, also one that comes as the work ends (`unless`; `unless_quit` for a drain) | src/ops.rs, src/evict.rs |
+| work that a stop takes back, also one that comes as the work ends (`unless`; `unless_quit` for a drain, a forward and a shell that opens) | src/ops.rs, src/evict.rs |
 | read or change the marks file off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
 | give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, drops the keys the work did not read, a new reader); `None` when the reader was in the middle of a key and nothing ran; the work gets the messages that waited, apply them before newer ones (`run_unseen` runs the event loop without drawing meanwhile, for a shell and an editor); a connected shell ends only through `begin_end`, `leave_ops` or, when it connected later, `end_session`, which also end it in the pod; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |
