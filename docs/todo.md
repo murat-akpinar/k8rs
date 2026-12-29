@@ -3963,6 +3963,25 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `Y` while the help itself is open. Options: let it copy the name of what is under the help, or nothing as today. Taken: nothing; the help only names it.
     - Found by the review: under the two-line notice of a lost login the new row did not fit at 80×24, and the help of Pods with writes was already cut there. Options: join more rows, or let the help cover the notice, as the dialogs do. Taken: cover it; no key is lost, and the notice is back when the help closes.
 
+- [ ] A budget with a hidden character in its name is told as another budget
+  - Why: found by the `security-reviewer` at the Phase 8 closure, read in the code, not tried on the screen. `held_by` (`src/ops.rs`) and `blocked_why` (`src/drain.rs`) name a PodDisruptionBudget through `object_label` and `bounded`, which drop hidden characters: `good\u{200b}` blocks an eviction and the text says `lab/good`. The API server accepts such a name (server dry-run on v1.37.0, 2026-12-30). No write goes to another object, and the `$` line already lists the budgets.
+  - Uses: `name_on_screen` (`src/audit.rs`), on the raw name and once only: a second call doubles the backslashes
+  - Decide by recommendation: write the characters out, as for a sender in the approval dialog. A long name must still fit.
+  - Acceptance: a failing test first for both places with a budget `good\u{200b}`; the text for `good` stays as it is
+  - security-reviewer
+
+- [ ] The test of a forward that was asked for before its context was left fails now and then
+  - Why: `a_forward_that_was_asked_for_before_the_context_was_left_does_not_stay_open` (`src/main.rs`) failed once at the Phase 8 closure, under `cargo llvm-cov`, at the bind of the old port after `ForwardOver`. It passed in every other run: 20 times alone, and with the whole suite each time after that.
+  - Known: `Forward::run` (`src/forward.rs`) drops the listener before it returns, so before `ForwardOver` is sent.
+  - Guess, not confirmed: another test starts a program at that moment, and the child holds a copy of the listener until its `exec`.
+  - Find the cause first (`testing.md`). If the port really stays open, fix the code. If it is only the test, the test may wait for the port for a short, fixed time; it must still fail when the port stays open. The test is not weakened, skipped or deleted.
+  - Acceptance: the cause is written here with what showed it; a run that provokes it fails before the change and passes 20 times after it
+
+- [ ] Split the functions over 50 lines (from the Phase 8 closure)
+  - Measured on 04e20b4, without tests. Over the limit since this phase: `handle_key` 52 (`src/app.rs`), `send` 55 and `kubectl` 58 (`src/ops.rs`), `open_keys` 53 (`src/ui/help.rs`), `tab_hints` 51 (`src/ui.rs`). Already before it: `object` 71 (was 54) and `consequence` 56 (`src/ops.rs`), `drain_report` 52 and `drain_rows` 54 (`src/drain.rs`), `start` 54, `begin_op` 53 and `apply_msg` 51 (`src/main.rs`), `draw` 52 (`src/ui.rs`)
+  - Acceptance: each is at most 50 lines with at most 5 parameters (`security.md`); behaviour unchanged, no test changed
+  - security-reviewer, with `src/ops.rs` named
+
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
@@ -3980,6 +3999,22 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
       `r=$(git log -E --grep='^(chore|docs): close phase' -1 --format=%H); git diff "$r..HEAD" -- src`
     - every new screen compared with `docs/screens.md` at 120×36 and 80×24; recurring kinds of findings grouped (CLAUDE.md, End of phase)
     - the Phase 8 line of the roadmap is ticked in `README.md` and `README_TR.md`; both key tables have `T`, `S`, `C`, `Y`, `z` and `h`
+  - Checked on 04e20b4, 2026-12-30 (unattended run). The boxes above came out of it; after them the gates run again, and `security-reviewer` and `code-review` over what they changed.
+    - tests, clippy, format, `cargo deny check`: exit 0. Line coverage 98.24%, with `LLVM_COV=/usr/bin/llvm-cov LLVM_PROFDATA=/usr/bin/llvm-profdata cargo llvm-cov --locked --summary-only`.
+    - only `src/ops.rs` has `disallowed_methods`; no `Method::` elsewhere; no `TODO`; every marker is in `docs/MAP.md`; the dependency diff is crossterm with `osc52` and its base64; the only hit of the secret scan is the fake value `dummy-value-k8rs`
+    - `code-review` over the phase diff: no findings. `security-reviewer`: no hole in the write, credential or sanitising rules; it asked for the split and named the budget.
+    - on `kind-k8rs`, at 80×24 and 120×36 as `docs/screens.md` draws them: the log of all containers with `T` and `S`, the resume, suspend and run now dialogs with their status lines, and the help over a log and over a dialog. `--read-only`: `z` and `h` are not named and do nothing. Protected context: each asks for the name. The name clash was not tried live; tests cover it.
+    - `v` on a pod with `dummy-value-k8rs`, then `C` and `Y`: the clipboard has the command and the name only
+    - the audit log has dry-run, `sending` and `Done.` for resume, suspend and run now, and `cancelled` after `Esc`
+    - each `$` line of the phase ran in kubectl
+    - a start missed 35 s before the resume: with `startingDeadlineSeconds: 300` a Job started at once, with 15 none did, so the `◷` sentence holds
+    - `lab/tick` is suspended, and the objects made for this are deleted by name
+    - tests for each way back: `t_shows_the_time_of_each_line_and_hides_it_without_another_read`, `s_goes_through_the_time_windows_and_each_is_a_new_read`, `the_window_stays_over_p_c_and_r_and_ends_with_the_view`, `the_container_list_marks_all_and_goes_back_to_one`, `a_context_switch_ends_the_view_of_all_containers_and_its_streams`
+  - For the user to decide (recurring kinds, CLAUDE.md, End of phase):
+    - names with hidden characters, six fixes and the box above: a type for a raw name whose only way to the screen writes such characters out, so that `bounded` cannot be used on it
+    - the end and the previous run of a container, four fixes: one function that says which run is on screen and how it ended, used by `p`, the closing line and the empty text
+    - functions over 50 lines, split in earlier phases too: clippy's `too_many_lines` with `too-many-lines-threshold = 50`
+  - Still open: the roadmap tick in both READMEs and the closing commit
   - Commit title: `chore: close phase 8`; no tag and no release
 
 ## Phase 9: Several kubeconfigs

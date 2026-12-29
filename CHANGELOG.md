@@ -68,6 +68,7 @@
 - Record the approval for the setup of a paste test
 - Plan phase 8
 - Approve the help table for the unattended run
+- Plan the boxes from the phase 8 closure checks
 
 ### Features
 
