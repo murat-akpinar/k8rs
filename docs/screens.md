@@ -4067,7 +4067,7 @@ On the status line:
 - `× The forward to lab/http is closed: the pod is gone.`
 - `× Nothing in lab/http answers on port 80.` for a connection nobody in the pod takes, and `× A connection to lab/http failed: <reason>` for any other failure. The forward stays open, and the same reason is said once.
 
-A context switch and quitting close every forward without a word; the audit log has a line for each start and each end, never for a connection. A pod that closes only its own side ends the whole connection, also an upload that is still going on; `kubectl port-forward` does not have this limit. A client that closes only its own side does not make the pod see the end of its input (a limit of kube); it still gets the answer, until the pod was quiet for 10 s. A connection on which nothing came from the pod for about 5 minutes is cut, as is one whose pod takes no data for 10 s; that is said as a failed connection, and the forward stays open for the next one.
+A context switch, a new login and quitting close every forward without a word, also one that still opens; the audit log has a line for each start and each end, never for a connection. A pod that closes only its own side ends the whole connection, also an upload that is still going on; `kubectl port-forward` does not have this limit. A client that closes only its own side does not make the pod see the end of its input (a limit of kube); it still gets the answer, until the pod was quiet for 10 s. A connection on which nothing came from the pod for about 5 minutes is cut, as is one whose pod takes no data for 10 s; that is said as a failed connection, and the forward stays open for the next one.
 
 ### Approve a CSR (`a`)
 

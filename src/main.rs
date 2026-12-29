@@ -37,7 +37,7 @@ use std::hash::Hash;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
@@ -94,7 +94,7 @@ use crate::describe::{mask_env, trim_meta, whole};
 use crate::edit::{Draft, Ended, edit_file, edited};
 use crate::evict::Halt;
 use crate::follow::{Rollout, goal_of, rollout};
-use crate::forward::End as ForwardEnd;
+use crate::forward::{End as ForwardEnd, Forward};
 use crate::k8s::{API_TIMEOUT, Mark, bounded, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
@@ -261,8 +261,9 @@ struct Session {
     cluster: RefCell<Arc<Cluster>>,
     // Grows with every context switch; see `Msg`.
     epoch: Cell<u64>,
-    // The last dialog's id when a context was left: a shell up to it was asked for before.
-    left_dialog: Cell<u64>,
+    // The last dialog's id when a context was left: a shell or a forward up to it was asked for
+    // before.
+    left_dialog: Arc<AtomicU64>,
     // False between a switch and its connection, so a retry connects again instead of loading.
     connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
@@ -754,7 +755,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let Some((ops, step)) = ops_for(app, step) else {
         return;
     };
-    let cluster = session.cluster();
+    let (cluster, left) = (session.cluster(), session.left_dialog.clone());
     let mut tasks = session.op_tasks.borrow_mut();
     let before = tasks.last_mut().and_then(|t| t.over.take());
     let check = tasks.pop_if(|t| step == Step::Cancel && t.step == Step::Check);
@@ -771,7 +772,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
             // Of these only a refusal is an answer.
             (Op::Exec { .. }, Step::Send) => connect_shell(&ops, &op, id, (&shells, &tx)).await?,
             (Op::PortForward { .. }, Step::Send) => {
-                begin_forward(&ops, &op, (id, &halted), (&forwards, &tx)).await?
+                begin_forward(&ops, &op, (id, &halted), (&forwards, &left, &tx)).await?
             }
             _ => run_step(&ops, &cluster.client, &op, step).await,
         };
@@ -836,7 +837,7 @@ async fn begin_forward(
     ops: &Arc<Ops>,
     op: &Op,
     (id, halt): (u64, &watch::Receiver<Halt>),
-    (tasks, tx): (&ForwardTasks, &mpsc::Sender<Msg>),
+    (tasks, left, tx): (&ForwardTasks, &AtomicU64, &mpsc::Sender<Msg>),
 ) -> Option<OpAnswer> {
     let forward = match ops.open_forward(op, halt).await {
         Ok(opened) => match opened? {
@@ -845,10 +846,27 @@ async fn begin_forward(
         },
         Err(err) => return Some(OpAnswer::Sent(Err(bounded(&format!("{err:#}"))))),
     };
+    if let Some(over) = serve_forward(forward, id, (tasks, left, tx)) {
+        over.closed().await;
+    }
+    None
+}
+
+// For one whose context was left while it opened, what closes when it is over: the next step may
+// ask for the same port.
+fn serve_forward(
+    forward: Forward,
+    id: u64,
+    (tasks, left, tx): (&ForwardTasks, &AtomicU64, &mpsc::Sender<Msg>),
+) -> Option<watch::Sender<Option<ForwardEnd>>> {
+    // Held until the forward is in the list, so leaving the context or k8rs meanwhile misses none.
+    let mut tasks = lock(tasks);
     let opened = OpAnswer::Sent(Ok(ops::Outcome::done()));
     // A closed channel means the UI has already exited.
     let _ = tx.send(Msg::Op(id, Box::new(opened)));
-    let (stop, stopped) = watch::channel(None);
+    let was_left = id <= left.load(Ordering::SeqCst);
+    let (stop, stopped) = watch::channel(was_left.then_some(ForwardEnd::ContextLeft));
+    let over = was_left.then(|| stop.clone());
     let tx = tx.clone();
     let handle = tokio::spawn(async move {
         let tell = |why| {
@@ -858,8 +876,8 @@ async fn begin_forward(
         let _ = tx.send(Msg::ForwardOver(id, mark, text.clone()));
         (mark == Mark::Warn).then_some(text)
     });
-    lock(tasks).push(ForwardTask { id, stop, handle });
-    None
+    tasks.push(ForwardTask { id, stop, handle });
+    over
 }
 
 // The first end counts. Without an id all of them.
@@ -1471,9 +1489,10 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     // The reset drops the requests and the `Ops` that would log a cancel.
     cancel_confirm(app);
     start_ops(app, session);
+    // Before the forwards end: one that opens from here on sees it, see `serve_forward`.
+    session.left_dialog.store(app.confirm_ids, Ordering::SeqCst);
     end_forwards(session, None, ForwardEnd::ContextLeft);
     session.epoch.set(session.epoch.get() + 1);
-    session.left_dialog.set(app.confirm_ids);
     session.connected.set(false);
     session.draft.take();
     stop_connect(session);
@@ -1679,7 +1698,7 @@ fn start(options: Options) -> Result<(), String> {
         connect_task: RefCell::new(None),
         cluster: RefCell::new(Arc::new(cluster)),
         epoch: Cell::new(0),
-        left_dialog: Cell::new(0),
+        left_dialog: Arc::default(),
         connected: Cell::new(true),
         tx,
         watch_tasks: RefCell::new(Vec::new()),
@@ -2261,7 +2280,7 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
 }
 
 fn is_left(session: &Session, id: u64) -> bool {
-    id <= session.left_dialog.get()
+    id <= session.left_dialog.load(Ordering::SeqCst)
 }
 
 // Their dialog is gone, so they would take the terminal unannounced.
@@ -2618,7 +2637,7 @@ mod tests {
             runtime,
             cluster: RefCell::new(Arc::new(cluster)),
             epoch: Cell::new(0),
-            left_dialog: Cell::new(0),
+            left_dialog: Arc::default(),
             connected: Cell::new(true),
             tx: mpsc::channel().0,
             watch_tasks: RefCell::new(Vec::new()),
@@ -3334,6 +3353,108 @@ mod tests {
         assert_eq!(both.map(|e| e.1), ["Some(Quit)", "Some(Quit)"]);
     }
 
+    fn forward_to(local: u16) -> Op {
+        Op::PortForward {
+            namespace: "lab".into(),
+            pod: "web-1".into(),
+            uid: "u".into(),
+            remote: 80,
+            local,
+        }
+    }
+
+    fn free_port() -> u16 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    }
+
+    // The event loop may be busy with a shell or an editor: the port does not wait for it.
+    #[test]
+    fn a_forward_that_was_asked_for_before_the_context_was_left_does_not_stay_open() {
+        let (tx, rx) = mpsc::channel();
+        let session = Session { tx, ..session() };
+        *session.target.borrow_mut() = "dev".into();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let (url, _typed) = pod(FakePod::Slow);
+        let log = scratch("forward-left");
+        let audit = || audit::AuditLog::new(Some(log.clone()));
+        let next = || rx.recv_timeout(Duration::from_secs(5));
+        let step = Step::Send;
+        let (old, new) = (free_port(), free_port());
+
+        give_ops_at(&mut app, &session.runtime, &url, audit());
+        app.confirm_ids = 1;
+        let (id, op) = (1, forward_to(old));
+        begin_op(&app, &session, OpRequest { id, op, step });
+        apply_msg(&mut app, &session, Msg::LoginGone(0));
+        let again = app.switch_request.take().unwrap();
+        leave_context(&mut app, &session, &again);
+        let opened = next().unwrap();
+        assert!(matches!(opened, Msg::Op(1, _)));
+        apply_msg(&mut app, &session, opened);
+        let over = next().expect("the port stays open and nothing on the screen can stop it");
+        assert!(matches!(over, Msg::ForwardOver(1, Mark::Ok, _)));
+        assert!(std::net::TcpListener::bind(("127.0.0.1", old)).is_ok());
+        apply_msg(&mut app, &session, over);
+        let end = "The forward to lab/web-1 is closed: the context was left.";
+        assert_eq!(outcomes(&log), ["sending", end]);
+        assert!(lock(&session.forwards).is_empty());
+        assert!(app.status.is_none(), "a switch closes it without a word");
+
+        give_ops_at(&mut app, &session.runtime, &url, audit());
+        app.confirm_ids = 2;
+        let (id, op) = (2, forward_to(new));
+        begin_op(&app, &session, OpRequest { id, op, step });
+        assert!(matches!(next(), Ok(Msg::Op(2, _))));
+        let early = rx.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "one of the new connection is ended too");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", new)).is_ok());
+        leave_ops(&mut app, &session, Duration::from_secs(5));
+        let quit = "The forward to lab/web-1 is closed: k8rs ended.";
+        assert_eq!(outcomes(&log), ["sending", end, "sending", quit]);
+        clean(&log);
+    }
+
+    // It waits for the step of the old one, whose port must be free by then.
+    #[test]
+    fn the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once() {
+        let (tx, rx) = mpsc::channel();
+        // With one thread the new step runs before the task of the old forward.
+        let mut one = tokio::runtime::Builder::new_multi_thread();
+        let runtime = one.worker_threads(1).enable_all().build().unwrap();
+        let session = Session {
+            tx,
+            runtime,
+            ..session()
+        };
+        let (url, _typed) = pod(FakePod::Slow);
+        let log = scratch("forward-again");
+        let local = free_port();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        for id in 1..=5 {
+            let audit = audit::AuditLog::new(Some(log.clone()));
+            give_ops_at(&mut app, &session.runtime, &url, audit);
+            app.confirm_ids = id;
+            let (op, step) = (forward_to(local), Step::Send);
+            begin_op(&app, &session, OpRequest { id, op, step });
+            if id < 5 {
+                leave_context(&mut app, &session, "dev");
+            }
+        }
+        let mut opened = 0;
+        while opened < 5 {
+            if let Msg::Op(id, answer) = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+                let OpAnswer::Sent(Ok(outcome)) = *answer else {
+                    panic!("no answer");
+                };
+                assert!(outcome.ok, "{id}: {}", outcome.message);
+                opened += 1;
+            }
+        }
+        leave_ops(&mut app, &session, Duration::from_secs(5));
+        clean(&log);
+    }
+
     #[test]
     fn leaving_cancels_a_forward_that_is_still_opening() {
         let session = session();
@@ -3341,9 +3462,7 @@ mod tests {
         // It takes connections and never answers.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", silent.local_addr().unwrap());
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let local = free.local_addr().unwrap().port();
-        drop(free);
+        let local = free_port();
         let dir = std::env::temp_dir().join(format!("k8rs-opening-{}", std::process::id()));
         let path = dir.join("audit.log");
         give_ops_at(
@@ -3352,14 +3471,7 @@ mod tests {
             &url,
             crate::audit::AuditLog::new(Some(path.clone())),
         );
-        let op = Op::PortForward {
-            namespace: "lab".into(),
-            pod: "http".into(),
-            uid: "u".into(),
-            remote: 80,
-            local,
-        };
-        let step = Step::Send;
+        let (op, step) = (forward_to(local), Step::Send);
         begin_op(&app, &session, OpRequest { id: 1, op, step });
         // The server was asked, so it is opening.
         let _asked = silent.accept().unwrap();

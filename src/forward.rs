@@ -112,18 +112,20 @@ impl Forward {
         let Self { ops, op, listener } = self;
         let mut open = JoinSet::new();
         let end = loop {
+            // In this order: once it is over no client that waits is taken.
             tokio::select! {
+                biased;
                 end = asked(&mut stop) => break end,
+                Some(done) = open.join_next() => match done {
+                    Ok(Err(Trouble::PodGone)) => break End::PodGone,
+                    Ok(Err(Trouble::Failed(why))) => tell(why),
+                    Ok(Ok(())) | Err(_) => {}
+                },
                 client = listener.accept() => match client {
                     Ok((client, _)) => {
                         open.spawn(carry(ops.clone(), op.clone(), client));
                     }
                     Err(_) => sleep(ACCEPT_PAUSE).await,
-                },
-                Some(done) = open.join_next() => match done {
-                    Ok(Err(Trouble::PodGone)) => break End::PodGone,
-                    Ok(Err(Trouble::Failed(why))) => tell(why),
-                    Ok(Ok(())) | Err(_) => {}
                 },
             }
         };
@@ -442,6 +444,26 @@ mod tests {
         let mut back = vec![0; text.len()];
         client.read_exact(&mut back).unwrap();
         assert_eq!(back, text);
+    }
+
+    // Its context was left while it opened, and its port took clients from the start.
+    #[test]
+    fn a_forward_that_is_over_from_the_start_asks_nothing_for_a_waiting_client() {
+        let runtime = Runtime::new().unwrap();
+        let server = Listener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let ops = Arc::new(ops(&runtime, &url, AuditLog::new(None)));
+        for _ in 0..20 {
+            let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+            let at = listener.local_addr().unwrap();
+            let _waiting: Vec<_> = (0..20).map(|_| Client::connect(at).unwrap()).collect();
+            let stopped = watch::channel(Some(End::ContextLeft)).1;
+            let forward = Forward::new(ops.clone(), to_web(at.port()), listener);
+            runtime.block_on(forward.run(stopped, |_| {}));
+        }
+        std::thread::sleep(QUIET);
+        assert!(server.accept().is_err(), "the cluster was asked");
     }
 
     #[test]

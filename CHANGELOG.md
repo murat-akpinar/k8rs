@@ -236,6 +236,7 @@
 - Say on leaving that a shell without an answer may stay in the container
 - End a shell whose connection was left before it could open
 - Name the container a shell may be left in
+- End a port-forward whose context was left before it could open
 
 ### Maintenance
 
