@@ -9,6 +9,7 @@ use k8s_openapi::jiff::Timestamp;
 use kube::Client;
 
 use super::label_filter::bounded_labels;
+use super::used_by::used_volumes;
 use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
 
 pub const NONE: &str = "<none>";
@@ -313,10 +314,12 @@ impl From<&Pod> for PodRow {
 
 // What the store keeps of a watched pod: everything the rules, the Analysis reports and
 // `PodRow::from` read, and none of the fields that can be huge or secret-bearing (annotations,
-// env values, command, probes, hooks, volumes). Of the annotations and volumes only two facts
-// stay, both without a value: that the pod is a static one, and that it has an emptyDir.
+// env values, command, probes, hooks, volumes). Of these only three facts stay, all without a
+// value: that the pod is a static one, that it has an emptyDir, and the names of the ConfigMaps
+// and claims it uses.
 // Owner references stay: a Job's describe finds its pods by them, and they are small.
 pub fn slim(pod: &Pod) -> Pod {
+    let used = used_volumes(pod);
     let mut pod = pod.clone();
     let meta = &mut pod.metadata;
     // The labels stay: a Service finds its pods by them.
@@ -329,7 +332,8 @@ pub fn slim(pod: &Pod) -> Pod {
             empty_dir: Some(EmptyDirVolumeSource::default()),
             ..Volume::default()
         });
-        spec.volumes = local.map(|v| vec![v]);
+        let kept: Vec<Volume> = local.into_iter().chain(used).collect();
+        spec.volumes = (!kept.is_empty()).then_some(kept);
         spec.ephemeral_containers = None;
         let all = spec.containers.iter_mut();
         for c in all.chain(spec.init_containers.iter_mut().flatten()) {

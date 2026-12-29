@@ -747,6 +747,26 @@ mod tests {
     }
 
     #[test]
+    fn a_config_map_and_a_claim_do_not_block() {
+        let mut p = pod("a");
+        let volumes = json!([{"name": "c", "configMap": {"name": "app"}},
+            {"name": "d", "persistentVolumeClaim": {"claimName": "data"}},
+            {"name": "e", "ephemeral": {"volumeClaimTemplate": {"spec": {}}}}]);
+        p.spec.as_mut().unwrap().volumes = object(volumes);
+        assert!(report(&[p.clone()], &[]).blockers.is_empty());
+        assert!(!would_be_lost(&crate::k8s::slim(&p)));
+        p.spec
+            .as_mut()
+            .unwrap()
+            .volumes
+            .as_mut()
+            .unwrap()
+            .push(object(json!({"name": "tmp", "emptyDir": {}})));
+        let want = refs(&["a"]).into_iter().map(Blocker::EmptyDir);
+        assert_eq!(report(&[p], &[]).blockers, want.collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_budget_that_allows_nothing_blocks_its_pods_which_still_have_to_go() {
         let mut other = pod("c");
         other.metadata.labels = None;

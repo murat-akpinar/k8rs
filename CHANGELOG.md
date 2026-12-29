@@ -174,6 +174,7 @@
 - Sort the pods by restarts or age
 - Open the pods of a workload or a Service
 - Open the pods of a node or a ServiceAccount
+- Show the pods that use a ConfigMap or a claim
 
 ### Fixes
 

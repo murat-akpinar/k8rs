@@ -42,6 +42,7 @@ mod services;
 mod setup;
 mod storage;
 mod summary;
+mod used_by;
 mod watch;
 mod workloads;
 pub use access::{
@@ -89,6 +90,7 @@ pub(crate) use setup::tilde;
 pub use storage::{BETA_CLASS, PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
 pub(crate) use summary::{gauge_fact, plain};
+pub use used_by::{Used, pods_using};
 pub use watch::{KindUpdate, apply_update, apply_watched, by_key, watch_kind, watch_with_relist};
 pub use workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
 

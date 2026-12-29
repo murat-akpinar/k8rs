@@ -318,12 +318,15 @@ pub fn pods_of_job<'a>(job: &Job, pods: &'a [Pod]) -> Vec<&'a Pod> {
     pods.iter().filter(owned).collect()
 }
 
-fn pods_section(pods: &[&Pod]) -> Section {
-    let mut names: Vec<&str> = pods
-        .iter()
-        .filter_map(|p| p.metadata.name.as_deref())
-        .collect();
+fn sorted_names<'a>(pods: &[&'a Pod]) -> Vec<&'a str> {
+    let names = pods.iter().filter_map(|p| p.metadata.name.as_deref());
+    let mut names: Vec<&str> = names.collect();
     names.sort_unstable();
+    names
+}
+
+fn pods_section(pods: &[&Pod]) -> Section {
+    let names = sorted_names(pods);
     let rows = names.into_iter().map(|n| row("", n)).collect::<Vec<_>>();
     let rows = if rows.is_empty() {
         vec![row("", NONE)]
@@ -331,6 +334,21 @@ fn pods_section(pods: &[&Pod]) -> Section {
         rows
     };
     ("Pods".into(), rows)
+}
+
+const MAX_USERS: usize = 20;
+
+pub fn used_by_section(pods: &[&Pod]) -> Section {
+    let names = sorted_names(pods);
+    let shown = names.iter().take(MAX_USERS);
+    let mut rows: Vec<Row> = shown.map(|n| row("", &format!("  {n}"))).collect();
+    if rows.is_empty() {
+        rows.push(row("", "  no pod right now"));
+    }
+    if names.len() > MAX_USERS {
+        rows.push(row("", &format!("  +{} more", names.len() - MAX_USERS)));
+    }
+    ("Used by".into(), rows)
 }
 
 // `pods` are the Job's own; None when the pod list cannot say, and the section is left out.

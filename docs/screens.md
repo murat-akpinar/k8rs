@@ -2676,7 +2676,7 @@ In-table state **loading**, 80×24:
 - `CLAIM` is `namespace/name`, empty without a claim. `STORAGECLASS` is the `volume.beta.kubernetes.io/storage-class` annotation when present, else the spec's class. `VOLUMEATTRIBUTESCLASS` is `<unset>` when missing.
 - A StorageClass annotated as the default has ` (default)` after its name. With more than one annotated, kubectl marks only the newest; k8rs marks each, so a doubled default is visible. Missing fields read as kubectl prints them: `Delete`, `Immediate`, `false`.
 - PersistentVolumeClaims have `d` and `y`; PersistentVolumes and StorageClasses are cluster-wide and have `y` only, so `Enter` opens the YAML, `d` does nothing and the key line leaves it out.
-- Describe rows for a claim: `StorageClass`, `Status`, `Volume`, `Capacity`, `Access modes`, `Volume mode`; sections `Conditions` and Events. `Unused`, `FileSystemResizePending` (a pod must be restarted), `ControllerResizeError`, `NodeResizeError` and `ModifyVolumeError` are `×` when `True` and `✓` when `False`; every other condition is `✓` when `True`. kubectl's `Used By` (the pods that mount it) is left out.
+- Describe rows for a claim: `StorageClass`, `Status`, `Volume`, `Capacity`, `Access modes`, `Volume mode`; sections `Conditions` and Events. `Unused`, `FileSystemResizePending` (a pod must be restarted), `ControllerResizeError`, `NodeResizeError` and `ModifyVolumeError` are `×` when `True` and `✓` when `False`; every other condition is `✓` when `True`. Before Events stands `Used by`, as under ConfigMaps below; `kubectl describe pvc` prints the same pods as `Used By` (read live, client v1.37.4, 2026-12-29).
 - Columns that do not fit are hidden from the right, never `AGE`, and the `→` line names them.
 
 ### Network: Ingresses and IngressClasses
@@ -2879,7 +2879,8 @@ Describe of an HTTPRoute with the other line forms (made-up sample; `lab/front` 
 | ConfigMaps | `NAMESPACE` `NAME` `DATA` `AGE` | `kubectl get configmaps -A` |
 
 - `DATA` is the number of keys, `data` and `binaryData` together. ConfigMaps have `d` and `y`; `v` works in the YAML view.
-- Describe rows: `Can change` (`no` when the ConfigMap is `immutable`); sections `Data` and Events. `Data` has one line per key with its size in bytes (`1 byte`), ` · binary` after a `binaryData` key, whose size is that of the decoded value; a key name longer than 50 characters ends in `…`, so its size stays on the line; without a key it reads `no keys`. kubectl prints the values here; k8rs never does, and the open view does not hold them.
+- Describe rows: `Can change` (`no` when the ConfigMap is `immutable`); sections `Data`, `Used by` and Events. `Data` has one line per key with its size in bytes (`1 byte`), ` · binary` after a `binaryData` key, whose size is that of the decoded value; a key name longer than 50 characters ends in `…`, so its size stays on the line; without a key it reads `no keys`. kubectl prints the values here; k8rs never does, and the open view does not hold them.
+- `Used by` (ConfigMaps and PersistentVolumeClaims) names the pods of the namespace that use the object, in order, at most 20, then `+12 more`; without one it reads `no pod right now`. Finished pods count, a workload scaled to zero does not. A ConfigMap is used through a volume, a projected volume, `envFrom` or `env`, in any container; a claim through a volume, also the one Kubernetes makes for a generic ephemeral volume. The section is left out while the pod list cannot speak for the namespace, and when nothing matches while that list is out of date. `kubectl describe configmap` has no such list (read live, 2026-12-29).
 
 Describe of `lab/app-settings`:
 
@@ -2892,6 +2893,9 @@ Describe of `lab/app-settings`:
 │                                                                                                                      │
 │  Data                                                                                                                │
 │    greeting  16 bytes                                                                                                │
+│                                                                                                                      │
+│  Used by                                                                                                             │
+│    no pod right now                                                                                                  │
 │                                                                                                                      │
 │  Events  none                                                                                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

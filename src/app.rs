@@ -3565,6 +3565,78 @@ mod tests {
         assert_eq!(pods_of(&a), None, "only of another namespace");
     }
 
+    // The rows of `Used by`, when the view has that section, and the title before Events.
+    fn used_by(a: &App, view: &DescribeView) -> Option<Vec<String>> {
+        let sections = describe_of(a, view, a.now).unwrap().sections;
+        let (title, rows) = sections.into_iter().next_back()?;
+        (title == "Used by").then(|| rows.into_iter().map(|(_, v)| v).collect())
+    }
+
+    #[test]
+    fn a_config_map_and_a_claim_name_their_pods_only_when_the_pod_list_can_say() {
+        use k8s_openapi::api::core::v1::ConfigMap;
+        let map: ConfigMap = serde_json::from_str(include_str!(
+            "../tests/fixtures/configmaps/app-settings.json"
+        ))
+        .unwrap();
+        let claim = serde_json::from_str(include_str!("../tests/fixtures/pvcs/data.json")).unwrap();
+        let view = |kind, name: &str, object| DescribeView {
+            id: 1,
+            subject: Subject::Kind {
+                kind,
+                namespace: Some("lab".into()),
+                name: name.into(),
+            },
+            uid: String::new(),
+            object: Some(object),
+            object_error: None,
+            events: Vec::new(),
+            events_state: describe::EventsState::Ready,
+            policies: Default::default(),
+            deleted: false,
+            top: 0,
+            search: Default::default(),
+        };
+        let map = Object::ConfigMap(Box::new(crate::k8s::ConfigMapKeys::of(&map)));
+        let views = [
+            view(KindId::ConfigMap, "app-settings", map),
+            view(KindId::Pvc, "data", Object::Pvc(Box::new(claim))),
+        ];
+        let user = |namespace: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "user", "namespace": namespace},
+                "spec": {"containers": [], "volumes": [
+                    {"name": "a", "configMap": {"name": "app-settings"}},
+                    {"name": "b", "persistentVolumeClaim": {"claimName": "data"}}]}}))
+            .unwrap()
+        };
+        let failure = |kind| Failure {
+            kind,
+            text: "x".into(),
+        };
+        let (nobody, named) = (["  no pod right now"], ["  user"]);
+        for view in &views {
+            let mut a = app();
+            assert_eq!(used_by(&a, view), None, "not listed yet");
+            a.pods_listed = true;
+            a.pod_objs = vec![user("shop")];
+            assert_eq!(used_by(&a, view).unwrap(), nobody);
+            a.pods_error = Some(failure(ApiFailure::Unreachable));
+            assert_eq!(used_by(&a, view), None, "no match while out of date");
+            a.pod_objs.push(user("lab"));
+            assert_eq!(used_by(&a, view).unwrap(), named);
+            a.pods_error = Some(failure(ApiFailure::Denied));
+            assert_eq!(used_by(&a, view), None, "denied");
+            a.pods_error = None;
+            assert_eq!(used_by(&a, view).unwrap(), named);
+            a.fallback = Some(Fallback {
+                namespace: "dev".into(),
+                reason: "denied".into(),
+            });
+            assert_eq!(used_by(&a, view), None, "only of another namespace");
+        }
+    }
+
     #[test]
     fn arrows_step_through_every_kind_and_stop_at_both_ends() {
         let mut a = resources();

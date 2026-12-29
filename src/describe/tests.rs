@@ -1209,3 +1209,27 @@ fn an_ingress_and_a_service_describe_only_the_keys_of_their_annotations() {
         );
     }
 }
+
+#[test]
+fn used_by_names_the_pods_in_order_and_counts_those_after_twenty() {
+    let pod = |i: usize| Pod {
+        metadata: ObjectMeta {
+            name: Some(format!("web-{i:02}\u{1b}[2J")),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let shown = |count: usize| {
+        let pods: Vec<Pod> = (0..count).rev().map(pod).collect();
+        let (title, rows) = used_by_section(&pods.iter().collect::<Vec<_>>());
+        assert_eq!(title, "Used by");
+        rows
+    };
+    assert_eq!(shown(0), [row("", "  no pod right now")]);
+    assert_eq!(shown(2), [row("", "  web-00[2J"), row("", "  web-01[2J")]);
+    let twenty = shown(20);
+    assert_eq!((twenty.len(), &twenty[19]), (20, &row("", "  web-19[2J")));
+    let more = shown(32);
+    assert_eq!((more.len(), &more[19]), (21, &row("", "  web-19[2J")));
+    assert_eq!(more[20], row("", "  +12 more"));
+}

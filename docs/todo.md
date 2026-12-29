@@ -3166,7 +3166,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A `/` text with a `=` is a `-l` of its own after the `--field-selector` and the sort (or no `$` part for it: but kubectl takes both together, tried).
     - A long node name can push the count out of the title at 80 columns, as a long Deployment name does (or cut the name: then two nodes of one cloud can look the same).
 
-- [ ] Who uses this ConfigMap or claim?
+- [x] Who uses this ConfigMap or claim?
   - Why: before changing or deleting one, this is the question.
   - Uses: `slim` (`src/k8s/pods.rs:312`), `pods_known` (`src/app/resources.rs:56`), `describe_of` and how it adds `policies_section` (`src/app/describe.rs:224-228`), the rows of `pods_section` (`src/describe/workloads.rs:321`)
   - Produces:
@@ -3189,7 +3189,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a pod with `dummy-value-k8rs` in an env value, a ConfigMap key, a volume name, a mount path and a Secret name: the slim pod as JSON does not hold it. The older `slim_*` tests stay as they are.
   - Acceptance: live, `lab/data` is used by `with-volume`, the same as in `kubectl describe pvc`; `lab/unbound` and `lab/app-settings` by no pod; a drain of a pod with such a volume gives the same warnings as before (test)
   - security-reviewer
-  - Decided by recommendation (unattended run), user to review: a missing ConfigMap that a pod names is not shown anywhere new (Problems has it already)
+  - Checked on `kind-k8rs` (2026-12-29): `lab/data` is used by `with-volume`, as `kubectl describe pvc` says; `lab/unbound` and `lab/app-settings` by no pod; `lab/kube-root-ca.crt` by the 19 pods of `lab`. A finished test pod (deleted again) with `envFrom`, `lab/data` and a generic ephemeral volume was named under all three, and by `kubectl describe pvc` under both claims.
+  - Not tried live: more than 20 pods, a debug container; unit tests cover them.
+  - Memory: a kept name is one `Volume` of 3,280 bytes (`size_of`, k8s-openapi in the lock file). Almost every pod has `kube-root-ca.crt`, so about 63 MiB more for 20,000 pods (worked out, not measured on a running k8rs).
+  - Decided by recommendation (unattended run), user to review:
+    - A missing ConfigMap that a pod names is not shown anywhere new (Problems has it already).
+    - The names stay volumes, as this box says, in spite of that memory (or one text per pod with all names: some 50 bytes each, but a second format in the store that only this section reads).
+    - A finished pod counts as a user (or only running ones: but kubectl's `Used By` names it too, tried).
+    - A name longer than 253 characters is not kept: no object can have it, so it matches nothing (or keep it: then a pod can fill the store with text).
 
 - [ ] Go to a kind by typing its name
   - Why: 23 kinds are up to 22 presses of `→` apart; `:pvc` is five keys, and it teaches the short names.

@@ -15,11 +15,11 @@ use crate::describe::{
     Describe, EventRow, KEY_WIDTH, describe_configmap, describe_cronjob, describe_daemonset,
     describe_deployment, describe_gateway_api, describe_hpa, describe_ingress, describe_job,
     describe_network_policy, describe_node, describe_pod, describe_pvc, describe_service,
-    describe_statefulset, pods_of_job, policies_section,
+    describe_statefulset, pods_of_job, policies_section, used_by_section,
 };
 use crate::k8s::{
     ApiFailure, ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, ShellCommand,
-    apply_update, named_command, strip_control, trim_events,
+    Used, apply_update, named_command, pods_using, strip_control, trim_events,
 };
 use crate::rules::Kind;
 use crate::ui::fit_text;
@@ -219,12 +219,24 @@ pub(super) fn own_events(events: &[Event], uid: Option<&String>) -> Vec<Event> {
     events.iter().filter(keep).cloned().collect()
 }
 
-// None when the pod list cannot say which pods the Job has.
-fn job_pods<'a>(app: &'a App, job: &Job) -> Option<Vec<&'a Pod>> {
-    let namespace = job.metadata.namespace.as_deref().unwrap_or_default();
+// `find` picks pods of `namespace`; None when the pod list cannot say, also without a match while
+// it is out of date.
+fn told_pods<'a>(
+    app: &'a App,
+    namespace: Option<&String>,
+    find: impl FnOnce(&str, &'a [Pod]) -> Vec<&'a Pod>,
+) -> Option<Vec<&'a Pod>> {
+    let namespace = namespace.map(String::as_str).unwrap_or_default();
     pods_known(app, namespace)
-        .then(|| pods_of_job(job, &app.pod_objs))
+        .then(|| find(namespace, &app.pod_objs))
         .filter(|pods| app.pods_error.is_none() || !pods.is_empty())
+}
+
+fn with_users(mut d: Describe, app: &App, used: Used, meta: &ObjectMeta) -> Describe {
+    let find = |namespace: &str, pods| pods_using(used, namespace, pods);
+    let users = told_pods(app, meta.namespace.as_ref(), find);
+    d.sections.extend(users.map(|pods| used_by_section(&pods)));
+    d
 }
 
 // What the view shows now; pure, so keys and drawing agree on its length.
@@ -250,7 +262,10 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
         (Some(Object::StatefulSet(o)), _) => Some(describe_statefulset(o, &own(&o.metadata), now)),
         (Some(Object::DaemonSet(o)), _) => Some(describe_daemonset(o, &own(&o.metadata), now)),
         (Some(Object::Job(o)), _) => {
-            Some(describe_job(o, job_pods(app, o), &own(&o.metadata), now))
+            let pods = told_pods(app, o.metadata.namespace.as_ref(), |_, all| {
+                pods_of_job(o, all)
+            });
+            Some(describe_job(o, pods, &own(&o.metadata), now))
         }
         (Some(Object::CronJob(o)), _) => Some(describe_cronjob(o, &own(&o.metadata), now)),
         (Some(Object::Hpa(o)), _) => Some(describe_hpa(o, &own(&o.metadata), now)),
@@ -262,8 +277,16 @@ pub fn describe_of(app: &App, view: &DescribeView, now: Timestamp) -> Option<Des
         (Some(Object::GatewayApi(kind, o)), _) => {
             Some(describe_gateway_api(*kind, o, &own(&o.metadata), now))
         }
-        (Some(Object::Pvc(o)), _) => Some(describe_pvc(o, &own(&o.metadata), now)),
-        (Some(Object::ConfigMap(o)), _) => Some(describe_configmap(o, &own(&o.metadata), now)),
+        (Some(Object::Pvc(o)), _) => {
+            let used = Used::Claim(o.metadata.name.as_deref().unwrap_or_default());
+            let d = describe_pvc(o, &own(&o.metadata), now);
+            Some(with_users(d, app, used, &o.metadata))
+        }
+        (Some(Object::ConfigMap(o)), _) => {
+            let used = Used::ConfigMap(o.metadata.name.as_deref().unwrap_or_default());
+            let d = describe_configmap(o, &own(&o.metadata), now);
+            Some(with_users(d, app, used, &o.metadata))
+        }
         _ => None,
     }
 }
