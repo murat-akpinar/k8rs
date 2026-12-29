@@ -19,8 +19,10 @@ mod undo;
 mod yaml;
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -31,9 +33,9 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
-    login_text, number, offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward,
-    offers_restart, offers_scale, offers_shell, offers_undo, restart_owner, selected_subject,
-    shown_status, undo_offer,
+    login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
+    offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, restart_owner,
+    selected_subject, shown_status, undo_offer,
 };
 use crate::k8s::{ShellCommand, named_command, strip_control};
 use crate::theme::Theme;
@@ -468,6 +470,104 @@ pub(crate) fn fit_text(s: &str, width: usize) -> String {
     }
     let kept: String = s.chars().take(width.saturating_sub(1)).collect();
     format!("{}…", strip_control(&kept))
+}
+
+// How much of a line stays before a match that is right of the edge.
+const MATCH_LEAD: usize = 5;
+
+// Where the shown part of `text` starts, so that its first match is on screen: never inside a
+// letter. Counted in cells, because a wide (CJK) letter takes two.
+fn match_start(text: &str, first: &Range<usize>, width: usize) -> usize {
+    let cells = |part: &str| usize::from(part.cell_width());
+    let room = width.saturating_sub(1);
+    let total = cells(text);
+    if total <= width || cells(&text[..first.end]) <= room {
+        return 0;
+    }
+    let lead = cells(&text[..first.start]).saturating_sub(MATCH_LEAD);
+    let skip = lead.min(total - room);
+    let (mut start, mut skipped) = (0, 0);
+    for letter in Span::raw(text).styled_graphemes(Style::default()) {
+        let end = start + letter.symbol.len();
+        if skipped >= skip || end > first.start {
+            break;
+        }
+        (start, skipped) = (end, skipped + cells(letter.symbol));
+    }
+    start
+}
+
+// `text` as `fit_text` cuts it, with each match of the search marked. Whole letters are marked: an
+// accent in a span of its own would be lost.
+pub(crate) fn marked_line(
+    text: &str,
+    query: &str,
+    width: usize,
+    style: Style,
+    t: &Theme,
+) -> Line<'static> {
+    let ranges = match_ranges(text, query);
+    let Some(first) = ranges.first() else {
+        return Line::styled(fit_text(text, width), style);
+    };
+    let start = match_start(text, first, width);
+    let before = if start > 0 { "…" } else { "" };
+    let shown = fit_text(&text[start..], width - before.chars().count());
+    let mut spans: Vec<(String, bool)> = vec![(before.to_owned(), false)];
+    let mut at = start;
+    for letter in Span::raw(shown.as_str()).styled_graphemes(Style::default()) {
+        let end = at + letter.symbol.len();
+        let marked = ranges
+            .iter()
+            .take_while(|r| r.start < end)
+            .any(|r| at < r.end);
+        match spans.last_mut() {
+            Some((part, same)) if *same == marked => part.push_str(letter.symbol),
+            _ => spans.push((letter.symbol.to_owned(), marked)),
+        }
+        at = end;
+    }
+    let styled = spans.into_iter().map(|(part, marked)| {
+        let style = if marked {
+            style.patch(t.selected)
+        } else {
+            style
+        };
+        Span::styled(part, style)
+    });
+    Line::from_iter(styled)
+}
+
+// " / " before the text and the cursor after it.
+const PROMPT_FRAME: usize = 4;
+
+// The `/` prompt in the last row of `inner`; `note` says what it found.
+fn draw_prompt(
+    frame: &mut Frame,
+    inner: Rect,
+    (text, typing): (&str, bool),
+    note: &str,
+    t: &Theme,
+) {
+    let area = Rect {
+        y: inner.bottom().saturating_sub(1),
+        height: 1,
+        ..inner
+    };
+    let cursor = if typing { "█" } else { "" };
+    let note = if note.is_empty() {
+        String::new()
+    } else {
+        format!("{WORDS_GAP}{note}")
+    };
+    let room = usize::from(area.width).saturating_sub(PROMPT_FRAME + note.chars().count());
+    let line = Line::from(vec![
+        Span::styled(" / ", t.muted),
+        Span::styled(fit_text(&strip_control(text), room), t.text),
+        Span::styled(cursor, t.text),
+        Span::styled(note, t.muted),
+    ]);
+    frame.render_widget(line, area);
 }
 
 // --- START FEATURE: format-age ---
@@ -4467,6 +4567,309 @@ mod tests {
         assert!(screen(80, 24, &app)[4].contains("line 0"));
         press(&mut app, 'G');
         assert!(screen(80, 24, &app)[19].contains("line 99"));
+    }
+
+    fn keys(app: &mut App, text: &str) {
+        text.chars().for_each(|c| press(app, c));
+    }
+
+    fn push(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        crate::app::handle_key(app, ratatui::crossterm::event::KeyEvent::from(code));
+    }
+
+    // Rows 4-19 of an 80x24 screen: the body of a view.
+    fn body_of(app: &App) -> Vec<String> {
+        screen(80, 24, app)[4..20].to_vec()
+    }
+
+    fn current_row(app: &App) -> Option<String> {
+        let mut marked = body_of(app).into_iter().filter(|r| r.starts_with("│▶"));
+        let row = marked.next().map(|r| {
+            r[6..]
+                .trim_end_matches(['║', '█', '▲', '▼', '│'])
+                .trim()
+                .to_owned()
+        });
+        assert!(marked.next().is_none(), "one current line");
+        row
+    }
+
+    fn prompt_row(app: &App) -> String {
+        let row = body_of(app).pop().unwrap();
+        row.trim_matches(['│', '║', '█', '▼']).trim_end().to_owned()
+    }
+
+    #[test]
+    fn a_log_search_goes_through_its_matches_and_each_esc_undoes_one_step() {
+        use ratatui::crossterm::event::KeyCode::{Down, Enter, Esc, Up};
+        let mut app = following(24);
+        app.selected = 0;
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        assert!(screen(120, 24, &app)[23].contains("f pause   / search   j/k scroll"));
+        keys(&mut app, "/TICK 2");
+        // The window shows 85-99, so the search starts again at the top: 2, 20-29.
+        assert_eq!(current_row(&app).as_deref(), Some("tick 2"));
+        assert_eq!(prompt_row(&app), " / TICK 2█   1 of 11 lines");
+        let rows = screen(80, 24, &app);
+        assert!(
+            rows[3].contains("○ paused") && rows[20].contains(" esc clear ─╯"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            rows[23].trim_end(),
+            "  type to search  ⏎ keep  esc clear  ↑↓ previous / next"
+        );
+        push(&mut app, Down);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 20"));
+        push(&mut app, Up);
+        push(&mut app, Up);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 29"));
+        assert_eq!(prompt_row(&app), " / TICK 2█   11 of 11 lines");
+        push(&mut app, Enter);
+        let rows = screen(120, 24, &app);
+        assert!(rows[20].contains(" esc clear search ─╯"), "{}", rows[20]);
+        assert!(rows[23].starts_with("  n/N next / previous   f follow   / search   j/k scroll"));
+        assert!(rows[23].contains("esc clear search") && !rows[23].contains("esc close"));
+        assert!(rows[22].contains("--tail=1000 -f") && !rows[22].contains("grep"));
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 2"));
+        press(&mut app, 'N');
+        press(&mut app, 'N');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 28"));
+        assert_eq!(prompt_row(&app), " / TICK 2   10 of 11 lines");
+        push(&mut app, Esc);
+        assert!(app.log.is_some() && !app.typing);
+        assert_eq!(current_row(&app), None);
+        assert!(!body_of(&app).join("").contains(" / "));
+        assert!(
+            screen(80, 24, &app)[3].contains("○ paused"),
+            "clearing does not follow again"
+        );
+        press(&mut app, 'f');
+        assert!(screen(80, 24, &app)[3].contains("● following"));
+        push(&mut app, Esc);
+        assert!(app.log.is_none());
+    }
+
+    #[test]
+    fn esc_in_the_search_prompt_clears_it_and_a_new_view_starts_without_a_search() {
+        use ratatui::crossterm::event::KeyCode::{Backspace, Enter, Esc};
+        let mut app = on_logs(&["bad-image", "crash", "web"], 24);
+        app.selected = 2;
+        press(&mut app, 'l');
+        feed(&mut app, crate::app::LogEvent::Open);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        keys(&mut app, "/q?");
+        crate::app::handle_paste(&mut app, "x\ny");
+        assert_eq!(app.log.as_ref().unwrap().search.text, "q?xy");
+        assert_eq!(prompt_row(&app), " / q?xy█   no match");
+        assert!(!app.quit && !app.help && app.filter.is_empty());
+        assert!(
+            screen(80, 24, &app)[3].contains("● following"),
+            "nothing to go to"
+        );
+        push(&mut app, Esc);
+        assert!(!app.typing && app.log.as_ref().unwrap().search.text.is_empty());
+        keys(&mut app, "/99");
+        push(&mut app, Backspace);
+        push(&mut app, Backspace);
+        assert_eq!(current_row(&app), None);
+        assert_eq!(prompt_row(&app), " / █");
+        push(&mut app, Enter);
+        assert!(!body_of(&app).join("").contains(" / "));
+        keys(&mut app, "/99");
+        push(&mut app, Enter);
+        press(&mut app, '/');
+        press(&mut app, 'x');
+        assert_eq!(prompt_row(&app), " / 99x█   no match");
+        push(&mut app, Esc);
+        push(&mut app, Esc);
+        assert!(app.log.is_none() && app.selected == 2, "{}", app.selected);
+        press(&mut app, 'l');
+        assert!(app.log.as_ref().unwrap().search.text.is_empty() && !app.typing);
+    }
+
+    #[test]
+    fn a_match_on_screen_moves_nothing_and_one_line_is_counted_in_the_singular() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        press(&mut app, 'k');
+        press(&mut app, 'k');
+        let top = |app: &App| body_of(app)[0].chars().take(20).collect::<String>();
+        let before = top(&app);
+        keys(&mut app, "/tick 91");
+        assert_eq!(top(&app), before);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 91"));
+        assert_eq!(prompt_row(&app), " / tick 91█   1 of 1 line");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        assert_eq!(top(&app), before);
+    }
+
+    #[test]
+    fn the_current_line_stays_on_its_text_until_it_is_dropped() {
+        let mut app = following(24);
+        feed(
+            &mut app,
+            crate::app::LogEvent::Lines(lines_of("tick", 5000)),
+        );
+        keys(&mut app, "/tick 10");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(current_row(&app).as_deref(), Some("tick 10"));
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 100"));
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 50)));
+        assert_eq!(current_row(&app).as_deref(), Some("tick 100"));
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 200)));
+        assert_eq!(current_row(&app), None);
+        // 250 lines are gone: "tick 1000" to "tick 1099" are left, and no line is current.
+        assert_eq!(prompt_row(&app), " / tick 10   100 lines");
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("tick 1000"));
+    }
+
+    #[test]
+    fn lines_that_arrive_during_a_search_are_searched_too() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));
+        keys(&mut app, "/new");
+        assert_eq!(prompt_row(&app), " / new█   no match");
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 2)));
+        assert_eq!(prompt_row(&app), " / new█   2 lines");
+        assert_eq!(current_row(&app), None);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Down);
+        assert_eq!(current_row(&app).as_deref(), Some("new 0"));
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("new", 6000)));
+        assert_eq!(prompt_row(&app), " / new█   5000 lines");
+    }
+
+    #[test]
+    fn another_read_keeps_the_text_and_drops_the_current_line() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        answer(&mut app, &["one", "two", "one"]);
+        keys(&mut app, "/one");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert!(current_row(&app).is_some());
+        press(&mut app, 'p');
+        let search = &app.log.as_ref().unwrap().search;
+        assert_eq!((search.text.as_str(), search.line), ("one", None));
+        assert_eq!(prompt_row(&app), " / one");
+        answer(&mut app, &["one"]);
+        assert_eq!(prompt_row(&app), " / one   1 line");
+    }
+
+    #[test]
+    fn a_log_without_lines_has_nothing_to_search() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        press(&mut app, '/');
+        assert!(!app.typing, "still being read");
+        answer(&mut app, &[]);
+        press(&mut app, '/');
+        assert!(!app.typing && !screen(120, 24, &app)[23].contains("/ search"));
+    }
+
+    #[test]
+    fn with_the_container_list_open_esc_closes_the_list_before_the_search() {
+        let mut app = on_logs(&["init-crash"], 24);
+        press(&mut app, 'l');
+        answer(&mut app, &["one"]);
+        keys(&mut app, "/one");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        press(&mut app, 'c');
+        press(&mut app, '/');
+        assert!(!app.typing);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        let view = app.log.as_ref().unwrap();
+        assert!(view.picker.is_none() && view.search.text == "one");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        assert!(app.log.as_ref().unwrap().search.text.is_empty());
+    }
+
+    #[test]
+    fn a_match_right_of_the_edge_is_on_screen_and_marked() {
+        let mut app = following(24);
+        let long = format!("{}needle{}", "a".repeat(300), "b".repeat(300));
+        answer(&mut app, &[&long, "short"]);
+        keys(&mut app, "/needle");
+        let row = current_row(&app).unwrap();
+        assert!(row.starts_with("…a") && row.contains("aneedleb"), "{row}");
+        assert!(row.ends_with('…'));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let marked: String = (0..80)
+            .filter(|&x| Some(buf[(x, 4)].bg) == app.theme.selected.bg)
+            .map(|x| buf[(x, 4)].symbol())
+            .collect();
+        assert_eq!(marked, "needle");
+    }
+
+    #[test]
+    fn the_prompt_draws_no_half_of_a_joined_emoji_after_backspace() {
+        let mut app = following(24);
+        answer(&mut app, &["one"]);
+        press(&mut app, '/');
+        crate::app::handle_paste(&mut app, "\u{1f575}\u{200d}\u{2642}");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Backspace);
+        let row = prompt_row(&app);
+        assert!(!row.contains('\u{200d}'), "{row:?}");
+    }
+
+    #[test]
+    fn a_match_after_letters_two_cells_wide_is_on_screen() {
+        for (before, after) in [(60, 0), (60, 60), (36, 0), (200, 1)] {
+            let mut app = following(24);
+            let line = format!("{}error{}", "語".repeat(before), "語".repeat(after));
+            answer(&mut app, &[&line]);
+            keys(&mut app, "/error");
+            let row = &body_of(&app)[0];
+            assert!(row.contains("error"), "{before} {after}: {row}");
+        }
+    }
+
+    #[test]
+    fn a_marked_line_without_a_match_is_the_fitted_text_and_keeps_every_mark() {
+        let t = &theme(Flavour::Mocha, true);
+        let text =
+            |query: &str, line: &str, width| marked_line(line, query, width, t.text, t).to_string();
+        for line in ["", "short", "exactly ten", "a much longer line than that"] {
+            assert_eq!(text("", line, 11), fit_text(line, 11));
+            assert_eq!(text("zzz", line, 11), fit_text(line, 11));
+        }
+        assert_eq!(
+            text("line", "a much longer line than that", 11),
+            "…nger line…"
+        );
+        assert_eq!(
+            text("that", "a much longer line than that", 11),
+            "… than that"
+        );
+        // The cut before a match does not fall between a letter and its accent.
+        let accents = format!("{}needle{}", "e\u{301}".repeat(100), "b".repeat(100));
+        let lead = "e\u{301}".repeat(5);
+        assert!(text("needle", &accents, 40).starts_with(&format!("…{lead}needleb")));
+        // The accent belongs to its letter: a span of its own would lose it.
+        let line = marked_line("re\u{301}sume", "e", 20, t.text, t);
+        assert_eq!(line.spans[1].content, "e\u{301}");
+        assert_eq!(line.spans[1].style, t.text.patch(t.selected));
+        assert_eq!(line.to_string(), "re\u{301}sume");
+    }
+
+    #[test]
+    fn the_search_prompt_takes_its_row_from_the_log_also_under_a_notice() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        app.pods_error = Some(Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        });
+        let rows = crate::app::log_rows(&app);
+        press(&mut app, '/');
+        assert_eq!(crate::app::log_rows(&app), rows - 1);
+        let body = body_of(&app);
+        assert!(body[14].contains("tick 99"), "{body:?}");
+        assert!(body[15].starts_with("│ / █"), "{body:?}");
     }
 
     fn event_of(reason: &str, kind: &str, last: &str) -> k8s_openapi::api::core::v1::Event {

@@ -7,8 +7,9 @@ use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, 
 
 use super::problems::{sentence, wrap};
 use super::{
-    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_scrollbar, fit_popup, fit_text,
-    format_age, height, popup_block, popup_chrome, selectable_table, titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_prompt, draw_scrollbar,
+    fit_popup, fit_text, format_age, height, popup_block, popup_chrome, selectable_table,
+    titled_block,
 };
 use crate::app::{
     App, Picker, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
@@ -22,8 +23,6 @@ use k8s_openapi::jiff::Timestamp;
 const COLUMNS: [&str; 6] = ["NAMESPACE", "NAME", "READY", "STATUS", "RESTARTS", "AGE"];
 const SPACING: usize = 1;
 const STATUS_COLUMN: usize = 3;
-// " / " before the filter text and the cursor after it.
-const PROMPT_FRAME: usize = 4;
 // Border and padding on each side of the picker: one column, two rows.
 const PICKER_FRAME_COLUMNS: usize = 4;
 const PICKER_FRAME_ROWS: u16 = 4;
@@ -149,7 +148,7 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
         draw_empty(frame, body, app);
     }
     if prompt {
-        draw_prompt(frame, inner, app);
+        draw_prompt(frame, inner, (&app.filter, app.typing), "", t);
     }
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
         draw_detail(frame, inner, app, pod);
@@ -182,23 +181,6 @@ fn draw_table(
     let table = selectable_table(body, Some(header), widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
-}
-
-fn draw_prompt(frame: &mut Frame, inner: Rect, app: &App) {
-    let t = &app.theme;
-    let area = Rect {
-        y: inner.bottom().saturating_sub(1),
-        height: 1,
-        ..inner
-    };
-    let cursor = if app.typing { "█" } else { "" };
-    let room = usize::from(area.width).saturating_sub(PROMPT_FRAME);
-    let line = Line::from(vec![
-        Span::styled(" / ", t.muted),
-        Span::styled(fit_text(&app.filter, room), t.text),
-        Span::styled(cursor, t.text),
-    ]);
-    frame.render_widget(line, area);
 }
 
 // "a", "a and b", "a, b and c".

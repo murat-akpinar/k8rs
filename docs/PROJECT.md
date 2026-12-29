@@ -36,6 +36,11 @@ These views only read; writes are under "v2 write scope". Metrics stay out: Capa
 - Context: works when switching context or namespace restarts the views without restarting k8rs.
 - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table
   that matches the kubectl command on the `$` line.
+- Find and move around: works when `/` searches an open log, describe or YAML view and never
+  matches a hidden value; `/` filters Pods, Nodes and Resources by name or label; a workload,
+  Service, node or ServiceAccount opens its pods and `Esc` comes back; Pods sort by restarts or
+  age; describe of a ConfigMap and a claim names the pods that use it; and `:` opens a kind by its
+  name.
 
 ## v2 write scope
 Decision 014. Every write asks first and is recorded in the audit log.

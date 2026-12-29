@@ -2,6 +2,7 @@ use k8s_openapi::api::core::v1::Pod;
 use ratatui::crossterm::event::KeyCode;
 
 use super::login::login_notice;
+use super::search::{Search, finder, has_prompt, next_match, step_match};
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
     ApiFailure, Failure, LogBuffer, LogSpec, LogTarget, RunState, default_container, log_targets,
@@ -66,6 +67,10 @@ pub struct LogView {
     pub ended: bool,
     // The stream failed in the middle, which is a dropped connection whatever the pod says.
     pub broke: bool,
+    pub search: Search,
+    // The lines the search finds, numbered as `Search.line`. Kept, because looking through a full
+    // buffer can take over 0.1 s, too long for each draw.
+    pub matches: Vec<u64>,
 }
 
 pub struct LogRequest {
@@ -119,6 +124,36 @@ impl LogView {
         self.live && !self.ended && matches!(self.state, LogState::Ready(_))
     }
 
+    // Looks for the search text in the newest `count` lines; the matches in older ones are kept.
+    pub(super) fn find_in_newest(&mut self, count: usize) {
+        let LogState::Ready(buffer) = &self.state else {
+            return self.matches.clear();
+        };
+        let finds = finder(&self.search.text);
+        let old = buffer.lines().len().saturating_sub(count);
+        let numbers = (buffer.dropped()..).zip(buffer.lines()).skip(old);
+        let found = numbers.filter(|(_, line)| finds(line)).map(|(n, _)| n);
+        self.matches.retain(|&n| n >= buffer.dropped());
+        self.matches.extend(found);
+    }
+
+    pub fn dropped(&self) -> u64 {
+        match &self.state {
+            LogState::Ready(buffer) => buffer.dropped(),
+            _ => 0,
+        }
+    }
+
+    pub fn has_lines(&self) -> bool {
+        matches!(&self.state, LogState::Ready(b) if !b.is_empty())
+    }
+
+    // The first of the lines on screen, counted from the oldest one kept.
+    pub fn top(&self, rows: usize) -> usize {
+        let room = self.shown_len().saturating_sub(rows);
+        room.saturating_sub(self.from_end)
+    }
+
     fn take_buffer(&mut self) -> LogBuffer {
         match std::mem::replace(&mut self.state, LogState::Reading) {
             LogState::Ready(buffer) => buffer,
@@ -128,6 +163,8 @@ impl LogView {
 
     fn begin(&mut self) -> Option<LogRequest> {
         self.from_end = 0;
+        self.search.line = None;
+        self.matches.clear();
         self.live = self.target().state == RunState::Running && !self.previous;
         (self.follow, self.ended, self.broke) = (true, false, false);
         if self.never_ran() {
@@ -187,7 +224,8 @@ pub fn stale_failure(app: &App) -> Option<&Failure> {
 pub fn log_rows(app: &App) -> usize {
     let login = u16::try_from(login_notice(app).len()).unwrap_or(u16::MAX);
     let notice = login.max(u16::from(stale_failure(app).is_some()));
-    usize::from(app.height.saturating_sub(LOG_CHROME_ROWS + notice))
+    let taken = LOG_CHROME_ROWS + notice + u16::from(has_prompt(app));
+    usize::from(app.height.saturating_sub(taken))
 }
 
 pub(super) fn selected_pod(app: &App) -> Option<(String, String)> {
@@ -236,6 +274,8 @@ pub fn open_log(app: &mut App) {
         follow: true,
         ended: false,
         broke: false,
+        search: Search::default(),
+        matches: Vec::new(),
     };
     app.log_request = view.begin();
     app.log = Some(view);
@@ -257,6 +297,7 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
             let mut buffer = view.take_buffer();
             buffer.append(lines);
             view.state = LogState::Ready(buffer);
+            view.find_in_newest(added);
             // A paused window stays on the same lines while new ones arrive below it.
             if !view.follow {
                 let room = view.shown_len().saturating_sub(rows);
@@ -322,6 +363,9 @@ pub fn log_key(app: &mut App, code: KeyCode) {
                 view.from_end = 0;
             }
         }
+        KeyCode::Char('/') if view.has_lines() => keep_top(app, |app| app.typing = true),
+        KeyCode::Char('n') => step_match(app, true),
+        KeyCode::Char('N') => step_match(app, false),
         KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),
         KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.current),
         KeyCode::Char('r') if view.can_retry() || can_resume => restart(app, |_| {}),
@@ -333,6 +377,41 @@ pub fn log_key(app: &mut App, code: KeyCode) {
 fn scroll_up(view: &mut LogView, to: usize) {
     if to > view.from_end {
         (view.from_end, view.follow) = (to, false);
+    }
+}
+
+// The search prompt takes a row or gives it back. A paused window keeps its first line; one that
+// follows keeps its last.
+pub(super) fn keep_top(app: &mut App, change: impl FnOnce(&mut App)) {
+    let rows = log_rows(app);
+    let top = app.log.as_ref().map(|v| v.top(rows));
+    change(app);
+    let rows = log_rows(app);
+    if let (Some(view), Some(top)) = (app.log.as_mut().filter(|v| !v.follow), top) {
+        view.from_end = view.shown_len().saturating_sub(rows).saturating_sub(top);
+    }
+}
+
+// From the current line, or from the top of the window without one. A match that is not on screen
+// is put in the middle.
+pub(super) fn go_to_match(view: &mut LogView, rows: usize, forward: bool) {
+    let (dropped, top) = (view.dropped(), view.top(rows));
+    let first = dropped + top as u64;
+    let from = match view.search.line.filter(|&line| line >= dropped) {
+        Some(line) if forward => line + 1,
+        Some(line) => line.wrapping_sub(1),
+        None if forward => first,
+        None => first.wrapping_sub(1),
+    };
+    let Some(line) = next_match(&view.matches, from, forward) else {
+        view.search.line = None;
+        return;
+    };
+    (view.search.line, view.follow) = (Some(line), false);
+    let at = usize::try_from(line - dropped).unwrap_or(usize::MAX);
+    if !(top..top + rows).contains(&at) {
+        let room = view.shown_len().saturating_sub(rows);
+        view.from_end = room.saturating_sub(at.saturating_sub(rows / 2));
     }
 }
 

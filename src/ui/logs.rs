@@ -4,7 +4,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
 
-use super::{draw_message, draw_scrollbar, fit_text, popup_block, selectable_table, titled_block};
+use super::{
+    MARKER, draw_message, draw_prompt, draw_scrollbar, fit_text, marked_line, popup_block,
+    selectable_table, titled_block,
+};
 use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
 use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState, ShellCommand, named_command};
 use crate::theme::Theme;
@@ -14,6 +17,12 @@ const PICKER_FRAME: u16 = 4;
 const BORDERS: u16 = 2;
 const PICKER_SPACING: usize = 3;
 pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
+const SEARCH_HINTS: [&str; 4] = [
+    "type to search",
+    "⏎ keep",
+    "esc clear",
+    "↑↓ previous / next",
+];
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
 pub(super) fn command(view: &LogView) -> ShellCommand {
@@ -33,7 +42,14 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.picker.is_some() {
         return PICKER_HINTS.to_vec();
     }
+    if app.typing {
+        return SEARCH_HINTS.to_vec();
+    }
+    let searched = !view.search.text.is_empty();
     let mut hints = Vec::new();
+    if searched && view.has_lines() {
+        hints.push("n/N next / previous");
+    }
     if view.can_retry() {
         hints.push("r try again");
     }
@@ -53,11 +69,45 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.can_pick() {
         hints.push("c container");
     }
+    if view.has_lines() {
+        hints.push("/ search");
+    }
     if view.shown_len() > 0 {
         hints.extend(["j/k scroll", "g/G top / bottom"]);
     }
-    hints.extend(["esc close", "? help", "q quit"]);
+    let esc = if searched {
+        "esc clear search"
+    } else {
+        "esc close"
+    };
+    hints.extend([esc, "? help", "q quit"]);
     hints
+}
+
+// What `Esc` does now, in the bottom border.
+fn esc_label(app: &App, view: &LogView) -> &'static str {
+    match view.search.text.is_empty() {
+        _ if app.typing => " esc clear ",
+        false if view.picker.is_none() => " esc clear search ",
+        _ => " esc close ",
+    }
+}
+
+// Which of the lines found is the current one, and how many there are.
+fn search_note(view: &LogView) -> String {
+    if view.search.text.is_empty() || !view.has_lines() {
+        return String::new();
+    }
+    let lines = match view.matches.len() {
+        0 => return "no match".into(),
+        1 => "1 line".into(),
+        n => format!("{n} lines"),
+    };
+    let current = view
+        .matches
+        .iter()
+        .position(|&m| Some(m) == view.search.line);
+    current.map_or(lines.clone(), |at| format!("{} of {lines}", at + 1))
 }
 
 fn exit_code(target: &LogTarget) -> Option<i32> {
@@ -100,7 +150,7 @@ fn title(app: &App, view: &LogView) -> String {
 fn frame_block<'a>(app: &App, view: &LogView, t: &Theme) -> ratatui::widgets::Block<'a> {
     let mut block = titled_block(title(app, view), t).title_bottom(
         Line::from(vec![
-            Span::styled(" esc close ", t.muted),
+            Span::styled(esc_label(app, view), t.muted),
             Span::styled("─", t.border),
         ])
         .right_aligned(),
@@ -197,20 +247,38 @@ fn end_note(app: &App, view: &LogView) -> Option<String> {
     Some(format!("── stream ended: {}{resume} ──", reason.text()))
 }
 
-fn window<'a>(app: &App, view: &'a LogView, rows: usize, width: usize) -> (Vec<Line<'a>>, usize) {
+fn window(app: &App, view: &LogView, rows: usize, width: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let LogState::Ready(buffer) = &view.state else {
-        return (Vec::new(), 0);
+        return Vec::new();
     };
-    let end_note = end_note(app, view);
-    let total = buffer.lines().len() + usize::from(end_note.is_some());
-    let top = total.saturating_sub(rows).saturating_sub(view.from_end);
-    let lines = buffer
-        .lines()
-        .iter()
-        .map(|l| Line::styled(fit_text(l, width), t.text));
-    let note = end_note.map(|n| Line::styled(fit_text(&n, width), t.muted));
-    (lines.chain(note).skip(top).take(rows).collect(), top)
+    let note = end_note(app, view).map(|n| Line::styled(fit_text(&n, width), t.muted));
+    let lines = buffer.lines().iter().skip(view.top(rows));
+    lines
+        .map(|l| marked_line(l, &view.search.text, width, t.text, t))
+        .chain(note)
+        .take(rows)
+        .collect()
+}
+
+fn draw_lines(frame: &mut Frame, body: Rect, inner: Rect, app: &App, view: &LogView) {
+    let t = &app.theme;
+    let rows = usize::from(inner.height);
+    let width = usize::from(inner.width).saturating_sub(2);
+    let at = inner.inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(Paragraph::new(window(app, view, rows, width)), at);
+    let top = view.top(rows);
+    let current = view.search.line.and_then(|line| {
+        let row = line.checked_sub(view.dropped() + top as u64)?;
+        u16::try_from(row).ok().filter(|&row| row < inner.height)
+    });
+    if let Some(row) = current {
+        let y = inner.y + row;
+        frame.render_widget(Span::styled(MARKER, t.text), Rect::new(inner.x, y, 1, 1));
+    }
+    if view.shown_len() > rows {
+        draw_scrollbar(frame, body, top, view.shown_len().saturating_sub(rows), t);
+    }
 }
 
 pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView) {
@@ -218,8 +286,11 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
     let block = frame_block(app, view, t);
     let inner = block.inner(body);
     frame.render_widget(block, body);
-    let rows = log_rows(app).min(usize::from(inner.height));
-    let width = usize::from(inner.width).saturating_sub(2);
+    let rows = u16::try_from(log_rows(app)).unwrap_or(u16::MAX);
+    let lines = Rect {
+        height: rows.min(inner.height),
+        ..inner
+    };
     let message = match &view.state {
         LogState::Reading => Some(vec![(
             format!("◌ reading the log of {}…", view.target().name),
@@ -231,15 +302,12 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         LogState::Ready(_) => None,
     };
     match message {
-        Some(lines) => draw_message(frame, inner, &lines, t),
-        None => {
-            let (lines, top) = window(app, view, rows, width);
-            let at = inner.inner(ratatui::layout::Margin::new(1, 0));
-            frame.render_widget(Paragraph::new(lines), at);
-            if view.shown_len() > rows {
-                draw_scrollbar(frame, body, top, view.shown_len().saturating_sub(rows), t);
-            }
-        }
+        Some(text) => draw_message(frame, lines, &text, t),
+        None => draw_lines(frame, body, lines, app, view),
+    }
+    if app.typing || !view.search.text.is_empty() {
+        let note = search_note(view);
+        draw_prompt(frame, inner, (&view.search.text, app.typing), &note, t);
     }
     if let Some(at) = view.picker {
         draw_containers(frame, inner, (&view.targets, Some(view.current)), at, t);

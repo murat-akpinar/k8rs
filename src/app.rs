@@ -35,6 +35,7 @@ mod owner;
 mod reports;
 mod resources;
 mod scale;
+mod search;
 mod shell;
 mod yaml;
 use confirm::{Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, write_key};
@@ -80,7 +81,7 @@ pub use logs::{
     LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
     stale_failure,
 };
-use logs::{close_log, log_key, open_log};
+use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
@@ -98,6 +99,8 @@ pub use resources::{
 use resources::{request_kind, resources_key};
 use scale::scale_key;
 pub use scale::{ScaleInput, ScaleRequest, apply_current_pods, scale_warning};
+pub use search::match_ranges;
+use search::{clear_search, find_from_top, step_match};
 pub use shell::{ShellPick, offers_shell, shell_over};
 use shell::{shell_key, shell_pick_key};
 pub use yaml::{
@@ -678,6 +681,8 @@ fn close(app: &mut App) {
         app.shell_pick = None;
     } else if app.help {
         app.help = false;
+    } else if clear_search(app) {
+        // The view stays open; the next Esc closes it.
     } else if app.yaml.is_some() {
         close_yaml(app);
     } else if app.describe.is_some() {
@@ -698,20 +703,30 @@ fn close(app: &mut App) {
     }
 }
 
-// The text the `/` prompt edits: the object names of Resources, the Pods filter elsewhere.
+// The text the `/` prompt edits: the search of an open view, the object names of Resources, the
+// Pods filter elsewhere.
 fn filter_mut(app: &mut App) -> &mut String {
-    match app.tab {
-        Tab::Resources => &mut app.resources.row_filter,
-        _ => &mut app.filter,
+    match (&mut app.log, app.tab) {
+        (Some(view), _) => &mut view.search.text,
+        (None, Tab::Resources) => &mut app.resources.row_filter,
+        (None, _) => &mut app.filter,
     }
 }
 
 fn set_filter(app: &mut App, change: impl FnOnce(&mut String)) {
     change(filter_mut(app));
-    app.selected = 0;
+    // The row under a view stays selected: `Esc` comes back to it.
+    if view_open(app) {
+        find_from_top(app);
+    } else {
+        app.selected = 0;
+    }
 }
 
 fn step_filtered(app: &mut App, by: isize) {
+    if view_open(app) {
+        return step_match(app, by > 0);
+    }
     let len = match app.tab {
         Tab::Resources => visible_rows(&app.resources).len(),
         _ => visible_pods(app).len(),
@@ -721,11 +736,12 @@ fn step_filtered(app: &mut App, by: isize) {
 
 fn filter_key(app: &mut App, code: KeyCode) {
     match code {
+        KeyCode::Esc if clear_search(app) => {}
         KeyCode::Esc => {
             app.typing = false;
             set_filter(app, String::clear);
         }
-        KeyCode::Enter => app.typing = false,
+        KeyCode::Enter => keep_top(app, |app| app.typing = false),
         KeyCode::Backspace => set_filter(app, |f| {
             f.pop();
         }),
@@ -1266,6 +1282,7 @@ mod tests {
         assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
+        assert!(!a.typing && a.log.is_none(), "a search goes with its view");
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
         assert!(a.resources.rows.is_empty() && !a.resources.listed);
         assert!(a.resources.row_filter.is_empty() && a.resources.id == 8);
@@ -1855,6 +1872,8 @@ mod tests {
         a.hpas_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
+        a.typing = true;
+        a.log = Some(failed_log());
         a.picker = Some(Picker { at: 0, name: None });
         a.selected = 3;
         a.detail = true;
@@ -2340,6 +2359,8 @@ mod tests {
             follow: true,
             ended: false,
             broke: false,
+            search: search::Search::default(),
+            matches: Vec::new(),
         }
     }
 

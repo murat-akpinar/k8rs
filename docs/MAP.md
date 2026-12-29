@@ -68,6 +68,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | run-editor | src/edit.rs |
 | marked-contexts | src/marks.rs |
 | production-guard | src/app/guard.rs |
+| search-view | src/app/search.rs |
 | log-buffer | src/k8s/logs.rs |
 | stream-logs | src/k8s/logs.rs |
 | describe-meta | src/describe.rs |
@@ -152,7 +153,7 @@ Look here before writing something new. If something already does the job, don't
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | create that directory, private when it is new (`create_user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
-| cut text to a width with `…` (`fit_text`); the same at its start, for names that differ at the end (`fit_start`) | src/ui.rs, src/ui/undo.rs |
+| cut text to a width with `…` (`fit_text`); the same at its start, for names that differ at the end (`fit_start`); the same with the matches of a search marked, moved so that the first one is on screen (`marked_line`) | src/ui.rs, src/ui/undo.rs |
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
 | AGE as kubectl prints it (`format_age`), or a number of seconds (`format_seconds`) | src/ui.rs |
 | certificate days left at a given moment, its ok / warn / error threshold and the texts of both (`cert_info`, `days_left`, `level`, `days_text`, `date_text`) | src/certs.rs |
@@ -185,7 +186,9 @@ Look here before writing something new. If something already does the job, don't
 | one screen line of untrusted text: control characters stripped, cut at 4096 bytes (`cut_line`) | src/k8s/logs.rs |
 | stop a view's background task unless its view is the open one (`sync_task`, used by `sync_log`, `sync_describe`, `sync_yaml`) | src/main.rs |
 | a list or watch result as a per-kind state: ready, denied, not installed, login expired, failed (`Loaded`, exported as `KindLoaded`; `loaded_failure` for a `Failure` the watch delivered; `Loaded::map`; never for a `get` of one object); the Resources kind's state is `kind_state` | src/k8s/failure.rs |
-| the `/` prompt's text for the open tab (`filter_mut`); the groups and the kinds of one, in registry order (`groups`, `kinds_of`) | src/app.rs, src/app/resources.rs |
+| the search of an open view: its text and current line (`Search`), where a text matches, ignoring case (`match_ranges`), whether it does, for many lines (`finder`), the next match with a wrap (`next_match`), the search of the view that is open (`open_search`), undone (`clear_search`); `LogView.matches` keeps the lines found | src/app/search.rs, src/app/logs.rs |
+| the `/` prompt drawn in the last row, with a note of what it found (`draw_prompt`) | src/ui.rs |
+| the `/` prompt's text for the open view or tab (`filter_mut`); the groups and the kinds of one, in registry order (`groups`, `kinds_of`) | src/app.rs, src/app/resources.rs |
 | a row of tabs with one highlighted (`tab_row`): the tab bar, the Resources group and kind rows | src/ui.rs |
 | any kind as a Resources table row: implement `KindRow`, then `row_of::<R>` (the watch's converter); sort with `row_order`; text drawn after the name but not part of it is `KindRow::suffix` (` (default)`); how the object does is `KindRow::mark` (`Mark`, `ready_mark`; `row_of` makes a deleted object `Warn`), drawn by `mark_symbol` and `mark_style`; its sentence and facts are `KindRow::summary`, built only with `sentence`, `fact` and `gauge` (`src/k8s/summary.rs`), which strip and cut, and drawn by `draw_summary`; a Service's mark and pod count come at draw time from `pods_behind` (`src/app/resources.rs`; whether the pod list can speak for a namespace is `pods_known`, also used for a Job's pods) over `service_pods`, `pods_mark` and `with_pods`; a kind with no describe or YAML view is left out by `has_describe` / `has_yaml`; the `/` filter on rows is `filter_rows` | src/k8s/kinds.rs, src/app.rs |
 | a kind without k8s-openapi types as a Resources row: read the `DynamicObject`'s JSON with `text_at` and `items`, build the box with `plain` and `list` (`src/k8s/summary.rs`), then `mark_deleted`; whether a condition is good, bad or unknown is `conditions` (some are bad when `True`) | src/k8s/gateway.rs, src/k8s/kinds.rs |

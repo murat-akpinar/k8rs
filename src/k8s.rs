@@ -1071,7 +1071,7 @@ pub fn labels_match(selector: &LabelSelector, labels: &BTreeMap<String, String>)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn context_names_are_names_only_sorted_like_kubectl_and_unsafe_ones_stay_raw() {
         let yaml = "apiVersion: v1\nkind: Config\ncurrent-context: b\n\
@@ -1884,7 +1884,7 @@ mod tests {
     // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
     // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
     // The sizes take turns, so a busy moment slows both, and a noisy result gets more rounds.
-    pub(super) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
+    pub(crate) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
         let time = |object| {
             let start = std::time::Instant::now();
             run(object);

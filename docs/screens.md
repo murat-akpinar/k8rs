@@ -132,8 +132,10 @@ One table for every read key. A key listed under a state works only there, and a
 | `Shift+←` `Shift+→` | previous / next group, at the kind last seen there | Resources |
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
-| `Esc` | close the popup, picker or view · clear an active filter | popup, picker, view, filter |
+| `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
 | `/` | filter by name; in Resources, by object name | Pods, Resources (Nodes later, when clusters have many) |
+| `/` | search the text, or change the search text | log view with lines |
+| `n` `N` | next / previous line with a match | log view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
@@ -145,11 +147,11 @@ One table for every read key. A key listed under a state works only there, and a
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
 | `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
 | `?` | help popup, `?` again closes it | everywhere |
-| `q` | quit | everywhere; inside the filter prompt `q` is text and `Esc` leaves first |
+| `q` | quit | everywhere; inside the filter or search prompt `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-- **Letters used by read keys:** `b c d f g j k l n p q r v x y` and `G`. Nothing else is bound, so a new read key takes a letter outside this list.
-- **A paste is never a key press.** It goes into the open `/` filter as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
+- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G` and `N`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
@@ -2713,7 +2715,7 @@ At 80 columns the Pods line leaves out `j/k move`, because a hint that does not 
 
 ### Logs (`l`)
 
-Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. Timestamps, search and `--since` are not offered.
+Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. Timestamps and `--since` are not offered; `/` searches (see "Search").
 
 - **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way. `○ not started` (muted): the container has not run yet, so there is no log.
 - **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.
@@ -2769,7 +2771,7 @@ Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is a
 ╰─ 1204 older lines dropped ─────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs chatty -n lab -c chatty --tail=1000 -f                                                    kubectl parity
-  f pause   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  f pause   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24:
@@ -2798,7 +2800,7 @@ The same at 80×24:
 ╰─ 1204 older lines dropped ─────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
-  f pause  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  f pause  / search  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
 
 Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offered; `p` goes back to the current run:
@@ -2839,7 +2841,7 @@ Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offer
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs api -n demo -c api --previous --tail=1000                                                 kubectl parity
-  p current run   j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  p current run   / search   j/k scroll   g/G top / bottom   esc close   ? help   q quit
 ```
 
 The same at 80×24:
@@ -2868,7 +2870,7 @@ The same at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs api -n demo -c api --previous --tail=1000         kubectl parity
-  p current run  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  p current run  / search  j/k scroll  g/G top / bottom  ? help  q quit
 ```
 
 Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 120×36. The log underneath is empty because the init container wrote nothing before it exited:
@@ -3087,8 +3089,165 @@ Stream ended by a dropped connection, with the dropped-lines counter and `r resu
 ╰─ 1204 older lines dropped ─────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl logs chatty -n lab -c chatty --tail=1000 -f            kubectl parity
-  r resume  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  r resume  / search  j/k scroll  g/G top / bottom  esc close  ? help  q quit
 ```
+
+#### Search (`/`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The parts are written for all three views; the log view has them now.
+
+- **Plain text, not a pattern;** case is ignored. A line counts once, however often it matches: `3 of 12 lines`, `12 lines` while no line is current, `1 line`, `no match`.
+- **While typing** the first match from the top of the window down is current; without one the search starts again at the top. A match on screen does not scroll the view, any other is put in the middle. `↑` `↓` go to the previous / next match, `Enter` keeps the search, `Esc` clears it.
+- **With a kept search** `n` and `N` go to the next / previous match and start again at the other end, `/` changes the text, the first `Esc` clears the search and the second closes the view.
+- **`▶` in the first column** marks the current line, so colour is not the only sign. Every match on screen has the background of a selected row. All lines stay on screen and the `$` line does not change: nothing is filtered.
+- **A match right of the edge:** the line starts with `…` a little before it.
+- **Following** pauses once a line is current; `f` or `G` follow again. Clearing the search does not.
+- **The current line stays on its text** while old lines fall off. When it has been dropped itself, no line is current and `n` goes on from the top of the window. Another container, the previous run or `r` keep the text and drop the current line.
+- **The prompt takes the last row of the body.** A paused window keeps its first line when the prompt comes or goes, one that follows keeps its newest.
+- `/` does nothing while the log is empty or still being read, or while the container list is open; `Esc` closes that list before it clears the search.
+- **Key line:** `/ search` stands before `j/k scroll`. A kept search puts `n/N next / previous` first and says `esc clear search` instead of `esc close`; the bottom border says it too, also where the key line has no room for it.
+
+While typing (`/ line 11187` on `lab/chatty`), 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container c ───────────────────────────────────────────────────────────────────────── ○ paused ─╮
+│ line 111857                                                                                                          ▲
+│ line 111858                                                                                                          ║
+│ line 111859                                                                                                          ║
+│ line 111860                                                                                                          ║
+│ line 111861                                                                                                          ║
+│ line 111862                                                                                                          ║
+│ line 111863                                                                                                          ║
+│ line 111864                                                                                                          ║
+│ line 111865                                                                                                          ║
+│ line 111866                                                                                                          ║
+│ line 111867                                                                                                          ║
+│ line 111868                                                                                                          ║
+│ line 111869                                                                                                          ║
+│▶line 111870                                                                                                          ║
+│ line 111871                                                                                                          ║
+│ line 111872                                                                                                          ║
+│ line 111873                                                                                                          ║
+│ line 111874                                                                                                          █
+│ line 111875                                                                                                          ║
+│ line 111876                                                                                                          ║
+│ line 111877                                                                                                          ║
+│ line 111878                                                                                                          ║
+│ line 111879                                                                                                          ║
+│ line 111880                                                                                                          ║
+│ line 111881                                                                                                          ║
+│ line 111882                                                                                                          ║
+│ line 111883                                                                                                          ║
+│ / line 11187█   1 of 10 lines                                                                                        ▼
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c c --tail=1000 -f                                                        kubectl parity
+  type to search   ⏎ keep   esc clear   ↑↓ previous / next
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container c ───────────────────────────────── ○ paused ─╮
+│ line 111863                                                                  ▲
+│ line 111864                                                                  ║
+│ line 111865                                                                  ║
+│ line 111866                                                                  ║
+│ line 111867                                                                  ║
+│ line 111868                                                                  ║
+│ line 111869                                                                  ║
+│▶line 111870                                                                  ║
+│ line 111871                                                                  ║
+│ line 111872                                                                  ║
+│ line 111873                                                                  █
+│ line 111874                                                                  ║
+│ line 111875                                                                  ║
+│ line 111876                                                                  ║
+│ line 111877                                                                  ║
+│ / line 11187█   1 of 10 lines                                                ▼
+╰────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c c --tail=1000 -f                kubectl parity
+  type to search  ⏎ keep  esc clear  ↑↓ previous / next
+```
+
+Kept with `Enter`, then `n`, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container c ───────────────────────────────────────────────────────────────────────── ○ paused ─╮
+│ line 111857                                                                                                          ▲
+│ line 111858                                                                                                          ║
+│ line 111859                                                                                                          ║
+│ line 111860                                                                                                          ║
+│ line 111861                                                                                                          ║
+│ line 111862                                                                                                          ║
+│ line 111863                                                                                                          ║
+│ line 111864                                                                                                          ║
+│ line 111865                                                                                                          ║
+│ line 111866                                                                                                          ║
+│ line 111867                                                                                                          ║
+│ line 111868                                                                                                          ║
+│ line 111869                                                                                                          ║
+│ line 111870                                                                                                          ║
+│▶line 111871                                                                                                          ║
+│ line 111872                                                                                                          ║
+│ line 111873                                                                                                          ║
+│ line 111874                                                                                                          █
+│ line 111875                                                                                                          ║
+│ line 111876                                                                                                          ║
+│ line 111877                                                                                                          ║
+│ line 111878                                                                                                          ║
+│ line 111879                                                                                                          ║
+│ line 111880                                                                                                          ║
+│ line 111881                                                                                                          ║
+│ line 111882                                                                                                          ║
+│ line 111883                                                                                                          ║
+│ / line 11187   2 of 10 lines                                                                                         ▼
+╰─────────────────────────────────────────────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c c --tail=1000 -f                                                        kubectl parity
+  n/N next / previous   f follow   p previous run   / search   j/k scroll   g/G top / bottom   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Logs · lab/chatty · container c ───────────────────────────────── ○ paused ─╮
+│ line 111863                                                                  ▲
+│ line 111864                                                                  ║
+│ line 111865                                                                  ║
+│ line 111866                                                                  ║
+│ line 111867                                                                  ║
+│ line 111868                                                                  ║
+│ line 111869                                                                  ║
+│ line 111870                                                                  ║
+│▶line 111871                                                                  ║
+│ line 111872                                                                  ║
+│ line 111873                                                                  █
+│ line 111874                                                                  ║
+│ line 111875                                                                  ║
+│ line 111876                                                                  ║
+│ line 111877                                                                  ║
+│ / line 11187   2 of 10 lines                                                 ▼
+╰─────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl logs chatty -n lab -c c --tail=1000 -f                kubectl parity
+  n/N next / previous  f follow  p previous run  / search  ? help  q quit
+```
+
+Without a match only the prompt differs: ` / zzz   no match`.
 
 ### Describe (`d`)
 

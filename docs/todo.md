@@ -2916,7 +2916,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - No box but "Name the new keys" changes what an older test expects. If an older test fails and is not listed there, stop and ask.
   - Everything that is set (search, filter, sort, pods of an object, the `:` box) has a test for each way it is undone, a context switch included (`every_store_filled`, `a_context_switch_clears_every_store_and_keeps_the_counters`, `src/app.rs`).
 
-- [ ] Search in an open log
+- [x] Search in an open log
   - Why: a log view holds up to 5000 lines and can only be scrolled. This box also makes the parts the next two boxes use.
   - Uses: `App.typing`, `filter_mut`, `set_filter`, `filter_key`, `handle_paste`, `close` (`src/app.rs`); `LogView`, `log_rows`, `log_key`, `scroll_up`, `restart` (`src/app/logs.rs`); `LogBuffer::lines`, `dropped` (`src/k8s/logs.rs`); `draw_prompt` (`src/ui/pods.rs`), `fit_text` (`src/ui.rs`), `Theme.selected` (`src/theme.rs`); `assert_linear` (tests)
   - Produces: `src/app/search.rs`, marker `search-view`:
@@ -2956,6 +2956,12 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `n` / `N` as in `less` and vim (or `↑↓` only: but they scroll)
     - marking, not hiding the other lines (or a filter: but the lines around a match explain it)
     - the matching row in the title style of a selected row, no new colour
+    - a match that is not on screen is put in the middle of the window (or at its top or edge, as `less`: but then the lines before or after it are not seen)
+    - a paused window keeps its first line when the prompt takes or gives back its row, one that follows keeps its newest (or always the newest: but then `/` at the top of a log hides its first line)
+    - `1 line` and `1 of 1 line` for one match (or `1 lines`)
+    - the search is matched letter by letter, so `i` finds `İ`, but `istanbul` does not find `İstanbul` (its lower case has a dot of its own)
+    - at 80 columns `esc clear search`, and with `p` also `esc close`, no longer fit the key line and are left out from the right, as every hint is; the bottom border always names them (or put `esc` first: but then the order differs from every other view)
+  - Measured 2026-12-29 in a release build, 5000 lines of 4 KiB, 80×24: a draw that counted the matches took 3-27 ms for ASCII and 121-406 ms for other text, over the 50 ms, so `LogView.matches` keeps them and only new lines are searched. Now a draw takes 0.1-1.5 ms and a key in the prompt 2-5 ms (ASCII) or 121-151 ms (other text)
 
 - [ ] Search in the describe view
   - Uses: `Search`, `match_ranges`, `next_match`, `open_search`, `clear_search`, `marked_line`, `draw_prompt` (box above); `describe_of`, `line_count`, `describe_key` (`src/app/describe.rs`); `lines`, `row_lines`, `event_lines` (`src/ui/describe.rs`)
