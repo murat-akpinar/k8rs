@@ -140,6 +140,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `b` | sort by restarts, then newest first, then by name again | Pods |
 | `P` | the pods of this object, in the Pods tab; `Esc` goes back | Nodes; Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
+| `:` | go to a kind, or to Pods or Nodes, by its name | same, once the first load is over |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
 | `y` | YAML | same places as `d`, and the Resources kinds that have it |
@@ -148,8 +149,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `p` | the previous run of the container on / off | log view |
 | `c` | pick the container, init containers marked | log view of a pod with more than one container |
 | `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
-| `?` | help popup, `?` again closes it | everywhere |
-| `q` | quit | everywhere; inside the filter or search prompt `q` is text and `Esc` leaves first |
+| `?` | help popup, `?` again closes it | everywhere; text inside a prompt and the box of `:` |
+| `q` | quit | everywhere; inside the filter or search prompt and the box of `:` `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
 - **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `G`, `N` and `P`. Nothing else is bound, so a new read key takes a letter outside this list.
@@ -175,6 +176,36 @@ For Phase 6, not offered under `--read-only`, and final since decision 014 (user
 | `a` | approve CSR | Analysis, Certificates, on a pending request |
 
 "A pod" is a pod row in Pods or Problems, or its open popup; "a node" is a row in Nodes, or its open popup. In the context picker `p` protects a context or removes the protection. In every dialog `Enter` confirms and `Esc` cancels.
+
+### Go to a kind (`:`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** `:` opens a box on every tab once the first load is over. A name and `Enter` go to that kind, or to the Pods or the Nodes tab.
+
+- The short name, the singular and the plural match, in any case: `pvc`, `persistentvolumeclaim`, `persistentvolumeclaims`; `po` and `no` too. A whole name comes first, then names that start with the text, then names that hold it, each in the order Pods, Nodes, sub-tabs. Without text all are listed.
+- Every key but `Backspace`, `↑` `↓`, `Enter`, `Esc` and `Ctrl+C` is text or does nothing, so `q`, `?`, `r` and `1`-`6` are text. At most 63 characters. New text highlights the first row.
+- The box is as high as its rows and grows downwards, so the typed text stays in its place. A list that does not fit scrolls.
+- What is open already only closes the box. From another tab the kind last open keeps its `/` filter, as with `6`; another kind starts without one. The picked namespace stays.
+- From the pods of an object a jump ends that view, and `:po` shows all pods, as `3` does. `Esc` in the box leaves it open.
+- The `$` line stays that of the tab below.
+- Until the box "Name the new keys" neither the key line nor the help names `:`.
+
+```text
+╭─ Go to a kind ───────────────────────────╮
+│ : pv█                                    │
+│▶pv    PersistentVolumes                  │
+│ pvc   PersistentVolumeClaims             │
+╰──────────────────────────── ⏎ open  esc ─╯
+  type a kind  ↑↓ move  ⏎ open  esc close
+```
+
+Without a match, and `Enter` does nothing:
+
+```text
+╭─ Go to a kind ───────────────────────────╮
+│ : pvxyz█                                 │
+│ No kind is called "pvxyz".               │
+╰──────────────────────────── ⏎ open  esc ─╯
+```
 
 ## Overview (tab 1)
 

@@ -147,6 +147,7 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `Enter` | seçili satırı aç |
 | `Esc` | kapat veya filtreyi temizle |
 | `x` | context (küme) değiştir |
+| `:` | bir türe adıyla git, örneğin `:pvc`, `:deploy` ya da `:po` |
 | `r` | hatadan sonra yeniden dene |
 | `?` | yardım |
 | `q` `Ctrl+C` | çıkış |

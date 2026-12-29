@@ -3198,7 +3198,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A finished pod counts as a user (or only running ones: but kubectl's `Used By` names it too, tried).
     - A name longer than 253 characters is not kept: no object can have it, so it matches nothing (or keep it: then a pod can fill the store with text).
 
-- [ ] Go to a kind by typing its name
+- [x] Go to a kind by typing its name
   - Why: 23 kinds are up to 22 presses of `→` apart; `:pvc` is five keys, and it teaches the short names.
   - Uses: `KINDS`, `KindEntry.short`, `kubectl` (`src/k8s/kinds.rs`), `api_kind` (`src/app/describe.rs:44`, gets `pub(super)`), `go_to`, `select_kind`, `change_kind` (`src/app/resources.rs:182`, gets `pub(super)`), `popup_block`, `selectable_table`
   - Produces: `src/app/jump.rs`, marker `go-to-kind`: `App.jump: Option<Jump>`, `Jump { text: String, at: usize }`, `enum Place { Pods, Nodes, Kind(KindId) }`, `places(text: &str) -> Vec<Place>`, `jump_key(app, code)`; `src/ui/jump.rs`; `nothing_open(app) -> bool`, the guard of `x`, now shared
@@ -3223,6 +3223,13 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a failing test first; for every entry of `KINDS` its short name, singular and plural open it (one loop, so a new kind is covered); `pv` opens PersistentVolumes, not the claims; `:` `p` `o` `Enter` opens Pods
   - Acceptance: undone by `Esc`, `Enter` and a context switch; from the pods of an object a jump ends that view, while `Esc` in the box leaves it open; `:` does nothing in each popup, picker, view and prompt, and is text in `/`; every key of the box is pressed through `handle_key`
   - Acceptance: with Deployments the last kind, `:deploy` from Pods and from the pods of a Deployment opens the Resources tab with exactly one kind request, on Resources it sends none; another kind sends one from every tab; `:po` from the pods of a Deployment shows all pods and sends none; `tui-snapshot` at both sizes
+  - Checked on `kind-k8rs` (2026-12-29) at 80×24 and 120×36: the empty box, `:pv`, no match, `:pvc`, `:deploy`, and `:po` from the pods of a Deployment. The short names in the test are those of `kubectl api-resources` there.
+  - Decided by recommendation (unattended run), user to review:
+    - Without text the list starts with Pods, then Nodes, then the sub-tabs, and Pods is highlighted (or Nodes first, as on the tab bar; or the open kind highlighted: then `:` `Enter` would do nothing, but the list would open in its middle).
+    - The top of the box stays where the whole list starts, so the typed text does not move while the rows change (or centred by its own height, as the other popups: the text would jump with every key).
+    - The bottom border ends in ` ⏎ open  esc ─╯`, as on every other popup, not in the three dashes drawn above.
+    - The column of the kinds starts three cells after the longest short name of the rows found, as drawn above (or at one fixed place: calmer, but wider than this drawing).
+    - Text that is too long keeps its end, with `…` before it, in the prompt and in `No kind is called "…".`, as the `/` prompt does.
 
 - [ ] Plan this phase
   - Planned 2026-12-29 by `architect`, checked by `plan-reviewer` (ten findings, all corrected in the plan). It stands here, below the boxes it made, because its acceptance is the user's.

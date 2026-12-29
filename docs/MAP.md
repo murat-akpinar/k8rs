@@ -30,6 +30,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | label-filter | src/k8s/label_filter.rs |
 | pod-sort | src/app.rs |
 | pods-of | src/app/pods_of.rs |
+| go-to-kind | src/app/jump.rs |
 | kubeconfig-certs | src/certs.rs |
 | pod-groups | src/k8s.rs |
 | node-row | src/k8s/nodes.rs |
@@ -214,5 +215,6 @@ Look here before writing something new. If something already does the job, don't
 | whether a label selector matches an object's labels, every operator, an empty selector matching all (`labels_match`); a missing selector is the caller's case | src/k8s.rs |
 | the pods of one object in the Pods tab (`App.pods_of`): `open_pods_of`, `leave_pods_of` (keeps the rows it goes back to), `go_to` ends it; the namespace and the `/` text of the Pods tab are `pod_scope` and `pod_filter`, never `App.scope` and `App.filter`; a node and a ServiceAccount are picked by name (`PodPick::Node`, `PodPick::Account`, `PodRow.account`); any other kind gives its selector with `KindRow::pods` through `usable_selector`, which refuses an empty, too big or unknown one | src/app/pods_of.rs, src/k8s/label_filter.rs |
 | pasted text: `handle_paste`, the only way in; a new text input takes a paste only if it is added there | src/app.rs |
+| the box of `:` (`App.jump`): the kinds and tabs that match a name, best first (`places`), drawn by `draw_jump`; whether nothing covers the tab, for a key that works on every tab (`nothing_open`) | src/app/jump.rs, src/ui/jump.rs, src/app.rs |
 | tests: a function's time grows linearly with its input, two sizes compared instead of a fixed limit (`assert_linear`) | src/k8s.rs |
 | tests: a local port that nothing else takes before the test opens it (`free_port`); never bind port 0 and give it back | src/forward.rs |

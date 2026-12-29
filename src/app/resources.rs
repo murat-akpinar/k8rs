@@ -179,7 +179,7 @@ pub fn kinds_of(group: KindGroup) -> impl Iterator<Item = &'static KindEntry> {
     KINDS.iter().filter(move |e| e.group == group)
 }
 
-fn change_kind(app: &mut App, id: KindId) {
+pub(super) fn change_kind(app: &mut App, id: KindId) {
     if id != app.resources.kind {
         select_kind(app, id);
     }

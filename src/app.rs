@@ -30,6 +30,7 @@ mod edit;
 mod follow;
 mod forward;
 mod guard;
+mod jump;
 mod login;
 mod logs;
 mod owner;
@@ -77,6 +78,8 @@ pub use guard::{
 };
 #[cfg(test)]
 pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
+use jump::jump_key;
+pub use jump::{Jump, places};
 use login::login_again;
 pub use login::{login_notice, login_text, lose_login};
 pub use logs::{
@@ -257,6 +260,8 @@ pub struct App {
     pub typing: bool,
     pub picker: Option<Picker>,
     pub shell_pick: Option<ShellPick>,
+    // The box of `:`.
+    pub jump: Option<Jump>,
     pub contexts: Option<ContextPicker>,
     // Set by `x` and by a pick; the event loop reads the kubeconfig names or switches, and clears them.
     pub contexts_request: bool,
@@ -636,7 +641,7 @@ fn clamp_selection(app: &mut App) {
 }
 
 // --- START FEATURE: key-map ---
-// The keys of docs/screens.md. Inside the name, number and filter prompts every key but Ctrl+C is the prompt's;
+// The keys of docs/screens.md. Inside the name, number, filter and kind prompts every key but Ctrl+C is the prompt's;
 // while a popup is open only the popup's own keys, ? and q work.
 // While the context names load only Esc (cancel), q and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -653,6 +658,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.forward_stop.is_some() && !app.help => stop_key(app, code),
         code if app.scale.is_some() && !app.help => scale_key(app, code),
         code if app.typing => filter_key(app, code),
+        code if app.jump.is_some() => jump_key(app, code),
         KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => close(app),
         _ if app.contexts_loading => {}
@@ -670,19 +676,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.retry_now = true;
         }
         KeyCode::Char('r') if app.login_lost && !choosing(app) => login_again(app),
-        KeyCode::Char('x')
-            if app.log.is_none()
-                && app.describe.is_none()
-                && app.yaml.is_none()
-                && app.picker.is_none()
-                && app.shell_pick.is_none()
-                && app.contexts.is_none()
-                && app.drain.open.is_none()
-                && !app.help
-                && !app.detail =>
-        {
+        KeyCode::Char('x') if nothing_open(app) => {
             app.contexts_request = true;
             app.contexts_loading = true;
+        }
+        KeyCode::Char(':') if nothing_open(app) && app.overview.is_some() => {
+            app.jump = Some(Jump::default());
         }
         _ if app.help => {}
         code if app.describe.is_some() => describe_key(app, code),
@@ -694,6 +693,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
+}
+
+// No view, popup, picker or help covers the tab. The prompts and dialogs take their keys earlier.
+fn nothing_open(app: &App) -> bool {
+    !view_open(app) && !choosing(app) && app.drain.open.is_none() && !app.detail
 }
 
 // A list to pick from or the help is open.

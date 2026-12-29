@@ -144,6 +144,7 @@ list protects a context: writes stay off there until you type its name.
 | `Enter` | open the selected row |
 | `Esc` | close, or clear the filter |
 | `x` | switch context (cluster) |
+| `:` | go to a kind by its name, such as `:pvc`, `:deploy` or `:po` |
 | `r` | try again after a failure |
 | `?` | help |
 | `q` `Ctrl+C` | quit |

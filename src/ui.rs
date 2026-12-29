@@ -8,6 +8,7 @@ mod failure;
 mod forward;
 mod guard;
 mod help;
+mod jump;
 mod logs;
 mod nodes;
 mod overview;
@@ -47,6 +48,7 @@ use describe::draw_describe;
 use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
 use guard::draw_name_prompt;
 use help::draw_help;
+use jump::draw_jump;
 use k8s_openapi::jiff::Timestamp;
 use logs::{PICKER_HINTS, draw_containers, draw_logs};
 use nodes::draw_nodes;
@@ -162,6 +164,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_view(frame, body, app);
     if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
+    }
+    if let Some(jump) = &app.jump {
+        draw_jump(frame, body, jump, t);
     }
     if let Some(pick) = &app.shell_pick {
         draw_containers(frame, body, (&pick.targets, None), pick.at, t);
@@ -943,6 +948,9 @@ fn hints(app: &App) -> Vec<&'static str> {
     }
     if let Some(input) = app.scale.as_ref().filter(|_| !app.help) {
         return scale::hints(input);
+    }
+    if app.jump.is_some() {
+        return jump::hints();
     }
     if app.shell_pick.is_some() && !app.help {
         return PICKER_HINTS.to_vec();
@@ -6349,6 +6357,118 @@ mod tests {
         assert!(wide.iter().any(|r| r.contains("│ / 2 ")));
         press(&mut app, 'b');
         assert!(screen(120, 36, &app)[3].contains(" · 1 of 3 match · by restarts ─"));
+    }
+
+    // The rows of the box of `:`, without what is left and right of it.
+    fn jump_box(width: u16, height: u16, app: &App) -> Vec<String> {
+        let rows = screen(width, height, app);
+        let edge = usize::from(width - 44) / 2;
+        let cut = |r: &String| r.chars().skip(edge).take(44).collect::<String>();
+        let top = rows.iter().position(|r| r.contains("─ Go to a kind ─"));
+        let rows: Vec<String> = rows[top.expect("the box")..].iter().map(cut).collect();
+        let end = rows.iter().position(|r| r.starts_with('╰'));
+        rows[..=end.expect("its border")].to_vec()
+    }
+
+    #[test]
+    fn the_go_to_box_is_drawn_as_designed_at_both_sizes() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let mut app = on_deployment();
+            let below = dollar(&app);
+            for c in ":pv".chars() {
+                press(&mut app, c);
+            }
+            assert_eq!(
+                jump_box(width, height, &app),
+                [
+                    "╭─ Go to a kind ───────────────────────────╮",
+                    "│ : pv█                                    │",
+                    "│▶pv    PersistentVolumes                  │",
+                    "│ pvc   PersistentVolumeClaims             │",
+                    "╰──────────────────────────── ⏎ open  esc ─╯",
+                ]
+            );
+            let gap = if width == 80 { "  " } else { "   " };
+            let keys = ["type a kind", "↑↓ move", "⏎ open", "esc close"].join(gap);
+            let rows = screen(width, height, &app);
+            assert_eq!(rows.last().unwrap().trim_end(), format!("  {keys}"));
+            assert_eq!(dollar(&app), below, "the command of the tab below");
+        }
+    }
+
+    #[test]
+    fn the_go_to_box_says_what_it_does_not_know_and_stays_where_it_was() {
+        let top = |app: &App| {
+            let rows = screen(80, 24, app);
+            rows.iter().position(|r| r.contains("─ Go to a kind ─"))
+        };
+        let mut app = on_deployment();
+        press(&mut app, ':');
+        let first = top(&app);
+        assert!(first.is_some());
+        for c in "xyz".chars() {
+            press(&mut app, c);
+        }
+        assert_eq!(top(&app), first, "the typed text does not move");
+        assert_eq!(
+            jump_box(80, 24, &app)[1..3],
+            [
+                "│ : xyz█                                   │",
+                "│ No kind is called \"xyz\".                 │",
+            ]
+        );
+        for _ in 0..60 {
+            press(&mut app, 'w');
+        }
+        let rows = jump_box(80, 24, &app);
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        assert!(
+            rows[1].starts_with("│ : …www") && rows[1].ends_with("w█ │"),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[2].starts_with("│ No kind is called \"…www"),
+            "{}",
+            rows[2]
+        );
+        assert!(rows[2].ends_with("w\". │"), "{}", rows[2]);
+    }
+
+    #[test]
+    fn the_go_to_box_lists_every_kind_and_scrolls_to_the_highlighted_one() {
+        use ratatui::crossterm::event::KeyCode;
+        let mut app = on_deployment();
+        press(&mut app, ':');
+        let wide = jump_box(120, 36, &app);
+        assert_eq!(wide.len(), 28, "25 places, the text and the border");
+        assert!(wide[2].starts_with("│▶po       Pods "), "{}", wide[2]);
+        assert!(wide[7].starts_with("│          Jobs "), "{}", wide[7]);
+        assert!(wide[2].ends_with('│'), "no scrollbar: {}", wide[2]);
+        let narrow = jump_box(80, 24, &app);
+        assert_eq!(narrow.len(), 18, "the whole body");
+        assert!(narrow[2].ends_with('▲'), "a scrollbar: {}", narrow[2]);
+        assert!(!narrow.join("").contains("Events"));
+        (0..24).for_each(|_| key(&mut app, KeyCode::Down));
+        let narrow = jump_box(80, 24, &app);
+        assert!(
+            narrow[16].starts_with("│▶ev       Events "),
+            "{}",
+            narrow[16]
+        );
+        assert!(narrow[1].starts_with("│ : █ "), "the text stays on top");
+    }
+
+    #[test]
+    fn an_unreadable_object_does_not_put_its_key_before_those_of_the_go_to_box() {
+        let mut app = on_deployment();
+        app.pods_error = Some(Failure {
+            kind: ApiFailure::Unreadable,
+            text: "x".into(),
+        });
+        assert!(screen(80, 24, &app)[23].contains("r try again"));
+        press(&mut app, ':');
+        assert!(screen(80, 24, &app)[23].starts_with("  type a kind  "));
     }
 
     #[test]
