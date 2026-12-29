@@ -601,13 +601,25 @@ fn draw_current(frame: &mut Frame, area: Rect, line: Option<u64>, first: u64, t:
 // " / " before the text and the cursor after it.
 const PROMPT_FRAME: usize = 4;
 
-// The `/` prompt in the last row of `inner`; `note` says what it found.
-fn draw_filter_prompt(frame: &mut Frame, inner: Rect, (text, typing): (&str, bool), t: &Theme) {
+// The `/` prompt in the last row of `inner`, while a filter is typed or kept; gives back the rest.
+fn draw_filter_prompt(
+    frame: &mut Frame,
+    inner: Rect,
+    (text, typing): (&str, bool),
+    t: &Theme,
+) -> Rect {
+    if !typing && text.is_empty() {
+        return inner;
+    }
     let note = match text.is_empty() {
         true => "a name, or a label: app=web",
         false => "",
     };
     draw_prompt(frame, inner, (text, typing), note, t);
+    Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    }
 }
 
 // `kind` is one row of the list: "pod".
@@ -4006,6 +4018,116 @@ mod tests {
         app.filter = "zzz".into();
         let all = screen(80, 24, &app).join("\n");
         assert!(all.contains("No pod name contains \"zzz\"."));
+    }
+
+    const SERVICE: &str = "a-service-name-that-leaves-no-room-for-every-column-at-120";
+
+    // 30 Services with `app=web` and one with `app=db`; the last one with `app=web` ends in `-30`.
+    fn on_services() -> App {
+        let service = |i: usize, app: &str| crate::k8s::TableRow {
+            namespace: Some("lab".into()),
+            name: format!("{SERVICE}-{i:02}"),
+            cells: ["ClusterIP", "10.96.0.1", "<none>", "80/TCP"]
+                .map(String::from)
+                .into(),
+            labels: [("app".to_owned(), app.to_owned())].into(),
+            ..Default::default()
+        };
+        let mut app = connected();
+        app.tab = Tab::Resources;
+        app.resources.kind = crate::k8s::KindId::Service;
+        app.resources.rows = (1..=30).map(|i| service(i, "web")).collect();
+        app.resources.rows.push(service(31, "db"));
+        app.resources.listed = true;
+        app
+    }
+
+    fn press_key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        crate::app::handle_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn the_resources_prompt_shows_the_typed_text_under_the_note_and_the_last_row() {
+        use ratatui::crossterm::event::KeyCode::{Char, Enter, Esc};
+        for (w, h, prompt) in [(80, 24, 16), (120, 36, 23)] {
+            let mut app = on_services();
+            let before = screen(w, h, &app);
+            assert!(before[5].contains("Services · svc · all namespaces · 31 ─"));
+            assert!(before[prompt].starts_with("│ → "), "{before:#?}");
+
+            press(&mut app, '/');
+            let rows = screen(w, h, &app);
+            let empty = "│ / █ a name, or a label: app=web ";
+            assert!(rows[prompt].starts_with(empty), "{rows:#?}");
+            assert!(rows[5].contains(" · all namespaces · 31 ─"), "{rows:#?}");
+
+            "app=web,".chars().for_each(|c| press(&mut app, c));
+            for (cursor, next) in [("█", Enter), (" ", Char('G'))] {
+                let rows = screen(w, h, &app);
+                let typed = format!("│ / app=web,{cursor} ");
+                assert!(rows[prompt].starts_with(&typed), "{rows:#?}");
+                let title = " · all namespaces · 30 of 31 match ─";
+                assert!(rows[5].contains(title), "{rows:#?}");
+                assert!(rows[prompt - 1].starts_with("│ → "), "{rows:#?}");
+                press_key(&mut app, next);
+            }
+
+            let rows = screen(w, h, &app);
+            assert!(rows[prompt - 2].starts_with("│▶"), "{rows:#?}");
+            assert_eq!(app.selected, 29);
+            assert!(rows[prompt - 1].starts_with("│ → "), "{rows:#?}");
+
+            press_key(&mut app, Esc);
+            assert_eq!(screen(w, h, &app), before, "Esc takes the prompt away");
+        }
+    }
+
+    #[test]
+    fn the_resources_prompt_stays_without_a_match_and_while_the_kind_is_not_listed() {
+        for (w, h, last) in [(80, 24, 19), (120, 36, 31)] {
+            let mut app = on_services();
+            press(&mut app, '/');
+            "zz ".chars().for_each(|c| press(&mut app, c));
+            let rows = screen(w, h, &app);
+            assert!(rows[last].starts_with("│ / zz █ "), "{rows:#?}");
+            assert!(rows[5].contains(" · all namespaces · 0 of 31 match ─"));
+            assert!(rows.join("\n").contains("No name contains \"zz \"."));
+
+            app.resources.rows.clear();
+            app.resources.listed = false;
+            let rows = screen(w, h, &app);
+            assert!(rows[last].starts_with("│ / zz █ "), "{rows:#?}");
+            assert!(!rows[5].contains("match"), "{rows:#?}");
+            assert!(rows.join("\n").contains("◌ Loading services…"));
+
+            app.resources.error = Some(crate::k8s::Failure {
+                kind: crate::k8s::ApiFailure::Denied,
+                text: "services is forbidden".into(),
+            });
+            let rows = screen(w, h, &app);
+            assert!(rows[last].starts_with("│ / zz █ "), "{rows:#?}");
+            assert!(rows.join("\n").contains("r  try again"), "{rows:#?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_filter_takes_no_row_from_a_long_403_block() {
+        use ratatui::crossterm::event::KeyCode::Enter;
+        let mut app = on_services();
+        app.resources.kind = crate::k8s::KindId::HttpRoute;
+        app.scope = Some("a-namespace-with-a-name-of-more-than-fifty-characters".into());
+        press(&mut app, '/');
+        press(&mut app, 'w');
+        app.resources.error = Some(crate::k8s::Failure {
+            kind: crate::k8s::ApiFailure::Denied,
+            text: "httproutes is forbidden".into(),
+        });
+        let rows = screen(80, 24, &app);
+        assert!(rows[19].starts_with("│ / w█ "), "{rows:#?}");
+        press_key(&mut app, Enter);
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("n  try one namespace   r  try again"), "{all}");
     }
 
     #[test]

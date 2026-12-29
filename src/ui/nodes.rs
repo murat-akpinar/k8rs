@@ -126,14 +126,7 @@ pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let prompt = app.typing || !app.node_filter.is_empty();
-    let body = Rect {
-        height: inner.height.saturating_sub(u16::from(prompt)),
-        ..inner
-    };
-    if prompt {
-        draw_filter_prompt(frame, inner, (&app.node_filter, app.typing), t);
-    }
+    let body = draw_filter_prompt(frame, inner, (&app.node_filter, app.typing), t);
     if app.nodes.is_empty() {
         return draw_empty(frame, body, app);
     }

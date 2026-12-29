@@ -2435,7 +2435,7 @@ A kind has its sub-tab only once its box has landed; there are no "coming soon" 
 ### Rules
 
 - **One watch.** Only the selected kind is watched; moving to another kind drops the old watch. The sub-tabs show no counts.
-- **Filter.** `/` filters by object name, or by label with a `=`, as on Pods (Filter by label); a kind or group change drops the filter. On Events the labels are those of the event, not of its object. An RBAC name may hold a `=`: such a name is found by its other parts only.
+- **Filter.** `/` filters by object name, or by label with a `=`, as on Pods (Filter by label); a kind or group change drops the filter. The prompt takes the last row of the table while a filter is typed or kept (over a denied, not installed, login expired or failed state only while typing: the text there can need every row), and the title counts `1 of 3 match` once the kind is listed (Filter prompt, below). On Events the labels are those of the event, not of its object. An RBAC name may hold a `=`: such a name is found by its other parts only.
 - **Title.** `Kind · short · scope · count`, where scope is `all namespaces`, `namespace shop`, or `cluster-wide`. A cluster-scoped kind ignores `n` and has no `ns` in the header. For a namespaced kind with one namespace chosen, the header says `ns shop`, as on Pods.
 - **Columns.** Those of `kubectl get <kind> -A`, in kubectl's order. Columns that do not fit are hidden from the right, but `AGE` is always kept; a `→` line under the rows names every hidden column and that a wider terminal shows them. Each kind box adds only its own columns, states and `$` line.
 - **Key line.** `←/→ kind` and `⇧←/→ group` first, then the keys of the row, only the detail keys the kind has, `? help  q quit` last; a hint that does not fit is dropped as under Sub-tabs.
@@ -2489,6 +2489,59 @@ In-table state **loading**, 80×24:
 
 **Empty** is drawn above (IngressClasses).
 
+**Filter prompt** (drawn 2026-12-29 in an unattended run, not yet seen by the user). As on Pods, in the last row of the table and above the row summary; the note of hidden columns stays under the rows. `Enter` keeps the text without its cursor, `Esc` takes the row away. Rows of empty space are drawn as one.
+
+While typing, 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+  Workloads   Network   Storage   Config   Access   Events
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
+╭─ Services · svc · all namespaces · 1 of 3 match ─────────────────────────────╮
+│   NAMESPACE   NAME       TYPE      CLUSTER-IP   EXTERNAL-IP AGE              │
+│▶✓ kube-system kube-dns   ClusterIP 10.96.0.10   <none>      12d              │
+│                                                                              │
+│ → PORT(S): a wider terminal shows them (≥ 91 columns)                        │
+│                                                                              │
+│ / k8s-app=kube-dns,█                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ kube-system/kube-dns ───────────────────────────────────────────────────────╮
+│  ✓ 2 ready pods answer for it.                                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A -l k8s-app=kube-dns                   kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
+
+While typing, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Workloads   Network   Storage   Config   Access   Events
+ ‹Services›  Ingresses   IngressClasses   NetworkPolicies   GatewayClasses   Gateways   HTTPRoutes
+╭─ Services · svc · all namespaces · 1 of 3 match ──────────────────────────────────────────── / filter · n namespace ─╮
+│   NAMESPACE   NAME       TYPE      CLUSTER-IP   EXTERNAL-IP PORT(S)                AGE                               │
+│▶✓ kube-system kube-dns   ClusterIP 10.96.0.10   <none>      53/UDP,53/TCP,9153/TCP 12d                               │
+│                                                                                                                      │
+│ / k8s-app=kube-dns,█                                                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ kube-system/kube-dns ───────────────────────────────────────────────────────────────────────────────────────────────╮
+│  ✓ 2 ready pods answer for it.                                                                                       │
+│                                                                                                                      │
+│  Selector    k8s-app=kube-dns                                                                                        │
+│  Pods        2 match · 2 ready                                                                                       │
+│  Ports       53/UDP → pod port 53, 53/TCP → pod port 53, 9153/TCP → pod port 9153                                    │
+│  Type        ClusterIP · reachable only inside the cluster                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get services -A -l k8s-app=kube-dns                                                           kubectl parity
+  type to filter   ⏎ keep filter   esc clear   ↑↓ move
+```
+
 **No row has the label** (drawn 2026-12-29 in an unattended run, not yet seen by the user), 80×24. `=web` reads `Write a label as key=value.` in its place, and the `$` line then keeps `| grep`. For Events `-l` stands before `--sort-by`: `$ kubectl get events -A -l app=web --sort-by=.lastTimestamp`.
 
 ```text
@@ -2496,8 +2549,8 @@ In-table state **loading**, 80×24:
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Workloads   Network   Storage   Config   Access   Events
- ‹Deployments›  StatefulSets   DaemonSets   Jobs   CronJobs   hpa
-╭─ Deployments · deploy · all namespaces · 0 ──────────────────────────────────╮
+ ‹Services›  Ingresses   IngressClasses   netpol   gc   Gateways   HTTPRoutes
+╭─ Services · svc · all namespaces · 0 of 3 match ─────────────────────────────╮
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -2511,10 +2564,10 @@ In-table state **loading**, 80×24:
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
+│ / app=we█                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
- $ kubectl get deployments -A -l app=we                          kubectl parity
+ $ kubectl get services -A -l app=we                             kubectl parity
   type to filter  ⏎ keep filter  esc clear  ↑↓ move
 ```
 

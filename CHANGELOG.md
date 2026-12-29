@@ -177,6 +177,7 @@
 - Open the pods of a node or a ServiceAccount
 - Show the pods that use a ConfigMap or a claim
 - Go to a kind by typing its name
+- Show the filter prompt in Resources
 
 ### Fixes
 

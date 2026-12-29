@@ -189,12 +189,7 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let filter = pod_filter(app);
-    let prompt = app.typing || !filter.is_empty();
-    let body = Rect {
-        height: inner.height.saturating_sub(u16::from(prompt)),
-        ..inner
-    };
+    let body = draw_filter_prompt(frame, inner, (pod_filter(app), app.typing), t);
     let rows: Vec<(&PodRow, Cells)> = pods.iter().map(|&p| (p, cells(p, now))).collect();
     let room = usize::from(body.width).saturating_sub(MARKER_WIDTH);
     // Sized from every pod (of the object), so filtering or an empty namespace does not move the columns.
@@ -210,9 +205,6 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
     }
     if pods.is_empty() {
         draw_empty(frame, body, app);
-    }
-    if prompt {
-        draw_filter_prompt(frame, inner, (filter, app.typing), t);
     }
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
         draw_detail(frame, inner, app, pod);

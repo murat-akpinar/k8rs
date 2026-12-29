@@ -10,8 +10,9 @@ use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap}
 use super::failure::{NO_LOGIN, retrying};
 use super::pods::draw_picker;
 use super::{
-    MARKER_WIDTH, NAMESPACE_HINT, PODS_HINT, WIDE, draw_message, draw_scrollbar, fit_text,
-    format_age, inset, no_match_lines, popup_block, selectable_table, tab_row, titled_block,
+    MARKER_WIDTH, NAMESPACE_HINT, PODS_HINT, WIDE, draw_filter_prompt, draw_message,
+    draw_scrollbar, fit_text, format_age, inset, no_match_lines, popup_block, selectable_table,
+    tab_row, titled_block,
 };
 use crate::app::{
     App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, offers_pods_of, pods_behind,
@@ -62,6 +63,17 @@ fn kind_title(entry: &KindEntry, scope: Option<&str>, count: Option<usize>) -> S
     parts.push(scope);
     parts.extend(count.map(|n| n.to_string()));
     parts.join(" · ")
+}
+
+// The title of the table; with a filter it counts the matches.
+fn table_title(app: &App, shown: usize) -> String {
+    let r = &app.resources;
+    let listed = r.listed && r.error.is_none();
+    let title = |count| kind_title(entry(r.kind), app.scope.as_deref(), count);
+    match listed && !r.row_filter.is_empty() {
+        true => format!("{} · {shown} of {} match", title(None), r.rows.len()),
+        false => title(listed.then_some(shown)),
+    }
 }
 
 fn width_of(shown: &[usize], widths: &[usize]) -> usize {
@@ -433,13 +445,11 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     let (t, r) = (&app.theme, &app.resources);
     let kind = entry(r.kind);
     let rows = visible_rows(r);
-    let count = (r.listed && r.error.is_none()).then_some(rows.len());
     let room = usize::from(area.width).saturating_sub(BORDERS + 2 * usize::from(SIDE_GAP));
     let blocked = state_block(app, room);
-    let title = blocked.as_ref().map_or_else(
-        || kind_title(kind, app.scope.as_deref(), count),
-        |(title, _)| title.clone(),
-    );
+    let title = blocked
+        .as_ref()
+        .map_or_else(|| table_title(app, rows.len()), |(title, _)| title.clone());
     let hint = (area.width >= WIDE && blocked.is_none()).then_some(if kind.namespaced {
         " / filter · n namespace "
     } else {
@@ -454,13 +464,19 @@ fn draw_table_pane(frame: &mut Frame, area: Rect, app: &App) {
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    // A failure text can need every row, and a kept filter has nothing to filter there.
+    let filter = match blocked.is_some() && !app.typing {
+        true => "",
+        false => &r.row_filter,
+    };
+    let body = draw_filter_prompt(frame, inner, (filter, app.typing), t);
     if let Some((_, lines)) = &blocked {
-        return draw_state_block(frame, inner, lines, app);
+        return draw_state_block(frame, body, lines, app);
     }
     if let Some(lines) = message(r, kind, app.scope.as_deref()) {
-        return draw_message(frame, inner, &lines, t);
+        return draw_message(frame, body, &lines, t);
     }
-    draw_rows(frame, area, inner, app, &rows);
+    draw_rows(frame, area, body, app, &rows);
 }
 
 fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&TableRow]) {

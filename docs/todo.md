@@ -3237,11 +3237,22 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual): the user approved the boxes of this phase
   - Approved: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. The source test that keeps `exec` and `portforward` inside `Ops::connect` stays, too; no clippy exception per function.
 
-- [ ] Show the `/` prompt in Resources (from the work on "Filter the Resources tables by label", 2026-12-29)
+- [x] Show the `/` prompt in Resources (from the work on "Filter the Resources tables by label", 2026-12-29)
   - Why: Pods and Nodes draw the typed text with its cursor in the last row and count `4 of 33 match`; Resources shows it only in the `$` line, which writes labels the short way. A comma or space at the end of `app=web,` is typed but seen nowhere, and nothing says that a label can be typed.
   - Uses: `draw_filter_prompt` (`src/ui.rs`), `draw_table_pane`, `draw_rows`, `kind_title` (`src/ui/resources.rs`)
   - Decided by Claude (2026-12-29), as proposed; no older test may change for it: the prompt takes one row of the table at 80×24, where the summary is already below it (proposed: draw it as on Pods, only while a filter is typed or kept), and the title counts `1 of 4 match`.
   - Acceptance: a failing test first at 80×24 and 120×36: the prompt while typing and after `Enter`, gone after `Esc`; the note of hidden columns and the last row stay visible; `docs/screens.md` drawn in the same commit
+  - Checked on `kind-k8rs` (2026-12-29) at 80×24 and 120×36 with the Services: the empty prompt, `k8s-app=kube-dns,` typed and kept, `Esc` (the screen is the one from before), `app=we` without a match; and at 80×24 a list that `limited` may not read.
+  - Decided by recommendation (unattended run), user to review:
+    - The prompt is drawn also while loading, and over a 403 or another failure while typing (or only over a listed kind: `/` takes the keys in those states too, so the typed text would be a mode nobody sees). A kept filter is not drawn over a failure: with a long namespace name its row would push the `n` and `r` line off the screen at 80×24.
+    - The title counts `1 of 3 match` only once the kind is listed and complete; before that, and after an unreadable object, it has no number, as without a filter (or `0 of 0 match` while loading, as Pods does).
+    - The box of the selected row stays while typing (or give its rows to the table: it would jump with `/` and `Esc`).
+
+- [ ] Let `/` do nothing where Resources has no table (from the work on "Show the `/` prompt in Resources", 2026-12-29)
+  - Why: `docs/screens.md` (In-table states) says that `/` does nothing in a denied, not installed, login expired or failed state, but the key opens the prompt there (seen on `kind-k8rs` as `limited`, Deployments, 403): `r`, `n` and `q` are then text, with nothing to filter.
+  - Uses: `resources_key` (`src/app/resources.rs`), `kind_state`
+  - Proposed: `/` is taken only while the kind is loading or listed, as the title and the key line already offer it; a filter that was typed before the failure stays, and `Esc` still clears it. If an older test would have to change, stop and ask.
+  - Acceptance: a failing test first, through `handle_key`, for each of the four states; loading, empty and listed still open the prompt; `Esc` clears a kept filter in each state
 
 - [ ] Name the new keys in the key line and the help popup
   - It changes what older tests expect (CLAUDE.md, Workflow 2). Approved for the tests in the table below and their new texts only: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. If another older test would have to change, stop and ask. Line numbers may have moved.
