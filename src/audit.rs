@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{cut_line, strip_control};
+use crate::k8s::{cut_line, strip_control, unseen};
 use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: audit-log ---
@@ -45,15 +45,19 @@ pub fn audit_line(entry: &AuditEntry) -> String {
     fields.map(cut_line).collect::<Vec<_>>().join("\t")
 }
 
-// Written out before `audit_line` would take a character away: without it the line would be the
-// record of another object. Then all that is not ASCII is written out, letters too.
+// Written out when `audit_line` would take a character away or when one is not seen, such as a space
+// at an end: without it the line would read as the record of another object. Then all that is not
+// ASCII is written out, letters too.
 pub fn escape_hidden(text: &str) -> String {
-    if strip_control(text) == text {
+    let inner = text.trim_matches(' ');
+    if inner == text && strip_control(text) == text && !text.contains(unseen) {
         return text.to_owned();
     }
-    let shown = |c: char| c == ' ' || c.is_ascii_graphic();
-    text.chars()
-        .map(|c| match shown(c) {
+    let start = text.len() - text.trim_start_matches(' ').len();
+    let inside = start..start + inner.len();
+    let shown = |i: usize, c: char| c.is_ascii_graphic() || (c == ' ' && inside.contains(&i));
+    text.char_indices()
+        .map(|(i, c)| match shown(i, c) {
             true => c.to_string(),
             false => c.escape_unicode().to_string(),
         })

@@ -189,7 +189,23 @@ pub fn pod_scope(namespace: Option<&str>) -> String {
 // Not control characters, but they reorder the text around them, break the line in some viewers or
 // are not seen at all, so a name could pass for another one.
 fn misleads(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e01ef}')
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+// Drawn as nothing, or not at all, though they have a cell.
+fn is_blank(c: char) -> bool {
+    matches!(
+        c,
+        '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{2d7f}' | '\u{3164}' | '\u{ffa0}' | '\u{13430}'
+            ..='\u{1343f}' | '\u{13441}' | '\u{13442}' | '\u{1d159}'
+    )
+}
+
+// Can be in a text without being noticed. More than `strip_control` drops: a letter without a cell
+// of its own, such as an accent or a joiner, is spelling on the screen.
+pub fn unseen(c: char) -> bool {
+    let no_cell = || c.encode_utf8(&mut [0; 4]).cell_width() == 0;
+    (c.is_whitespace() && c != ' ') || is_blank(c) || no_cell()
 }
 
 // The rest is for characters ratatui and terminals disagree on, which would leave old cells on
@@ -2105,6 +2121,34 @@ pub(crate) mod tests {
         let persian = "می\u{200c}خواهم";
         assert_eq!(strip_control(persian), persian);
         assert_eq!(strip_control("a – b… ─ é"), "a – b… ─ é");
+    }
+
+    // Default_Ignorable_Code_Point of Unicode 17, without the joiners and the Hangul fillers.
+    #[test]
+    fn strip_control_drops_what_unicode_says_is_not_seen() {
+        let unseen = [
+            '\u{ad}'..='\u{ad}',
+            '\u{34f}'..='\u{34f}',
+            '\u{61c}'..='\u{61c}',
+            '\u{17b4}'..='\u{17b5}',
+            '\u{180b}'..='\u{180f}',
+            '\u{200b}'..='\u{200b}',
+            '\u{200e}'..='\u{200f}',
+            '\u{202a}'..='\u{202e}',
+            '\u{2060}'..='\u{206f}',
+            '\u{fe00}'..='\u{fe0f}',
+            '\u{feff}'..='\u{feff}',
+            '\u{fff0}'..='\u{fff8}',
+            '\u{1bca0}'..='\u{1bca3}',
+            '\u{1d173}'..='\u{1d17a}',
+            '\u{e0000}'..='\u{e0fff}',
+        ];
+        let kept: Vec<char> = unseen
+            .into_iter()
+            .flatten()
+            .filter(|c| strip_control(&format!("good{c}")) != "good")
+            .collect();
+        assert!(kept.is_empty(), "{} kept: {:?}", kept.len(), kept.first());
     }
 
     #[test]

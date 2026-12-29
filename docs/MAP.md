@@ -196,7 +196,8 @@ Look here before writing something new. If something already does the job, don't
 | cut text into rows by cells, a wide character as two (`hard_wrap`); a YAML line's screen rows, counted and drawn from the same function (`yaml_rows`, `row_count`); the row in which a line's match starts (`yaml_match_row`) | src/app/yaml.rs |
 | the rows a log, describe or YAML view shows, less the 403 notice's row (`log_rows`, `stale_failure`) | src/app/logs.rs |
 | one screen line of untrusted text: control characters stripped, cut at 4096 bytes (`cut_line`) | src/k8s/logs.rs |
-| a name or a command for the audit log, with the characters that would be taken out written as `\u{200b}` (`escape_hidden`) | src/audit.rs |
+| a name or a command for the audit log, with the characters that would be taken out or are not seen written as `\u{200b}` (`escape_hidden`) | src/audit.rs |
+| whether a character can be in a text without being noticed: a joiner, an accent, a blank letter, a space other than U+0020 (`unseen`); more than `strip_control` drops | src/k8s.rs |
 | an event as it is kept: the first line of its message, bounded (`slim_event`); the same with a mark when more followed, for describe (`slim_event_saying_cut`) | src/k8s/events.rs |
 | stop a view's background task unless its view is the open one (`sync_task`, used by `sync_log`, `sync_describe`, `sync_yaml`) | src/main.rs |
 | a list or watch result as a per-kind state: ready, denied, not installed, login expired, failed (`Loaded`, exported as `KindLoaded`; `loaded_failure` for a `Failure` the watch delivered; `Loaded::map`; never for a `get` of one object); the Resources kind's state is `kind_state` | src/k8s/failure.rs |

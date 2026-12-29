@@ -1202,13 +1202,14 @@ impl Ops {
 
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
         let object = op.object();
+        // Doubled, so that a name with a backslash cannot pass for an escaped one.
+        let name = |raw: &str| escape_hidden(&raw.replace('\\', r"\\"));
         let entry = AuditEntry {
             at: Timestamp::now(),
-            context: self.context.clone(),
-            namespace: object.namespace.map(Into::into),
+            context: name(&self.context),
+            namespace: object.namespace.map(name),
             kind: object.kind().into(),
-            // Doubled, so that a name with a backslash cannot pass for an escaped one.
-            name: escape_hidden(&object.name.replace('\\', r"\\")),
+            name: name(object.name),
             kubectl: escape_hidden(op.kubectl().as_ref()),
             about: op.about(),
             outcome: outcome.replace('\n', " "),
@@ -2570,6 +2571,19 @@ pub mod tests {
             ),
             // Nothing is taken out of it.
             ("grün", "grün", "'grün'"),
+            // The screen drops the first and keeps the others; none of them is seen.
+            ("good\u{180b}", r"good\u{180b}", r"'good\u{180b}'"),
+            ("grü\u{200d}", r"gr\u{fc}\u{200d}", r"'gr\u{fc}\u{200d}'"),
+            ("good\u{3164}", r"good\u{3164}", r"'good\u{3164}'"),
+            ("good\u{a0}", r"good\u{a0}", r"'good\u{a0}'"),
+            ("good\u{1d159}", r"good\u{1d159}", r"'good\u{1d159}'"),
+            ("good\u{13430}", r"good\u{13430}", r"'good\u{13430}'"),
+            // A space is only noticed between letters.
+            ("good ", r"good\u{20}", "'good '"),
+            ("  a b", r"\u{20}\u{20}a b", "'  a b'"),
+            ("good\u{2d7f}", r"good\u{2d7f}", r"'good\u{2d7f}'"),
+            ("good\u{13441}", r"good\u{13441}", r"'good\u{13441}'"),
+            ("good\u{13442}", r"good\u{13442}", r"'good\u{13442}'"),
             // A name that only looks like an escape.
             (r"good\u{200b}", r"good\\u{200b}", r"'good'\\'u{200b}'"),
         ]
@@ -2592,6 +2606,36 @@ pub mod tests {
             let columns: Vec<&str> = text.trim_end().split('\t').skip(4).collect();
             let command = format!("kubectl certificate approve {word}");
             assert_eq!(columns, [shown, &command, "cancelled"]);
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn a_context_or_namespace_changed_for_the_log_is_not_recorded_as_another() {
+        let runtime = Runtime::new().unwrap();
+        for (i, (raw, shown)) in [
+            ("prod", "prod"),
+            ("prod\u{180b}", r"prod\u{180b}"),
+            ("prod ", r"prod\u{20}"),
+            (r"prod\u{180b}", r"prod\\u{180b}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = scratch(&format!("context-{i}"));
+            let log = AuditLog::new(Some(path.clone()));
+            let mut ops = ops(&runtime, "http://127.0.0.1:1", log);
+            ops.context = raw.into();
+            let op = Op::DeletePod {
+                namespace: raw.into(),
+                name: "web".into(),
+                uid: "u-1".into(),
+                gone: false,
+            };
+            ops.cancel(&op).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let columns: Vec<&str> = text.split('\t').skip(1).take(2).collect();
+            assert_eq!(columns, [shown, shown]);
             clean(&path);
         }
     }

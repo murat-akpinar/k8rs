@@ -4,13 +4,12 @@ use std::net::IpAddr;
 use k8s_openapi::api::certificates::v1::{
     CertificateSigningRequest, CertificateSigningRequestSpec,
 };
-use ratatui::buffer::CellWidth;
 use x509_parser::asn1_rs::{Any, Class, FromDer, Tag};
 use x509_parser::pem::Pem;
 
 use crate::app::hard_wrap;
 use crate::cert_report::{CLIENT_SIGNER, CsrState, csr_state};
-use crate::k8s::bounded;
+use crate::k8s::{bounded, unseen};
 use crate::ops::node_label;
 use crate::ui::{fit_text, format_seconds};
 
@@ -32,8 +31,6 @@ const NO_NAME: &str = "(no name)";
 const NONE: &str = "none";
 const UNREADABLE: &str = "The request in it could not be read.";
 const NOT_WHOLE: &str = "It holds something that k8rs cannot show whole.";
-// Letters that are drawn as nothing.
-const BLANKS: [char; 5] = ['\u{115f}', '\u{1160}', '\u{2800}', '\u{3164}', '\u{ffa0}'];
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const ORGANIZATION: &[u8] = &[0x55, 0x04, 0x0a];
 const ALT_NAMES: &[u8] = &[0x55, 0x1d, 0x11];
@@ -146,10 +143,7 @@ fn shown(name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(name).ok()?;
     let same = bounded(name) == name && name.trim() == name && !name.is_empty();
     let clear = !name.contains(", ") && ![NO_NAME, NONE].contains(&name);
-    // A letter without a cell of its own, such as an accent or a joiner, can be there unseen.
-    let no_cell = |c: char| c.encode_utf8(&mut [0; 4]).cell_width() == 0;
-    let blank = |c: char| (c.is_whitespace() && c != ' ') || BLANKS.contains(&c) || no_cell(c);
-    (same && clear && !name.contains(blank)).then(|| name.to_owned())
+    (same && clear && !name.contains(unseen)).then(|| name.to_owned())
 }
 
 fn text(value: &Any) -> Option<String> {
@@ -657,6 +651,8 @@ mod tests {
             ("khmer", vec![rdn(&CN, "jane\u{17b4}")]),
             ("shorthand", vec![rdn(&CN, "jane\u{1bca0}")]),
             ("music", vec![rdn(&CN, "jane\u{1d173}")]),
+            ("blank note", vec![rdn(&CN, "jane\u{1d159}")]),
+            ("hieroglyph joiner", vec![rdn(&CN, "jane\u{13430}")]),
             ("empty group", vec![jane(), rdn(&O, "")]),
             ("looks like two groups", vec![jane(), rdn(&O, "devs, ops")]),
             ("looks like no group", vec![jane(), rdn(&O, "none")]),

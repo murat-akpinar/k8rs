@@ -3747,11 +3747,23 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided (user, 2026-12-29): the characters that are taken out are written as visible escapes (`good\u{200b}`), in the name and in the command; not the uid.
   - Acceptance: a failing test first on `audit_line`, with a request named `good\u200b`; `no_field_can_forge_a_line_or_a_column` stays as it is
 
-- [ ] A name with an unseen character that is not taken out looks like another name
+- [x] A name with an unseen character that is not taken out looks like another name
   - Why: found by the security review of the box "The audit line of a request whose name was changed for the log", read in the code, not tried. `misleads` (`src/k8s.rs`) lists U+180E but not U+180B to U+180D, U+180F, U+17B4, U+17B5 and U+1D173 to U+1D17A, and `strip_control` keeps a joiner after a letter that is not ASCII. So `good\u{180b}` and `grü\u{200d}` stand on the screen and in the audit log as they are and read as `good` and `grü`. The bytes in the log differ.
   - Uses: `shown` and `BLANKS` (`src/approve.rs`), which already refuse such text in a certificate; `escape_hidden` (`src/audit.rs`)
-  - Decide first (user): only write them out in the audit log, or also take the missing characters out on the screen. Joiners are spelling in Persian and Hindi, so the screen keeps those.
+  - Decided (user, 2026-12-29): written out in the audit log, and the missing characters are also taken out on the screen. Joiners are spelling in Persian and Hindi, so the screen keeps those.
   - Acceptance: a failing test first with `good\u{180b}` and `grü\u{200d}` in the audit log; `strip_control_keeps_joiners_between_letters` stays as it is
+
+- [ ] A name with a blank letter or a space at its end looks like another name on the screen
+  - Why: found by the code review of the box "A name with an unseen character that is not taken out looks like another name", read in the code, not tried. `strip_control` (`src/k8s.rs`) keeps the characters of `is_blank`, spaces such as U+00A0 and a plain space at an end. So the rows of `good\u{3164}`, `good\u{a0}` and `good ` read as `good`, and what guards a changed name (the list command on the `$` line, the uid as row key) does not start. The audit log writes them out. A joiner that stays, as in `grü\u{200d}`, does the same: `dialog_command` (`src/ui.rs`) offers `kubectl certificate approve 'grü\u{200d}'`, which reads as the command for `grü`.
+  - Uses: `unseen`, `strip_control` (`src/k8s.rs`); `escape_hidden` (`src/audit.rs`)
+  - Decide first (user): mark such a name, also one with a joiner, as changed; take these characters out of names, or leave the screen as it is. `strip_control` also cleans log lines, where such spaces and letters are text.
+  - Acceptance: a failing test first with two requests, `good` and `good\u{3164}`; a log line with U+00A0 stays as it is
+
+- [ ] The approval dialog names another account as the sender of a request
+  - Why: found by the same review, read in the code, not tried. `requester` (`src/approve.rs`) only goes through `bounded`, so a request sent by the user `helpdesk\u{200b}` says `Sent by  helpdesk`. The names inside the certificate are refused in that case (`shown`).
+  - Uses: `escape_hidden` (`src/audit.rs`), `approval` (`src/approve.rs`)
+  - Decide first (user): write the hidden characters out in the `Sent by` row, or refuse the approval as for a name in the certificate.
+  - Acceptance: a failing test first with the sender `helpdesk\u{200b}`
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)
