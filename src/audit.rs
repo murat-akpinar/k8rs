@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{cut_line, strip_control, unseen};
+use crate::k8s::{cut_line, hides_something};
 use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: audit-log ---
@@ -49,10 +49,10 @@ pub fn audit_line(entry: &AuditEntry) -> String {
 // at an end: without it the line would read as the record of another object. Then all that is not
 // ASCII is written out, letters too.
 pub fn escape_hidden(text: &str) -> String {
-    let inner = text.trim_matches(' ');
-    if inner == text && strip_control(text) == text && !text.contains(unseen) {
+    if !hides_something(text) {
         return text.to_owned();
     }
+    let inner = text.trim_matches(' ');
     let start = text.len() - text.trim_start_matches(' ').len();
     let inside = start..start + inner.len();
     let shown = |i: usize, c: char| c.is_ascii_graphic() || (c == ' ' && inside.contains(&i));

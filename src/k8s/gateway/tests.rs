@@ -497,11 +497,15 @@ fn an_answer_to_an_earlier_version_is_not_taken_for_the_present_one() {
 #[test]
 fn a_name_that_was_changed_for_the_screen_is_marked() {
     for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
-        for (name, changed) in [("front", false), ("front\u{200b}", true)] {
+        for (name, shown, changed) in [
+            ("front", "front", false),
+            ("front\u{200b}", "front", true),
+            ("front\u{3164}", "front\u{3164}", true),
+        ] {
             let mut obj = fixture("gateway-front");
             obj.metadata.name = Some(name.into());
             let row = gateway_row(kind, &obj);
-            assert_eq!((row.name.as_str(), row.name_changed), ("front", changed));
+            assert_eq!((row.name.as_str(), row.name_changed), (shown, changed));
         }
     }
 }

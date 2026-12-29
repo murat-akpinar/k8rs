@@ -5206,7 +5206,7 @@ A context switch, a new login and quitting close every forward without a word, a
 
 ### Approve a CSR (`a`)
 
-The `$` line is `kubectl certificate approve <name>`, or `kubectl get csr` when the name has hidden characters or is too long to show, because it would read as the approval of another request (user, 2026-12-29).
+The `$` line is `kubectl certificate approve <name>`, or `kubectl get csr` when the name has hidden characters or is too long to show, because it would read as the approval of another request (user, 2026-12-29). The same for a character that stays but is not noticed: a blank letter, a joiner or an accent of its own, a space other than U+0020, or a space at an end. **Added 2026-12-30 in an unattended run, user to review.**
 
 In the Certificates report, on a pending request. **Changed 2026-12-29 in an unattended run, user to review:** the first drawing named the user who sent the request as the one the certificate is for. It is for the user and the groups in the request itself, which the sender chose. **The row `Asks for` was added 2026-12-29 in an unattended run, user to review.**
 

@@ -743,6 +743,14 @@ mod tests {
         assert_eq!(b.lines()[0], "ok[31m red!");
     }
 
+    // In a name they could pass for another one; in a log line they are text.
+    #[test]
+    fn spaces_and_blank_letters_of_a_log_line_stay() {
+        let mut b = LogBuffer::default();
+        b.push("10\u{a0}000 rows\u{3164} ");
+        assert_eq!(b.lines()[0], "10\u{a0}000 rows\u{3164} ");
+    }
+
     #[test]
     fn the_reader_splits_lines_and_keeps_an_unterminated_last_one() {
         assert_eq!(lines_of(b"a\r\nb\n\nc"), ["a", "b", "", "c"]);

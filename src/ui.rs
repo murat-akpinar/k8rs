@@ -40,7 +40,9 @@ use crate::app::{
     pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
     undo_offer, visible_nodes,
 };
-use crate::k8s::{RowFilter, ShellCommand, bounded, filtered_list, named_command, strip_control};
+use crate::k8s::{
+    RowFilter, ShellCommand, filtered_list, is_ambiguous, named_command, strip_control,
+};
 use crate::ops::Op;
 use crate::theme::Theme;
 use analysis::draw_analysis;
@@ -86,11 +88,11 @@ fn title(tab: Tab) -> &'static str {
     }
 }
 
-// A request may have hidden characters in its name: the line would read, and be copied, as the
-// approval of another one.
+// A request may have hidden or unseen characters in its name: the line would read, and be copied,
+// as the approval of another one.
 fn dialog_command(op: &Op) -> ShellCommand {
     match op {
-        Op::ApproveCsr { name, .. } if bounded(name) != *name => "kubectl get csr".into(),
+        Op::ApproveCsr { name, .. } if is_ambiguous(name) => "kubectl get csr".into(),
         _ => op.kubectl(),
     }
 }
@@ -8793,6 +8795,11 @@ mod tests {
                 on_request("good\u{200b}", &["Denied"]),
                 "kubectl get csr",
             ),
+            (
+                "request with a blank letter",
+                on_request("good\u{3164}", &[]),
+                "kubectl get csr",
+            ),
             ("role", on_role("good\u{200b}"), "kubectl get clusterroles"),
         ] {
             assert_eq!(dollar(&app), want, "{place}");
@@ -8815,6 +8822,11 @@ mod tests {
             ("good\u{1b}", "kubectl get csr"),
             ("good\u{200b}", "kubectl get csr"),
             ("good\u{202e}", "kubectl get csr"),
+            ("good\u{3164}", "kubectl get csr"),
+            ("good\u{a0}", "kubectl get csr"),
+            ("good ", "kubectl get csr"),
+            ("grün", "kubectl certificate approve 'grün'"),
+            ("grü\u{200d}", "kubectl get csr"),
             (&long, "kubectl get csr"),
         ] {
             let mut app = on_request(name, &[]);
@@ -8835,6 +8847,7 @@ mod tests {
             (&["good"][..], "kubectl describe pdb good -n lab"),
             (&["good\u{200b}"], "kubectl get pdb -n lab"),
             (&["a", "good\u{1b}"], "kubectl get pdb -n lab"),
+            (&["good\u{3164}"], "kubectl get pdb -n lab"),
             // Only the first four are named.
             (
                 &["a", "b", "c", "d", "good\u{200b}"],

@@ -3753,11 +3753,15 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided (user, 2026-12-29): written out in the audit log, and the missing characters are also taken out on the screen. Joiners are spelling in Persian and Hindi, so the screen keeps those.
   - Acceptance: a failing test first with `good\u{180b}` and `grü\u{200d}` in the audit log; `strip_control_keeps_joiners_between_letters` stays as it is
 
-- [ ] A name with a blank letter or a space at its end looks like another name on the screen
+- [x] A name with a blank letter or a space at its end looks like another name on the screen
   - Why: found by the code review of the box "A name with an unseen character that is not taken out looks like another name", read in the code, not tried. `strip_control` (`src/k8s.rs`) keeps the characters of `is_blank`, spaces such as U+00A0 and a plain space at an end. So the rows of `good\u{3164}`, `good\u{a0}` and `good ` read as `good`, and what guards a changed name (the list command on the `$` line, the uid as row key) does not start. The audit log writes them out. A joiner that stays, as in `grü\u{200d}`, does the same: `dialog_command` (`src/ui.rs`) offers `kubectl certificate approve 'grü\u{200d}'`, which reads as the command for `grü`.
   - Uses: `unseen`, `strip_control` (`src/k8s.rs`); `escape_hidden` (`src/audit.rs`)
   - Decide first (user): mark such a name, also one with a joiner, as changed; take these characters out of names, or leave the screen as it is. `strip_control` also cleans log lines, where such spaces and letters are text.
   - Acceptance: a failing test first with two requests, `good` and `good\u{3164}`; a log line with U+00A0 stays as it is
+  - Decided by recommendation (unattended run), user to review:
+    - What to do with such a name. Options: (1) mark it as changed, also with a joiner; (2) take these characters out of names; (3) leave the screen as it is. Taken: (1), `is_ambiguous` (`src/k8s.rs`). It starts the guards that a hidden character already starts: the list command on the `$` line of a request, of its approval and of a budget, and the uid as row key. (2) needs a second cleaning beside `strip_control` and would break the spelling of Persian and Hindi names; with (3) the approval of `grü\u{200d}` still reads as the one of `grü`.
+    - What counts. Options: only the characters named above, or all that the audit log writes out. Taken: the same rule as the audit log (`hides_something`), so the two cannot differ. So a name with an accent as a character of its own, or with a space other than U+0020 inside, also gets the list command.
+    - The cell of the row. Options: leave the text, or draw a sign for a changed name. Taken: leave it. The two rows still read as `good`, as those of `good\u{200b}` already do; only the `$` line tells them apart.
 
 - [ ] The approval dialog names another account as the sender of a request
   - Why: found by the same review, read in the code, not tried. `requester` (`src/approve.rs`) only goes through `bounded`, so a request sent by the user `helpdesk\u{200b}` says `Sent by  helpdesk`. The names inside the certificate are refused in that case (`shown`).

@@ -8,7 +8,7 @@ use super::label_filter::bounded_labels;
 use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
-use super::{bounded, bounded_message};
+use super::{bounded, bounded_message, is_ambiguous};
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -510,7 +510,7 @@ pub fn gateway_row(kind: GatewayKind, obj: &DynamicObject) -> TableRow {
     };
     let mut row = TableRow {
         namespace: (kind != GatewayKind::Class).then_some(id.namespace),
-        name_changed: obj.metadata.name.as_deref().unwrap_or_default() != id.name,
+        name_changed: is_ambiguous(obj.metadata.name.as_deref().unwrap_or_default()),
         name: id.name,
         created: id.created,
         mark,

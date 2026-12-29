@@ -302,6 +302,7 @@
 - Keep rows apart whose names look the same on screen
 - Write out the hidden characters of a name in the audit log
 - Write out every unseen character of a name in the audit log
+- Treat a name with a blank letter or an outer space as a changed one
 
 ### Maintenance
 

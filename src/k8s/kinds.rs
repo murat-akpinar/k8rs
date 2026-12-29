@@ -16,6 +16,7 @@ use super::events::EventListRow;
 use super::gateway::GatewayKind;
 use super::hpas::HpaRow;
 use super::ingresses::{IngressClassRow, IngressRow};
+use super::is_ambiguous;
 use super::jobs::{CronJobRow, JobRow};
 use super::label_filter::bounded_labels;
 use super::network_policies::NetworkPolicyRow;
@@ -50,7 +51,7 @@ pub(super) fn ready_mark(ready: i32, desired: i32) -> Mark {
 pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
-    // It was cleaned or cut, so it is not the object's own name and could be another one's.
+    // It was cleaned or cut, or holds what is not seen, so it could be read as another one's.
     pub name_changed: bool,
     // What tells it from one made anew under the same name; a write needs it.
     pub uid: Option<String>,
@@ -440,7 +441,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
     row.pods = typed.pods(obj);
-    row.name_changed = obj.meta().name.as_deref().unwrap_or_default() != row.name;
+    row.name_changed = is_ambiguous(obj.meta().name.as_deref().unwrap_or_default());
     row.uid.clone_from(&obj.meta().uid);
     row.labels = bounded_labels(obj.meta().labels.as_ref());
     mark_deleted(&mut row, obj.meta());
@@ -455,8 +456,8 @@ pub(super) fn mark_deleted(row: &mut TableRow, meta: &ObjectMeta) {
     }
 }
 
-// What tells an object from the others on screen: its name, and the uid too when the name was
-// changed and could be another one's. Not always the uid: one made anew keeps the selection.
+// What tells an object from the others on screen: its name, and the uid too when the name
+// could be read as another one's. Not always the uid: one made anew keeps the selection.
 pub fn row_key(shown: String, name_changed: bool, uid: Option<&str>) -> String {
     match uid.filter(|_| name_changed) {
         Some(uid) => format!("{shown}\0{uid}"),
@@ -504,6 +505,24 @@ mod tests {
             },
             data: Some(keys.iter().map(|k| ((*k).into(), String::new())).collect()),
             ..ConfigMap::default()
+        }
+    }
+
+    #[test]
+    fn a_row_is_marked_when_its_name_could_be_read_as_another_one() {
+        for (name, changed) in [
+            ("good", false),
+            ("a b", false),
+            ("grün", false),
+            ("good\u{200b}", true),
+            ("good\u{3164}", true),
+            ("good\u{a0}", true),
+            ("good ", true),
+            (" good", true),
+            ("grü\u{200d}", true),
+        ] {
+            let row = row_of::<ConfigMapRow>(&config_map("lab", name, &[]));
+            assert_eq!(row.name_changed, changed, "{name:?}");
         }
     }
 

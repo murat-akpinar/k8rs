@@ -5,8 +5,8 @@ use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
 use crate::k8s::{
-    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
-    plain,
+    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ambiguous, is_ready,
+    labels_match, plain,
 };
 use crate::owner::controller;
 
@@ -232,7 +232,7 @@ pub struct DrainRow {
     pub why: String,
     // The names of the budgets that hold the pod, all in its namespace; at most `NAMES_SHOWN` + 1.
     pub budgets: Vec<String>,
-    // One of the first `NAMES_SHOWN` was cleaned or cut, so it could be another budget's name.
+    // One of the first `NAMES_SHOWN` could be read as another budget's name.
     pub budgets_changed: bool,
 }
 
@@ -283,9 +283,8 @@ fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Held> {
         for pod in blocker.pods() {
             let of_pod = held.entry(pod).or_default();
             if let Blocker::Pdb { name, .. } = blocker {
-                let shown = bounded(name);
-                of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && shown != *name;
-                of_pod.budgets.push(shown);
+                of_pod.changed |= of_pod.budgets.len() < NAMES_SHOWN && is_ambiguous(name);
+                of_pod.budgets.push(bounded(name));
             }
         }
     }

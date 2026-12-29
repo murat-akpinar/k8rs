@@ -208,6 +208,16 @@ pub fn unseen(c: char) -> bool {
     (c.is_whitespace() && c != ' ') || is_blank(c) || no_cell()
 }
 
+// Something in it is taken out on the screen or not noticed there, such as a space at an end.
+pub fn hides_something(text: &str) -> bool {
+    strip_control(text) != text || text.trim_matches(' ') != text || text.contains(unseen)
+}
+
+// The name on the screen could be read as the name of another object.
+pub fn is_ambiguous(name: &str) -> bool {
+    hides_something(name) || bounded(name) != name
+}
+
 // The rest is for characters ratatui and terminals disagree on, which would leave old cells on
 // screen: the emoji style U+FE0F and skin tones go, and a half-width voicing mark becomes the
 // combining one, or the full-width one where there is no letter to combine with.

@@ -5,7 +5,8 @@ use kube::api::DynamicObject;
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
 use crate::k8s::{
-    Mark, ShellCommand, Summary, bounded, items, named_command, plain, row_key, text_at,
+    Mark, ShellCommand, Summary, bounded, is_ambiguous, items, named_command, plain, row_key,
+    text_at,
 };
 use crate::ui::format_age;
 
@@ -93,10 +94,9 @@ pub fn csr_state(csr: &CertificateSigningRequest) -> (CsrState, String) {
 fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
     let (state, condition) = csr_state(csr);
     let own_name = csr.metadata.name.as_deref().unwrap_or_default();
-    let name = bounded(own_name);
     CsrRow {
-        name_changed: name != own_name,
-        name,
+        name_changed: is_ambiguous(own_name),
+        name: bounded(own_name),
         uid: csr.metadata.uid.clone(),
         requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
         signer: bounded(&csr.spec.signer_name),
@@ -477,6 +477,13 @@ mod tests {
             ("good", "kubectl describe csr good".to_owned()),
             ("good\u{200b}", "kubectl get csr".into()),
             ("good\u{1b}", "kubectl get csr".into()),
+            ("good\u{3164}", "kubectl get csr".into()),
+            ("good\u{a0}", "kubectl get csr".into()),
+            ("good ", "kubectl get csr".into()),
+            (" good", "kubectl get csr".into()),
+            ("grü\u{200d}", "kubectl get csr".into()),
+            ("a b", "kubectl describe csr 'a b'".into()),
+            ("grün", "kubectl describe csr 'grün'".into()),
             ("\u{200b}", "kubectl get csr".into()),
             (&"n".repeat(401), "kubectl get csr".into()),
             (
@@ -487,6 +494,15 @@ mod tests {
             let row = csr_rows(&[csr(name, CLIENT_SIGNER, json!({}))]).remove(0);
             assert_eq!(CertRow::Csr(row).command(), want, "{name:?}");
         }
+    }
+
+    #[test]
+    fn of_two_requests_that_look_the_same_only_the_plain_one_is_named() {
+        let named = |name| csr(name, CLIENT_SIGNER, json!({}));
+        let rows = csr_rows(&[named("good"), named("good\u{3164}")]);
+        let lines = rows.into_iter().map(|row| CertRow::Csr(row).command());
+        let lines: Vec<String> = lines.map(|line| line.as_ref().to_owned()).collect();
+        assert_eq!(lines, ["kubectl describe csr good", "kubectl get csr"]);
     }
 
     #[test]

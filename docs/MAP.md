@@ -196,6 +196,7 @@ Look here before writing something new. If something already does the job, don't
 | cut text into rows by cells, a wide character as two (`hard_wrap`); a YAML line's screen rows, counted and drawn from the same function (`yaml_rows`, `row_count`); the row in which a line's match starts (`yaml_match_row`) | src/app/yaml.rs |
 | the rows a log, describe or YAML view shows, less the 403 notice's row (`log_rows`, `stale_failure`) | src/app/logs.rs |
 | one screen line of untrusted text: control characters stripped, cut at 4096 bytes (`cut_line`) | src/k8s/logs.rs |
+| whether the name of an object could be read as another one's: cleaned, cut or with something not noticed (`is_ambiguous`; `hides_something` without the cut); then no command names it and its uid, where the row has one, is in the row key | src/k8s.rs |
 | a name or a command for the audit log, with the characters that would be taken out or are not seen written as `\u{200b}` (`escape_hidden`) | src/audit.rs |
 | whether a character can be in a text without being noticed: a joiner, an accent, a blank letter, a space other than U+0020 (`unseen`); more than `strip_control` drops | src/k8s.rs |
 | an event as it is kept: the first line of its message, bounded (`slim_event`); the same with a mark when more followed, for describe (`slim_event_saying_cut`) | src/k8s/events.rs |
