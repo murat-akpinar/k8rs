@@ -261,6 +261,8 @@ struct Session {
     cluster: RefCell<Arc<Cluster>>,
     // Grows with every context switch; see `Msg`.
     epoch: Cell<u64>,
+    // The last dialog's id when a context was left: a shell up to it was asked for before.
+    left_dialog: Cell<u64>,
     // False between a switch and its connection, so a retry connects again instead of loading.
     connected: Cell<bool>,
     tx: mpsc::Sender<Msg>,
@@ -1054,7 +1056,7 @@ fn on_shell_over(
 ) {
     let mut tasks = session.op_tasks.borrow_mut();
     tasks.retain(|t| lost || (t.id, t.step) != (id, Step::Send));
-    shell_over(app, mark, text);
+    shell_over(app, id, mark, text);
 }
 
 // After every draw: what the screen has said is not said again on leaving.
@@ -1471,6 +1473,7 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     start_ops(app, session);
     end_forwards(session, None, ForwardEnd::ContextLeft);
     session.epoch.set(session.epoch.get() + 1);
+    session.left_dialog.set(app.confirm_ids);
     session.connected.set(false);
     session.draft.take();
     stop_connect(session);
@@ -1676,6 +1679,7 @@ fn start(options: Options) -> Result<(), String> {
         connect_task: RefCell::new(None),
         cluster: RefCell::new(Arc::new(cluster)),
         epoch: Cell::new(0),
+        left_dialog: Cell::new(0),
         connected: Cell::new(true),
         tx,
         watch_tasks: RefCell::new(Vec::new()),
@@ -2249,16 +2253,35 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     if let Some(name) = app.switch_request.take() {
         switch_context(app, session, name);
     }
+    end_left_shells(session);
     if wants_retry(app, false) {
         begin_attempt(session);
     }
     start_requests(app, session);
 }
 
-// On the way out `leave_ops` ends them.
+fn is_left(session: &Session, id: u64) -> bool {
+    id <= session.left_dialog.get()
+}
+
+// Their dialog is gone, so they would take the terminal unannounced.
+fn end_left_shells(session: &Session) {
+    let left: Vec<_> = lock(&session.shells)
+        .extract_if(.., |(id, _)| is_left(session, *id))
+        .collect();
+    for (id, shell) in left {
+        begin_end(session, id, async move {
+            shell.give_up(&End::ContextLeft).await
+        });
+    }
+}
+
+// On the way out `leave_ops` ends them. One of a left context may connect after `end_left_shells`
+// has looked; it is ended the next time.
 fn next_shell(app: &App, session: &Session) -> Option<(u64, Shell)> {
     let mut shells = lock(&session.shells);
-    (!app.quit && !shells.is_empty()).then(|| shells.remove(0))
+    let at = shells.iter().position(|(id, _)| !is_left(session, *id))?;
+    (!app.quit).then(|| shells.remove(at))
 }
 
 // At once when a shell waits: its message was read while another program had the terminal.
@@ -2595,6 +2618,7 @@ mod tests {
             runtime,
             cluster: RefCell::new(Arc::new(cluster)),
             epoch: Cell::new(0),
+            left_dialog: Cell::new(0),
             connected: Cell::new(true),
             tx: mpsc::channel().0,
             watch_tasks: RefCell::new(Vec::new()),
@@ -3822,6 +3846,68 @@ mod tests {
         }
         assert_eq!(wake_for(&app, &session), None);
         assert!(next_shell(&app, &session).is_none());
+        logs.iter().for_each(|log| clean(log));
+    }
+
+    // Only a new login leaves the context while a shell connects: the dialog takes every key. After
+    // it `x` goes on to another context.
+    #[test]
+    fn a_shell_that_was_asked_for_before_the_context_was_left_does_not_open() {
+        for (name, to) in [("shell-other", Some("other")), ("shell-login", None)] {
+            let (tx, rx) = mpsc::channel();
+            let session = Session { tx, ..session() };
+            *session.target.borrow_mut() = "dev".into();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            let (url, typed) = pod(FakePod::Slow);
+            let log = scratch(name);
+            let audit = audit::AuditLog::new(Some(log.clone()));
+            give_ops_at(&mut app, &session.runtime, &url, audit);
+            app.confirm_ids = 1;
+            let (id, op, step) = (1, shell_op(), Step::Send);
+            begin_op(&app, &session, OpRequest { id, op, step });
+            apply_msg(&mut app, &session, Msg::LoginGone(0));
+            let again = app.switch_request.take().unwrap();
+            assert_eq!(again, "dev");
+            for context in std::iter::once(again.as_str()).chain(to) {
+                leave_context(&mut app, &session, context);
+            }
+            let connected = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(connected, Msg::Shell), "{name}");
+            let next = next_shell(&app, &session).map(|(id, _)| id);
+            assert_eq!(next, None, "{name}: it takes the terminal");
+            settle(&mut app, &session, false);
+            assert_eq!(wake_for(&app, &session), None, "{name}");
+            let over = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            apply_msg(&mut app, &session, over);
+            let says = "The shell in lab/web-1 did not open: its connection was left meanwhile.";
+            let status = app.status.as_ref().unwrap();
+            assert_eq!(
+                (status.mark, status.text.as_str()),
+                (Some(Mark::Warn), says)
+            );
+            assert_eq!(outcomes(&log), ["sending", says], "{name}");
+            let keys: Vec<u8> = typed.try_iter().flatten().collect();
+            assert_eq!(keys, [21, 4], "{name}: the shell stays in the container");
+            assert!(session.op_tasks.borrow().is_empty(), "{name}");
+            clean(&log);
+        }
+    }
+
+    #[test]
+    fn a_shell_of_the_new_connection_opens_although_one_of_the_old_waits_before_it() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        leave_context(&mut app, &session, "dev");
+        let tries = ["shell-old", "shell-new"].map(|n| open_on_slow_disk(n, Duration::ZERO));
+        let mut logs = Vec::new();
+        for (id, t) in (1..).zip(tries) {
+            lock(&session.shells).push((id, t.shell));
+            logs.push(t.log);
+        }
+        assert_eq!(next_shell(&app, &session).map(|(id, _)| id), Some(2));
+        assert!(next_shell(&app, &session).is_none());
+        assert_eq!(leave_ops(&mut app, &session, Duration::from_secs(5)), None);
         logs.iter().for_each(|log| clean(log));
     }
 

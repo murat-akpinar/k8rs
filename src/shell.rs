@@ -40,6 +40,8 @@ pub enum End {
     Stopped,
     HalfKey,
     NotOpened,
+    // Also by a new login in the same context.
+    ContextLeft,
     // Dropped while it ran, which only a panic does.
     Crashed,
 }
@@ -72,7 +74,7 @@ impl End {
     fn mark(&self) -> Mark {
         match self {
             Self::Exited | Self::Stopped => Mark::Ok,
-            Self::CutOff | Self::HalfKey | Self::NotOpened => Mark::Warn,
+            Self::CutOff | Self::HalfKey | Self::NotOpened | Self::ContextLeft => Mark::Warn,
             Self::NoProgram | Self::Failed(_) | Self::Crashed => Mark::Error,
         }
     }
@@ -97,6 +99,9 @@ impl End {
             Self::Stopped => format!("The shell in {name} ended with k8rs."),
             Self::HalfKey => "The shell did not open: a key was half read. Press e again.".into(),
             Self::NotOpened => "The shell did not open.".into(),
+            Self::ContextLeft => {
+                format!("The shell in {name} did not open: its connection was left meanwhile.")
+            }
             Self::Crashed => format!("The shell in {name} was cut off: k8rs failed."),
         }
     }

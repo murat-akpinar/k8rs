@@ -233,6 +233,7 @@
 - Keep a shell that waits when a second one connects
 - End a shell in the pod that connects while k8rs is being left
 - Say on leaving that a shell without an answer may stay in the container
+- End a shell whose connection was left before it could open
 
 ### Maintenance
 

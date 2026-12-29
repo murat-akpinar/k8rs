@@ -82,8 +82,8 @@ pub fn shell_pick_key(app: &mut App, code: KeyCode) {
 }
 
 // The shell is over, or never opened: the dialog goes and the status line says how it ended.
-pub fn shell_over(app: &mut App, mark: Mark, text: &str) {
-    app.confirm.take_if(|c| matches!(c.op, Op::Exec { .. }));
+pub fn shell_over(app: &mut App, id: u64, mark: Mark, text: &str) {
+    app.confirm.take_if(|c| c.id == id);
     say(app, mark, text);
 }
 
@@ -210,8 +210,20 @@ mod tests {
     fn the_end_closes_the_dialog_and_is_said() {
         let mut a = on_pod(&[("c", true)]);
         press(&mut a, KeyCode::Char('e'));
-        shell_over(&mut a, Mark::Ok, "over");
+        let id = a.confirm.as_ref().unwrap().id;
+        shell_over(&mut a, id, Mark::Ok, "over");
         assert!(a.confirm.is_none());
+        assert_eq!(a.status.as_ref().unwrap().text, "over");
+    }
+
+    // A shell of a connection that was left ends while the next one is asked for.
+    #[test]
+    fn the_end_of_another_shell_leaves_the_dialog_open() {
+        let mut a = on_pod(&[("c", true)]);
+        press(&mut a, KeyCode::Char('e'));
+        let id = a.confirm.as_ref().unwrap().id;
+        shell_over(&mut a, id - 1, Mark::Warn, "over");
+        assert!(a.confirm.is_some(), "the dialog of another shell is gone");
         assert_eq!(a.status.as_ref().unwrap().text, "over");
     }
 }

@@ -2662,12 +2662,20 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The text. Taken: `no answer yet about the shell of lab/web-1. A sh may be left in the container c: it runs no command and ends with the container`. It names the container, because a pod may have several, and says that the `sh` does no harm; `check it before you try again` is gone, because a second shell is no risk.
     - A shell that connects after this was said and is then ended by `end_session` (while a forward or a mark is waited for) leaves the text standing. Found by the code review, not fixed: it needs other expectations in two tests of the box before. It has its own box below.
 
-- [ ] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)
+- [x] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)
   - From reading, not reproduced; older than that box. `leave_context` (`src/main.rs`) leaves the steps of writes alone, and `give_shell` does not look at the context. A shell that still connects during a switch opens in the old context while the screen shows the new one.
   - Reproduce it first with a test; if the context cannot be switched while a shell connects, say why and close the box.
   - Ask the user what happens to it: ended with a status line, or opened as now. After `Msg::LoginGone` the context is the same one, so the epoch alone does not tell.
   - Acceptance: a test for a switch to another context and one for a new login in the same context; the audit log has the line of the end in both.
   - security-reviewer
+  - Reproduced with a test: the shell of the old connection was the next to get the terminal. `x` alone cannot do it, because the dialog takes every key while a shell connects; it needs `Msg::LoginGone`, which closes the dialog, and then `x` goes on to another context.
+  - Now `leave_context` notes the id of the last dialog (`Session.left_dialog`), and a shell up to it is ended with Ctrl+D, its audit line and a status line, also while another program has the terminal.
+  - Found on the way and fixed here: the end of such a shell closed the dialog of the next one (`shell_over`), which would then have opened unannounced too.
+  - Tried on kind v1.37.0: a shell opens and ends as before, also after going to another context and back. A shell whose connection is left was only tried in tests: live it needs a login program whose directory is gone, and a shell asked for in the moment before that is noticed.
+  - Decided by recommendation (unattended run), user to review:
+    - What happens to the shell. Options: (a) ended with a status line, after a new login too; (b) ended only when the context is another one; (c) opened as now. Taken: (a): its dialog is gone in both cases, so it would take the terminal while the user does something else, and pressing `e` again costs little.
+    - The text. Options: (a) one for both cases, `The shell in lab/web-1 did not open: its connection was left meanwhile.`; (b) `… the context was left`, as for a port-forward. Taken: (a): after a new login the context is still the same one.
+    - The sentence in `docs/screens.md` that a second shell waits for the first is gone. A second one can only be asked for after the connection of the first was left, so the first is now ended as soon as it has connected, and the second connects after that. This replaces "both wait in a row" of the box "A second shell that connects does not displace one that still waits"; only leaving k8rs still ends several.
 
 - [ ] A shell that may be left in the container is named while k8rs stays open too (from the security review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
   - From reading, not reproduced; older than that box. Two places:
@@ -2682,6 +2690,19 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Likely fix: `finish_op` keeps the sentence of a shell with its handle in `Session.unanswered`, and `end_session` says it only for a connect that it cut.
   - Needs the user's approval first: `connect_slowly` expects the sentence from `leave_ops`, and `no_shell_connects_while_the_last_ones_are_ended` expects nothing from `end_session`. Both would change.
   - Acceptance: a test for a shell that connects late (nothing is said) and one that is cut (the sentence is said once)
+  - security-reviewer
+
+- [ ] A port-forward that was asked for in a context that was left does not open without a row (from the code review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
+  - From reading, not reproduced; older than that box. `leave_context` ends only the forwards that are in `session.forwards`; `begin_forward` (`src/main.rs`) adds one that still connects afterwards. Its answer finds no dialog, so `done` (`src/app/confirm.rs`) makes no row: the local port stays open into the old context and nothing on the screen can stop it.
+  - Reproduce it first with a test. Likely fix: end it with `ForwardEnd::ContextLeft` when its id is not above `Session.left_dialog`.
+  - Acceptance: a test with a forward that connects after `Msg::LoginGone`: its port is closed and the audit log has the line of its end; one asked for afterwards opens.
+  - security-reviewer
+
+- [ ] The answer of a write whose context was left is said (from the security review of "A shell that was asked for in a context that was left does not take the terminal unannounced", 2026-12-29)
+  - From reading, not reproduced; older than that box. `apply_op` drops an answer when the dialog with its id is gone, and `on_op` counts it as answered, so leaving does not tell it either: a restart that failed, a shell that was refused, or a result without an audit line.
+  - Reproduce it first with a test. Likely fix: say it on the status line with the sentence of `unseen` (`src/main.rs`).
+  - Ask the user for the text, and whether a success is said too.
+  - Acceptance: a test for a refusal and one for a missing audit line, both after the context was left.
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
