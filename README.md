@@ -22,7 +22,7 @@ while you use it.
 > **Alpha.** v1 is being built. k8rs changes your cluster only when you confirm it;
 > with `--read-only` it never does.
 
-![k8rs: Overview, Pods with a filter, Problems, a pod's describe view, Analysis, Resources and the confirmation before a restart](docs/demo.gif)
+![k8rs: a tour of the six tabs, the filter, a describe view and the confirmation before a restart](img/tour.gif)
 
 ## v1 scope
 - **Overview:** context, Kubernetes version, ready/total nodes, pods by phase, cluster creation date.
@@ -36,6 +36,19 @@ while you use it.
 - **Changes:** restart, scale, undo, edit, delete a pod, cordon, drain and approve a certificate request, each after a confirmation and written to an audit log.
 - **Into a pod:** a shell in a container, and a port of the pod on this computer; both are written to the audit log too.
 - **Teaching:** the footer always shows the equivalent `kubectl` command.
+
+## Screenshots
+| Overview: the cluster at a glance | Nodes: as `kubectl get nodes -o wide` |
+|---|---|
+| ![Overview: the cluster at a glance](img/screenshots/overview.png) | ![Nodes: as kubectl get nodes -o wide](img/screenshots/nodes.png) |
+| Pods: coloured by status | Problems: what is broken and why |
+| ![Pods: coloured by status](img/screenshots/pods.png) | ![Problems: what is broken and why](img/screenshots/problems.png) |
+| Describe: what the state means | Logs: followed live |
+| ![Describe: what the state means](img/screenshots/describe.png) | ![Logs: followed live](img/screenshots/logs.png) |
+| YAML: hidden values until `v` | Analysis: is a node safe to drain |
+| ![YAML: hidden values until v](img/screenshots/yaml.png) | ![Analysis: is a node safe to drain](img/screenshots/drain-safety.png) |
+| Resources: a table per kind | A change: asked first, tried with a dry-run |
+| ![Resources: a table per kind](img/screenshots/resources.png) | ![A change: asked first, tried with a dry-run](img/screenshots/restart.png) |
 
 ## Build
 Needs a stable Rust toolchain (edition 2024).

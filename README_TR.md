@@ -21,7 +21,7 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 > **Alfa.** v1 yapım aşamasında. k8rs kümenizi yalnızca siz onaylayınca değiştirir;
 > `--read-only` ile hiçbir zaman değiştirmez.
 
-![k8rs: Overview, filtreli Pods, Problems, bir pod'un describe görünümü, Analysis, Resources ve yeniden başlatmadan önceki onay penceresi](docs/demo.gif)
+![k8rs: altı sekme, filtre, describe görünümü ve yeniden başlatmadan önceki onay penceresi](img/tour.gif)
 
 ## v1 kapsamı
 - **Overview:** context, Kubernetes sürümü, hazır/toplam node sayısı, faza göre pod sayıları, kümenin oluşturulma tarihi.
@@ -35,6 +35,19 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 - **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon, drain ve sertifika isteği onaylama; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
 - **Pod'un içine:** bir konteynerde kabuk ve pod'un bir portunu bu bilgisayara yönlendirme; ikisi de denetim günlüğüne yazılır.
 - **Öğretme:** alt satır her zaman eşdeğer `kubectl` komutunu gösterir.
+
+## Ekran görüntüleri
+| Overview: kümeye tek bakış | Nodes: `kubectl get nodes -o wide` gibi |
+|---|---|
+| ![Overview: kümeye tek bakış](img/screenshots/overview.png) | ![Nodes: kubectl get nodes -o wide gibi](img/screenshots/nodes.png) |
+| Pods: duruma göre renkli | Problems: ne bozuk ve neden |
+| ![Pods: duruma göre renkli](img/screenshots/pods.png) | ![Problems: ne bozuk ve neden](img/screenshots/problems.png) |
+| Describe: durumun ne anlama geldiği | Loglar: canlı takip |
+| ![Describe: durumun ne anlama geldiği](img/screenshots/describe.png) | ![Loglar: canlı takip](img/screenshots/logs.png) |
+| YAML: `v` tuşuna kadar gizli değerler | Analysis: node drain için güvenli mi |
+| ![YAML: v tuşuna kadar gizli değerler](img/screenshots/yaml.png) | ![Analysis: node drain için güvenli mi](img/screenshots/drain-safety.png) |
+| Resources: her tür için bir tablo | Değişiklik: önce sorar, dry-run ile dener |
+| ![Resources: her tür için bir tablo](img/screenshots/resources.png) | ![Değişiklik: önce sorar, dry-run ile dener](img/screenshots/restart.png) |
 
 ## Derleme
 Kararlı bir Rust araç zinciri gerekir (edition 2024).
