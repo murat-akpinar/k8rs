@@ -259,6 +259,7 @@ pub mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
+    use std::time::Instant;
     use tokio::runtime::Runtime;
     use tokio::task::JoinHandle;
 
@@ -389,6 +390,25 @@ pub mod tests {
             Listener::bind(("127.0.0.1", *port)).is_ok()
         };
         (20_000..30_000).find(free).expect("no free port")
+    }
+
+    // A program that another test starts holds a copy of every open listener until its `exec`, so
+    // a port that was closed may be taken for a moment more.
+    pub fn comes_free(port: u16) -> bool {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Listener::bind(("127.0.0.1", port)).is_err() {
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    #[test]
+    fn a_port_that_stays_open_does_not_come_free() {
+        let held = Listener::bind("127.0.0.1:0").unwrap();
+        assert!(!comes_free(held.local_addr().unwrap().port()));
     }
 
     fn to_web(local: u16) -> Op {

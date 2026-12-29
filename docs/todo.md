@@ -4007,12 +4007,24 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The reason of the server (`failed sync: …`). Options: show it behind the budget, or only name the budget as for the other sentences. Taken: only the name, as the box asks.
     - The two sentences of the 403. Options: the text `the budget … allows no eviction now.`, or the server's own. Taken: the server's own; it names the budget and says what is wrong with it.
 
-- [ ] The test of a forward that was asked for before its context was left fails now and then
+- [x] The test of a forward that was asked for before its context was left fails now and then
   - Why: `a_forward_that_was_asked_for_before_the_context_was_left_does_not_stay_open` (`src/main.rs`) failed once at the Phase 8 closure, under `cargo llvm-cov`, at the bind of the old port after `ForwardOver`. It passed in every other run: 20 times alone, and with the whole suite each time after that.
   - Known: `Forward::run` (`src/forward.rs`) drops the listener before it returns, so before `ForwardOver` is sent.
   - Guess, not confirmed: another test starts a program at that moment, and the child holds a copy of the listener until its `exec`.
   - Find the cause first (`testing.md`). If the port really stays open, fix the code. If it is only the test, the test may wait for the port for a short, fixed time; it must still fail when the port stays open. The test is not weakened, skipped or deleted.
   - Acceptance: the cause is written here with what showed it; a run that provokes it fails before the change and passes 20 times after it
+  - Cause: the guess is right, and only the test is wrong. A program that another test starts is a copy of the test process until its `exec`, with a copy of every open listener. When k8rs closes the port in that moment, the copy still holds it.
+  - What showed it (2026-12-30, a temporary test beside it that starts `true` all the time from 4 threads): 7 of 40 runs failed with `EADDRINUSE` at that bind and 0 of 40 without the programs; the port was free again after at most 0.7 ms. With the `exec` held back by 230 to 370 ms, `/proc` showed who had the socket at the failure: only children of the test process, never the test process itself.
+  - After the change: 40 of 40 runs passed beside the same programs. With a `Forward::run` that never closes its listener the test failed 3 of 3 times. The temporary code is not in the repository.
+  - Decided by recommendation (unattended run), user to review:
+    - How the test waits. Options: try the port again for up to 1 s, or look in `/proc` whether the test process itself still holds it. Taken: up to 1 s (`comes_free`), as the box allows; `/proc` is stricter but works on Linux only and is more code. What it no longer sees: a port that closes late, but within 1 s.
+    - Five other tests that fail for the same cause. Options: change them here, or in a box of their own. Taken: the box below, since this one allows the wait for one test only.
+
+- [ ] Five more tests take a port that was just closed for one that stays open
+  - Why: same cause as the box above. Beside a test that starts programs all the time they failed in 20 runs each: `leaving_cancels_a_forward_that_is_still_opening` 6, `the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once` 2 (`src/main.rs`), `connections_reach_the_pod_until_it_is_stopped_and_then_nothing_listens` 2, `what_stands_in_the_way_is_said_before_anything_opens` 1, `a_forward_whose_pod_was_made_again_while_it_opened_does_not_open` 1 (`src/forward.rs`)
+  - How: `comes_free` (`src/forward.rs`) for those that look whether the port is closed. `the_port_of_a_forward_that_was_left…` asks k8rs itself for the port again, so waiting would hide what it tests: propose a way and ask first
+  - Also look at `free_port` (`src/forward.rs`): it closes a listener of its own on the port right before the test opens it, so the same can happen there. Read in the code, not seen: 0 of 40 runs of a test that opened the port at once
+  - Acceptance: each fails beside such a test before the change and passes 40 times after it; each still fails when the port stays open
 
 - [ ] Split the functions over 50 lines (from the Phase 8 closure)
   - Measured on 04e20b4, without tests. Over the limit since this phase: `handle_key` 52 (`src/app.rs`), `send` 55 and `kubectl` 58 (`src/ops.rs`), `open_keys` 53 (`src/ui/help.rs`), `tab_hints` 51 (`src/ui.rs`). Already before it: `object` 71 (was 54) and `consequence` 56 (`src/ops.rs`), `drain_report` 52 and `drain_rows` 54 (`src/drain.rs`), `start` 54, `begin_op` 53 and `apply_msg` 51 (`src/main.rs`), `draw` 52 (`src/ui.rs`)

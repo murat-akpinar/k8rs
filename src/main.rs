@@ -2949,7 +2949,7 @@ mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::drain::PodRef;
-    use crate::forward::tests::free_port;
+    use crate::forward::tests::{comes_free, free_port};
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
@@ -4347,7 +4347,7 @@ mod tests {
         apply_msg(&mut app, &session, opened);
         let over = next().expect("the port stays open and nothing on the screen can stop it");
         assert!(matches!(over, Msg::ForwardOver(1, Mark::Ok, _)));
-        assert!(std::net::TcpListener::bind(("127.0.0.1", old)).is_ok());
+        assert!(comes_free(old));
         apply_msg(&mut app, &session, over);
         let end = "The forward to lab/web-1 is closed: the context was left.";
         assert_eq!(outcomes(&log), ["sending", end]);
