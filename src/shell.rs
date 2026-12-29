@@ -163,21 +163,23 @@ impl Shell {
             self.close(status).await;
             return End::NotOpened;
         };
-        let ended = tokio::select! {
+        let wrote = tokio::select! {
             // An error is of our own screen.
-            shown = copy(output, screen) => shown.is_ok(),
-            _ = copy(keys, input) => false,
-            _ = stop.wait_for(|stop| *stop) => false,
-            () = tell_sizes(sizes) => false,
+            shown = copy(output, screen) => shown.ok(),
+            _ = copy(keys, input) => None,
+            _ = stop.wait_for(|stop| *stop) => None,
+            () = tell_sizes(sizes) => None,
         };
-        if !ended {
+        let Some(wrote) = wrote else {
             self.close(status).await;
             return End::Stopped;
-        }
+        };
         let status = tokio::time::timeout(STATUS_WAIT, status).await;
         let status = status.ok().flatten();
-        self.left = status.is_none();
-        match End::of(status.as_ref()) {
+        let end = End::of(status.as_ref());
+        // A program that could not start wrote nothing, not even a prompt.
+        self.left = status.is_none() || (wrote && matches!(end, End::Failed(_)));
+        match end {
             // Killed: with the pod, or only the last command in it was.
             End::CutOff if status.is_some() && !self.ops.is_leaving(&self.op).await => End::Exited,
             end => end,
@@ -284,13 +286,16 @@ fn waiting(keys: File) -> Result<Receiver> {
     Receiver::from_file_unchecked(keys)
 }
 
-async fn copy(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin) -> Result<()> {
+// Whether there was anything to copy.
+async fn copy(mut from: impl AsyncRead + Unpin, mut to: impl AsyncWrite + Unpin) -> Result<bool> {
     let mut buffer = vec![0; BUFFER];
+    let mut any = false;
     loop {
         match from.read(&mut buffer).await? {
-            0 => return Ok(()),
+            0 => return Ok(any),
             n => to.write_all(&buffer[..n]).await?,
         }
+        any = true;
         to.flush().await?;
     }
 }
@@ -358,6 +363,8 @@ pub mod tests {
         BreaksAtCtrlD,
         // The server loses the node at Ctrl+D, and says so.
         FailsAtCtrlD,
+        // The server cannot start the program: no `$ `, only its reason.
+        NeverStarts,
         // As `EndsAtCtrlD`, but it takes `CONNECTS` to answer.
         Slow,
     }
@@ -489,6 +496,10 @@ pub mod tests {
                         stream,
                         "HTTP/1.1 101 X\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\nsec-websocket-protocol: v5.channel.k8s.io\r\n\r\n"
                     );
+                    if does == Pod::NeverStarts {
+                        say(&mut stream, 3, br#"{"status":"Failure","reason":"InternalError","message":"permission denied"}"#);
+                        return;
+                    }
                     say(&mut stream, 1, b"$ ");
                     if matches!(does, Pod::Killed { .. }) {
                         say(&mut stream, 3, br#"{"status":"Failure","reason":"NonZeroExitCode","details":{"causes":[{"reason":"ExitCode","message":"137"}]}}"#);
@@ -677,6 +688,37 @@ pub mod tests {
         assert_eq!((over.mark, over.text.as_str()), (Mark::Warn, says));
         assert_eq!(outcomes(&t.log), ["sending", says]);
         clean(&t.log);
+    }
+
+    #[test]
+    fn a_shell_that_fails_may_be_left_in_the_container_only_when_it_was_open() {
+        for (name, does, mark, says) in [
+            (
+                "fails-open",
+                Pod::FailsAtCtrlD,
+                Mark::Warn,
+                "A sh may be left in the container c. The shell in lab/web-1 failed: broken pipe",
+            ),
+            (
+                "never-starts",
+                Pod::NeverStarts,
+                Mark::Error,
+                "The shell in lab/web-1 failed: permission denied",
+            ),
+        ] {
+            let mut t = open(name, does);
+            let (mut hand, keys) = keys();
+            let (_halt, stop) = watch::channel(false);
+            hand.write_all(b"\x04").unwrap();
+            let end = t
+                .runtime
+                .block_on(t.shell.run(keys, tokio::io::sink(), stop));
+            let over = t.shell.end(&end);
+            assert_eq!((over.mark, over.text.as_str()), (mark, says), "{name}");
+            assert_eq!(over.left.is_some(), mark == Mark::Warn, "{name}");
+            assert_eq!(outcomes(&t.log), ["sending", says], "{name}");
+            clean(&t.log);
+        }
     }
 
     #[test]

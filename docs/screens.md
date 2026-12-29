@@ -4001,7 +4001,7 @@ Not allowed, or the connection failed: the dialog stays open and says `Not allow
 - `✓ The shell in lab/web-1 ended.` also when its last command failed
 - `◷ The shell in lab/web-1 was cut off: the pod is gone or the connection broke.` when the pod was deleted; when the connection went without a word of the server, the container is named first (below)
 - `× The container c has no sh, so no shell can open in it.`
-- `× The shell in lab/web-1 failed: <reason>` for any other answer of the server
+- `× The shell in lab/web-1 failed: <reason>` for any other answer of the server; when the shell had already written something, such as its prompt, it was open and the container is named first: `◷ A sh may be left in the container c. The shell in lab/web-1 failed: <reason>` (user, 2026-12-29)
 - `◷ The shell did not open: a key was half read. Press e again.`
 - `◷ The shell did not open.` when k8rs has no terminal of its own to read from
 - `◷ The shell in lab/web-1 did not open: its connection was left meanwhile.` when k8rs logged in anew or went to another context while the shell was still connecting (added 2026-12-29 in an unattended run, user to review)

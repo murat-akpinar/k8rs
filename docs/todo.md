@@ -2772,10 +2772,15 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - `README.md` says `cargo build --locked`, a debug build, in which the `K8RS_TEST_*` variables act. Not a privilege problem: who sets them owns the environment. Likely fix: `--release`, in both READMEs.
   - Acceptance: the commands of both READMEs give a binary that ignores `K8RS_TEST_PANIC`
 
-- [ ] A shell that the server says failed after it was open may be left too (from the work on the box above, 2026-12-29)
+- [x] A shell that the server says failed after it was open may be left too (from the work on the box above, 2026-12-29)
   - From reading, not reproduced. `End::Failed` from `run` (`src/shell.rs`) is said for a shell that never started and for one whose node the server lost; only the second may leave a `sh`. Tell them apart, for example by whether the shell wrote anything, and ask the user for the text.
   - Acceptance: a test for each of the two
   - security-reviewer
+  - Reproduced with a test for each of the two; told apart by whether the shell wrote anything. On kind v1.37.0 a program that cannot start (`/etc/passwd`, permission denied) wrote 0 bytes and gave its reason.
+  - A failure after the shell was open did not come up on kind: a kubelet restart cut the connection without a status (`CutOff`, named already), and a containerd restart or kill was answered with success.
+  - Text chosen by the user (2026-12-29): the container first, as for every other end.
+  - Known limit, accepted by the user (2026-12-29): after a containerd restart k8rs says `The shell in lab/chatty ended.` although its `sh` was still there. The server says the same of a shell that ended with `exit`.
+  - Known limit: a shell that failed before it wrote its prompt counts as never started.
 
 - [ ] The Turkish README names edit among the changes (from the work on "The README builds k8rs without the triggers of the tests", 2026-12-29)
   - The "Changes" line of `README.md` lists edit; the "Değişiklikler" line of `README_TR.md` does not.
