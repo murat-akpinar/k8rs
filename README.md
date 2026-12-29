@@ -39,8 +39,8 @@ while you use it.
 Needs a stable Rust toolchain (edition 2024).
 
 ```sh
-cargo build --locked
-cargo run --locked -- --help
+cargo build --release --locked
+cargo run --release --locked -- --help
 ```
 
 ## Choosing a cluster

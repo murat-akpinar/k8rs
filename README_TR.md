@@ -36,8 +36,8 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 Kararlı bir Rust araç zinciri gerekir (edition 2024).
 
 ```sh
-cargo build --locked
-cargo run --locked -- --help
+cargo build --release --locked
+cargo run --release --locked -- --help
 ```
 
 ## Küme seçme

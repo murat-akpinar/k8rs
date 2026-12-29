@@ -2768,7 +2768,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - From the reviews: no rule finds every token in a text, so only the place is said of a panic in the login helper or in a library (the YAML parser may quote the object that is edited). A panic of another thread before the TUI is said at once. `--help` and `--version` say why stdout could not be written instead of panicking, because that text would be hidden too (`tests/closed_terminal.rs`).
   - `RUST_BACKTRACE` still gives the backtrace, now with a few frames of the hook on top.
 
-- [ ] The README builds k8rs without the triggers of the tests (from the security review of "A panic is said on leaving also when it comes late, and cleaned", 2026-12-29)
+- [x] The README builds k8rs without the triggers of the tests (from the security review of "A panic is said on leaving also when it comes late, and cleaned", 2026-12-29)
   - `README.md` says `cargo build --locked`, a debug build, in which the `K8RS_TEST_*` variables act. Not a privilege problem: who sets them owns the environment. Likely fix: `--release`, in both READMEs.
   - Acceptance: the commands of both READMEs give a binary that ignores `K8RS_TEST_PANIC`
 
@@ -2776,6 +2776,10 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - From reading, not reproduced. `End::Failed` from `run` (`src/shell.rs`) is said for a shell that never started and for one whose node the server lost; only the second may leave a `sh`. Tell them apart, for example by whether the shell wrote anything, and ask the user for the text.
   - Acceptance: a test for each of the two
   - security-reviewer
+
+- [ ] The Turkish README names edit among the changes (from the work on "The README builds k8rs without the triggers of the tests", 2026-12-29)
+  - The "Changes" line of `README.md` lists edit; the "Değişiklikler" line of `README_TR.md` does not.
+  - Acceptance: both lines name the same writes
 
 - [x] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)
   - From reading, not reproduced live. `finish_op` (`src/main.rs`) says it after 2 s; a shell that connects while `finish_forwards` or `finish_marks` waits is then ended by `end_session`, and the text is wrong by then.

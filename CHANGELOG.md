@@ -54,6 +54,7 @@
 - Decide how edit works
 - Put the boxes that need no approval first
 - Put the open port-forward and write boxes first
+- Build k8rs in release mode in both READMEs
 
 ### Features
 
