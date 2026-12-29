@@ -3701,7 +3701,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - security-reviewer
   - `tui-snapshot` of the status line at 80×24
 
-- [ ] Copy the name of the selected object
+- [x] Copy the name of the selected object
   - Uses: `ask_copy`, `copy_text` (box above); `selected_subject`, `Subject::name` (`src/app/describe.rs`); `Op::object` (`src/ops.rs`); `visible_rows` (`src/app/resources.rs`); `open_rows`, `waiting_request` and the report rows (`src/app/reports.rs`)
   - Produces: `src/app/copy.rs`: `pub fn object_name(app: &App) -> Option<String>`
   - Keys: `Y`, under the same guard as `C`
@@ -3719,6 +3719,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 
     - Nothing is copied, nothing is said and the help does not name `Y` where there is no object: Overview, a certificate of the kubeconfig, a Waste row for many pods, a table without a row, before the first load, a failed list, the help, and the pickers of contexts, namespaces and containers.
     - The name comes from the object, not from the drawn cell: a cell may be cut. A name that `bounded` has cut (400 characters) is refused with `· Not copied: the name is too long.`
+    - Decided while building: a Problems row of a Job or an HPA gives its name too, so the tabs read their rows and not `selected_subject`, which knows only pods and nodes there. The API takes nearly any character in the names of requests, roles and bindings (tried on `kind-k8rs`), so `good` on the screen can be `good\u200b`. It can also be `$(reboot)` or `--all`. So `Y` copies only a name that was not changed for the screen (`TableRow.name_changed`, `selected_request`) and has only ASCII letters, digits and `. _ : @ + = , -`, without a first `-` or `=`; for any other: `· Not copied: this name is not safe to paste.` (found by the reviews; rule and text chosen by the user 2026-12-29).
   - Files: `src/app/copy.rs`, `src/app.rs`, `docs/screens.md`, `docs/MAP.md`, both READMEs (key table)
   - Acceptance: a failing test first, one case per row of the table and one per place without an object, each through `handle_key`
   - Acceptance: with a filter and a sort on, `Y` gives the highlighted row and not the row of the full list
@@ -3727,6 +3728,17 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance (manual, `kind-k8rs`): on Pods, a CSR and an open log, `tmux show-buffer` equals `kubectl get … -o jsonpath='{.metadata.name}'`
   - security-reviewer
   - `tui-snapshot` at 80×24
+
+- [ ] The `$` line of an object whose name is not the one on the screen
+  - Why: found by the reviews of the box above. The `$` line of a row is built from its cleaned name (`TableRow.name`, `CsrRow.name`), so for the request `good\u200b` it says `kubectl describe csr good`, which is another request, and `C` copies it.
+  - Uses: `TableRow.name_changed` (`src/k8s/kinds.rs`), `selected_request` (`src/app/reports.rs`), `named_command` (`src/k8s.rs`)
+  - `gateway_row` (`src/k8s/gateway.rs`) does not set `name_changed`; the API takes only DNS names there, but set it as `row_of` does before this box relies on it.
+  - Decide first (user): what the line shows for such a name.
+  - Acceptance: a failing test first, with a request and a ClusterRole named `good\u200b`
+
+- [ ] Two rows whose names look the same are one row to the table
+  - Why: found by the security review of the box "Copy the name of the selected object", read in the code, not tried. `apply_kind` (`src/app/resources.rs`), `row_keys` (`src/app.rs`) and `CertRow::title` (`src/cert_report.rs`) tell rows apart by the cleaned name. A change or a deletion of the ClusterRole `good\u200b` would also take away the row of `good`, and a new list can move the selection from one to the other.
+  - Acceptance: a failing test first: both roles are listed, one is deleted, the other stays and stays selected; the same for two requests
 
 - [ ] CronJob: suspend and resume (user, 2026-12-25; https://github.com/derailed/k9s/issues/1467)
   - Uses: decisions 014, 016, 023; the shared helpers "a write to the cluster" and "a write from the UI"; as patterns `cordoning`, `cordon_patch`, `untold` (`src/ops.rs`) and `selected_cordon`, `cordon_key`, `offers_cordon` (`src/app/confirm.rs`); `CronJobRow` (`src/k8s/jobs.rs`); `KindRow`, `TableRow` (`src/k8s/kinds.rs`)

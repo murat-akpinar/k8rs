@@ -8,7 +8,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::confirm::approve_key;
 use super::{App, Tab, keeping_selection, moved, table_key};
 use crate::capacity::{CapacityRow, capacity_report};
-use crate::cert_report::{CertRow, CsrState, cert_rows};
+use crate::cert_report::{CertRow, CsrRow, CsrState, cert_rows};
 use crate::drain::{DrainRow, NodeDrain, Unchecked, drain_nodes, drain_rows};
 use crate::k8s::{
     ApiFailure, CERTIFICATES, CSRS, Failure, INGRESSES, KindLoaded, KindUpdate, PDBS, PVCS,
@@ -338,19 +338,28 @@ fn drain_keys(app: &App) -> Vec<String> {
     }
 }
 
-// The raw name and the uid of the selected request, while nobody has decided on it. The row's own
-// name is cut and cleaned.
-pub(super) fn waiting_request(app: &App) -> Option<(String, String)> {
+fn selected_csr(app: &App) -> Option<&CsrRow> {
     if app.tab != Tab::Analysis || app.report != Report::Certificates {
         return None;
     }
-    let CertRow::Csr(row) = app.certificates.get(app.selected)? else {
-        return None;
-    };
-    let uid = row.uid.clone().filter(|_| row.state == CsrState::Pending)?;
+    match app.certificates.get(app.selected)? {
+        CertRow::Csr(row) => Some(row),
+        _ => None,
+    }
+}
+
+// The raw name and the uid of the selected request. The row's own name is cut and cleaned.
+pub(super) fn selected_request(app: &App) -> Option<(String, String)> {
+    let uid = selected_csr(app)?.uid.clone()?;
     let mut csrs = rows_of(app.reports.csrs.state(CSRS)).iter();
     let csr = csrs.find(|c| c.metadata.uid.as_ref() == Some(&uid))?;
     Some((csr.metadata.name.clone()?, uid))
+}
+
+// While nobody has decided on it.
+pub(super) fn waiting_request(app: &App) -> Option<(String, String)> {
+    selected_csr(app).filter(|row| row.state == CsrState::Pending)?;
+    selected_request(app)
 }
 
 pub fn close_node(app: &mut App) {

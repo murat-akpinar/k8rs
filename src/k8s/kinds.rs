@@ -50,6 +50,8 @@ pub(super) fn ready_mark(ready: i32, desired: i32) -> Mark {
 pub struct TableRow {
     pub namespace: Option<String>,
     pub name: String,
+    // It was cleaned or cut, so it is not the object's own name and could be another one's.
+    pub name_changed: bool,
     // What tells it from one made anew under the same name; a write needs it.
     pub uid: Option<String>,
     // Drawn after the name and never part of it: commands and selectors are built from `name`.
@@ -417,6 +419,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
     TableRow {
         namespace: row.namespace().map(str::to_owned),
         name: row.name().to_owned(),
+        name_changed: false,
         uid: None,
         suffix: row.suffix(),
         mark: row.mark(),
@@ -437,6 +440,7 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
     row.pods = typed.pods(obj);
+    row.name_changed = obj.meta().name.as_deref().unwrap_or_default() != row.name;
     row.uid.clone_from(&obj.meta().uid);
     row.labels = bounded_labels(obj.meta().labels.as_ref());
     mark_deleted(&mut row, obj.meta());

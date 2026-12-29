@@ -55,8 +55,8 @@ pub use contexts::{
     ContextName, ContextPicker, open_contexts, renew_view, reset_for_context, resume_view,
     shown_name,
 };
-use copy::ask_copy;
 pub use copy::copy_told;
+use copy::{ask_copy, ask_name};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, Object, Subject, Tone, apply_describe,
     describe_lines, describe_of, line_count, selected_subject,
@@ -205,7 +205,7 @@ pub struct App {
     pub edit_wait: Option<u64>,
     pub edit_request: Option<EditRequest>,
     pub status: Option<Status>,
-    // Set by `C`; the event loop writes it to the terminal before anything else may take that.
+    // Set by `C` and `Y`; the event loop writes it to the terminal before anything else may take that.
     pub copy_request: Option<String>,
     // What the last restart or scale has done so far; `shown_status` says which line is drawn.
     pub follow: Option<Follow>,
@@ -651,8 +651,8 @@ fn clamp_selection(app: &mut App) {
 
 // --- START FEATURE: key-map ---
 // The keys of docs/screens.md. Inside the name, number, filter and kind prompts every key but Ctrl+C is the prompt's;
-// while a popup is open only the popup's own keys, ?, q and C work.
-// While the context names load only Esc (cancel), q, C and Ctrl+C work.
+// while a popup is open only the popup's own keys, ?, q, C and Y work.
+// While the context names load only Esc (cancel), q, C, Y and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
     if key.kind != KeyEventKind::Press {
         return;
@@ -664,6 +664,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('q') if q_quits(app) => app.quit = true,
         KeyCode::Char('C') if q_quits(app) => ask_copy(app, command(app).as_ref()),
+        KeyCode::Char('Y') if q_quits(app) => ask_name(app),
         code if app.name_prompt.is_some() => prompt_key(app, code),
         code if app.confirm.is_some() && !app.help => confirm_key(app, code),
         code if app.forward_stop.is_some() && !app.help => stop_key(app, code),
@@ -706,7 +707,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 }
 
 // Not while `q` is text, or while a write runs. "Terminal too small" names the key by this too,
-// and `C` works where `q` does.
+// and `C` and `Y` work where `q` does.
 pub fn q_quits(app: &App) -> bool {
     if app.name_prompt.is_some() || app.typing || app.jump.is_some() {
         return false;

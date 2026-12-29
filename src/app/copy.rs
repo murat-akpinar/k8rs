@@ -1,8 +1,13 @@
-use super::{App, say};
-use crate::k8s::Mark;
+use super::reports::selected_request;
+use super::{
+    App, Report, Tab, asked_forward, kind_state, open_rows, say, visible_nodes, visible_pods,
+    visible_rows,
+};
+use crate::cert_report::CertRow;
+use crate::k8s::{KindLoaded, MAX_ERROR_CHARS, Mark};
 
 // --- START FEATURE: copy-text ---
-// Only the `$` line comes here, never the text of a view: that may hold a revealed value.
+// Only the `$` line and a name come here, never the text of a view: that may hold a revealed value.
 // A text is copied whole or not at all: a command that was cut is another command.
 pub const COPY_MAX: usize = 4096;
 
@@ -23,6 +28,108 @@ pub(super) fn ask_copy(app: &mut App, text: &str) {
         // An empty sequence would clear the clipboard.
         Ok(text) => app.copy_request = Some(text).filter(|t| !t.is_empty()),
         Err(why) => say(app, Mark::None, &why),
+    }
+}
+
+const TOO_LONG: &str = "Not copied: the name is too long.";
+const NOT_SAFE: &str = "Not copied: this name is not safe to paste.";
+
+// The name of what is on top, unless it is one that `Y` refuses.
+pub fn object_name(app: &App) -> Option<String> {
+    own_name(app)?.ok()
+}
+
+// The name is pasted behind a command, and requests and roles take nearly any character in it: it
+// could run a command, be an option such as `--all`, or be cleaned into the name of another object.
+fn is_safe_to_paste(name: &str) -> bool {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "._:@+=,-".contains(c);
+    // zsh reads a first `=` as the path of a program.
+    !name.starts_with(['-', '=']) && name.chars().all(safe)
+}
+
+fn own_name(app: &App) -> Option<Result<String, &'static str>> {
+    let (name, changed) = name_on_top(app)?;
+    // `bounded` cuts there, so what is this long may be only the start of a name.
+    if name.chars().count() >= MAX_ERROR_CHARS {
+        return Some(Err(TOO_LONG));
+    }
+    if changed || !is_safe_to_paste(&name) {
+        return Some(Err(NOT_SAFE));
+    }
+    (!name.is_empty()).then_some(Ok(name))
+}
+
+// And whether it was changed for the screen. An open view or dialog keeps its own object, whatever
+// the list behind it does.
+fn name_on_top(app: &App) -> Option<(String, bool)> {
+    let name = if app.help {
+        return None;
+    } else if let Some(c) = &app.confirm {
+        c.op.object().name.to_owned()
+    } else if let Some(open) = asked_forward(app) {
+        open.op.object().name.to_owned()
+    } else if let Some(input) = &app.scale {
+        input.target.name.clone()
+    } else if app.contexts.is_some() || app.picker.is_some() || app.shell_pick.is_some() {
+        return None;
+    } else if let Some(view) = &app.yaml {
+        view.subject.name().to_owned()
+    } else if let Some(view) = &app.describe {
+        view.subject.name().to_owned()
+    } else if let Some(view) = &app.log {
+        view.picker.is_none().then(|| view.pod.clone())?
+    } else {
+        return row_name(app);
+    };
+    Some((name, false))
+}
+
+fn row_name(app: &App) -> Option<(String, bool)> {
+    // Until the first load no row is on the screen, although a watch may have delivered some.
+    app.overview.as_ref()?;
+    let at = app.selected;
+    let name = match app.tab {
+        Tab::Overview => None,
+        Tab::Nodes => visible_nodes(app).get(at).map(|n| n.name.clone()),
+        Tab::Pods => visible_pods(app).get(at).map(|p| p.name.clone()),
+        Tab::Problems => app.problems.findings.get(at).map(|f| f.name.clone()),
+        Tab::Analysis => report_name(app),
+        Tab::Resources => {
+            // After a failure the rows are kept but not drawn.
+            let Some(KindLoaded::Ready(_)) = kind_state(&app.resources) else {
+                return None;
+            };
+            let rows = visible_rows(&app.resources);
+            let row = rows.get(at)?;
+            return Some((row.name.clone(), row.name_changed));
+        }
+    };
+    name.map(|name| (name, false))
+}
+
+fn report_name(app: &App) -> Option<String> {
+    let at = app.selected;
+    match app.report {
+        Report::Drain => match open_rows(app) {
+            Some((_, pods)) => pods.get(at).map(|p| p.name.clone()),
+            None => app.drain.nodes.get(at).map(|n| n.name.clone()),
+        },
+        Report::Capacity => app.capacity.get(at).map(|n| n.node.clone()),
+        Report::Waste => app.waste.get(at).map(|w| w.name.clone()),
+        Report::Versions => app.versions.get(at).map(|n| n.node.clone()),
+        Report::Certificates => match app.certificates.get(at)? {
+            CertRow::Csr(_) => selected_request(app).map(|(name, _)| name),
+            CertRow::CertManager(cert) => Some(cert.name.clone()),
+            CertRow::Kubeconfig(_) => None,
+        },
+    }
+}
+
+pub(super) fn ask_name(app: &mut App) {
+    if let Some(name) = object_name(app) {
+        ask_copy(app, &name);
+    } else if let Some(Err(why)) = own_name(app) {
+        say(app, Mark::None, why);
     }
 }
 
