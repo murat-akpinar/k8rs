@@ -3557,10 +3557,15 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Why: between a crash and the next start the container is `Waiting`, so `end_reason` (`src/app/logs.rs`) says `Dropped`. `all_ended` already reads the last state (`last_exit`).
   - Acceptance: a failing test first: followed, ended, now `CrashLoopBackOff` with the same restart count: `the container exited with code N`
 
-- [ ] Log view: a running container without a line is not said to have exited
+- [x] Log view: a running container without a line is not said to have exited
   - Why: seen on `lab/with-volume` (2026-12-29): the container runs and is followed, but it restarted before, so `empty_text` (`src/ui/logs.rs`) says "c has printed nothing in its last run (exit code 255)." The code is that of the run before.
   - Acceptance: a failing test first: running, with a last exit: `c has not printed anything yet.`; one in back-off keeps the text with its exit code
   - `tui-snapshot` of `lab/with-volume`
+
+- [ ] Log view: the previous run of a finished container ends with its own exit code
+  - Why: found while doing the box above (2026-12-29): `end_note` (`src/ui/logs.rs`) takes the code from `exit_code`, which gives that of the last run when the container is `Ended`. A container that is over with code 3 and whose run before ended with 255 shows "end of the previous run: the container exited with code 3" after `p`; tried with a temporary test.
+  - Uses: `LogTarget.last_exit` (`src/k8s/logs.rs`); `exit_code` has no other use left and goes away
+  - Acceptance: a failing test first: ended with 3, last exit 255, `p`: `the container exited with code 255`; one in back-off keeps the code of its last state; without a last state no code is named
 
 - [ ] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.

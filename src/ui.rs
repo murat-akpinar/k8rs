@@ -5352,6 +5352,48 @@ mod tests {
         status.container_statuses.as_mut().unwrap()[0].restart_count = 1;
     }
 
+    fn last_run_exited(app: &mut App, exit_code: i32) {
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        let web = &mut status.container_statuses.as_mut().unwrap()[0];
+        let ended = k8s_openapi::api::core::v1::ContainerStateTerminated {
+            exit_code,
+            ..Default::default()
+        };
+        web.last_state = Some(k8s_openapi::api::core::v1::ContainerState {
+            terminated: Some(ended),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn only_a_stopped_container_without_a_line_is_said_to_have_exited() {
+        let empty = |container: &str| {
+            let mut app = on_logs(&[], 24);
+            set_pod(&mut app, &[container]);
+            container_restarted(&mut app);
+            last_run_exited(&mut app, 255);
+            press(&mut app, 'l');
+            let running = app.log_request.take().unwrap().spec.follow;
+            if running {
+                feed(&mut app, crate::app::LogEvent::Open);
+            } else {
+                answer(&mut app, &[]);
+            }
+            all_text(&app)
+        };
+        let text = empty("web wait");
+        let wanted = "web has printed nothing in its last run (exit code 255).";
+        assert!(text.contains(wanted), "in back-off: {text}");
+        assert!(text.contains("p shows the run before it."), "{text}");
+        let text = empty("web 3");
+        let wanted = "web has printed nothing in its last run (exit code 3).";
+        assert!(text.contains(wanted), "ended: {text}");
+        let text = empty("web run");
+        let wanted = "web has not printed anything yet.";
+        assert!(text.contains(wanted), "running: {text}");
+        assert!(!text.contains("exit code"), "{text}");
+    }
+
     #[test]
     fn an_ended_stream_says_why_and_resume_reads_again() {
         let mut app = following(24);
@@ -5383,16 +5425,7 @@ mod tests {
         let dropped = "── stream ended: the connection to the API server dropped · r resume ──";
         let text = all_text(&app);
         assert!(text.contains(dropped), "without a last run: {text}");
-        let status = app.pod_objs[0].status.as_mut().unwrap();
-        let web = &mut status.container_statuses.as_mut().unwrap()[0];
-        let ended = k8s_openapi::api::core::v1::ContainerStateTerminated {
-            exit_code: 42,
-            ..Default::default()
-        };
-        web.last_state = Some(k8s_openapi::api::core::v1::ContainerState {
-            terminated: Some(ended),
-            ..Default::default()
-        });
+        last_run_exited(&mut app, 42);
         let text = all_text(&app);
         let exited = "── stream ended: the container exited with code 42 · r resume ──";
         assert!(text.contains(exited), "{text}");

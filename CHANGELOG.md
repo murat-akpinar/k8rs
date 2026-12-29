@@ -289,6 +289,7 @@
 - Name only the keys that work on Nodes and Pods without a row
 - Keep following a log that is quiet for five minutes
 - Say that a followed container in back-off exited
+- Do not say that a running container without a line has exited
 
 ### Maintenance
 

@@ -236,7 +236,7 @@ fn empty_text(view: &LogView) -> Vec<(String, bool)> {
         let text = format!("{name} has printed nothing in the last {label}.");
         return vec![line(text, true)];
     }
-    let Some(code) = exit_code(target) else {
+    let Some(code) = target.stopped_with() else {
         return vec![line(format!("{name} has not printed anything yet."), true)];
     };
     let mut lines = vec![line(
