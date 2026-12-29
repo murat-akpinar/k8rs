@@ -3317,10 +3317,21 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The length. Options: (a) 399 characters and `…`; (b) 400 and `…`. Taken: (b): a message of 400 stays whole, and no kept character is lost.
     - A text that already ends in `…`, because its end was hidden, gets no second one.
 
-- [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
+- [x] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
   - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
   - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one. Approved by the user (2026-12-29): the setup of this test gets a load; what it expects stays the same.
   - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
+  - Checked (2026-12-29) with a kubeconfig whose server does not answer: `/` changes nothing and `/` then `q` quits, on Pods at 80×24 and Resources at 120×36; on `kind-k8rs` `/w` filters both.
+  - Decided by recommendation (unattended run), user to review:
+    - Where the key stops. Options: (a) a guard in `pod_key` and in `resources_key`, as `node_key` had; (b) one guard in `tab_own_key` for every tab, and the one in `node_key` goes. Taken: (b): a tab that gets a filter later cannot forget it.
+    - Four more older tests opened the prompt without a load, and the approval above names only the paste test. Options: (a) stop and ask; (b) give their setup a load too (`connected(…)`), with every expectation unchanged. Taken: (b). `the_filter_prompt_takes_every_key_as_text_until_enter_or_esc`, `shift_tab_does_nothing_with_a_popup_picker_view_or_prompt_open` and `slash_filters_the_object_names_and_esc_clears_them` failed without it; `esc_in_the_prompt_clears_and_ctrl_c_still_quits` still passed, but no longer opened a prompt, so it tested nothing.
+    - The key does nothing and says nothing, as on Nodes (or a line that says why: the block on screen already says that the cluster is not connected).
+
+- [ ] No namespace picker before the first load on Pods and Resources (from the work on "No `/` prompt before the first load on Pods and Resources", 2026-12-29)
+  - Why: `n` opens the picker while the cluster is not connected, and it is not drawn then. Seen on Pods with a server that does not answer: the screen does not change, but `?` lists the keys of a picker. From the code `r` does not retry until `Esc`, although the key line says `r retry now`, and Resources does the same; not tried.
+  - Uses: `tab_own_key`, `pod_key` (`src/app.rs`), `resources_key` (`src/app/resources.rs`)
+  - `the_namespace_picker_scopes_the_pods` (`src/app.rs`) opens the picker with `overview = None`, to take the names from the pods. Its setup would have to change; other tests may too. Ask the user first.
+  - Acceptance: a failing test first: `n` then `r` before the first load asks for a retry, on both tabs; once loaded `n` opens the picker
 
 - [ ] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
   - Why: `request_kind` (`src/app/resources.rs`) clears the rows, so after `r` or the retry after 30 s the first row is selected. Seen on `kind-k8rs`: `kube-system/coredns` was selected, the connection was cut and came back, and `d` opened `demo/web`.

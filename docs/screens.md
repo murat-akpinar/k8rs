@@ -133,7 +133,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) · go back from the pods of an object (its filter first) | popup, picker, view, filter, search, the pods of an object |
-| `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources |
+| `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources, once the first load is over |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, but not over the pods of an object; Resources (namespaced kinds only; cluster-scoped kinds ignore it) |

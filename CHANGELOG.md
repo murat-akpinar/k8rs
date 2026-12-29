@@ -277,6 +277,7 @@
 - See a quit before the dry-run of an eviction goes out
 - Let / do nothing where Resources has no table
 - Let the row keys do nothing where Resources has no table
+- Open no filter prompt before the first load on Pods and Resources
 
 ### Maintenance
 

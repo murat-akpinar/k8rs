@@ -720,6 +720,8 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     let code = key.code;
     app.relist |= code == KeyCode::Char('r') && app.drain.open.is_none() && has_unreadable(app);
     match app.tab {
+        // The prompt is not drawn before the first load.
+        _ if code == KeyCode::Char('/') && app.overview.is_none() => {}
         _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
         _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
@@ -888,7 +890,7 @@ fn node_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
         KeyCode::Char('P') => open_pods_of(app),
-        KeyCode::Char('/') if app.overview.is_some() => app.typing = true,
+        KeyCode::Char('/') => app.typing = true,
         code => table_key(app, code, visible_nodes(app).len()),
     }
 }
@@ -2056,7 +2058,7 @@ mod tests {
     fn shift_tab_does_nothing_with_a_popup_picker_view_or_prompt_open() {
         let keys = ['?', 'l', 'd', 'y', 'n', '/'].map(KeyCode::Char);
         for open in keys.into_iter().chain([KeyCode::Enter]) {
-            let mut a = pods();
+            let mut a = connected(pods());
             a.pods = vec![pod("lab", "web-7d4")];
             a.pod_objs = vec![pod_json("web-7d4", None)];
             press(&mut a, open);
@@ -2594,7 +2596,7 @@ mod tests {
 
     #[test]
     fn the_filter_prompt_takes_every_key_as_text_until_enter_or_esc() {
-        let mut a = pods();
+        let mut a = connected(pods());
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Char('/'));
         assert!(a.typing);
@@ -2621,7 +2623,7 @@ mod tests {
 
     #[test]
     fn esc_in_the_prompt_clears_and_ctrl_c_still_quits() {
-        let mut a = pods();
+        let mut a = connected(pods());
         press(&mut a, KeyCode::Char('/'));
         press(&mut a, KeyCode::Char('x'));
         press(&mut a, KeyCode::Esc);
@@ -2831,6 +2833,22 @@ mod tests {
         assert!(!a.typing);
         press(&mut a, KeyCode::Char('q'));
         assert!(a.quit);
+    }
+
+    #[test]
+    fn slash_opens_no_prompt_on_pods_and_resources_before_the_first_load() {
+        for tab in [Tab::Pods, Tab::Resources] {
+            let mut a = app();
+            a.tab = tab;
+            press(&mut a, KeyCode::Char('/'));
+            assert!(!a.typing, "{tab:?}");
+            press(&mut a, KeyCode::Char('q'));
+            assert!(a.quit, "{tab:?}");
+            let mut a = connected(app());
+            a.tab = tab;
+            press(&mut a, KeyCode::Char('/'));
+            assert!(a.typing, "{tab:?} once loaded");
+        }
     }
 
     fn listed(names: &[&str], name: Option<&str>, at: usize) -> usize {
@@ -3883,7 +3901,7 @@ mod tests {
 
     #[test]
     fn slash_filters_the_object_names_and_esc_clears_them() {
-        let mut a = resources();
+        let mut a = connected(resources());
         press(&mut a, KeyCode::Char('/'));
         assert!(a.typing);
         type_text(&mut a, "we");

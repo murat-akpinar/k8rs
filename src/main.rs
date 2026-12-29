@@ -3162,6 +3162,7 @@ mod tests {
     fn a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open() {
         for (tab, resources) in [('3', false), ('6', true)] {
             let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
+            app.overview = Some(loaded_in("shop").overview);
             handle_key(&mut app, KeyEvent::from(KeyCode::Char(tab)));
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('/')));
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('w')));
