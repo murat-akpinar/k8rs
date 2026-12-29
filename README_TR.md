@@ -29,7 +29,7 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 - **Problems:** neyin neden bozuk olduğu, sade bir dille.
 - **Analysis:** drain güvenliği, kapasite, israf, sürüm ve sertifika raporları.
 - **Resources:** iş yükleri, ağ, depolama, ayarlar, erişim ve olaylar; her tür için bir tablo.
-- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, pod silme, cordon ve drain; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
+- **Değişiklikler:** yeniden başlatma, ölçekleme, geri alma, düzenleme, pod silme, cordon ve drain; her biri onayınızdan sonra yapılır ve denetim günlüğüne yazılır.
 - **Öğretme:** alt satır her zaman eşdeğer `kubectl` komutunu gösterir.
 
 ## Derleme

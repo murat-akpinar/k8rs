@@ -2782,7 +2782,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Known limit, accepted by the user (2026-12-29): after a containerd restart k8rs says `The shell in lab/chatty ended.` although its `sh` was still there. The server says the same of a shell that ended with `exit`.
   - Known limit: a shell that failed before it wrote its prompt counts as never started.
 
-- [ ] The Turkish README names edit among the changes (from the work on "The README builds k8rs without the triggers of the tests", 2026-12-29)
+- [x] The Turkish README names edit among the changes (from the work on "The README builds k8rs without the triggers of the tests", 2026-12-29)
   - The "Changes" line of `README.md` lists edit; the "Değişiklikler" line of `README_TR.md` does not.
   - Acceptance: both lines name the same writes
 
