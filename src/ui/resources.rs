@@ -1349,9 +1349,11 @@ mod tests {
     fn service_accounts_are_a_list_only_so_no_detail_key_is_named() {
         let mut a = loaded(vec![row("lab", "limited", &[])]);
         a.resources.kind = KindId::ServiceAccount;
+        a.tab = crate::app::Tab::Resources;
+        a.pods_listed = true;
         assert_eq!(
             keys(&a),
-            "←/→ kind | ⇧←/→ group | j/k move | / filter | n namespace | ? help | q quit"
+            "←/→ kind | ⇧←/→ group | j/k move | / filter | n namespace | P pods | ? help | q quit"
         );
         assert_eq!(command(&a), "kubectl get serviceaccounts -A");
         let lines = screen(120, 24, &a);

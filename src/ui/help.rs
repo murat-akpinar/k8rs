@@ -6,7 +6,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Subject, Tab, end_reason, entry, is_protected, kind_failed,
+    App, LogView, Report, Search, Subject, Tab, end_reason, entry, is_protected, kind_failed,
     offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
     offers_restart, offers_scale, offers_shell, offers_undo, offers_writes, selected_subject,
     table_len, takes_undo,
@@ -53,6 +53,7 @@ const TABS: (&str, &str) = ("1-6 · Tab", "switch tab");
 const MOVE: (&str, &str) = ("j k · ↑ ↓ · g G", "move · first / last row");
 const SCROLL: (&str, &str) = ("j k · ↑ ↓ · g G", "scroll · top / bottom");
 const CONTEXT: (&str, &str) = ("x", "switch context");
+const CONTEXT_KIND: (&str, &str) = ("x · :", "switch context · go to a kind");
 const RETRY: (&str, &str) = ("r", "try again after a failure");
 const HELP: (&str, &str) = ("? · q", "help · quit");
 const DETAIL: (&str, &str) = ("Enter", "open detail");
@@ -60,11 +61,14 @@ const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
 const PROTECT: (&str, &str) = ("p", "protect / unprotect");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
+const CLEAR_OR_CLOSE_VIEW: (&str, &str) = ("Esc", "clear search / close view");
 const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
 const CLEAR_OR_BACK: (&str, &str) = ("Esc", "clear filter / back");
-const FILTER: (&str, &str) = ("/", "filter by name");
+const CLEAR_FILTER: (&str, &str) = ("Esc", "clear filter");
+const FILTER: (&str, &str) = ("/", "filter by name or label");
 const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
 const FILTER_NAMESPACE: (&str, &str) = ("/ · n", "filter · pick namespace, or all");
+const SORT: (&str, &str) = ("b", "sort by restarts or age");
 const KIND: (&str, &str) = ("← →", "previous / next kind");
 const GROUP: (&str, &str) = ("Shift+← →", "previous / next group");
 const KIND_GROUP: (&str, &str) = ("← → · Shift+← →", "kind · group, previous / next");
@@ -88,6 +92,7 @@ const SHELL: (&str, &str) = ("e", "shell");
 const FORWARD: (&str, &str) = ("w", "forward a port");
 const INTO_POD: (&str, &str) = ("e · w", "shell · forward a port");
 const DESCRIBE_YAML: (&str, &str) = ("d · y", "describe · YAML");
+const READ_POD: (&str, &str) = ("l · d · y", "logs · describe · YAML");
 
 struct Help {
     everywhere: Keys,
@@ -122,16 +127,14 @@ fn help(app: &App) -> Help {
     } else if app.shell_pick.is_some() {
         over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
     } else if let Some(view) = &app.describe {
-        let mut own = vec![CLOSE_VIEW];
-        own.extend(view.object.is_some().then_some(SEARCH));
-        own.extend((!view.search.text.is_empty()).then_some(MATCHES));
+        let mut own = vec![close_key(&view.search)];
+        own.extend(search_keys(&view.search, view.object.is_some()));
         over(vec![SCROLL, HELP], "In a describe view", own)
     } else if let Some(view) = &app.yaml {
         let hidden = view.doc.as_ref().is_some_and(|d| d.hidden);
-        let mut own = vec![CLOSE_VIEW];
+        let mut own = vec![close_key(&view.search)];
         own.extend(hidden.then_some(("v", "show / hide values")));
-        own.extend((!view.lines().is_empty()).then_some(SEARCH));
-        own.extend((!view.search.text.is_empty()).then_some(MATCHES));
+        own.extend(search_keys(&view.search, !view.lines().is_empty()));
         over(vec![SCROLL, HELP], "In a YAML view", own)
     } else if let Some(view) = app.log.as_ref().filter(|v| v.picker.is_none()) {
         over(vec![SCROLL, HELP], "In a log view", log_keys(app, view))
@@ -153,10 +156,28 @@ fn help(app: &App) -> Help {
             Some(_) => tab_keys(app),
             None => vec![],
         };
-        let mut everywhere = vec![TABS, MOVE, CONTEXT, RETRY, HELP];
+        let context = app.overview.as_ref().map_or(CONTEXT, |_| CONTEXT_KIND);
+        let mut everywhere = vec![TABS, MOVE, context, RETRY, HELP];
         everywhere.retain(|k| *k != MOVE || has_rows(app));
         over(everywhere, &title, own)
     }
+}
+
+// The first `Esc` only clears a search.
+fn close_key(search: &Search) -> (&'static str, &'static str) {
+    if search.text.is_empty() {
+        CLOSE_VIEW
+    } else {
+        CLEAR_OR_CLOSE_VIEW
+    }
+}
+
+fn search_keys(
+    search: &Search,
+    has_text: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let matches = (!search.text.is_empty()).then_some(MATCHES);
+    has_text.then_some(SEARCH).into_iter().chain(matches)
 }
 
 // A DaemonSet has no number to set.
@@ -210,7 +231,8 @@ fn has_rows(app: &App) -> bool {
 
 fn log_keys(app: &App, view: &LogView) -> Keys {
     let resume = end_reason(app, view).is_some_and(|r| r.can_resume());
-    let mut keys = vec![CLOSE_VIEW];
+    let mut keys = vec![close_key(&view.search)];
+    keys.extend(search_keys(&view.search, view.has_lines()));
     keys.extend(view.can_follow().then_some(("f", "follow on / off")));
     keys.extend(
         view.can_previous()
@@ -231,6 +253,7 @@ fn pod_keys(app: &App, rows: bool) -> Keys {
     };
     let mut keys = vec![DETAIL, esc, FILTER];
     keys.extend((!of_object).then_some(NAMESPACE));
+    keys.extend(rows.then_some(SORT));
     keys.extend([LOGS, DESCRIBE_YAML]);
     keys.extend(into_pod_key(app));
     keys.extend((rows && offers_writes(app)).then_some(WRITES_OWNER));
@@ -244,11 +267,13 @@ fn tab_keys(app: &App) -> Keys {
     let rows = has_rows(app);
     match app.tab {
         Tab::Nodes if rows => {
-            let mut keys = vec![DETAIL, CLOSE_POPUP, DESCRIBE_YAML];
+            let mut keys = vec![DETAIL, CLOSE_OR_CLEAR, FILTER, DESCRIBE_YAML];
+            keys.extend(offers_pods_of(app).then_some(PODS));
             keys.extend(cordon_key(app));
             keys.extend(offers_drain(app).then_some(DRAIN));
             keys
         }
+        Tab::Nodes if !app.node_filter.is_empty() => vec![CLEAR_FILTER, FILTER],
         Tab::Problems if rows => {
             let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
             keys.extend(into_pod_key(app));
@@ -279,14 +304,15 @@ fn tab_keys(app: &App) -> Keys {
     }
 }
 
-// Two rows become one, then two more, when a terminal of 80×24 would cut the last.
+// Two rows become one, then the next two, when a terminal of 80×24 would cut the last.
 fn in_room(mut keys: Keys) -> Keys {
     let joined = [
         (FILTER, NAMESPACE, FILTER_NAMESPACE),
         (KIND, GROUP, KIND_GROUP),
+        (LOGS, DESCRIBE_YAML, READ_POD),
     ];
     for (first, second, both) in joined {
-        if keys.len() > TAB_ROWS && keys.contains(&second) {
+        if keys.len() > TAB_ROWS && [first, second].iter().all(|k| keys.contains(k)) {
             keys.retain(|k| *k != second);
             keys.iter_mut()
                 .filter(|k| **k == first)
@@ -309,7 +335,7 @@ fn resource_keys(kind: KindId, rows: bool) -> Keys {
     keys.push(if kind == KindId::Event && rows {
         CLOSE_OR_CLEAR
     } else {
-        ("Esc", "clear filter")
+        CLEAR_FILTER
     });
     keys.push(FILTER);
     keys.extend(entry(kind).namespaced.then_some(NAMESPACE));

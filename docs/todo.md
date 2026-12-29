@@ -3269,7 +3269,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `↑` `↓` do nothing either in a `/` prompt that was open when the failure came (or let them move a selection nobody sees).
     - The selected row is kept while the failure stands and when the same watch lists again. `r` and the retry after 30 s clear the rows and start at the first one, as before; changing that touches how every tab keeps its selection, so it is a box of its own (or do it here).
 
-- [ ] Name the new keys in the key line and the help popup
+- [x] Name the new keys in the key line and the help popup
   - It changes what older tests expect (CLAUDE.md, Workflow 2). Approved for the tests in the table below and their new texts only: the user left the decision to Claude (2026-12-29: "think, decide and approve in my place"); decided by Claude, not read by the user. If another older test would have to change, stop and ask. Line numbers may have moved.
   - Why: the boxes above add only the hints no older test forbids. Until this box the other keys are in both READMEs and in `docs/screens.md`.
   - Uses: `tab_hints` (`src/ui.rs:790`), `hints` (`src/ui/resources.rs:238`), `log_keys`, `tab_keys`, `in_room` (`src/ui/help.rs`)
@@ -3288,6 +3288,23 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decided by Claude, as proposed: with a kept search the help still says `Esc  close view`, in a log and in describe, although the first `Esc` clears the search (found 2026-12-29). Proposal: `clear search / close view`.
   - Acceptance: the user approved the table; only these expectations changed; no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only` (test over all of them)
   - Acceptance: `tui-snapshot` of the help over Pods, Nodes, Deployments and a log at 80×24
+  - Three more older tests that the table does not list expect the opposite of this box, so they change too (all in `src/ui.rs`):
+
+    | Test | Now | Then | Why |
+    |---|---|---|---|
+    | `neither_nodes_nor_service_accounts_name_p_yet` | no `P pods` and no `P` on Nodes and ServiceAccounts | deleted; `p_is_named_on_nodes_and_service_accounts_only_where_it_works` checks the new rule | the table asks for `P` there; its comment says that this box adds them |
+    | `the_pods_of_an_object_say_whose_they_are_at_both_sizes` | `… esc back   j/k move   ? help …` at 120 columns | `… esc back   j/k move   b sort   ? help …` | `b` works there |
+    | `the_help_names_p_and_over_the_pods_of_an_object_no_n` | `Enter, Esc, /, l, d · y`, with writes also `e · w, t · s, m, Delete` | `Enter, Esc, /, b, l, d · y`; with writes `Enter, Esc, /, b, l · d · y, e · w, t · s, m, Delete` | "How it works" asks for `b` there |
+
+    Approved (2026-12-29): all three as shown, and only these. The user left the decision to Claude ("think and approve it yourself"); decided by Claude after reading the diff, not read by the user. `P` and `b` work on these screens, the old expectations only pinned the state before this box, and the new test covers what the deleted one did.
+  - Decided by recommendation (unattended run), user to review:
+    - With more than 9 rows on Pods `l` and `d · y` share a row, `l · d · y` logs · describe · YAML, and `b` keeps its own (or `/ · n · b` and `/ · b` in one row, as "How it works" says: `the_help_says_that_the_file_of_an_edit_shows_hidden_values_and_loses_no_key` expects the row `/ · n` with its text, so one more older test would change).
+    - At 80 columns the Nodes line shows `/ filter` and `P pods` where they fit, which is with `--read-only` (or never at 80, as "How it works" says: that needs a rule of its own, and the general one is that a hint is left out only when it does not fit). The lines the older tests pin at 80 did not change.
+    - `Esc` says `clear search / close view` in YAML too, not only in a log and in describe: the key does the same there.
+    - On Nodes `Esc` says `close popup / clear filter`, and with a filter that hides every node the help names `Esc` and `/` (or nothing, as before: then nothing says how to get the nodes back).
+    - `:` is named only once the first load is over, because it does nothing before.
+    - Two tests of the table got `pods_listed = true` in their setup (`nodes_table_hides_columns…`, `service_accounts_are_a_list_only…`, the second also its tab): `P` is offered only when the pod list is known.
+  - Checked on `kind-k8rs` (2026-12-29) at 80×24: the help over Pods, Nodes and Deployments, with writes and with `--read-only`, over a log with a search, and over the pods of a Deployment with writes.
 
 - [ ] Say in describe when an event's message was cut (from `code-review` of "Search in the describe view", 2026-12-29)
   - Why: `slim_event` (`src/k8s/events.rs`) and `event_row` (`src/describe.rs`) keep the first line of a message, at most 400 characters, and nothing on screen says that more followed. A search for a word after the cut says `no match`, although `kubectl describe` prints it. No event on `kind-k8rs` is that long (longest 272 characters, 2026-12-29).
@@ -3304,6 +3321,11 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Uses: `request_kind`, `retry_kind` (`src/app/resources.rs`), `keeping_selection`, `lost_row` (`src/app.rs`)
   - Proposed: `r` and the timer remember the row and select it again when the list has it; another kind, tab, namespace or filter forgets it, and so does a moving key. `lost_row` cannot be used as it is: any update while the list loads drops it unless a view is open.
   - Acceptance: a failing test first, for `r` and for the timer: the row is selected again, also when an update of another watch comes in between; the first row when it is gone; each way of forgetting it has a test. The sentence on `r` in `docs/screens.md` (In-table states) is changed
+
+- [ ] "Terminal too small" does not offer `q` while a write runs (from the test of Phase 6, 2026-12-29)
+  - Why: `too_small` (`src/ui.rs`) always draws `q  quit`, but `q` does nothing while a dialog is `Sending` or `Draining` (`is_running`, `src/app/confirm.rs`). Seen on a kind cluster at 70×20 during a drain.
+  - Decided by Claude (2026-12-29): while a write runs the line is `Ctrl+C  quit`, as the key line of a drain says; otherwise it stays `q  quit`. The lock itself does not change.
+  - Acceptance: a failing test first, below 80×24, for `Sending` and for `Draining`: no `q  quit`, but `Ctrl+C  quit`; `q  quit` again once the write is over. "Terminal too small" in `docs/screens.md` says so
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

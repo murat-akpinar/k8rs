@@ -108,8 +108,8 @@ pub use resources::{
 use resources::{request_kind, resources_key};
 use scale::scale_key;
 pub use scale::{ScaleInput, ScaleRequest, apply_current_pods, scale_warning};
+pub use search::{Search, match_ranges, matching_lines};
 use search::{clear_search, find_from_top, step_match};
-pub use search::{match_ranges, matching_lines};
 pub use shell::{ShellPick, offers_shell, shell_over};
 use shell::{shell_key, shell_pick_key};
 pub use yaml::{

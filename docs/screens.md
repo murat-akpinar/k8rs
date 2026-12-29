@@ -187,7 +187,7 @@ For Phase 6, not offered under `--read-only`, and final since decision 014 (user
 - What is open already only closes the box. From another tab the kind last open keeps its `/` filter, as with `6`; another kind starts without one. The picked namespace stays.
 - From the pods of an object a jump ends that view, and `:po` shows all pods, as `3` does. `Esc` in the box leaves it open.
 - The `$` line stays that of the tab below.
-- Until the box "Name the new keys" neither the key line nor the help names `:`.
+- The help names it next to `x`; the key line does not.
 
 ```text
 ╭─ Go to a kind ───────────────────────────╮
@@ -868,7 +868,7 @@ By restarts, 120×36 (the rows below are left out here) and 80×24:
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A --sort-by='.status.containerStatuses[0].restartCount'                             kubectl parity
-  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit
+  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit
 ```
 
 ```text
@@ -923,7 +923,7 @@ Newest first, the same two sizes:
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A --sort-by=.metadata.creationTimestamp                                             kubectl parity
-  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit
+  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit
 ```
 
 ```text
@@ -998,7 +998,7 @@ The pods of `lab/web`, captured on `kind-k8rs`, 80×24 and 120×36 (empty rows l
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n lab -l app=web                                                                    kubectl parity
-  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   ? help   q quit
+  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   b sort   ? help   q quit
 ```
 
 The help over them, 80×24:
@@ -1013,17 +1013,17 @@ The help over them, 80×24:
 │ lab       w│  Everywhere                                        │            │
 │            │  1-6 · Tab         switch tab                      │            │
 │            │  j k · ↑ ↓ · g G   move · first / last row         │            │
-│            │  x                 switch context                  │            │
+│            │  x · :             switch context · go to a kind   │            │
 │            │  r                 try again after a failure       │            │
 │            │  ? · q             help · quit                     │            │
 │            │  On Pods                                           │            │
 │            │  Enter             open detail                     │            │
 │            │  Esc               clear filter / back             │            │
-│            │  /                 filter by name                  │            │
+│            │  /                 filter by name or label         │            │
+│            │  b                 sort by restarts or age         │            │
 │            │  l                 logs of the selected pod        │            │
 │            │  d · y             describe · YAML                 │            │
 │            ╰────────────────────────────────────────────────────╯            │
-│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n lab -l app=web                            kubectl parity
@@ -1044,7 +1044,7 @@ Without a pod the block says `No pod matches Deployment lab/web.` and `esc  go b
 - A ServiceAccount: the pods of its namespace that run as it. Kubernetes writes `default` into a pod that names none; a static pod runs as none, so it is on no ServiceAccount.
 - `Esc` goes back to the same node and keeps the `/` text of Nodes. If the node is gone, the nearest one is selected.
 - `P` does nothing in the node popup, and while the pod list cannot speak for the namespace.
-- Until the box "Name the new keys" neither the key line nor the help names `P` here.
+- `P pods` is the last hint of the key line, and the help names `P`, only where it works.
 - A `/` text with a `=` becomes a `-l` next to the `--field-selector`.
 
 Captured on `kind-k8rs`, 80×24 (empty rows and most pods left out):
@@ -1461,21 +1461,24 @@ Events denied (403):
 
 ## Help popup (`?`)
 
-The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With more than 9 own keys `/` and `n` share a row, and in Resources then `← →` and `Shift+← →` too. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
+The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With more than 9 own keys `/` and `n` share a row, then in Resources `← →` and `Shift+← →`, then on Pods `l` and `d · y`. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
 
-A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x` or `r` there. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
+A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x`, `:` or `r` there; `:` is also left out before the first load. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
 
 | Underneath | Own keys |
 |---|---|
 | Overview | no own group |
-| `On Nodes`, `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML; Problems also `l` |
+| `On Nodes` | `Enter` open detail · `Esc` close popup / clear filter · `/` · `d · y` describe · YAML · `P` pods of this object, where it works; with a filter that hides every node only `Esc` and `/` |
+| `On Problems` | `Enter` open detail · `Esc` close popup · `l` · `d · y` describe · YAML |
+| `On Pods` | `Enter` · `Esc` · `/` · `n` · `b` sort by restarts or age · `l` · `d · y`; only `Esc`, `/` and `n` without a row |
 | `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them (`Enter`, `/`, `d` and `y` not while a failure stands in place of the table) · `P` pods of this object, where it works |
 | `On Pods`, over the pods of an object | the keys of Pods without `n`; `Esc` clear filter / back |
 | `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
-| `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
+| `In a log view` | `Esc` close view · `/` search, once there are lines · `n · N` next / previous match, with a search · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view · `/` search, once there is text · `n · N` next / previous match, with a search |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden · `/` search, once there is text · `n · N` next / previous match, with a search |
+| Any of these three, with a search | `Esc` clear search / close view: the first `Esc` only clears the search |
 | `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
 | `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect |
 
@@ -1494,15 +1497,16 @@ Shown over Pods, which has the most keys of the screens that exist today:
 │ kube-system        coredns-559f│  Everywhere                                        │0            5m                 │
 │ kube-system        etcd-k8rs-co│  1-6 · Tab         switch tab                      │0            5m                 │
 │ kube-system        kindnet-wxdz│  j k · ↑ ↓ · g G   move · first / last row         │0            5m                 │
-│ kube-system        kube-apiserv│  x                 switch context                  │0            5m                 │
+│ kube-system        kube-apiserv│  x · :             switch context · go to a kind   │0            5m                 │
 │ kube-system        kube-control│  r                 try again after a failure       │0            5m                 │
 │ kube-system        kube-proxy-l│  ? · q             help · quit                     │0            5m                 │
 │ kube-system        kube-schedul│                                                    │0            5m                 │
 │ local-path-storage local-path-p│  On Pods                                           │0            5m                 │
 │ shop               migrate-rl95│  Enter             open detail                     │0            5m                 │
 │ shop               worker      │  Esc               close popup / clear filter      │0            5m                 │
-│                                │  /                 filter by name                  │                                │
+│                                │  /                 filter by name or label         │                                │
 │                                │  n                 pick namespace, or all          │                                │
+│                                │  b                 sort by restarts or age         │                                │
 │                                │  l                 logs of the selected pod        │                                │
 │                                │  d · y             describe · YAML                 │                                │
 │                                │                                                    │                                │
@@ -1510,7 +1514,6 @@ Shown over Pods, which has the most keys of the screens that exist today:
 │                                │  The $ line shows the same view as kubectl.        │                                │
 │                                │                                                    │                                │
 │                                ╰────────────────────────────────────────────────────╯                                │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -1529,18 +1532,18 @@ Shown over Pods, which has the most keys of the screens that exist today:
 │▶demo       │  Everywhere                                        │(2m ago) 5m │
 │ demo       │  1-6 · Tab         switch tab                      │         5m │
 │ demo       │  j k · ↑ ↓ · g G   move · first / last row         │         5m │
-│ kube-system│  x                 switch context                  │         5m │
+│ kube-system│  x · :             switch context · go to a kind   │         5m │
 │ kube-system│  r                 try again after a failure       │         5m │
 │ kube-system│  ? · q             help · quit                     │         5m │
 │ kube-system│  On Pods                                           │         5m │
 │ kube-system│  Enter             open detail                     │         5m │
 │ kube-system│  Esc               close popup / clear filter      │         5m │
-│ kube-system│  /                 filter by name                  │         5m │
+│ kube-system│  /                 filter by name or label         │         5m │
 │ kube-system│  n                 pick namespace, or all          │         5m │
-│ local-path-│  l                 logs of the selected pod        │         5m │
+│ local-path-│  b                 sort by restarts or age         │         5m │
+│ shop       │  l                 logs of the selected pod        │         5m │
 │ shop       │  d · y             describe · YAML                 │         5m │
-│ shop       ╰────────────────────────────────────────────────────╯         5m │
-│                                                                              │
+│            ╰────────────────────────────────────────────────────╯            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A                                           kubectl parity
@@ -3316,11 +3319,11 @@ The pod log, describe and YAML views, and describe and YAML for nodes. They use 
 
 | Tab | 120 columns | 80 columns |
 |---|---|---|
-| Pods | `l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit` |
+| Pods | `l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit` |
 | Problems | `l logs   d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
-| Nodes | `d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
+| Nodes | `d describe   y YAML   ⏎ detail   j/k move   / filter   P pods   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  / filter  P pods  ? help  q quit` |
 
-At 80 columns the Pods line leaves out `j/k move`, because a hint that does not fit whole is dropped from the right.
+At 80 columns the Pods line leaves out `j/k move` and `b sort`, because a hint that does not fit whole is dropped from the right. With the write keys the Nodes line has no room there for `/ filter` and `P pods`.
 
 - **Untrusted text.** Every log line, event message, annotation and YAML value has control characters stripped (`strip_control`) before it is drawn, and the emoji style mark U+FE0F with them (`⚠️` is drawn as `⚠`: the two-cell form shifts the row in the terminal). Skin tones are dropped (`👆🏽` is drawn as `👆`): tmux gives many of these pairs more cells than ratatui does. Characters that reorder the text around them, break the line or are not seen at all are dropped too (U+202E, U+2028, zero-width spaces and the like), so a name cannot pass for another one; the joiners U+200C and U+200D stay where they are spelling, as in Persian and Hindi. A joined emoji that would be measured wider than it is drawn is shown as separate emoji (`🤷‍♂` as `🤷♂`), and the half-width voicing marks U+FF9E and U+FF9F as the combining U+3099 and U+309A (`ｶﾞ` as `ｶ゙`; after a space or at the start of a text, the full-width U+309B and U+309C), for the same reason. Nineteen emoji that ratatui and terminals measure differently (`☝ ⛹ ✌ ✍ 🏋 🏌 🕴 🕵 🖐`, and the newer `🛙 🟚 🪋 🪌 🪍 🫌 🫝 🫫 🫹 🫺`) are drawn as `□`; a joined one such as `🕵‍♂` stays. A line is kept up to 4 KiB; the rest is cut with `…`, and the YAML view says how much was cut.
 - **Deleted objects.** If the pod or node is deleted while its view is open, the view keeps its last content and the title ends with `· deleted`. A log view also ends its stream (see "Stream ended").
@@ -5520,7 +5523,7 @@ The write keys come after the read keys of the row, and what does not fit is dro
 ```text
   l logs   d describe   y YAML   ⏎ detail   e shell   t restart   s scale   m edit   w forward   ? help   q quit
   ←/→ kind   j/k move   d describe   y YAML   t restart   s scale   u go back   m edit   / filter   ? help   q quit
-  d describe   y YAML   ⏎ detail   o cordon   i drain   j/k move   ? help   q quit
+  d describe   y YAML   ⏎ detail   o cordon   i drain   j/k move   / filter   P pods   ? help   q quit
   l logs  d describe  y YAML  ⏎ detail  e shell  t restart  ? help  q quit
   ←/→ kind  j/k move  d describe  y YAML  t restart  s scale  ? help  q quit
   d describe  y YAML  ⏎ detail  o cordon  i drain  j/k move  ? help  q quit
@@ -5540,7 +5543,7 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       broken-job-svvrd     │  Everywhere                                        │                                │
 │▶lab       chatty               │  1-6 · Tab         switch tab                      │                                │
 │ lab       clean-exit           │  j k · ↑ ↓ · g G   move · first / last row         │                                │
-│ lab       crash                │  x                 switch context                  │                                │
+│ lab       crash                │  x · :             switch context · go to a kind   │                                │
 │ lab       db-0                 │  r                 try again after a failure       │                                │
 │ lab       http                 │  ? · q             help · quit                     │                                │
 │ lab       init-crash           │                                                    │                                │
@@ -5548,8 +5551,8 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       oom                  │  Enter             open detail                     │                                │
 │ lab       stopped              │  Esc               close popup / clear filter      │                                │
 │ lab       stuck                │  / · n             filter · pick namespace, or all │                                │
-│ lab       unhealthy            │  l                 logs of the selected pod        │                                │
-│ lab       web-55ff88695f-l9gft │  d · y             describe · YAML                 │                                │
+│ lab       unhealthy            │  b                 sort by restarts or age         │                                │
+│ lab       web-55ff88695f-l9gft │  l · d · y         logs · describe · YAML          │                                │
 │ lab       web-55ff88695f-xdqzr │  e · w             shell · forward a port          │                                │
 │ lab       with-volume          │  t · s             restart · scale its owner       │                                │
 │                                │  m                 edit owner, shows hidden values │                                │
@@ -5575,15 +5578,15 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ NAMESPACE N│  Everywhere                                        │ESTARTS    …│
 │ lab       b│  1-6 · Tab         switch tab                      │           …│
 │ lab       b│  j k · ↑ ↓ · g G   move · first / last row         │           …│
-│ lab       b│  x                 switch context                  │           …│
+│ lab       b│  x · :             switch context · go to a kind   │           …│
 │ lab       b│  r                 try again after a failure       │           …│
 │▶lab       c│  ? · q             help · quit                     │ (19h ago) …│
 │ lab       c│  On Pods                                           │84 (4m ago)…│
 │ lab       c│  Enter             open detail                     │84 (3m ago)…│
 │ lab       d│  Esc               close popup / clear filter      │ (19h ago) …│
 │ lab       h│  / · n             filter · pick namespace, or all │ (19h ago) …│
-│ lab       i│  l                 logs of the selected pod        │86 (6m ago)…│
-│ lab       k│  d · y             describe · YAML                 │85 (3m ago)…│
+│ lab       i│  b                 sort by restarts or age         │86 (6m ago)…│
+│ lab       k│  l · d · y         logs · describe · YAML          │85 (3m ago)…│
 │ lab       o│  e · w             shell · forward a port          │85 (2m ago)…│
 │ lab       s│  t · s             restart · scale its owner       │84 (2m ago)…│
 │ lab       s│  m                 edit owner, shows hidden values │           …│

@@ -36,8 +36,9 @@ use ratatui::widgets::{
 use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, pod_filter, pod_scope,
-    restart_owner, selected_subject, shown_status, undo_offer, visible_nodes,
+    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_undo,
+    pod_filter, pod_scope, restart_owner, selected_subject, shown_status, undo_offer,
+    visible_nodes,
 };
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::theme::Theme;
@@ -980,6 +981,7 @@ fn hints(app: &App) -> Vec<&'static str> {
     } else {
         tab_hints(app).to_vec()
     };
+    hints.retain(|h| *h != PODS_HINT || offers_pods_of(app));
     if let Some(at) = hints.iter().position(|h| *h == DETAIL_HINT) {
         hints.splice(at + 1..at + 1, write_hints(app));
     }
@@ -1038,7 +1040,9 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "d describe",
             "y YAML",
             DETAIL_HINT,
-            "j/k move",
+            MOVE_HINT,
+            "/ filter",
+            PODS_HINT,
             "? help",
             "q quit",
         ],
@@ -1058,7 +1062,8 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             DETAIL_HINT,
             "/ filter",
             NAMESPACE_HINT,
-            "j/k move",
+            MOVE_HINT,
+            "b sort",
             "? help",
             "q quit",
         ],
@@ -1941,7 +1946,8 @@ mod tests {
 
     #[test]
     fn nodes_table_hides_columns_from_the_right_and_names_them() {
-        let app = on_nodes(vec![kind_node("k8rs-control-plane")]);
+        let mut app = on_nodes(vec![kind_node("k8rs-control-plane")]);
+        app.pods_listed = true;
         let wide = screen(120, 36, &app);
         assert!(wide[3].starts_with("╭─ Nodes · 1/1 ready ─"));
         assert!(wide[4].starts_with("│ NAME               STATUS ROLES         AGE VERSION"));
@@ -1952,7 +1958,7 @@ mod tests {
         assert!(wide[6].starts_with("│ → CONTAINER-RUNTIME: Enter, or a terminal"));
         assert_eq!(
             wide[35].trim_end(),
-            "  d describe   y YAML   ⏎ detail   j/k move   ? help   q quit"
+            "  d describe   y YAML   ⏎ detail   j/k move   / filter   P pods   ? help   q quit"
         );
         let narrow = screen(80, 24, &app);
         assert_eq!(
@@ -2236,14 +2242,15 @@ mod tests {
                 "  Everywhere",
                 "  1-6 · Tab         switch tab",
                 "  j k · ↑ ↓ · g G   move · first / last row",
-                "  x                 switch context",
+                "  x · :             switch context · go to a kind",
                 "  r                 try again after a failure",
                 "  ? · q             help · quit",
                 "  On Pods",
                 "  Enter             open detail",
                 "  Esc               close popup / clear filter",
-                "  /                 filter by name",
+                "  /                 filter by name or label",
                 "  n                 pick namespace, or all",
+                "  b                 sort by restarts or age",
                 "  l                 logs of the selected pod",
                 "  d · y             describe · YAML",
             ]
@@ -3513,7 +3520,7 @@ mod tests {
         app.nodes = vec![kind_node("n1")];
         for (tab, title, keys) in [
             (Tab::Overview, "", &[][..]),
-            (Tab::Nodes, "On Nodes", &["Enter", "Esc", "d · y"]),
+            (Tab::Nodes, "On Nodes", &["Enter", "Esc", "/", "d · y", "P"]),
             (
                 Tab::Problems,
                 "On Problems",
@@ -3675,7 +3682,10 @@ mod tests {
         answer(&mut app, &["one"]);
         assert_eq!(
             help_group(&mut app),
-            ("In a log view".into(), vec!["Esc".into(), "p".into()])
+            (
+                "In a log view".into(),
+                vec!["Esc".into(), "/".into(), "p".into()]
+            )
         );
         let all = help_rows(&mut app, 80, 24).join("\n");
         assert!(
@@ -3782,7 +3792,7 @@ mod tests {
         );
         assert_eq!(
             fit_hints(&pods, 117, "   "),
-            "l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit"
+            "l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit"
         );
         assert_eq!(
             fit_hints(&["a", "? help", "q quit"], 3, "  "),
@@ -3864,7 +3874,7 @@ mod tests {
             " $ kubectl get pods -A                                                                                   kubectl parity"
         );
         assert!(wide[35].starts_with(
-            "  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit"
+            "  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit"
         ));
         let narrow = screen(80, 24, &app);
         assert!(narrow[3].starts_with("╭─ Pods · all namespaces · 3 ──────"));
@@ -6529,7 +6539,7 @@ mod tests {
         assert!(wide[3].ends_with(" / filter · esc back ─╮"), "{}", wide[3]);
         assert_eq!(
             wide[35].trim_end(),
-            "  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   ? help   q quit"
+            "  l logs   d describe   y YAML   ⏎ detail   / filter   esc back   j/k move   b sort   ? help   q quit"
         );
         press(&mut app, '/');
         press(&mut app, '2');
@@ -6770,6 +6780,134 @@ mod tests {
         own.map(key).collect()
     }
 
+    fn has_help_row(app: &mut App, row: &str) -> bool {
+        help_rows(app, 80, 24).iter().any(|r| r == row)
+    }
+
+    #[test]
+    fn help_over_a_view_says_that_esc_clears_the_search_before_it_closes() {
+        let mut log = on_logs(&["crash"], 36);
+        press(&mut log, 'l');
+        assert_eq!(help_group(&mut log).1, ["Esc", "p"], "no line yet");
+        answer(&mut log, &["one"]);
+        let yaml = on_lines(&["one"]);
+        for mut app in [log, describing(24), yaml] {
+            let (close, clear) = (
+                "  Esc               close view",
+                "  Esc               clear search / close view",
+            );
+            assert!(has_help_row(&mut app, close));
+            keys(&mut app, "/one");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            assert!(has_help_row(&mut app, clear));
+            let own = help_group(&mut app).1;
+            assert_eq!(own[..3], ["Esc", "/", "n · N"]);
+            push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+            assert!(has_help_row(&mut app, close));
+            assert!(!help_group(&mut app).1.contains(&"n · N".to_owned()));
+        }
+    }
+
+    #[test]
+    fn help_on_nodes_names_the_filter_also_when_it_hides_every_node() {
+        let mut app = three_nodes("no-such-node");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(help_group(&mut app).1, ["Esc", "/"]);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        assert_eq!(help_group(&mut app).1, ["Enter", "Esc", "/", "d · y"]);
+        assert!(has_help_row(
+            &mut app,
+            "  Esc               close popup / clear filter"
+        ));
+    }
+
+    #[test]
+    fn p_is_named_on_nodes_and_service_accounts_only_where_it_works() {
+        for mut app in [on_node(), on_account()] {
+            app.read_only = true;
+            for (listed, named) in [(true, true), (false, false)] {
+                app.pods_listed = listed;
+                assert_eq!(hints(&app).contains(&PODS_HINT), named);
+                assert_eq!(help_group(&mut app).1.contains(&"P".to_owned()), named);
+            }
+        }
+    }
+
+    #[test]
+    fn the_new_hints_are_the_first_to_go_on_nodes_and_pods() {
+        for (mut app, new) in [
+            (on_node(), &[PODS_HINT, "/ filter"][..]),
+            (on_pods(), &["b sort"]),
+        ] {
+            app.read_only = false;
+            let all = hints(&app);
+            assert!(new.iter().all(|h| all.contains(h)), "{all:?}");
+            for width in 30..200 {
+                let line = fit_hints(&all, width, "  ");
+                let shown = |h: &&str| line.split("  ").any(|part| part == *h);
+                let kept = new.iter().filter(|h| shown(h)).count();
+                assert!(kept == 0 || all.iter().filter(|h| !new.contains(h)).all(shown));
+                assert!(shown(&"/ filter") || !shown(&PODS_HINT), "{line}");
+            }
+        }
+    }
+
+    // At 80 columns the popup never adds its blank lines, so a higher screen shows every row.
+    fn assert_help_is_whole(app: &mut App, what: &str) {
+        for read_only in [true, false] {
+            app.read_only = read_only;
+            let all = help_rows(app, 80, 60);
+            assert_eq!(help_rows(app, 80, 24), all, "{what} {read_only}");
+            assert!(
+                all.iter()
+                    .all(|r| !r.contains('…') && r.chars().count() < 52)
+            );
+        }
+    }
+
+    #[test]
+    fn no_help_is_cut_at_80x24_on_any_tab_kind_and_view() {
+        for tab in crate::app::TABS {
+            for mut app in [on_problems(), on_deployment(), on_node(), over_web()] {
+                app.tab = tab;
+                assert_help_is_whole(&mut app, &format!("{tab:?}"));
+            }
+        }
+        for report in crate::app::REPORTS {
+            let mut app = on_drain();
+            app.report = report;
+            assert_help_is_whole(&mut app, &format!("{report:?}"));
+        }
+        for kind in crate::k8s::KINDS {
+            for mut app in [on_deployment(), on_account()] {
+                app.resources.kind = kind.id;
+                assert_help_is_whole(&mut app, kind.title);
+            }
+        }
+        for view in ['l', 'd', 'y'] {
+            let mut app = on_logs(&["crash"], 24);
+            press(&mut app, view);
+            assert_help_is_whole(&mut app, &format!("{view} opening"));
+        }
+        let mut log = on_logs(&["crash"], 24);
+        press(&mut log, 'l');
+        answer(&mut log, &["one"]);
+        for (mut app, what) in [
+            (log, "log"),
+            (describing(24), "describe"),
+            (on_yaml(config_doc("one".into())), "YAML"),
+        ] {
+            assert_help_is_whole(&mut app, what);
+            keys(&mut app, "/one");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            assert_help_is_whole(&mut app, what);
+        }
+        for mut app in [on_problems(), on_deployment(), on_node(), over_web()] {
+            app.detail = true;
+            assert_help_is_whole(&mut app, "popup");
+        }
+    }
+
     #[test]
     fn the_help_names_p_and_over_the_pods_of_an_object_no_n() {
         let mut app = on_deployment();
@@ -6792,13 +6930,13 @@ mod tests {
             let mut app = over_web();
             key(&mut app, ratatui::crossterm::event::KeyCode::Down);
             app.read_only = read_only;
-            let writes = if read_only {
-                ""
+            let rest = if read_only {
+                "l|d · y"
             } else {
-                "|e · w|t · s|m|Delete"
+                "l · d · y|e · w|t · s|m|Delete"
             };
             let own = own_keys(&mut app).join("|");
-            assert_eq!(own, format!("Enter|Esc|/|l|d · y{writes}"));
+            assert_eq!(own, format!("Enter|Esc|/|b|{rest}"));
             let rows = help_rows(&mut app, 80, 24);
             let esc = "  Esc               clear filter / back";
             assert!(rows.iter().any(|r| r == esc), "{rows:#?}");
@@ -6885,14 +7023,5 @@ mod tests {
         let all = screen(80, 24, &after_p(app)).join("\n");
         let text = " No pod runs as this ServiceAccount. ";
         assert!(all.contains(text), "{all}");
-    }
-
-    // The box "Name the new keys" adds them.
-    #[test]
-    fn neither_nodes_nor_service_accounts_name_p_yet() {
-        for mut app in [on_node(), on_account()] {
-            assert!(!screen(200, 36, &app)[35].contains("P pods"));
-            assert!(!own_keys(&mut app).contains(&"P".to_owned()));
-        }
     }
 }

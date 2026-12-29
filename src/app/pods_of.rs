@@ -86,18 +86,21 @@ fn pods_of_node(app: &App) -> Option<PodsOf> {
     })
 }
 
+fn pods_of_selected(app: &App) -> Option<PodsOf> {
+    match app.tab {
+        Tab::Nodes => pods_of_node(app),
+        Tab::Resources => pods_of_row(app),
+        _ => None,
+    }
+}
+
 // Where the key line and the help name `P`.
-// TODO: nodes and ServiceAccounts too, in the box "Name the new keys" of docs/todo.md.
 pub fn offers_pods_of(app: &App) -> bool {
-    let named = app.tab == Tab::Resources && app.resources.kind != KindId::ServiceAccount;
-    named && pods_of_row(app).is_some()
+    pods_of_selected(app).is_some()
 }
 
 pub(super) fn open_pods_of(app: &mut App) {
-    let of = match app.tab {
-        Tab::Nodes => pods_of_node(app),
-        _ => pods_of_row(app),
-    };
+    let of = pods_of_selected(app);
     if of.is_some() {
         go_to(app, Tab::Pods);
         app.pods_of = of;
