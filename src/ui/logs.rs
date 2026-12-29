@@ -9,7 +9,7 @@ use super::{
     SEARCH_HINTS, draw_current, draw_message, draw_prompt, draw_scrollbar, esc_label, fit_text,
     marked_line, popup_block, search_note, selectable_table, titled_block,
 };
-use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
+use crate::app::{App, LogState, LogView, end_reason, log_rows, offers_window, pod_object};
 use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, Origin, RunState, ShellCommand, named_command};
 use crate::theme::Theme;
 
@@ -17,6 +17,8 @@ const PICKER_ROWS_PADDING: u16 = 2;
 const PICKER_FRAME: u16 = 4;
 const BORDERS: u16 = 2;
 const STAMP_CELLS: usize = 20;
+// `╭─ ` and the space after the title, ` ` and ` ─╮` around the state.
+const TITLE_FRAME: usize = 8;
 const PICKER_SPACING: usize = 3;
 pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
@@ -36,10 +38,34 @@ pub(super) fn command(view: &LogView) -> ShellCommand {
         .then(" -c")
         .word(&view.target().name)
         .then(previous)
-        .then(stamps)
-        .word(&format!("--tail={LOG_TAIL}"))
-        .then(follow);
+        .then(stamps);
+    let flags = match view.window.label() {
+        Some(label) => flags.word(&format!("--since={label}")),
+        None => flags,
+    };
+    let flags = flags.word(&format!("--tail={LOG_TAIL}")).then(follow);
     named_command("kubectl logs", &[&view.pod], flags)
+}
+
+// The first to go where the line is too long.
+fn last_hints(app: &App, view: &LogView) -> Vec<&'static str> {
+    let esc = if !view.search.text.is_empty() {
+        "esc clear search"
+    } else {
+        "esc close"
+    };
+    let mut hints = vec![esc];
+    if view.has_lines() {
+        hints.push(if view.stamps {
+            "T hide time stamps"
+        } else {
+            "T time stamps"
+        });
+    }
+    if offers_window(app, view) {
+        hints.push("S time window");
+    }
+    hints
 }
 
 pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
@@ -79,19 +105,7 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.shown_len() > 0 {
         hints.extend(["j/k scroll", "g/G top / bottom"]);
     }
-    let esc = if searched {
-        "esc clear search"
-    } else {
-        "esc close"
-    };
-    hints.push(esc);
-    if view.has_lines() {
-        hints.push(if view.stamps {
-            "T hide time stamps"
-        } else {
-            "T time stamps"
-        });
-    }
+    hints.extend(last_hints(app, view));
     hints.extend(["? help", "q quit"]);
     hints
 }
@@ -117,32 +131,46 @@ fn status(view: &LogView, t: &Theme) -> Option<(&'static str, Style)> {
     }
 }
 
-fn title(app: &App, view: &LogView) -> String {
+// A long name is cut, so that the run and the window after it stay on screen.
+fn title(app: &App, view: &LogView, room: usize) -> String {
     let previous = if view.previous {
         " · previous run"
     } else {
         ""
     };
+    let window = view.window.label().map(|label| format!(" · last {label}"));
+    let window = window.unwrap_or_default();
     let gone = pod_object(app, &view.namespace, &view.pod).is_none();
     let deleted = if gone { " · deleted" } else { "" };
-    format!(
-        "Logs · {}/{} · container {}{previous}{deleted}",
+    let end = format!("{previous}{window}{deleted}");
+    let name = format!(
+        "Logs · {}/{} · container {}",
         view.namespace,
         view.pod,
         view.target().name
-    )
+    );
+    let room = room.saturating_sub(end.chars().count());
+    format!("{}{end}", fit_text(&name, room))
 }
 
-fn frame_block<'a>(app: &App, view: &LogView, t: &Theme) -> ratatui::widgets::Block<'a> {
+fn frame_block<'a>(
+    app: &App,
+    view: &LogView,
+    width: u16,
+    t: &Theme,
+) -> ratatui::widgets::Block<'a> {
+    let status = status(view, t);
+    let state = status.map_or(0, |(text, _)| text.chars().count());
+    let room = usize::from(width).saturating_sub(TITLE_FRAME + state);
     let clears = !view.search.text.is_empty() && view.picker.is_none();
-    let mut block = titled_block(title(app, view), t).title_bottom(
+    let mut block = titled_block(title(app, view, room), t).title_bottom(
         Line::from(vec![
             Span::styled(esc_label(app.typing, clears), t.muted),
             Span::styled("─", t.border),
         ])
         .right_aligned(),
     );
-    if let Some((text, style)) = status(view, t) {
+    if let Some((text, style)) = status {
         let label = Line::from(vec![
             Span::styled(" ", t.border),
             Span::styled(text, style),
@@ -163,11 +191,15 @@ fn empty_text(view: &LogView) -> Vec<(String, bool)> {
     let target = view.target();
     let name = &target.name;
     let line = |text: String, main| (text, main);
+    let window = view.window.label();
     if view.previous {
-        return vec![line(
-            format!("{name} printed nothing in its previous run."),
-            true,
-        )];
+        let window = window.map_or(String::new(), |label| format!(" in the last {label}"));
+        let text = format!("{name} printed nothing in its previous run{window}.");
+        return vec![line(text, true)];
+    }
+    if let Some(label) = window {
+        let text = format!("{name} has printed nothing in the last {label}.");
+        return vec![line(text, true)];
     }
     let Some(code) = exit_code(target) else {
         return vec![line(format!("{name} has not printed anything yet."), true)];
@@ -275,7 +307,7 @@ fn draw_lines(frame: &mut Frame, body: Rect, inner: Rect, app: &App, view: &LogV
 
 pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView) {
     let t = &app.theme;
-    let block = frame_block(app, view, t);
+    let block = frame_block(app, view, body.width, t);
     let inner = block.inner(body);
     frame.render_widget(block, body);
     let rows = u16::try_from(log_rows(app)).unwrap_or(u16::MAX);

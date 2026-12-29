@@ -5430,6 +5430,234 @@ mod tests {
         assert!(!app.log.as_ref().unwrap().stamps);
     }
 
+    // The window of the read the app asks for, and its id.
+    fn asked(app: &mut App) -> (Option<i64>, u64) {
+        let request = app.log_request.take().expect("a read");
+        assert_eq!(request.id, app.log.as_ref().unwrap().id);
+        (request.spec.since, request.id)
+    }
+
+    #[test]
+    fn s_goes_through_the_time_windows_and_each_is_a_new_read() {
+        let mut app = following(24);
+        let mut ids = vec![app.log.as_ref().unwrap().id];
+        let mut windows = Vec::new();
+        for _ in 0..5 {
+            press(&mut app, 'S');
+            let (since, id) = asked(&mut app);
+            assert!(!ids.contains(&id));
+            let late = crate::app::LogEvent::Lines(lines_of("late", 3));
+            crate::app::apply_log(&mut app, *ids.last().unwrap(), late);
+            assert!(!app.log.as_ref().unwrap().has_lines(), "of the read before");
+            ids.push(id);
+            windows.push(since);
+        }
+        let hours = [Some(300), Some(900), Some(3600), Some(86400), None];
+        assert_eq!(windows, hours);
+    }
+
+    #[test]
+    fn another_window_starts_at_the_end_follows_and_keeps_only_the_search_text() {
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 100)));
+        keys(&mut app, "/tick 50");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert!(!app.log.as_ref().unwrap().follow);
+        press(&mut app, 'S');
+        assert!(app.log_request.take().unwrap().spec.follow);
+        let view = app.log.as_ref().unwrap();
+        assert_eq!((view.from_end, view.follow), (0, true));
+        assert_eq!((view.search.line, view.matches.len()), (None, 0));
+        assert_eq!(view.search.text, "tick 50");
+        feed(&mut app, crate::app::LogEvent::Open);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 60)));
+        assert_eq!(app.log.as_ref().unwrap().matches, [50]);
+        assert!(screen(80, 24, &app)[3].contains("● following"));
+        // Inside the search prompt it is text.
+        keys(&mut app, "/S");
+        assert!(app.log_request.is_none());
+    }
+
+    #[test]
+    fn the_title_and_the_command_name_the_window() {
+        let mut app = following(24);
+        let shown = |app: &App| {
+            let rows = screen(120, 24, app);
+            (rows[3].clone(), rows[22].clone())
+        };
+        let (title, command) = shown(&app);
+        assert!(!title.contains("last") && !command.contains("--since"));
+        for label in ["5m", "15m", "1h", "24h"] {
+            press(&mut app, 'S');
+            let (title, command) = shown(&app);
+            assert!(
+                title.contains(&format!("· container c · last {label} ─")),
+                "{title}"
+            );
+            let flags = format!("-c c --since={label} --tail=1000 -f");
+            assert!(command.contains(&flags), "{command}");
+        }
+        press(&mut app, 'S');
+        feed(&mut app, crate::app::LogEvent::Open);
+        assert_eq!(shown(&app), (title, command));
+        press(&mut app, 'S');
+        feed(&mut app, crate::app::LogEvent::Lines(stamped("tick", 1)));
+        press(&mut app, 'T');
+        let (_, command) = shown(&app);
+        let flags = "-c c --timestamps --since=5m --tail=1000 -f";
+        assert!(command.contains(flags), "{command}");
+        app.pod_objs.clear();
+        assert!(shown(&app).0.contains("· last 5m · deleted ─"));
+    }
+
+    #[test]
+    fn an_empty_window_says_so_until_a_line_comes() {
+        let mut app = following(24);
+        for label in ["5m", "15m", "1h", "24h"] {
+            press(&mut app, 'S');
+            feed(&mut app, crate::app::LogEvent::Open);
+            let text = screen(80, 24, &app).join("\n");
+            let wanted = format!("  c has printed nothing in the last {label}.  ");
+            assert!(text.contains(&wanted), "{text}");
+        }
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 1)));
+        let text = screen(80, 24, &app).join("\n");
+        assert!(text.contains("tick 0") && !text.contains("printed nothing"));
+        press(&mut app, 'S');
+        feed(&mut app, crate::app::LogEvent::Open);
+        let text = screen(80, 24, &app).join("\n");
+        assert!(text.contains("c has not printed anything yet."), "{text}");
+    }
+
+    #[test]
+    fn an_empty_window_of_the_previous_run_names_that_run() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        press(&mut app, 'S');
+        answer(&mut app, &[]);
+        let text = screen(80, 24, &app).join("\n");
+        assert!(
+            text.contains("has printed nothing in the last 5m."),
+            "{text}"
+        );
+        assert!(!text.contains("exit code"), "{text}");
+        press(&mut app, 'p');
+        answer(&mut app, &[]);
+        let rows = screen(120, 24, &app);
+        assert!(
+            rows[3].contains("· previous run · last 5m ─"),
+            "{}",
+            rows[3]
+        );
+        let text = rows.join("\n");
+        let wanted = "printed nothing in its previous run in the last 5m.";
+        assert!(text.contains(wanted), "{text}");
+    }
+
+    #[test]
+    fn the_window_stays_over_p_c_and_r_and_ends_with_the_view() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let mut app = on_logs(&["init-crash"], 24);
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.init_container_statuses.as_mut().unwrap()[0].restart_count = 3;
+        press(&mut app, 'l');
+        assert_eq!(asked(&mut app).0, None);
+        press(&mut app, 'S');
+        assert_eq!(asked(&mut app).0, Some(300));
+        press(&mut app, 'p');
+        assert_eq!(asked(&mut app).0, Some(300), "after p");
+        press(&mut app, 'c');
+        press(&mut app, 'S');
+        assert!(app.log_request.is_none(), "the container list is open");
+        push(&mut app, Enter);
+        assert_eq!(asked(&mut app).0, Some(300), "after c");
+        let gone = Failure {
+            kind: ApiFailure::Unreachable,
+            text: "gone".into(),
+        };
+        feed(&mut app, crate::app::LogEvent::End(Err(gone)));
+        press(&mut app, 'r');
+        assert_eq!(asked(&mut app).0, Some(300), "after r");
+        push(&mut app, Esc);
+        press(&mut app, 'l');
+        assert_eq!(asked(&mut app).0, None, "a new view");
+    }
+
+    #[test]
+    fn the_window_is_offered_only_where_another_read_makes_sense() {
+        let named = |app: &App| screen(140, 24, app)[23].contains("S time window");
+        let refused = |app: &mut App| {
+            press(app, 'S');
+            app.log_request.is_none() && !named(app)
+        };
+        let mut app = on_logs(&["bad-image"], 24);
+        press(&mut app, 'l');
+        assert!(refused(&mut app), "never ran");
+        for kind in [ApiFailure::Denied, ApiFailure::Unreachable] {
+            let mut app = following(24);
+            let text = "no".into();
+            let failure = Failure { kind, text };
+            press(&mut app, 'S');
+            app.log_request = None;
+            feed(&mut app, crate::app::LogEvent::End(Err(failure)));
+            assert!(refused(&mut app), "the read failed");
+        }
+        let mut app = following(24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));
+        let line = screen(140, 24, &app)[23].clone();
+        let order = "esc close   T time stamps   S time window   ? help";
+        assert!(line.contains(order), "{line}");
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        assert!(named(&app), "an ended stream");
+        app.pod_objs.clear();
+        assert!(refused(&mut app), "deleted");
+        let mut app = on_logs(&["web"], 24);
+        press(&mut app, 'l');
+        assert!(named(&app), "still being read");
+    }
+
+    #[test]
+    fn p_leaves_the_previous_run_also_of_a_pod_made_again_without_restarts() {
+        let mut app = following(24);
+        container_restarted(&mut app);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        press(&mut app, 'l');
+        press(&mut app, 'p');
+        assert!(app.log_request.take().unwrap().spec.previous);
+        answer(&mut app, &["old"]);
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[0].restart_count = 0;
+        press(&mut app, 'S');
+        app.log_request = None;
+        let kind = ApiFailure::Other("400".into());
+        let text = "previous terminated container not found".into();
+        let failure = Failure { kind, text };
+        feed(&mut app, crate::app::LogEvent::End(Err(failure)));
+        assert!(screen(120, 24, &app)[23].contains("p current run"));
+        press(&mut app, 'p');
+        let request = app.log_request.take().expect("the current run");
+        assert!(!request.spec.previous);
+        assert!(!screen(120, 24, &app)[23].contains("p previous run"));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_the_title_before_the_run_and_the_window() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        app.log.as_mut().unwrap().pod = "checkout-api-7d9f8b6c5-x2x4z-and-more".into();
+        app.pod_objs[0].metadata.name = Some("checkout-api-7d9f8b6c5-x2x4z-and-more".into());
+        press(&mut app, 'p');
+        press(&mut app, 'S');
+        answer(&mut app, &["old"]);
+        // 80 cells less 15 for the borders and `○ ended`: 65, of which 25 are the end.
+        let title = &screen(80, 24, &app)[3];
+        let wanted =
+            "╭─ Logs · lab/checkout-api-7d9f8b6c5-x2x4z… · previous run · last 5m  ○ ended ─╮";
+        assert_eq!(title, wanted);
+        let wide = &screen(120, 24, &app)[3];
+        assert!(wide.contains("-and-more · container c · previous run · last 5m ─"));
+    }
+
     #[test]
     fn a_log_without_lines_has_nothing_to_search() {
         let mut app = on_logs(&["crash"], 24);

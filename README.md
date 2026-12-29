@@ -167,6 +167,7 @@ list protects a context: writes stay off there until you type its name.
 | `p` | previous run on / off | log view |
 | `c` | pick a container | log view |
 | `T` | show / hide the time of each line | log view |
+| `S` | only the last 5m, 15m, 1h or 24h, then all again | log view |
 | `v` | show / hide hidden values | YAML view, changes of an edit |
 | `p` | protect / unprotect a context | context list |
 

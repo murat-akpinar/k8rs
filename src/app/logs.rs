@@ -50,6 +50,50 @@ impl EndReason {
     }
 }
 
+// How far back a read goes, counted from the moment it is asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LogWindow {
+    #[default]
+    All,
+    FiveMinutes,
+    QuarterHour,
+    Hour,
+    Day,
+}
+
+impl LogWindow {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::FiveMinutes,
+            Self::FiveMinutes => Self::QuarterHour,
+            Self::QuarterHour => Self::Hour,
+            Self::Hour => Self::Day,
+            Self::Day => Self::All,
+        }
+    }
+
+    pub fn seconds(self) -> Option<i64> {
+        match self {
+            Self::All => None,
+            Self::FiveMinutes => Some(300),
+            Self::QuarterHour => Some(900),
+            Self::Hour => Some(3600),
+            Self::Day => Some(86400),
+        }
+    }
+
+    // As `kubectl logs --since` takes it.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::FiveMinutes => Some("5m"),
+            Self::QuarterHour => Some("15m"),
+            Self::Hour => Some("1h"),
+            Self::Day => Some("24h"),
+        }
+    }
+}
+
 pub struct LogView {
     pub namespace: String,
     pub pod: String,
@@ -73,6 +117,8 @@ pub struct LogView {
     pub matches: Vec<u64>,
     // The time of each line is shown. Stays over another read, ends with the view.
     pub stamps: bool,
+    // Stays over another read, ends with the view.
+    pub window: LogWindow,
 }
 
 pub struct LogRequest {
@@ -85,9 +131,10 @@ impl LogView {
         &self.targets[self.current]
     }
 
-    // The previous run exists only for a container that has restarted.
+    // The previous run exists only for a container that has restarted. A pod made again has none, but
+    // the way back from it stays.
     pub fn can_previous(&self) -> bool {
-        self.target().restarts > 0
+        self.previous || self.target().restarts > 0
     }
 
     // A 403 does not fix itself, so it never offers another try.
@@ -182,9 +229,17 @@ impl LogView {
                 container: self.target().name.clone(),
                 previous: self.previous,
                 follow: self.live,
+                since: self.window.seconds(),
             },
         })
     }
+}
+
+// Another window is another read. A log that never was or a deleted pod has none to give, and a
+// failed read is asked again with `r`.
+pub fn offers_window(app: &App, view: &LogView) -> bool {
+    matches!(view.state, LogState::Reading | LogState::Ready(_))
+        && pod_object(app, &view.namespace, &view.pod).is_some()
 }
 
 // Why a followed stream is over, read from the pod as it is now.
@@ -279,6 +334,7 @@ pub fn open_log(app: &mut App) {
         search: Search::default(),
         matches: Vec::new(),
         stamps: false,
+        window: LogWindow::default(),
     };
     app.log_request = view.begin();
     app.log = Some(view);
@@ -350,6 +406,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         .log
         .as_ref()
         .is_some_and(|v| end_reason(app, v).is_some_and(EndReason::can_resume));
+    let can_window = app.log.as_ref().is_some_and(|v| offers_window(app, v));
     let Some(view) = app.log.as_mut() else { return };
     if let Some(at) = view.picker {
         return picker_key(app, code, at);
@@ -368,6 +425,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         }
         KeyCode::Char('/') if view.has_lines() => keep_top(app, |app| app.typing = true),
         KeyCode::Char('T') if view.has_lines() => view.stamps = !view.stamps,
+        KeyCode::Char('S') if can_window => restart(app, |v| v.window = v.window.next()),
         KeyCode::Char('n') => step_match(app, true),
         KeyCode::Char('N') => step_match(app, false),
         KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),

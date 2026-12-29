@@ -83,8 +83,8 @@ pub use jump::{Jump, places};
 use login::login_again;
 pub use login::{login_notice, login_text, lose_login};
 pub use logs::{
-    LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, pod_object,
-    stale_failure,
+    LogEvent, LogRequest, LogState, LogView, apply_log, end_reason, log_rows, offers_window,
+    pod_object, stale_failure,
 };
 use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
@@ -2496,6 +2496,7 @@ mod tests {
             search: search::Search::default(),
             matches: Vec::new(),
             stamps: false,
+            window: logs::LogWindow::default(),
         }
     }
 

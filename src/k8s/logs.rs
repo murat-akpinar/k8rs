@@ -159,6 +159,8 @@ pub struct LogSpec {
     pub container: String,
     pub previous: bool,
     pub follow: bool,
+    // Only lines newer than this many seconds.
+    pub since: Option<i64>,
 }
 
 pub enum Signal {
@@ -181,6 +183,7 @@ pub async fn stream_logs(
         previous: spec.previous,
         follow: spec.follow,
         tail_lines: Some(LOG_TAIL),
+        since_seconds: spec.since,
         timestamps: true,
         ..LogParams::default()
     };
@@ -461,6 +464,57 @@ mod tests {
     #[test]
     fn invalid_utf8_does_not_stop_the_reader() {
         assert_eq!(lines_of(b"a\xffb\n"), ["a\u{fffd}b"]);
+    }
+
+    // The request line of one log read, and the lines it gave.
+    fn read_from_stub(since: Option<i64>) -> (String, Vec<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let head: Vec<String> = lines
+                .map_while(Result::ok)
+                .take_while(|l| !l.is_empty())
+                .collect();
+            let body = "2026-12-29T10:15:03Z hello\n";
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            head[0].clone()
+        });
+        let spec = LogSpec {
+            namespace: "lab".into(),
+            pod: "web".into(),
+            container: "app".into(),
+            previous: false,
+            follow: false,
+            since,
+        };
+        let sink = Mutex::new(LogBuffer::default());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
+            stream_logs(&client, &spec, &sink, |_| {}).await.unwrap();
+        });
+        let lines = sink.into_inner().unwrap().lines().to_vec();
+        (server.join().unwrap(), lines)
+    }
+
+    #[test]
+    fn a_time_window_is_sent_beside_the_line_limit() {
+        let (request, lines) = read_from_stub(Some(300));
+        for wanted in ["sinceSeconds=300", "tailLines=1000", "timestamps=true"] {
+            assert!(request.contains(wanted), "no {wanted} in {request}");
+        }
+        assert_eq!(lines, ["hello"]);
+        let (request, _) = read_from_stub(None);
+        assert!(!request.contains("since"), "{request}");
+        assert!(request.contains("tailLines=1000"), "{request}");
     }
 
     fn pod(json: &str) -> Pod {

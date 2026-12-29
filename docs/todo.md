@@ -3447,7 +3447,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - security-reviewer (API text on the screen)
   - `tui-snapshot` at 120×36 and 80×24
 
-- [ ] Log view: a time window
+- [x] Log view: a time window
   - Why: "what happened in the last 5 minutes" is the usual question; today only the last 1000 lines are offered.
   - Uses: `LogSpec`, `stream_logs`, `LOG_TAIL` (`src/k8s/logs.rs`); `restart`, `begin`, `log_key`, `pod_object` (`src/app/logs.rs`); `command`, `title`, `empty_text` (`src/ui/logs.rs`)
   - Produces:

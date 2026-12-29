@@ -183,6 +183,7 @@
 - Name the new keys in the key line and the help
 - Say in describe when an event's message was cut
 - Show the time of each log line
+- Show only the log lines of a time window
 
 ### Fixes
 
