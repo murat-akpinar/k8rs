@@ -133,7 +133,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | open describe where the kind has `d`, else YAML where it has `y`, else nothing; Events open the full message | Resources |
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
-| `/` | filter by name; in Resources, by object name | Pods, Resources (Nodes later, when clusters have many) |
+| `/` | filter by name; in Resources, by object name | Nodes, Pods, Resources |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
@@ -293,7 +293,7 @@ At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificate
 
 ## Nodes (tab 2) and node detail popup
 
-The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `/` and `n` are Pods keys, and while the popup is open it shows `esc close`.
+The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `n` is not one of them, and while the popup is open it shows `esc close`. `/` works here too; until the box "Name the new keys" only the top border names it (from 120 columns), not the key line or the help.
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -359,6 +359,156 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe node k8rs-control-plane                      kubectl parity
   esc close  ? help  q quit
+```
+
+### Filter (`/`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** As on Pods: part of the name, case ignored, in the last body row; `Enter` keeps it, `Esc` clears it, and it stays when the tab changes. Nodes and Pods each have their own.
+
+- The title counts the matches; the ready number still counts every node.
+- The column widths come from every node, so filtering does not move them.
+- Without a match there is no row, so `Enter`, `d`, `y`, `o` and `i` do nothing, and the `→` line is left out.
+- `/` does nothing before the first load.
+- `kubectl … | grep` in the `$` line also leaves out the header, and also keeps a row that matches in another column, as on Pods.
+
+While typing, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Nodes · 1 of 1 match · 1/1 ready ──────────────────────────────────────────────────────────────────────── / filter ─╮
+│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP OS-IMAGE        KERNEL-VERSION           │
+│▶k8rs-control-plane Ready  control-plane 12d v1.37.0 172.18.0.3  <none>      Debian GNU/Lin… 7.4.0-6-cachyos (amd64)  │
+│ → CONTAINER-RUNTIME: Enter, or a terminal 137 columns wide                                                           │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ / k8rs█                                                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes -o wide | grep -i k8rs                                                              kubectl parity
+  type to filter   ⏎ keep filter   esc clear   ↑↓ move
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Nodes · 1 of 1 match · 1/1 ready ───────────────────────────────────────────╮
+│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP  │
+│▶k8rs-control-plane Ready  control-plane 12d v1.37.0 172.18.0.3  <none>       │
+│ → OS-IMAGE, KERNEL-VERSION, CONTAINER-RUNTIME: Enter, or ≥ 137 columns       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ / k8rs█                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes -o wide | grep -i k8rs                      kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
+
+No match, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Nodes · 0 of 1 match · 1/1 ready ──────────────────────────────────────────────────────────────────────── / filter ─╮
+│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP OS-IMAGE        KERNEL-VERSION           │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                             No node name contains "zzz".                                             │
+│                                                                                                                      │
+│                                                 esc  clear the filter                                                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│ / zzz█                                                                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes -o wide | grep -i zzz                                                               kubectl parity
+  type to filter   ⏎ keep filter   esc clear   ↑↓ move
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Nodes · 0 of 1 match · 1/1 ready ───────────────────────────────────────────╮
+│ NAME               STATUS ROLES         AGE VERSION INTERNAL-IP EXTERNAL-IP  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                         No node name contains "zzz".                         │
+│                                                                              │
+│                             esc  clear the filter                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ / zzz█                                                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get nodes -o wide | grep -i zzz                       kubectl parity
+  type to filter  ⏎ keep filter  esc clear  ↑↓ move
 ```
 
 ## Pods (tab 3)

@@ -3007,7 +3007,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - At 80 columns the key line of an object with hidden values has no room for `esc close`; the bottom border names it (or leave out `/ search`: but then nothing on screen names the new key).
   - Measured 2026-12-29 in a release build, a 1.5 MB object in lines of 4 KB, 80×24: a draw with a search takes 15 ms for ASCII and 42 ms for Cyrillic text (14 and 32 ms without one), a jump with `n` 7 and 27 ms. Under the 50 ms of the log box, so no list of matches is kept.
 
-- [ ] Filter the nodes by name
+- [x] Filter the nodes by name
   - Why: `docs/screens.md:136` says "Nodes later, when clusters have many".
   - Uses: `name_matches`, `filter_mut`, `close`, `table_len`, `row_keys`, `node_key` (`src/app.rs`); `selected_node` (`src/app/confirm.rs:390`), `node_subject` (`src/app/describe.rs:280`), `command` (`src/ui.rs:110`), `draw_nodes` (`src/ui/nodes.rs`), `draw_prompt`, `filtered_command` (`src/k8s/command.rs`)
   - Produces: `App.node_filter: String`; `visible_nodes(app: &App) -> Vec<&NodeRow>` (`src/app.rs`)
@@ -3029,6 +3029,13 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: undone by `Esc` in the prompt, `Esc` after `Enter`, and a context switch; the Pods filter is not touched; `grep -rPzl 'app\s*\.nodes\s*\.(get\(|iter\(\)\s*\.nth\()' src` prints nothing. Run it before the change too: it must name `src/app/confirm.rs`, `src/app/describe.rs`, `src/ui.rs` and `src/ui/nodes.rs`. `-z` lets it look over line ends; `app.drain.nodes`, the list of Drain safety, is another list and is not matched
   - Acceptance: `tui-snapshot` on `kind-k8rs` with a match and without
   - security-reviewer (which node a drain or cordon acts on)
+  - Decided by recommendation (unattended run), user to review:
+    - The key line and the help of Nodes do not name `/` yet: older tests list those keys exactly, and only "Name the new keys" may change them. From 120 columns the top border names it. The other option was to change those tests here.
+    - Without a match the header row stays, as on Pods, and the `→` line of hidden columns goes, because its `Enter` would do nothing (or keep both: but then the line names a key that does not work).
+    - `/` does nothing on Nodes before the first load (or open the prompt as Pods does: but it is not drawn then, and `q` would be typed into it). Pods and Resources: box "No `/` prompt before the first load".
+    - `Esc` without a filter leaves the selected node selected, as today (or go to the first row, as Pods does).
+    - A cluster without nodes says `This cluster has no nodes.` also with a filter (or `No node name contains …`: true, but it hides the reason).
+    - At 80×24 the node popup covers most of the prompt row, as on Pods (or one row less for the popup: but then it would lose a line).
 
 - [ ] Filter pods and nodes by label
   - Why: a label is how Kubernetes groups pods, and `-l` is worth learning.
@@ -3177,6 +3184,11 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Planned 2026-12-29 by `architect`, checked by `plan-reviewer` (ten findings, all corrected in the plan). It stands here, below the boxes it made, because its acceptance is the user's.
   - The user was away and had left the decisions to Claude ("sen yönet", 2026-12-29), so the boxes above were built before the user read them. What was chosen is under each box as "Decided by recommendation (unattended run), user to review".
   - Acceptance (manual): the user approved the boxes of this phase
+
+- [ ] No `/` prompt before the first load on Pods and Resources (from the work on "Filter the nodes by name", 2026-12-29)
+  - Why: `pod_key` (`src/app.rs`) and `resources_key` (`src/app/resources.rs`) open the prompt while the cluster is not connected. It is not drawn then, so `q`, `r` and `?` are typed into a filter nobody sees until `Esc`.
+  - `a_paste_into_the_filter_is_one_line_of_text_and_keeps_the_prompt_open` (`src/main.rs`) opens the prompt without a load, so its setup needs one: ask the user before changing it.
+  - Acceptance: a failing test first: `/` then `q` before the first load quits, on both tabs
 
 - [ ] Name the new keys in the key line and the help popup
   - **Needs the user** before the commit: it changes what older tests expect (CLAUDE.md, Workflow 2). No other box waits for it, only the closure.

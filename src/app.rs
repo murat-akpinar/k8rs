@@ -233,6 +233,7 @@ pub struct App {
     pub relist: bool,
     pub scope: Option<String>,
     pub filter: String,
+    pub node_filter: String,
     pub typing: bool,
     pub picker: Option<Picker>,
     pub shell_pick: Option<ShellPick>,
@@ -359,6 +360,12 @@ pub fn visible_pods(app: &App) -> Vec<&PodRow> {
     in_scope(app)
         .filter(|p| name_matches(&p.name, &app.filter))
         .collect()
+}
+
+// The rows of Nodes; `App.selected` counts these, so no key may index `App.nodes` with it.
+pub fn visible_nodes(app: &App) -> Vec<&NodeRow> {
+    let shown = |n: &&NodeRow| name_matches(&n.name, &app.node_filter);
+    app.nodes.iter().filter(shown).collect()
 }
 
 // A denied namespace list falls back to the namespaces the pods are in.
@@ -492,7 +499,10 @@ pub fn wants_retry(app: &mut App, timer: bool) -> bool {
 fn row_keys(app: &App) -> Vec<(String, String)> {
     let plain = |k: String| (k, String::new());
     match app.tab {
-        Tab::Nodes => app.nodes.iter().map(|n| plain(n.name.clone())).collect(),
+        Tab::Nodes => visible_nodes(app)
+            .iter()
+            .map(|n| plain(n.name.clone()))
+            .collect(),
         Tab::Pods => visible_pods(app)
             .iter()
             .map(|p| plain(format!("{}/{}", p.namespace, p.name)))
@@ -563,7 +573,7 @@ pub fn table_len(app: &App) -> usize {
     match app.tab {
         Tab::Overview => 0,
         Tab::Analysis => report_len(app),
-        Tab::Nodes => app.nodes.len(),
+        Tab::Nodes => visible_nodes(app).len(),
         Tab::Pods => visible_pods(app).len(),
         Tab::Problems => app.problems.findings.len(),
         Tab::Resources => visible_rows(&app.resources).len(),
@@ -694,7 +704,7 @@ fn close(app: &mut App) {
     } else if app.detail || app.picker.is_some() || app.contexts.is_some() {
         (app.detail, app.picker, app.contexts) = (false, None, None);
     } else if app.tab == Tab::Pods
-        || (app.tab == Tab::Resources && !app.resources.row_filter.is_empty())
+        || (matches!(app.tab, Tab::Nodes | Tab::Resources) && !filter_mut(app).is_empty())
     {
         set_filter(app, String::clear);
     }
@@ -703,14 +713,15 @@ fn close(app: &mut App) {
     }
 }
 
-// The text the `/` prompt edits: the search of an open view, the object names of Resources, the
-// Pods filter elsewhere.
+// The text the `/` prompt edits: the search of an open view, the filter of Resources or Nodes,
+// the Pods filter elsewhere.
 fn filter_mut(app: &mut App) -> &mut String {
     match (&mut app.yaml, &mut app.describe, &mut app.log, app.tab) {
         (Some(view), _, _, _) => &mut view.search.text,
         (None, Some(view), _, _) => &mut view.search.text,
         (None, None, Some(view), _) => &mut view.search.text,
         (None, None, None, Tab::Resources) => &mut app.resources.row_filter,
+        (None, None, None, Tab::Nodes) => &mut app.node_filter,
         (None, None, None, _) => &mut app.filter,
     }
 }
@@ -729,11 +740,7 @@ fn step_filtered(app: &mut App, by: isize) {
     if view_open(app) {
         return step_match(app, by > 0);
     }
-    let len = match app.tab {
-        Tab::Resources => visible_rows(&app.resources).len(),
-        _ => visible_pods(app).len(),
-    };
-    app.selected = moved(app.selected, len, by);
+    app.selected = moved(app.selected, table_len(app), by);
 }
 
 fn filter_key(app: &mut App, code: KeyCode) {
@@ -807,7 +814,8 @@ fn node_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
-        code => table_key(app, code, app.nodes.len()),
+        KeyCode::Char('/') if app.overview.is_some() => app.typing = true,
+        code => table_key(app, code, visible_nodes(app).len()),
     }
 }
 
@@ -1284,6 +1292,7 @@ mod tests {
         assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
+        assert!(a.node_filter.is_empty());
         assert!(!a.typing && a.log.is_none(), "a search goes with its view");
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
         assert!(a.resources.rows.is_empty() && !a.resources.listed);
@@ -1874,6 +1883,7 @@ mod tests {
         a.hpas_listed = true;
         a.scope = Some("lab".into());
         a.filter = "web".into();
+        a.node_filter = "worker".into();
         a.typing = true;
         a.log = Some(failed_log());
         a.picker = Some(Picker { at: 0, name: None });
@@ -2538,6 +2548,107 @@ mod tests {
             &mut a,
             KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         );
+        assert!(a.quit);
+    }
+
+    fn named_node(name: &str) -> Node {
+        serde_json::from_value(serde_json::json!({"metadata": {"name": name}})).unwrap()
+    }
+
+    // Three nodes, with `text` typed into the `/` prompt.
+    fn nodes_typed(text: &str) -> App {
+        let mut a = connected(app());
+        a.tab = Tab::Nodes;
+        let all = ["master", "worker-1", "worker-2"].map(named_node);
+        apply_nodes(&mut a, KindUpdate::Listed(all.into()));
+        press(&mut a, KeyCode::Char('/'));
+        for c in text.chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        a
+    }
+
+    fn node_names(a: &App) -> Vec<String> {
+        row_keys(a).into_iter().map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn the_node_filter_narrows_the_rows_and_both_esc_clear_only_it() {
+        let mut a = nodes_typed("WORK");
+        a.filter = "web".into();
+        assert_eq!(node_names(&a), ["worker-1", "worker-2"]);
+        assert_eq!((a.typing, table_len(&a)), (true, 2));
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Down);
+        assert_eq!(a.selected, 1);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.typing, table_len(&a), a.selected), (false, 3, 0));
+
+        let mut a = nodes_typed("er-2");
+        a.filter = "web".into();
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Char('G'));
+        assert_eq!((a.typing, table_len(&a), a.selected), (false, 1, 0));
+        press(&mut a, KeyCode::Char('3'));
+        press(&mut a, KeyCode::Esc);
+        assert!(a.filter.is_empty(), "Esc on Pods clears the filter of Pods");
+        a.filter = "web".into();
+        press(&mut a, KeyCode::Char('2'));
+        assert_eq!(node_names(&a), ["worker-2"], "it stays with its tab");
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((table_len(&a), a.filter.as_str()), (3, "web"));
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(a.selected, 1, "without a filter Esc moves nothing");
+    }
+
+    #[test]
+    fn the_first_esc_closes_the_node_popup_and_the_second_clears_the_filter() {
+        let mut a = nodes_typed("er-2");
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.detail);
+        press(&mut a, KeyCode::Esc);
+        assert_eq!((a.detail, table_len(&a)), (false, 1));
+        press(&mut a, KeyCode::Esc);
+        assert_eq!(table_len(&a), 3);
+    }
+
+    #[test]
+    fn a_node_that_comes_or_goes_does_not_move_the_popup_of_a_filtered_one() {
+        let mut a = nodes_typed("worker");
+        press(&mut a, KeyCode::Down);
+        press(&mut a, KeyCode::Enter);
+        press(&mut a, KeyCode::Enter);
+        for (update, at) in [
+            (KindUpdate::Applied(named_node("worker-0")), 2),
+            (KindUpdate::Applied(named_node("a")), 2),
+            (KindUpdate::Deleted(named_node("worker-1")), 1),
+        ] {
+            apply_nodes(&mut a, update);
+            assert_eq!((a.selected, a.detail), (at, true));
+            assert_eq!(node_names(&a)[at], "worker-2");
+        }
+        apply_nodes(&mut a, KindUpdate::Deleted(named_node("worker-2")));
+        assert_eq!((a.selected, a.detail), (0, false));
+        assert_eq!(node_names(&a), ["worker-0"]);
+    }
+
+    #[test]
+    fn a_paste_goes_into_the_node_filter() {
+        let mut a = nodes_typed("er");
+        handle_paste(&mut a, "-2\n");
+        assert_eq!(node_names(&a), ["worker-2"]);
+        assert!(a.typing && a.filter.is_empty());
+    }
+
+    #[test]
+    fn slash_opens_no_prompt_on_nodes_before_the_first_load() {
+        let mut a = nodes(0);
+        a.overview = None;
+        press(&mut a, KeyCode::Char('/'));
+        assert!(!a.typing);
+        press(&mut a, KeyCode::Char('q'));
         assert!(a.quit);
     }
 

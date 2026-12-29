@@ -35,9 +35,9 @@ use crate::app::{
     App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
     login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
     offers_forward, offers_restart, offers_scale, offers_shell, offers_undo, restart_owner,
-    selected_subject, shown_status, undo_offer,
+    selected_subject, shown_status, undo_offer, visible_nodes,
 };
-use crate::k8s::{ShellCommand, named_command, strip_control};
+use crate::k8s::{ShellCommand, filtered_command, named_command, strip_control};
 use crate::theme::Theme;
 use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
@@ -109,13 +109,13 @@ fn command(app: &App) -> ShellCommand {
         Tab::Overview => {
             "kubectl cluster-info && kubectl describe nodes && kubectl get pods -A".into()
         }
-        Tab::Nodes => match app.nodes.get(app.selected) {
+        Tab::Nodes => match visible_nodes(app).get(app.selected) {
             Some(node) if app.detail => named_command(
                 "kubectl describe node",
                 &[&node.name],
                 ShellCommand::default(),
             ),
-            _ => "kubectl get nodes -o wide".into(),
+            _ => filtered_command("kubectl get nodes -o wide".into(), &app.node_filter),
         },
         Tab::Pods => pods::command(app),
         Tab::Problems => problems::command(app),
@@ -220,7 +220,7 @@ fn draw_view(frame: &mut Frame, body: Rect, app: &App) {
             }
         }
         (Some(o), Tab::Overview) => draw_overview(frame, body, app, o),
-        (Some(_), Tab::Nodes) => draw_nodes(frame, body, app, app.now),
+        (Some(_), Tab::Nodes) => draw_nodes(frame, body, app),
         (Some(_), Tab::Pods) => draw_pods_tab(frame, body, app, app.now),
         (Some(_), Tab::Problems) => draw_problems(frame, body, app),
         (Some(_), Tab::Analysis) => draw_analysis(frame, body, app),
@@ -947,7 +947,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             &["r retry now", "? help", "q quit"]
         }
         _ if app.overview.is_none() => &["? help", "q quit"],
-        Tab::Pods | Tab::Resources if app.typing => {
+        Tab::Nodes | Tab::Pods | Tab::Resources if app.typing => {
             &["type to filter", "⏎ keep filter", "esc clear", "↑↓ move"]
         }
         Tab::Pods | Tab::Resources if app.picker.is_some() => {
@@ -1884,6 +1884,90 @@ mod tests {
             narrow[22].trim_end(),
             " $ kubectl get nodes -o wide                                     kubectl parity"
         );
+    }
+
+    fn three_nodes(filter: &str) -> App {
+        let mut app = on_nodes(
+            ["k8rs-control-plane", "worker-1", "worker-2"]
+                .map(kind_node)
+                .into(),
+        );
+        app.nodes[1].ready = false;
+        press(&mut app, '/');
+        for c in filter.chars() {
+            press(&mut app, c);
+        }
+        app
+    }
+
+    #[test]
+    fn the_node_filter_counts_matches_and_greps_and_keeps_the_columns() {
+        let mut app = three_nodes("er-2");
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        assert!(
+            rows[3].starts_with("╭─ Nodes · 1 of 3 match · 2/3 ready ─"),
+            "{all}"
+        );
+        assert!(!rows[3].contains("/ filter"), "{all}");
+        assert!(
+            rows[4].starts_with("│ NAME               STATUS ROLES "),
+            "{all}"
+        );
+        assert!(rows[5].starts_with("│▶worker-2           Ready "), "{all}");
+        assert!(rows[6].starts_with("│ → OS-IMAGE"), "{all}");
+        assert!(rows[19].starts_with("│ / er-2█ "), "{all}");
+        assert!(rows[22].starts_with(" $ kubectl get nodes -o wide | grep -i er-2 "));
+        assert_eq!(
+            rows[23].trim_end(),
+            "  type to filter  ⏎ keep filter  esc clear  ↑↓ move"
+        );
+        let wide = screen(120, 36, &app);
+        assert!(wide[3].ends_with("─ / filter ─╮"), "{}", wide[3]);
+        enter(&mut app);
+        assert!(screen(80, 24, &app)[19].starts_with("│ / er-2  "));
+        enter(&mut app);
+        let rows = screen(80, 24, &app);
+        assert!(rows[22].starts_with(" $ kubectl describe node worker-2 "));
+        assert!(rows.join("\n").contains("╭─ Node · worker-2 ─"));
+    }
+
+    #[test]
+    fn a_node_filter_without_a_match_says_so_and_names_the_way_back() {
+        for (w, h) in [(120, 36), (80, 24)] {
+            let rows = screen(w, h, &three_nodes("zzz"));
+            let all = rows.join("\n");
+            assert!(all.contains("Nodes · 0 of 3 match · 2/3 ready"), "{all}");
+            assert!(all.contains("No node name contains \"zzz\"."), "{all}");
+            assert!(all.contains("esc  clear the filter"), "{all}");
+            assert!(all.contains("│ / zzz█ "), "{all}");
+            assert!(rows[4].starts_with("│ NAME               STATUS "), "{all}");
+            assert!(!all.contains("→ ") && !all.contains("no nodes"), "{all}");
+        }
+    }
+
+    #[test]
+    fn the_node_prompt_is_drawn_over_an_empty_cluster_too() {
+        let mut app = on_nodes(vec![]);
+        press(&mut app, '/');
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("This cluster has no nodes."), "{all}");
+        assert!(all.contains("│ / █ "), "{all}");
+    }
+
+    #[test]
+    fn a_long_node_list_keeps_the_last_match_above_the_prompt() {
+        let many = (0..40).map(|i| kind_node(&format!("node-{i:02}")));
+        let mut app = on_nodes(many.collect());
+        press(&mut app, '/');
+        press(&mut app, 'n');
+        enter(&mut app);
+        press(&mut app, 'G');
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        assert!(rows[17].starts_with("│▶node-39 "), "{all}");
+        assert!(rows[18].starts_with("│ → OS-IMAGE"), "{all}");
+        assert!(rows[19].starts_with("│ / n "), "{all}");
     }
 
     #[test]

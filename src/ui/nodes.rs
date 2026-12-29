@@ -1,14 +1,14 @@
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, TableState};
+use ratatui::widgets::{Cell, Row, TableState};
 
 use super::{
-    MARKER_WIDTH, PopupText, WIDE, draw_popup, draw_scrollbar, fit_popup, fit_text, format_age,
-    popup_chrome, selectable_table, titled_block,
+    MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_prompt, draw_scrollbar,
+    fit_popup, fit_text, format_age, popup_chrome, selectable_table, titled_block,
 };
-use crate::app::App;
+use crate::app::{App, visible_nodes};
 use crate::k8s::NodeRow;
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -102,67 +102,112 @@ fn table_row<'a>(cells: &Cells, widths: &[usize], style: Style, t: &Theme) -> Ro
     Row::new(cells.iter().zip(widths).enumerate().map(cell))
 }
 
-pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App, now: Timestamp) {
-    let t = &app.theme;
+// The ready number counts every node, also with a filter.
+fn title(app: &App, shown: usize) -> String {
+    let total = app.nodes.len();
     let ready = app.nodes.iter().filter(|n| n.ready).count();
-    let block = titled_block(format!("Nodes · {ready}/{} ready", app.nodes.len()), t);
+    let matched = match app.node_filter.is_empty() {
+        true => String::new(),
+        false => format!("{shown} of {total} match · "),
+    };
+    format!("Nodes · {matched}{ready}/{total} ready")
+}
+
+pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme;
+    let nodes = visible_nodes(app);
+    let mut block = titled_block(title(app, nodes.len()), t);
+    if area.width >= WIDE {
+        let keys = vec![
+            Span::styled(" / filter ", t.muted),
+            Span::styled("─", t.border),
+        ];
+        block = block.title_top(Line::from(keys).right_aligned());
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if app.nodes.is_empty() {
-        return draw_empty(frame, inner, t);
-    }
-    let rows: Vec<Cells> = app.nodes.iter().map(|n| cells(n, now)).collect();
-    let widths = widths(&rows);
-    let room = usize::from(inner.width).saturating_sub(MARKER_WIDTH);
-    let shown = shown(&widths, room);
-    let hint = hidden_line(&widths, shown, area.width >= WIDE);
-    let hint_rows = u16::from(hint.is_some());
-    let rows_room = inner.height.saturating_sub(1 + hint_rows);
-    let table_height = u16::try_from(rows.len()).map_or(rows_room, |n| n.min(rows_room)) + 1;
-    let table_area = Rect {
-        height: table_height,
+    let prompt = app.typing || !app.node_filter.is_empty();
+    let body = Rect {
+        height: inner.height.saturating_sub(u16::from(prompt)),
         ..inner
     };
-    draw_table(frame, table_area, app, &rows, &widths[..shown]);
-    if rows.len() > usize::from(rows_room) {
-        draw_scrollbar(frame, area, app.selected, rows.len(), t);
+    if prompt {
+        draw_prompt(frame, inner, (&app.node_filter, app.typing), "", t);
+    }
+    if app.nodes.is_empty() {
+        return draw_empty(frame, body, app);
+    }
+    let below = draw_rows(frame, area, body, app, &nodes);
+    if nodes.is_empty() {
+        draw_empty(frame, body, app);
+    }
+    if let Some(node) = app.detail.then(|| nodes.get(app.selected)).flatten() {
+        draw_detail(frame, inner, below, node, app);
+    }
+}
+
+// The table and the line of hidden columns; gives back the first row under them.
+fn draw_rows(frame: &mut Frame, area: Rect, body: Rect, app: &App, nodes: &[&NodeRow]) -> u16 {
+    let t = &app.theme;
+    // Sized from every node, so filtering does not move the columns.
+    let all: Vec<Cells> = app.nodes.iter().map(|n| cells(n, app.now)).collect();
+    let widths = widths(&all);
+    let room = usize::from(body.width).saturating_sub(MARKER_WIDTH);
+    let shown = shown(&widths, room);
+    let hint = hidden_line(&widths, shown, area.width >= WIDE).filter(|_| !nodes.is_empty());
+    let hint_rows = u16::from(hint.is_some());
+    let rows_room = body.height.saturating_sub(1 + hint_rows);
+    let table_height = u16::try_from(nodes.len()).map_or(rows_room, |n| n.min(rows_room)) + 1;
+    let table_area = Rect {
+        height: table_height,
+        ..body
+    };
+    draw_table(frame, table_area, app, nodes, &widths[..shown]);
+    if nodes.len() > usize::from(rows_room) {
+        draw_scrollbar(frame, area, app.selected, nodes.len(), t);
     }
     let below = table_area.bottom();
     if let Some(hint) = hint {
         let hint_area = Rect {
             y: below,
             height: 1,
-            ..inner
+            ..body
         };
         frame.render_widget(
-            Line::styled(fit_text(&hint, inner.width.into()), t.muted),
+            Line::styled(fit_text(&hint, body.width.into()), t.muted),
             hint_area,
         );
     }
-    if let Some(node) = app.detail.then(|| app.nodes.get(app.selected)).flatten() {
-        draw_detail(frame, inner, below + hint_rows, node, app);
-    }
+    below + hint_rows
 }
 
-fn draw_table(frame: &mut Frame, area: Rect, app: &App, rows: &[Cells], widths: &[usize]) {
+fn draw_table(frame: &mut Frame, area: Rect, app: &App, nodes: &[&NodeRow], widths: &[usize]) {
     let t = &app.theme;
     let header = Row::new(COLUMNS[..widths.len()].iter().map(|(name, _)| *name)).style(t.muted);
-    let body = rows
+    let body = nodes
         .iter()
-        .zip(&app.nodes)
-        .map(|(cells, node)| table_row(cells, widths, status_style(node, t), t));
+        .map(|n| table_row(&cells(n, app.now), widths, status_style(n, t), t));
     let table = selectable_table(body, Some(header), widths, SPACING, t);
     let mut state = TableState::default().with_selected(Some(app.selected));
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-fn draw_empty(frame: &mut Frame, area: Rect, t: &Theme) {
-    let text = Paragraph::new(vec![
-        Line::styled("This cluster has no nodes.", t.text),
-        Line::styled("kubectl get nodes shows the same.", t.muted),
-    ])
-    .alignment(Alignment::Center);
-    frame.render_widget(text, area.centered_vertically(Constraint::Length(2)));
+fn draw_empty(frame: &mut Frame, body: Rect, app: &App) {
+    let lines = match app.nodes.is_empty() {
+        true => vec![
+            ("This cluster has no nodes.".into(), true),
+            ("kubectl get nodes shows the same.".into(), false),
+        ],
+        false => vec![
+            (
+                format!("No node name contains \"{}\".", app.node_filter),
+                true,
+            ),
+            (String::new(), false),
+            ("esc  clear the filter".into(), false),
+        ],
+    };
+    draw_message(frame, body, &lines, &app.theme);
 }
 
 fn labelled(label: &str, value: &str, width: usize, t: &Theme) -> Line<'static> {

@@ -11,7 +11,7 @@ use super::logs::selected_pod;
 use super::owner::read_of;
 use super::reports::waiting_request;
 use super::scale::open_scale;
-use super::{App, Tab, kind_state, pod_object, pods_known, visible_rows};
+use super::{App, Tab, kind_state, pod_object, pods_known, visible_nodes, visible_rows};
 use crate::delete::warnings;
 use crate::drain::takes_pods;
 use crate::evict::{Drained, Plan, Progress};
@@ -389,10 +389,8 @@ fn selected_cordon(app: &App) -> Option<Op> {
 // Its name, its uid and whether it is closed to new pods.
 fn selected_node(app: &App) -> Option<(String, String, bool)> {
     app.overview.as_ref()?;
-    let row = app
-        .nodes
-        .get(app.selected)
-        .filter(|_| app.tab == Tab::Nodes)?;
+    let rows = visible_nodes(app);
+    let row = rows.get(app.selected).filter(|_| app.tab == Tab::Nodes)?;
     let is = |n: &&Node| n.metadata.name.as_ref() == Some(&row.name);
     let node = app.node_objs.iter().find(is)?;
     let uid = node.metadata.uid.clone()?;
@@ -1893,6 +1891,68 @@ mod tests {
 
     fn sent_ok() -> OpAnswer {
         sent(true, "Done.")
+    }
+
+    // Three nodes, and only what matches `text` on screen.
+    fn on_filtered_nodes(text: &str) -> App {
+        let mut a = app(Tab::Nodes);
+        let all = ["master", "worker-1", "worker-2"].map(|name| node(name, false));
+        crate::app::apply_nodes(&mut a, KindUpdate::Listed(all.into()));
+        press(&mut a, KeyCode::Char('/'));
+        for c in text.chars() {
+            press(&mut a, KeyCode::Char(c));
+        }
+        press(&mut a, KeyCode::Enter);
+        a
+    }
+
+    // The node that `key` opened a dialog or a view for, with the uid a write is sent with.
+    fn node_of(key: char, detail: bool, text: &str) -> Option<(String, Option<String>)> {
+        use crate::app::Subject;
+        let mut a = on_filtered_nodes(text);
+        if detail {
+            press(&mut a, KeyCode::Enter);
+        }
+        press(&mut a, KeyCode::Char(key));
+        let views = [
+            a.describe_request.map(|r| (r.subject, None)),
+            a.yaml_request.map(|r| (r.subject, None)),
+        ];
+        let viewed = views.into_iter().flatten().map(|(subject, uid)| {
+            let Subject::Node { name } = subject else {
+                panic!("not a node");
+            };
+            (name, uid)
+        });
+        let asked = a.confirm.map(|c| match c.op {
+            Op::Cordon { node, uid, .. } | Op::Drain { node, uid } => (node, Some(uid)),
+            _ => panic!("another write"),
+        });
+        viewed.chain(asked).next()
+    }
+
+    #[test]
+    fn every_key_acts_on_the_node_the_filter_left_on_screen() {
+        for key in ['o', 'i', 'd', 'y'] {
+            for detail in [false, true] {
+                let (name, uid) = node_of(key, detail, "er-2").unwrap();
+                assert_eq!(name, "worker-2", "{key}, popup {detail}");
+                let wanted = "oi".contains(key).then_some("u-worker-2");
+                assert_eq!(uid.as_deref(), wanted, "{key}, popup {detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_key_acts_on_a_node_when_none_matches_the_filter() {
+        for key in ['o', 'i', 'd', 'y'] {
+            for detail in [false, true] {
+                assert_eq!(node_of(key, detail, "zzz"), None, "{key}");
+            }
+        }
+        let mut a = on_filtered_nodes("zzz");
+        press(&mut a, KeyCode::Enter);
+        assert!(!a.detail && offers_cordon(&a).is_none() && !offers_drain(&a));
     }
 
     #[test]

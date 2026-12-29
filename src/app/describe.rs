@@ -10,7 +10,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::logs::selected_pod;
 use super::search::{Search, matching_lines, next_match, step_from, step_match};
-use super::{App, Tab, entry, log_rows, pod_object, pods_known, visible_rows};
+use super::{App, Tab, entry, log_rows, pod_object, pods_known, visible_nodes, visible_rows};
 use crate::describe::{
     Describe, EventRow, KEY_WIDTH, describe_configmap, describe_cronjob, describe_daemonset,
     describe_deployment, describe_gateway_api, describe_hpa, describe_ingress, describe_job,
@@ -394,7 +394,7 @@ pub fn describe_texts(d: &Describe, events: &EventsState, namespace: &str) -> Ve
 
 fn node_subject(app: &App) -> Option<Subject> {
     let name = match app.tab {
-        Tab::Nodes => app.nodes.get(app.selected)?.name.clone(),
+        Tab::Nodes => visible_nodes(app).get(app.selected)?.name.clone(),
         Tab::Problems => {
             let f = app.problems.findings.get(app.selected)?;
             (f.kind == Kind::Node).then(|| f.name.clone())?
