@@ -18,7 +18,7 @@ Rust ve [ratatui](https://ratatui.rs) ile yazılmış, Kubernetes için bir term
 Kümenin durumunu tek bakışta ve sade bir dille gösterir. Her görünümün yanında aynı
 veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da öğrenirsiniz.
 
-> **Alfa.** v1 yapım aşamasında. k8rs kümenizi yalnızca siz onaylayınca değiştirir;
+> **Alfa.** k8rs hâlâ geliştiriliyor. Kümenizi yalnızca siz onaylayınca değiştirir;
 > `--read-only` ile hiçbir zaman değiştirmez.
 
 ![k8rs: altı sekme, filtre, describe görünümü ve yeniden başlatmadan önceki onay penceresi](img/tour.gif)
