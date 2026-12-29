@@ -162,12 +162,13 @@ impl LogView {
         (2..=LOG_STREAMS_MAX).contains(&self.targets.len())
     }
 
-    // A read of all follows the pod also when it was made again with other containers.
+    // The pod may have been made again with other containers. A read of one goes on with its own.
     fn take_targets(&mut self, fresh: Vec<LogTarget>) {
-        if fresh.is_empty() || (!self.all && fresh.len() != self.targets.len()) {
+        let same = fresh.iter().position(|t| t.name == self.target().name);
+        let others = !self.all && same.is_none() && fresh.len() != self.targets.len();
+        if fresh.is_empty() || others {
             return;
         }
-        let same = fresh.iter().position(|t| t.name == self.target().name);
         self.current = same.unwrap_or(self.current.min(fresh.len() - 1));
         self.targets = fresh;
         self.all &= self.can_all();
@@ -293,16 +294,19 @@ impl LogView {
 }
 
 // The previous run exists only for a container that has restarted. In back-off the server gives the
-// last run with and without `--previous`; the container may have gone there after this read began.
-// The way back stays, also for a pod made again.
+// last run with and without `--previous`, and once another run began the one on screen is the
+// previous one; both may have happened after this read began. The way back stays, also for a pod
+// made again.
 pub fn offers_previous(app: &App, view: &LogView) -> bool {
     let target = view.target();
-    let waits = |t: &LogTarget| t.name == target.name && t.state == RunState::Waiting;
-    let waits_now = || {
-        pod_object(app, &view.namespace, &view.pod)
-            .is_some_and(|pod| log_targets(pod).iter().any(waits))
+    let passed = |now: &LogTarget| {
+        now.name == target.name && (now.state == RunState::Waiting || now.run != target.run)
     };
-    !view.all && (view.previous || (target.restarts > 0 && !waits(target) && !waits_now()))
+    let passed_now = || {
+        pod_object(app, &view.namespace, &view.pod)
+            .is_some_and(|pod| log_targets(pod).iter().any(passed))
+    };
+    !view.all && (view.previous || (target.restarts > 0 && !passed(target) && !passed_now()))
 }
 
 // Another window is another read. A log that never was or a deleted pod has none to give, and a

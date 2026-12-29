@@ -5448,6 +5448,75 @@ mod tests {
         assert!(app.log_request.take().unwrap().spec.previous);
     }
 
+    fn set_run(app: &mut App, container: &str, run: &str, restarts: i32) {
+        set_pod(app, &[container]);
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        let web = &mut status.container_statuses.as_mut().unwrap()[0];
+        (web.container_id, web.restart_count) = (Some(run.into()), restarts);
+    }
+
+    // The previous run of the API server is then the one on screen, or, in a pod made again, none.
+    #[test]
+    fn once_another_run_began_the_previous_one_is_not_offered_until_the_next_read() {
+        for (opened, restarts) in [("web 3", 2), ("web run", 2), ("web 3", 0)] {
+            let case = format!("{opened}, then {restarts} restarts");
+            let mut app = on_logs(&[], 24);
+            set_run(&mut app, opened, "a", 1);
+            press(&mut app, 'l');
+            app.log_request = None;
+            answer(&mut app, &[]);
+            assert!(all_text(&app).contains("p previous run"), "{case}");
+            set_run(&mut app, "web run", "b", restarts);
+            let text = all_text(&app);
+            assert!(!text.contains("p previous run"), "{case}: {text}");
+            assert!(!text.contains("p shows the run"), "{case}: {text}");
+            press(&mut app, 'p');
+            assert!(app.log_request.is_none(), "{case}: p read again");
+            press(&mut app, '?');
+            let help = all_text(&app);
+            assert!(!help.contains("previous run on / off"), "{case}: {help}");
+            press(&mut app, '?');
+            press(&mut app, 'S');
+            assert!(!app.log_request.take().unwrap().spec.previous, "{case}");
+            answer(&mut app, &["new"]);
+            let offered = all_text(&app).contains("p previous run");
+            assert_eq!(offered, restarts > 0, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_read_of_one_container_takes_its_run_also_from_a_pod_made_again_with_more_of_them() {
+        let mut app = on_logs(&[], 24);
+        set_run(&mut app, "web run", "a", 1);
+        press(&mut app, 'l');
+        answer(&mut app, &["old"]);
+        set_pod(&mut app, &["log run", "web run"]);
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        let web = &mut status.container_statuses.as_mut().unwrap()[1];
+        (web.container_id, web.restart_count) = (Some("b".into()), 1);
+        assert!(!all_text(&app).contains("p previous run"));
+        press(&mut app, 'S');
+        let request = app.log_request.take().unwrap();
+        assert_eq!(request.spec.container, "web");
+        answer(&mut app, &["new"]);
+        let text = all_text(&app);
+        assert!(text.contains("p previous run"), "{text}");
+    }
+
+    #[test]
+    fn the_previous_run_on_screen_is_left_after_the_container_started_again() {
+        let mut app = on_logs(&[], 24);
+        set_run(&mut app, "web run", "a", 1);
+        keys(&mut app, "lp");
+        answer(&mut app, &["old"]);
+        set_run(&mut app, "web run", "b", 2);
+        assert!(all_text(&app).contains("p current run"));
+        press(&mut app, 'p');
+        assert!(!app.log_request.take().unwrap().spec.previous);
+        answer(&mut app, &["new"]);
+        assert!(all_text(&app).contains("p previous run"));
+    }
+
     #[test]
     fn the_end_of_the_previous_run_names_the_code_of_that_run() {
         let previous = |container: &str, last: Option<i32>| {

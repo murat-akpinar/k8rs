@@ -292,6 +292,7 @@
 - Do not say that a running container without a line has exited
 - End the previous run of a finished container with its own exit code
 - Do not offer the previous run of a container in back-off
+- Do not offer the run on screen as the previous one after a restart
 
 ### Maintenance
 
