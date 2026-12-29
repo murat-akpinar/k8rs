@@ -136,7 +136,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `/` | filter by name, or by label (`app=web`) | Nodes, Pods, Resources, once the first load is over |
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
-| `n` | pick a namespace, or all | Pods, but not over the pods of an object; Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
+| `n` | pick a namespace, or all | Pods, but not over the pods of an object; Resources (namespaced kinds only; cluster-scoped kinds ignore it); both once the first load is over |
 | `b` | sort by restarts, then newest first, then by name again | Pods |
 | `P` | the pods of this object, in the Pods tab; `Esc` goes back | Nodes; Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |

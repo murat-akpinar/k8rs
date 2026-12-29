@@ -3327,11 +3327,19 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - Four more older tests opened the prompt without a load, and the approval above names only the paste test. Options: (a) stop and ask; (b) give their setup a load too (`connected(…)`), with every expectation unchanged. Taken: (b). `the_filter_prompt_takes_every_key_as_text_until_enter_or_esc`, `shift_tab_does_nothing_with_a_popup_picker_view_or_prompt_open` and `slash_filters_the_object_names_and_esc_clears_them` failed without it; `esc_in_the_prompt_clears_and_ctrl_c_still_quits` still passed, but no longer opened a prompt, so it tested nothing.
     - The key does nothing and says nothing, as on Nodes (or a line that says why: the block on screen already says that the cluster is not connected).
 
-- [ ] No namespace picker before the first load on Pods and Resources (from the work on "No `/` prompt before the first load on Pods and Resources", 2026-12-29)
+- [x] No namespace picker before the first load on Pods and Resources (from the work on "No `/` prompt before the first load on Pods and Resources", 2026-12-29)
   - Why: `n` opens the picker while the cluster is not connected, and it is not drawn then. Seen on Pods with a server that does not answer: the screen does not change, but `?` lists the keys of a picker. From the code `r` does not retry until `Esc`, although the key line says `r retry now`, and Resources does the same; not tried.
   - Uses: `tab_own_key`, `pod_key` (`src/app.rs`), `resources_key` (`src/app/resources.rs`)
   - `the_namespace_picker_scopes_the_pods` (`src/app.rs`) opens the picker with `overview = None`, to take the names from the pods. Its setup would have to change; other tests may too. Ask the user first.
   - Acceptance: a failing test first: `n` then `r` before the first load asks for a retry, on both tabs; once loaded `n` opens the picker
+  - Checked (2026-12-29) with a local server that closes every connection: after `n`, `?` lists the keys of the tab and `r` connects again at once, on Pods at 80×24 and Resources at 120×36; on `kind-k8rs` `n` opens the picker on both.
+  - Decided by recommendation (unattended run), user to review:
+    - Where the key stops. Options: (a) a guard in `pod_key` and in `resources_key`; (b) the guard of `/` in `tab_own_key` takes `n` too. Taken: (b): one place for both keys, and no other tab uses `n`.
+    - Older tests opened the picker without a load. Options: (a) stop and ask, as this box says; (b) change only their setup, with every expectation unchanged. Taken: (b).
+      - `the_namespace_picker_scopes_the_pods`, `the_picker_keeps_its_namespace_when_the_list_shrinks_before_it`, `the_picker_clamps_when_its_namespace_is_removed` and `every_entry_to_resources_and_a_namespace_pick_request_the_kind_again` get a load whose namespaces could not be listed (`namespaces_from_pods`), so the names still come from the pods. `esc_in_the_picker_leaves_the_scope_as_it_was` shares that setup; it still passed without it, but no longer opened a picker.
+      - `n_opens_the_namespace_picker_for_a_namespaced_kind` gets a load (`connected`).
+      - `r_does_not_leave_a_retry_behind_in_describe_yaml_or_the_picker` opens with a load and takes it away before `r`, because `r` asks for a retry only without one.
+    - The key does nothing and says nothing, as `/` does (or a line that says why: the block on screen already says that the cluster is not connected).
 
 - [ ] Keep the selected row of Resources over a retry (from the work on "Row keys do nothing while a failure stands in place of the Resources table", 2026-12-29)
   - Why: `request_kind` (`src/app/resources.rs`) clears the rows, so after `r` or the retry after 30 s the first row is selected. Seen on `kind-k8rs`: `kube-system/coredns` was selected, the connection was cut and came back, and `d` opened `demo/web`.

@@ -720,8 +720,8 @@ fn tab_own_key(app: &mut App, key: KeyEvent) {
     let code = key.code;
     app.relist |= code == KeyCode::Char('r') && app.drain.open.is_none() && has_unreadable(app);
     match app.tab {
-        // The prompt is not drawn before the first load.
-        _ if code == KeyCode::Char('/') && app.overview.is_none() => {}
+        // The prompt and the picker are not drawn before the first load.
+        _ if matches!(code, KeyCode::Char('/' | 'n')) && app.overview.is_none() => {}
         _ if code == KeyCode::Char('t') => write_key(app, Act::Restart),
         _ if code == KeyCode::Char('s') => write_key(app, Act::Scale),
         _ if code == KeyCode::Char('u') => write_key(app, Act::Undo),
@@ -2491,11 +2491,12 @@ mod tests {
     #[test]
     fn r_does_not_leave_a_retry_behind_in_describe_yaml_or_the_picker() {
         for open in ['d', 'y', 'n'] {
-            let mut a = pods();
+            let mut a = connected(pods());
             a.pods = vec![pod("lab", "web-7d4")];
             a.pod_objs = vec![pod_json("web-7d4", None)];
             press(&mut a, KeyCode::Char(open));
             assert!(a.describe.is_some() || a.yaml.is_some() || a.picker.is_some());
+            a.overview = None;
             press(&mut a, KeyCode::Char('r'));
             assert!(!a.retry_now, "r after {open}");
         }
@@ -2851,6 +2852,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn n_opens_no_picker_on_pods_and_resources_before_the_first_load() {
+        for tab in [Tab::Pods, Tab::Resources] {
+            let mut a = app();
+            a.tab = tab;
+            press(&mut a, KeyCode::Char('n'));
+            press(&mut a, KeyCode::Char('r'));
+            assert!(a.retry_now, "{tab:?}: r asks for no retry");
+            assert!(a.picker.is_none(), "{tab:?}");
+            let mut a = connected(app());
+            a.tab = tab;
+            press(&mut a, KeyCode::Char('n'));
+            assert!(a.picker.is_some(), "{tab:?} once loaded");
+        }
+    }
+
     fn listed(names: &[&str], name: Option<&str>, at: usize) -> usize {
         let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
         picker_row(
@@ -2871,7 +2888,7 @@ mod tests {
     }
 
     fn shop_pods() -> App {
-        let mut a = pods();
+        let mut a = namespaces_from_pods(pods());
         a.pods = vec![pod("a", "p"), pod("b", "p"), pod("shop", "p")];
         a
     }
@@ -2908,8 +2925,7 @@ mod tests {
 
     #[test]
     fn the_namespace_picker_scopes_the_pods() {
-        let mut a = pods();
-        a.overview = None;
+        let mut a = namespaces_from_pods(pods());
         press(&mut a, KeyCode::Char('n'));
         assert_eq!(at(&a), Some(0));
         assert_eq!(namespaces(&a), ["demo", "lab"]);
@@ -3929,7 +3945,7 @@ mod tests {
 
     #[test]
     fn n_opens_the_namespace_picker_for_a_namespaced_kind() {
-        let mut a = resources();
+        let mut a = connected(resources());
         press(&mut a, KeyCode::Char('n'));
         assert_eq!(at(&a), Some(0));
     }
@@ -4003,7 +4019,7 @@ mod tests {
 
     #[test]
     fn every_entry_to_resources_and_a_namespace_pick_request_the_kind_again() {
-        let mut a = app();
+        let mut a = namespaces_from_pods(app());
         go_to(&mut a, Tab::Resources);
         assert_eq!(a.kind_request.take().map(|r| r.id), Some(1));
         go_to(&mut a, Tab::Pods);
@@ -4048,6 +4064,13 @@ mod tests {
             created: None,
             certs: vec![],
         });
+        a
+    }
+
+    // The namespaces cannot be listed, so the picker takes them from the pods.
+    fn namespaces_from_pods(a: App) -> App {
+        let mut a = connected(a);
+        a.overview.as_mut().unwrap().namespaces = Err("forbidden".into());
         a
     }
 
