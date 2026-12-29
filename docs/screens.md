@@ -3341,7 +3341,7 @@ Opens on the pod's default container: the first regular container, or, while the
 - **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.
 - **Title.** `Logs · <ns>/<pod> · container <name>`, and `· previous run` is added in the title while the previous run is shown. Where the title is too long for the stream state beside it, the names are cut with `…`; `· previous run`, `· last 5m` and `· deleted` stay whole.
 - **Following.** `f` turns follow off and on. `k`, `↑`, `g` and `Ctrl`-free scrolling upward turn follow off (`○ paused`); `G` or `f` jump to the end and turn it on. A container that is not running cannot be followed, so `f` is not offered then.
-- **Previous run.** `p` switches between the current run and the previous one (`--previous`). It is offered only when the container has restarted, and always while the previous run is shown. A finished run is not followed, so the previous view shows `○ ended`, and `f` is not offered in it.
+- **Previous run.** `p` switches between the current run and the previous one (`--previous`). It is offered only when the container has restarted and is not waiting to start again (back-off: the API server then gives the last run both with and without `--previous`), and always while the previous run is shown. A finished run is not followed, so the previous view shows `○ ended`, and `f` is not offered in it.
 - **Container picker.** `c` opens a `List` popup, offered only when the pod has more than one container (init containers count). Init containers come first and are marked `init container`; each row has its state word and symbol (`×` failing, `◷` waiting, `✓` fine, `●` running); the current one is marked `current`. `Enter` picks; the view reads that container's current run (following, if it is running).
 - **Time stamps.** `T` shows and hides the time of each line, muted, before its text, in UTC and without a fraction. It reads nothing again: the place, following and the search stay. A line that came without a time has blanks there. `/` searches the text only. The setting stays over `p`, `c` and `r` and ends with the view. While they are shown the `$` line has `--timestamps`; kubectl prints the fraction of the second too. The key line says `T time stamps` or `T hide time stamps` right after `esc close`; at 80 columns it often has no room for it.
 
@@ -3545,7 +3545,7 @@ Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 
 ╭─ Logs · lab/init-crash · container init ─────────────────────────────────────────────────────────────────── ○ ended ─╮
 │                                                                                                                      │
 │  init has printed nothing in its last run (exit code 1).                                                             │
-│  p shows the run before it.                                                                                          │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -3586,7 +3586,7 @@ The same at 80×24:
 ╭─ Logs · lab/init-crash · container init ─────────────────────────── ○ ended ─╮
 │                                                                              │
 │  init has printed nothing in its last run (exit code 1).                     │
-│  p shows the run before it.                                                  │
+│                                                                              │
 │                                                                              │
 │                                                                              │
 │     ╭─ Container ──────────────────────────────────────────────────────╮     │

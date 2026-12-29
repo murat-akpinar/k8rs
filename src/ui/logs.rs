@@ -9,7 +9,9 @@ use super::{
     SEARCH_HINTS, draw_current, draw_message, draw_prompt, draw_scrollbar, esc_label, fit_text,
     marked_line, popup_block, search_note, selectable_table, titled_block,
 };
-use crate::app::{App, LogState, LogView, end_reason, log_rows, offers_window, pod_object};
+use crate::app::{
+    App, LogState, LogView, end_reason, log_rows, offers_previous, offers_window, pod_object,
+};
 use crate::k8s::{
     ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, named_command,
 };
@@ -113,7 +115,7 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     if view.can_follow() {
         hints.push(if view.follow { "f pause" } else { "f follow" });
     }
-    if view.can_previous() {
+    if offers_previous(app, view) {
         hints.push(if view.previous {
             "p current run"
         } else {
@@ -205,7 +207,7 @@ fn frame_block<'a>(
     }
 }
 
-fn empty_text(view: &LogView) -> Vec<(String, bool)> {
+fn empty_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
     let target = view.target();
     let name = &target.name;
     let line = |text: String, main| (text, main);
@@ -236,7 +238,7 @@ fn empty_text(view: &LogView) -> Vec<(String, bool)> {
         format!("{name} has printed nothing in its last run (exit code {code})."),
         true,
     )];
-    if view.can_previous() {
+    if offers_previous(app, view) {
         lines.push(line("p shows the run before it.".into(), false));
     }
     lines
@@ -377,7 +379,9 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         LogState::Reading => Some(vec![(reading_text(view), false)]),
         LogState::NotStarted => Some(not_started_text(view)),
         LogState::Failed(failure) => Some(failure_text(view, failure)),
-        LogState::Ready(b) if b.lines().is_empty() && !view.stream_over() => Some(empty_text(view)),
+        LogState::Ready(b) if b.lines().is_empty() && !view.stream_over() => {
+            Some(empty_text(app, view))
+        }
         LogState::Ready(_) => None,
     };
     match message {

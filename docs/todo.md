@@ -3567,12 +3567,18 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Uses: `LogTarget.last_exit` (`src/k8s/logs.rs`); `exit_code` has no other use left and goes away
   - Acceptance: a failing test first: ended with 3, last exit 255, `p`: `the container exited with code 255`; one in back-off keeps the code of its last state; without a last state no code is named
 
-- [ ] Log view: a container in back-off does not promise a run before the one on screen
+- [x] Log view: a container in back-off does not promise a run before the one on screen
   - Why: found while doing the box above (2026-12-29): in back-off the API server reads the container of the last state both with and without `--previous`, so `p` shows the same run again. `empty_text` (`src/ui/logs.rs`) says "p shows the run before it." there. Seen on `kind-k8rs`: `kubectl logs --previous` of `lab/crash` and `lab/oom` in back-off reads the container of the last state; only once a container is `terminated` is that an older one.
   - Uses: `LogView.can_previous` (`src/app/logs.rs`), `RunState::Waiting` (`src/k8s/logs.rs`)
-  - Decide first (user): only the sentence goes away, or `p` is not offered in back-off either
+  - Decided (user, 2026-12-29): `p` is not offered in back-off either; the way back from an open previous run stays
   - Acceptance: a failing test first: in back-off without a line, no "p shows the run before it."; one that is `Ended` keeps it. The test `only_a_stopped_container_without_a_line_is_said_to_have_exited` expects the sentence in back-off today: changing it needs approval
   - The mockups of `lab/init-crash` in `docs/screens.md` say the same sentence and are updated with it
+
+- [ ] Log view: `p` does not show the run on screen again after the container restarted
+  - Why: found while doing the box above (2026-12-29), from reading the code, not seen live: a view keeps the run it was opened on. When the container starts again meanwhile, the previous run of the API server is the one on screen, but `p previous run` and "p shows the run before it." are still offered until `r`, `S` or another read.
+  - Uses: `offers_previous` (`src/app/logs.rs`), `LogTarget.restarts`, `LogTarget.run` (`src/k8s/logs.rs`)
+  - Decide first (user): `p` goes away until the log is read again, or it stays and only the sentence goes away
+  - Acceptance: see it on `kind-k8rs` first; then a failing test: opened on an ended run, the container starts again: no "p shows the run before it."; after another read `p` is offered again
 
 - [ ] Log view: one container ends or fails while the others go on
   - Why: after the box above, one container that cannot be read takes the others with it, and one that exits does so without a word.

@@ -149,12 +149,6 @@ impl LogView {
         &self.targets[self.current]
     }
 
-    // The previous run exists only for a container that has restarted. A pod made again has none, but
-    // the way back from it stays.
-    pub fn can_previous(&self) -> bool {
-        !self.all && (self.previous || self.target().restarts > 0)
-    }
-
     // A 403 does not fix itself, so it never offers another try.
     pub fn can_retry(&self) -> bool {
         matches!(&self.state, LogState::Failed(f) if f.kind != ApiFailure::Denied)
@@ -296,6 +290,19 @@ impl LogView {
             others,
         })
     }
+}
+
+// The previous run exists only for a container that has restarted. In back-off the server gives the
+// last run with and without `--previous`; the container may have gone there after this read began.
+// The way back stays, also for a pod made again.
+pub fn offers_previous(app: &App, view: &LogView) -> bool {
+    let target = view.target();
+    let waits = |t: &LogTarget| t.name == target.name && t.state == RunState::Waiting;
+    let waits_now = || {
+        pod_object(app, &view.namespace, &view.pod)
+            .is_some_and(|pod| log_targets(pod).iter().any(waits))
+    };
+    !view.all && (view.previous || (target.restarts > 0 && !waits(target) && !waits_now()))
 }
 
 // Another window is another read. A log that never was or a deleted pod has none to give, and a
@@ -507,6 +514,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         .as_ref()
         .is_some_and(|v| end_reason(app, v).is_some_and(|r| r.can_resume()));
     let can_window = app.log.as_ref().is_some_and(|v| offers_window(app, v));
+    let can_previous = app.log.as_ref().is_some_and(|v| offers_previous(app, v));
     let Some(view) = app.log.as_mut() else { return };
     if let Some(at) = view.picker {
         return picker_key(app, code, at);
@@ -528,7 +536,7 @@ pub fn log_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('S') if can_window => restart(app, |v| v.window = v.window.next()),
         KeyCode::Char('n') => step_match(app, true),
         KeyCode::Char('N') => step_match(app, false),
-        KeyCode::Char('p') if view.can_previous() => restart(app, |v| v.previous = !v.previous),
+        KeyCode::Char('p') if can_previous => restart(app, |v| v.previous = !v.previous),
         KeyCode::Char('c') if view.can_pick() => view.picker = Some(view.picked_row()),
         KeyCode::Char('r') if view.can_retry() || can_resume => restart(app, |_| {}),
         _ => {}

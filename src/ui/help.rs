@@ -8,8 +8,8 @@ use super::{WIDE, height, title, titled_block};
 use crate::app::{
     App, LogView, Report, Search, Subject, Tab, end_reason, entry, is_protected, kind_failed,
     offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
-    offers_restart, offers_scale, offers_shell, offers_undo, offers_writes, selected_subject,
-    table_len, takes_undo,
+    offers_previous, offers_restart, offers_scale, offers_shell, offers_undo, offers_writes,
+    selected_subject, table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -234,10 +234,7 @@ fn log_keys(app: &App, view: &LogView) -> Keys {
     let mut keys = vec![close_key(&view.search)];
     keys.extend(search_keys(&view.search, view.has_lines()));
     keys.extend(view.can_follow().then_some(("f", "follow on / off")));
-    keys.extend(
-        view.can_previous()
-            .then_some(("p", "previous run on / off")),
-    );
+    keys.extend(offers_previous(app, view).then_some(("p", "previous run on / off")));
     keys.extend(view.can_pick().then_some(("c", "pick container")));
     keys.extend(view.can_retry().then_some(("r", "try again")));
     keys.extend(resume.then_some(("r", "resume the log")));

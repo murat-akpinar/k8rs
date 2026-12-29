@@ -5384,21 +5384,77 @@ mod tests {
         let text = empty("web wait");
         let wanted = "web has printed nothing in its last run (exit code 255).";
         assert!(text.contains(wanted), "in back-off: {text}");
-        assert!(text.contains("p shows the run before it."), "{text}");
+        assert!(!text.contains("p shows the run before it."), "{text}");
         let text = empty("web 3");
         let wanted = "web has printed nothing in its last run (exit code 3).";
         assert!(text.contains(wanted), "ended: {text}");
+        assert!(text.contains("p shows the run before it."), "{text}");
         let text = empty("web run");
         let wanted = "web has not printed anything yet.";
         assert!(text.contains(wanted), "running: {text}");
         assert!(!text.contains("exit code"), "{text}");
     }
 
+    fn back_off(app: &mut App) {
+        set_pod(app, &["web wait"]);
+        container_restarted(app);
+        last_run_exited(app, 255);
+    }
+
+    // In back-off the API server gives the last run both with and without `--previous`.
+    #[test]
+    fn in_back_off_the_previous_run_is_not_offered() {
+        for opened in ["web wait", "web 3", "web run"] {
+            let mut app = on_logs(&[], 24);
+            set_pod(&mut app, &[opened]);
+            container_restarted(&mut app);
+            last_run_exited(&mut app, 255);
+            press(&mut app, 'l');
+            app.log_request = None;
+            answer(&mut app, &[]);
+            back_off(&mut app);
+            let text = all_text(&app);
+            assert!(!text.contains("p previous run"), "{opened}: {text}");
+            assert!(!text.contains("p shows the run"), "{opened}: {text}");
+            press(&mut app, 'p');
+            assert!(app.log_request.is_none(), "{opened}: p read again");
+            press(&mut app, '?');
+            let help = all_text(&app);
+            assert!(!help.contains("previous run on / off"), "{opened}: {help}");
+        }
+    }
+
+    #[test]
+    fn the_previous_run_is_left_in_back_off_and_offered_again_after_it() {
+        let mut app = on_logs(&[], 24);
+        set_pod(&mut app, &["web run"]);
+        container_restarted(&mut app);
+        keys(&mut app, "lp");
+        answer(&mut app, &["old"]);
+        back_off(&mut app);
+        assert!(all_text(&app).contains("p current run"));
+        press(&mut app, 'p');
+        assert!(!app.log_request.take().unwrap().spec.previous);
+        answer(&mut app, &["last"]);
+        press(&mut app, 'p');
+        assert!(app.log_request.is_none());
+        set_pod(&mut app, &["web 3"]);
+        container_restarted(&mut app);
+        press(&mut app, 'S');
+        assert!(!app.log_request.take().unwrap().spec.previous);
+        answer(&mut app, &["new"]);
+        assert!(all_text(&app).contains("p previous run"));
+        press(&mut app, 'p');
+        assert!(app.log_request.take().unwrap().spec.previous);
+    }
+
     #[test]
     fn the_end_of_the_previous_run_names_the_code_of_that_run() {
         let previous = |container: &str, last: Option<i32>| {
             let mut app = on_logs(&[], 24);
-            set_pod(&mut app, &[container]);
+            let backs_off = container == "web wait";
+            // In back-off `p` is not offered: the run before was opened while it still ran.
+            set_pod(&mut app, &[if backs_off { "web run" } else { container }]);
             container_restarted(&mut app);
             if let Some(code) = last {
                 last_run_exited(&mut app, code);
@@ -5406,6 +5462,9 @@ mod tests {
             press(&mut app, 'l');
             press(&mut app, 'p');
             assert!(app.log_request.as_ref().unwrap().spec.previous);
+            if backs_off {
+                back_off(&mut app);
+            }
             answer(&mut app, &["bye"]);
             all_text(&app)
         };

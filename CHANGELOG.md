@@ -291,6 +291,7 @@
 - Say that a followed container in back-off exited
 - Do not say that a running container without a line has exited
 - End the previous run of a finished container with its own exit code
+- Do not offer the previous run of a container in back-off
 
 ### Maintenance
 
