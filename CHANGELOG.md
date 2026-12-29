@@ -57,6 +57,7 @@
 - Build k8rs in release mode in both READMEs
 - Name edit among the changes in the Turkish README
 - Record that k8rs does not renew the kubeconfig certificate
+- Correct the shell and forward keys in four mockups
 
 ### Features
 

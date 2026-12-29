@@ -4413,7 +4413,7 @@ A pod without one, 80×24:
 │ la│    $ kubectl logs crash -n lab --previous                            │o)…│
 │ la│    shows why the last run crashed                                    │o)…│
 │ la├──────────────────────────────────────────────────────────────────────┤o)…│
-│ la│  l logs     d describe   y YAML    e shell   w forward a port        │o)…│
+│ la│  l logs     d describe   y YAML    w forward a port                  │o)…│
 │ la│  Delete  delete this pod                                             │  …│
 │ la╰────────────────────────────────────────────────────────── esc close ─╯o)…│
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -4434,7 +4434,7 @@ Problems: the pod keys above on a finding that has a pod, and `u` when going bac
 │  Owner      Deployment lab/web · revision 2, the newest              │
 ├──────────────────────────────────────────────────────────────────────┤
 │  u go back to revision 1 (busybox:1.36.1)                            │
-│  l logs     d describe   y YAML    e shell   w forward a port        │
+│  l logs     d describe   y YAML                                      │
 │  t restart  s scale      m edit    on the Deployment lab/web         │
 │  Delete  delete this pod                                             │
 ╰────────────────────────────────────────────────────────── esc close ─╯
@@ -4476,9 +4476,9 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       bad-image            ╭─ Keys ─────────────────────────────────────────────╮                                │
 │ lab       bad-name             │                                                    │                                │
 │ lab       broken-job-svvrd     │  Everywhere                                        │                                │
-│ lab       chatty               │  1-6 · Tab         switch tab                      │                                │
+│▶lab       chatty               │  1-6 · Tab         switch tab                      │                                │
 │ lab       clean-exit           │  j k · ↑ ↓ · g G   move · first / last row         │                                │
-│▶lab       crash                │  x                 switch context                  │                                │
+│ lab       crash                │  x                 switch context                  │                                │
 │ lab       db-0                 │  r                 try again after a failure       │                                │
 │ lab       http                 │  ? · q             help · quit                     │                                │
 │ lab       init-crash           │                                                    │                                │
@@ -4515,9 +4515,9 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       b│  j k · ↑ ↓ · g G   move · first / last row         │           …│
 │ lab       b│  x                 switch context                  │           …│
 │ lab       b│  r                 try again after a failure       │           …│
-│ lab       c│  ? · q             help · quit                     │ (19h ago) …│
+│▶lab       c│  ? · q             help · quit                     │ (19h ago) …│
 │ lab       c│  On Pods                                           │84 (4m ago)…│
-│▶lab       c│  Enter             open detail                     │84 (3m ago)…│
+│ lab       c│  Enter             open detail                     │84 (3m ago)…│
 │ lab       d│  Esc               close popup / clear filter      │ (19h ago) …│
 │ lab       h│  / · n             filter · pick namespace, or all │ (19h ago) …│
 │ lab       i│  l                 logs of the selected pod        │86 (6m ago)…│
