@@ -3917,6 +3917,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sort_is_named_in_the_title_and_in_the_command_before_the_filter() {
+        let age = "--sort-by=.metadata.creationTimestamp";
+        let restarts = "--sort-by='.status.containerStatuses[0].restartCount'";
+        let mut app = on_pods();
+        for (title, flag) in [(" · by restarts", restarts), (" · newest first", age)] {
+            press(&mut app, 'b');
+            for (w, h) in [(120, 36), (80, 24)] {
+                let rows = screen(w, h, &app);
+                let want = format!("╭─ Pods · all namespaces · 3{title} ─");
+                assert!(rows[3].starts_with(&want), "{}", rows[3]);
+            }
+            app.scope = Some("demo".into());
+            app.filter = "web".into();
+            let row = &screen(80, 24, &app)[3];
+            let want = format!("╭─ Pods · namespace demo · 1 of 2 match{title} ─");
+            assert!(row.starts_with(&want), "{row}");
+            let list = format!("kubectl get pods -n demo {flag}");
+            assert_eq!(command(&app), format!("{list} | grep -i web"));
+            app.filter = "app=web".into();
+            assert_eq!(command(&app), format!("{list} -l app=web"));
+            (app.scope, app.filter) = (None, String::new());
+            assert_eq!(command(&app), format!("kubectl get pods -A {flag}"));
+        }
+        press(&mut app, 'b');
+        assert_eq!(command(&app), "kubectl get pods -A");
+        assert!(screen(120, 36, &app)[3].starts_with("╭─ Pods · all namespaces · 3 ──"));
+    }
+
+    #[test]
+    fn a_pods_title_that_is_too_long_is_cut_before_the_keys() {
+        let mut app = on_pods();
+        app.scope = Some("n".repeat(63));
+        app.filter = "web".into();
+        press(&mut app, 'b');
+        let row = &screen(120, 36, &app)[3];
+        assert!(
+            row.contains("… ") && row.ends_with(" / filter · n namespace ─╮"),
+            "{row}"
+        );
+        let row = &screen(80, 24, &app)[3];
+        assert!(row.ends_with("… ╮") || row.ends_with("… ─╮"), "{row}");
+    }
+
+    #[test]
     fn filter_prompt_counts_matches_and_greps_in_the_command() {
         let mut app = on_pods();
         app.typing = true;

@@ -28,6 +28,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | hide-in-message | src/k8s.rs |
 | shell-command | src/k8s/command.rs |
 | label-filter | src/k8s/label_filter.rs |
+| pod-sort | src/app.rs |
 | kubeconfig-certs | src/certs.rs |
 | pod-groups | src/k8s.rs |
 | node-row | src/k8s/nodes.rs |
@@ -165,7 +166,7 @@ Look here before writing something new. If something already does the job, don't
 | list a resource page by page, one page held at a time (`for_each_page`) | src/k8s.rs |
 | a `kubectl` command with object names and flags, for the `$` line (`named_command`): a name is quoted when a shell (bash, zsh or fish) would read more than a name in it, and the names go after `--` when one starts with `-`; CSR, PodDisruptionBudget and RBAC names need not be DNS names; the same for a list and its `/` filter (`filtered_command`); all are a `ShellCommand`, the only thing `draw_command` takes: fixed text (`From<&'static str>`, `then`) or a quoted part (`word`, `namespace`), never a `String` | src/k8s/command.rs |
 | the namespace picker's highlighted row in the current list, by name and clamped when the name is gone (`Picker`, `picker_row`); the pickers key and draw code both resolve through it | src/app.rs, src/ui/pods.rs |
-| the `/` filter of Pods, Nodes and Resources: a label filter as `kubectl -l` with a `=`, else a case-insensitive part of the name (`RowFilter`, `name_matches`), its `$` line (`filtered_list`), the labels of a row to match (`bounded_labels`), its prompt and its empty list (`draw_filter_prompt`, `no_match_lines`); the rows on screen after scope and filter (`visible_pods`, `visible_nodes`, `visible_rows`), which `App.selected` counts, so a key never indexes `App.pods`, `App.nodes` or `Resources.rows` with it; how many rows the open tab's table has (`table_len`) | src/app.rs, src/app/resources.rs, src/k8s/label_filter.rs, src/ui.rs |
+| the `/` filter of Pods, Nodes and Resources: a label filter as `kubectl -l` with a `=`, else a case-insensitive part of the name (`RowFilter`, `name_matches`), its `$` line (`filtered_list`), the labels of a row to match (`bounded_labels`), its prompt and its empty list (`draw_filter_prompt`, `no_match_lines`); the rows on screen after scope, filter and, for pods, sort (`visible_pods`, `visible_nodes`, `visible_rows`), which `App.selected` counts, so a key never indexes `App.pods`, `App.nodes` or `Resources.rows` with it; how many rows the open tab's table has (`table_len`) | src/app.rs, src/app/resources.rs, src/k8s/label_filter.rs, src/ui.rs |
 | watch a kind (LIST once, then changes; a new LIST after a failed reconnect, decision 011) into a channel (`watch_kind`); fold an update into sorted rows (`apply_update`), whole objects by namespace and name (`by_key`); the same for a store that shows its failure, which only a new LIST clears (`apply_watched`); an always-on store's watch, forwarded with its epoch (`watch_store`, listed in `start_watchers`) | src/k8s/watch.rs, src/main.rs |
 | the findings of one pod (`findings_of`), and the count of running pods (`running_pods`) | src/app.rs |
 | popup block with a key hint in its bottom border (`popup_block`), a detail popup with its keys under a rule (`PopupText`, `fit_popup`, `popup_chrome`, `draw_popup`), `▶` selectable table (`selectable_table`), table scrollbar (`draw_scrollbar`) | src/ui.rs |

@@ -171,6 +171,7 @@
 - Filter the nodes by name
 - Filter pods and nodes by label
 - Filter the Resources tables by label
+- Sort the pods by restarts or age
 
 ### Fixes
 

@@ -1429,6 +1429,30 @@ mod tests {
         assert_eq!(asked.as_deref(), Some("web"));
     }
 
+    #[test]
+    fn delete_acts_on_the_highlighted_pod_of_a_sorted_list() {
+        for detail in [false, true] {
+            let mut a = app(Tab::Pods);
+            let all = [("api", 0), ("db", 7), ("web", 3)].map(|(name, restarts)| {
+                let mut p = pod(name, "apps/v1", "ReplicaSet", name);
+                p.metadata.uid = Some(format!("pod-{name}"));
+                p.status = from_value(json!({"phase": "Running", "containerStatuses": [{
+                    "name": "c", "image": "", "imageID": "", "ready": true,
+                    "restartCount": restarts}]}))
+                .unwrap();
+                p
+            });
+            apply_pods(&mut a, KindUpdate::Listed(all.into()));
+            press(&mut a, KeyCode::Char('b'));
+            if detail {
+                press(&mut a, KeyCode::Enter);
+            }
+            press(&mut a, KeyCode::Delete);
+            let asked = a.confirm.map(|c| c.op.object().name.to_owned());
+            assert_eq!(asked.as_deref(), Some("db"), "popup {detail}");
+        }
+    }
+
     fn can_delete() -> OpAnswer {
         OpAnswer::Checked(Ok(Checked {
             approval: None,

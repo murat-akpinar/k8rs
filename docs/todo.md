@@ -3080,7 +3080,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A name without a match keeps its one line, `No name contains "zzz".`, without `esc  clear the filter` (or the lines of Pods for both: this box is about labels, and `No row name contains` reads worse).
     - An unfinished text on Events keeps `--sort-by` before `| grep`, as a name does (or no `--sort-by`: then the rows would come in another order).
 
-- [ ] Sort the pods by restarts or age
+- [x] Sort the pods by restarts or age
   - Why: "what restarts most" and "what is new" are the two questions a long pod list is read for.
   - Uses: `visible_pods`, `pod_key`, `row_keys`, `keeping_selection` (`src/app.rs`); `PodRow.restarts: i32`, `last_restart`, `created` (`src/k8s/pods.rs:48-60`); `title`, `command` (`src/ui/pods.rs`)
   - Produces: `enum PodSort { Name, Restarts, Age }` (`Default` = `Name`), `App.pod_sort`, `sort_pods(rows: &mut [&PodRow], by: PodSort)`, called only in `visible_pods`; marker `pod-sort`
@@ -3094,7 +3094,15 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: undone by a third `b` and by a context switch; with a sort on, `l`, `d`, `Delete` and `Enter` act on the pod of the highlighted row; an update that moves the selected pod keeps it selected; `b` does nothing in the popup and is text in the prompt
   - Acceptance: both `$` lines run on `kind-k8rs`, also with a pod that has no `containerStatuses`; what kubectl does there is written into `docs/screens.md`; `tui-snapshot` of both
   - security-reviewer (which pod a write acts on)
-  - Decided by recommendation (unattended run), user to review: one key that goes round (or one key per column, as k9s: two more keys); the interesting end first, not kubectl's order
+  - Checked on `kind-k8rs` (2026-12-29): both `$` lines end with exit code 0, also with a label, with `| grep` and for `shop/worker` alone, which has no `containerStatuses`; kubectl puts such a pod first. `lab/init-crash` counts as 0 there, because its 817 restarts are those of an init container.
+  - Decided by recommendation (unattended run), user to review:
+    - One key that goes round (or one key per column, as k9s: two more keys).
+    - The interesting end first, not kubectl's order (or kubectl's: then the pods the sort is for stand at the bottom).
+    - Restarts are the number of the RESTARTS column, all containers and, while they run, init containers (or the first container only, as the `$` line: then `lab/init-crash` with 817 would stand among the zeros). `docs/screens.md` names the difference.
+    - `b` does nothing before the first load, as `/` on Nodes (or it sets the order unseen: the list would then come up sorted without a visible key press).
+    - A title too long for the table is cut with `…` before the key names, as in Resources (or drop the key names: but they are what a new user looks for). Before, a long namespace with a filter could already run into them.
+    - At 80 columns the restarts command fills the `$` line, and a filter after it is not seen (or a shorter field: there is none). The prompt row still shows the filter.
+    - `b` is named in both READMEs and in `docs/screens.md`, not yet in the key line or the help: only "Name the new keys" may change the tests that hold them.
 
 - [ ] From a workload or a Service to its pods
   - Why: "which pods are these?" now needs a look at the selector and a filter typed by hand.

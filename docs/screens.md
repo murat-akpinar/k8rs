@@ -137,6 +137,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `/` | search the text, or change the search text | log view with lines, describe or YAML view once the object is there |
 | `n` `N` | next / previous line with a match | log, describe or YAML view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
+| `b` | sort by restarts, then newest first, then by name again | Pods |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
@@ -513,7 +514,7 @@ The same at 80×24:
 
 ## Pods (tab 3)
 
-Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, RESTARTS, AGE. In a single namespace the NAMESPACE column stays, so the layout does not shift. STATUS is coloured: ok for Running, warn for Pending, error for failing statuses, muted for Completed. Rows are sorted like kubectl: namespace, then name.
+Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, RESTARTS, AGE. In a single namespace the NAMESPACE column stays, so the layout does not shift. STATUS is coloured: ok for Running, warn for Pending, error for failing statuses, muted for Completed. Rows are sorted like kubectl: namespace, then name, until `b` sorts them (Sort).
 
 ```text
  ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
@@ -795,6 +796,129 @@ No pod has the label, and a text without a key, 80×24:
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -A | grep -i '=web'                          kubectl parity
   type to filter  ⏎ keep filter  esc clear  ↑↓ move
+```
+
+### Sort (`b`)
+
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** `b` goes round on Pods: by restarts, newest first, by name again. The title names the order, and nothing for the name.
+
+- By restarts: the most first, then the latest restart, then namespace and name. Newest first: by creation time, a pod without one last, then namespace and name.
+- `b` goes to the first row. After that the selected pod stays selected, wherever an update moves it.
+- The order stays when the tab, the namespace or the filter changes; a context switch takes it back to the name.
+- A title too long for the table is cut with `…` before `/ filter · n namespace`.
+- The `$` line sorts by the same field, but **kubectl sorts the other way round**: fewest restarts first, oldest first. It has no option for the reverse. Pods that are equal come in no fixed order there.
+- **By restarts kubectl counts the first container only**, and no init container; k8rs sorts by the number in RESTARTS. So `lab/init-crash` (817 restarts of its init container) stands among the pods with 0 in kubectl (checked on `kind-k8rs`, 2026-12-29).
+- A pod without `containerStatuses`, such as `shop/worker`, which waits for a node, is no error in kubectl (exit code 0): it comes first, before the pods with 0, also when it is the only one in the list.
+- At 80 columns the command by restarts fills the `$` line, so the filter after it is cut off.
+
+By restarts, 120×36 (the rows below are left out here) and 80×24:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 33 · by restarts ────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE          NAME                                       READY STATUS                     RESTARTS         AGE  ▲
+│▶demo               api                                        0/1   CrashLoopBackOff           1644 (2m21s ago) 12d  █
+│ lab                unhealthy                                  0/1   CrashLoopBackOff           1408 (52s ago)   4d17h█
+│ lab                killed                                     0/1   CrashLoopBackOff           869 (3m42s ago)  4d17h█
+│ lab                clean-exit                                 0/1   CrashLoopBackOff           867 (4m13s ago)  4d17h█
+│ lab                stopped                                    0/1   Error                      867 (5m25s ago)  4d17h█
+│ lab                oom                                        0/1   CrashLoopBackOff           865 (3m52s ago)  4d17h█
+│ lab                init-crash                                 0/1   Init:CrashLoopBackOff      817 (2m30s ago)  4d17h█
+│ lab                crash                                      0/1   CrashLoopBackOff           285 (4m12s ago)  2d16h█
+│ local-path-storage local-path-provisioner-75f7fc7dc5-nhzbc    1/1   Running                    15 (4h29m ago)   12d  █
+│ kube-system        coredns-559f6c778d-5rd7p                   1/1   Running                    11 (4h29m ago)   12d  █
+│ kube-system        coredns-559f6c778d-m6j58                   1/1   Running                    11 (4h29m ago)   12d  █
+│ kube-system        kindnet-447qh                              1/1   Running                    11 (4h29m ago)   12d  █
+│ kube-system        kube-controller-manager-k8rs-control-plane 1/1   Running                    11 (4h29m ago)   12d  ║
+│ kube-system        kube-proxy-svrhq                           1/1   Running                    11 (4h29m ago)   12d  ║
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A --sort-by='.status.containerStatuses[0].restartCount'                             kubectl parity
+  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 33 · by restarts ───────────────────────────────────╮
+│ NAMESPACE    NAME       READY STATUS                   RESTARTS         AGE  ▲
+│▶demo         api        0/1   CrashLoopBackOff         1644 (2m21s ago) 12d  █
+│ lab          unhealthy  0/1   CrashLoopBackOff         1408 (52s ago)   4d17h█
+│ lab          killed     0/1   CrashLoopBackOff         869 (3m42s ago)  4d17h█
+│ lab          clean-exit 0/1   CrashLoopBackOff         867 (4m13s ago)  4d17h█
+│ lab          stopped    0/1   Error                    867 (5m25s ago)  4d17h█
+│ lab          oom        0/1   CrashLoopBackOff         865 (3m52s ago)  4d17h║
+│ lab          init-crash 0/1   Init:CrashLoopBackOff    817 (2m30s ago)  4d17h║
+│ lab          crash      0/1   CrashLoopBackOff         285 (4m12s ago)  2d16h║
+│ local-path-… local-pat… 1/1   Running                  15 (4h29m ago)   12d  ║
+│ kube-system  coredns-5… 1/1   Running                  11 (4h29m ago)   12d  ║
+│ kube-system  coredns-5… 1/1   Running                  11 (4h29m ago)   12d  ║
+│ kube-system  kindnet-4… 1/1   Running                  11 (4h29m ago)   12d  ║
+│ kube-system  kube-cont… 1/1   Running                  11 (4h29m ago)   12d  ║
+│ kube-system  kube-prox… 1/1   Running                  11 (4h29m ago)   12d  ║
+│ kube-system  kube-sche… 1/1   Running                  11 (4h29m ago)   2d16h▼
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A --sort-by='.status.containerStatuses[0].restartCount'
+  l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit
+```
+
+Newest first, the same two sizes:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 33 · newest first ───────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE          NAME                                       READY STATUS                     RESTARTS         AGE  ▲
+│▶lab                web-694d96cbdc-54k2b                       1/1   Running                    1 (4h29m ago)    17h  █
+│ lab                web-694d96cbdc-87lkf                       1/1   Running                    1 (4h29m ago)    17h  █
+│ kube-system        etcd-k8rs-control-plane                    1/1   Running                    1 (4h29m ago)    17h  █
+│ kube-system        kube-apiserver-k8rs-control-plane          1/1   Running                    1 (4h29m ago)    17h  █
+│ kube-system        kube-scheduler-k8rs-control-plane          1/1   Running                    11 (4h29m ago)   2d16h█
+│ lab                crash                                      0/1   CrashLoopBackOff           285 (4m13s ago)  2d16h█
+│ lab                db-0                                       1/1   Running                    3 (4h29m ago)    2d20h█
+│ lab                bad-volume                                 0/1   ContainerCreating          0                2d21h█
+│ demo               web-55f4595f4b-zj4rx                       1/1   Running                    3 (4h29m ago)    2d22h█
+│ demo               web-55f4595f4b-jwhqn                       1/1   Running                    3 (4h29m ago)    2d22h█
+│ lab                with-volume                                1/1   Running                    5 (4h29m ago)    4d17h█
+│ lab                broken-job-svvrd                           0/1   Error                      0                4d17h█
+│ lab                bad-config                                 0/1   CreateContainerConfigError 0                4d17h║
+│ lab                bad-image                                  0/1   ImagePullBackOff           0                4d17h║
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A --sort-by=.metadata.creationTimestamp                                             kubectl parity
+  l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 33 · newest first ──────────────────────────────────╮
+│ NAMESPACE    NAME       READY STATUS                   RESTARTS         AGE  ▲
+│▶lab          web-694d9… 1/1   Running                  1 (4h29m ago)    17h  █
+│ lab          web-694d9… 1/1   Running                  1 (4h29m ago)    17h  █
+│ kube-system  etcd-k8rs… 1/1   Running                  1 (4h29m ago)    17h  █
+│ kube-system  kube-apis… 1/1   Running                  1 (4h29m ago)    17h  █
+│ kube-system  kube-sche… 1/1   Running                  11 (4h29m ago)   2d16h█
+│ lab          crash      0/1   CrashLoopBackOff         285 (4m13s ago)  2d16h║
+│ lab          db-0       1/1   Running                  3 (4h29m ago)    2d20h║
+│ lab          bad-volume 0/1   ContainerCreating        0                2d21h║
+│ demo         web-55f45… 1/1   Running                  3 (4h29m ago)    2d22h║
+│ demo         web-55f45… 1/1   Running                  3 (4h29m ago)    2d22h║
+│ lab          with-volu… 1/1   Running                  5 (4h29m ago)    4d17h║
+│ lab          broken-jo… 0/1   Error                    0                4d17h║
+│ lab          bad-config 0/1   CreateContainerConfigErr 0                4d17h║
+│ lab          bad-image  0/1   ImagePullBackOff         0                4d17h║
+│ lab          bad-name   0/1   InvalidImageName         0                4d17h▼
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl get pods -A --sort-by=.metadata.creationTimestamp     kubectl parity
+  l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit
 ```
 
 ## Problems (tab 4)

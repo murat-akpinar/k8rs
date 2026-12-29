@@ -6,13 +6,14 @@ use ratatui::widgets::TableState;
 use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Row};
 
 use super::problems::{sentence, wrap};
+use super::resources::TITLE_FRAME;
 use super::{
     MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
     fit_popup, fit_text, format_age, height, no_match_lines, popup_block, popup_chrome,
     selectable_table, titled_block,
 };
 use crate::app::{
-    App, Picker, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
+    App, Picker, PodSort, findings_of, in_scope, namespaces, owner_text, picker_row, pod_object,
     visible_pods,
 };
 use crate::k8s::{Health, PodRow, ShellCommand, filtered_list, named_command};
@@ -98,7 +99,22 @@ fn title(app: &App, shown: usize, total: usize) -> String {
     } else {
         format!("{shown} of {total} match")
     };
-    format!("Pods · {} · {count}", scope_text(app.scope.as_deref()))
+    let sort = match app.pod_sort {
+        PodSort::Name => "",
+        PodSort::Restarts => " · by restarts",
+        PodSort::Age => " · newest first",
+    };
+    let scope = scope_text(app.scope.as_deref());
+    format!("Pods · {scope} · {count}{sort}")
+}
+
+// kubectl sorts the other way round, and by the first container only (docs/screens.md).
+fn sort_flag(by: PodSort) -> &'static str {
+    match by {
+        PodSort::Name => "",
+        PodSort::Restarts => " --sort-by='.status.containerStatuses[0].restartCount'",
+        PodSort::Age => " --sort-by=.metadata.creationTimestamp",
+    }
 }
 
 pub(super) fn command(app: &App) -> ShellCommand {
@@ -111,7 +127,7 @@ pub(super) fn command(app: &App) -> ShellCommand {
                 None => "kubectl get pods -A".into(),
                 scope => ShellCommand::from("kubectl get pods").namespace(scope),
             };
-            filtered_list(base, &app.filter)
+            filtered_list(base.then(sort_flag(app.pod_sort)), &app.filter)
         }
     }
 }
@@ -119,12 +135,13 @@ pub(super) fn command(app: &App) -> ShellCommand {
 pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp) {
     let t = &app.theme;
     let pods = visible_pods(app);
-    let mut block = titled_block(title(app, pods.len(), in_scope(app).count()), t);
-    if area.width >= WIDE {
-        let keys = vec![
-            Span::styled(" / filter · n namespace ", t.muted),
-            Span::styled("─", t.border),
-        ];
+    let hint = (area.width >= WIDE).then_some(" / filter · n namespace ");
+    let reserved = hint.map_or(0, |text| text.chars().count() + 1);
+    let room = usize::from(area.width).saturating_sub(TITLE_FRAME + reserved);
+    let title = title(app, pods.len(), in_scope(app).count());
+    let mut block = titled_block(fit_text(&title, room), t);
+    if let Some(text) = hint {
+        let keys = vec![Span::styled(text, t.muted), Span::styled("─", t.border)];
         block = block.title_top(Line::from(keys).right_aligned());
     }
     let inner = block.inner(area);

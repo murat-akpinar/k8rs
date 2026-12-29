@@ -147,6 +147,15 @@ const MAX_FILTER: usize = 253;
 const MAX_LABEL_FILTER: usize = 1024;
 pub const RETRY_SECONDS: u64 = 30;
 
+// The order of the Pods tab; `Name` is kubectl's own, by namespace and name.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum PodSort {
+    #[default]
+    Name,
+    Restarts,
+    Age,
+}
+
 // `name` is the highlighted namespace (`None` = all), so a list that changes under the
 // picker moves the highlight with the name; `at` is the row it was last on.
 pub struct Picker {
@@ -236,6 +245,7 @@ pub struct App {
     pub relist: bool,
     pub scope: Option<String>,
     pub filter: String,
+    pub pod_sort: PodSort,
     pub node_filter: String,
     pub typing: bool,
     pub picker: Option<Picker>,
@@ -356,11 +366,40 @@ pub fn in_scope(app: &App) -> impl Iterator<Item = &PodRow> {
         .filter(move |p| scope.is_none_or(|ns| ns == p.namespace))
 }
 
+// --- START FEATURE: pod-sort ---
+// `App.selected` counts the sorted rows, and a write acts on the selected one: sort nowhere else.
+fn sort_pods(rows: &mut [&PodRow], by: PodSort) {
+    let by_name = |a: &PodRow, b: &PodRow| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name));
+    match by {
+        // `App.pods` has this order already.
+        PodSort::Name => {}
+        PodSort::Restarts => rows.sort_by(|a, b| {
+            let most = (b.restarts, b.last_restart).cmp(&(a.restarts, a.last_restart));
+            most.then_with(|| by_name(a, b))
+        }),
+        PodSort::Age => {
+            rows.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| by_name(a, b)));
+        }
+    }
+}
+
+fn sort_key(app: &mut App) {
+    app.pod_sort = match app.pod_sort {
+        PodSort::Name => PodSort::Restarts,
+        PodSort::Restarts => PodSort::Age,
+        PodSort::Age => PodSort::Name,
+    };
+    app.selected = 0;
+}
+// --- END FEATURE: pod-sort ---
+
 pub fn visible_pods(app: &App) -> Vec<&PodRow> {
     let filter = RowFilter::of(&app.filter);
-    in_scope(app)
+    let mut rows: Vec<&PodRow> = in_scope(app)
         .filter(|p| filter.takes(&p.name, &p.labels))
-        .collect()
+        .collect();
+    sort_pods(&mut rows, app.pod_sort);
+    rows
 }
 
 // The rows of Nodes; `App.selected` counts these, so no key may index `App.nodes` with it.
@@ -849,6 +888,7 @@ fn pod_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => open_yaml(app),
         KeyCode::Char('/') => app.typing = true,
         KeyCode::Char('n') => open_picker(app),
+        KeyCode::Char('b') if app.overview.is_some() => sort_key(app),
         code => table_key(app, code, visible_pods(app).len()),
     }
 }
@@ -1310,6 +1350,7 @@ mod tests {
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
         assert!(a.node_filter.is_empty());
+        assert_eq!(a.pod_sort, PodSort::Name);
         assert!(!a.typing && a.log.is_none(), "a search goes with its view");
         assert!((a.selected, a.detail) == (0, false) && a.nodes_error.is_none());
         assert!(a.resources.rows.is_empty() && !a.resources.listed);
@@ -1901,6 +1942,7 @@ mod tests {
         a.scope = Some("lab".into());
         a.filter = "web".into();
         a.node_filter = "worker".into();
+        a.pod_sort = PodSort::Age;
         a.typing = true;
         a.log = Some(failed_log());
         a.picker = Some(Picker { at: 0, name: None });
@@ -3156,6 +3198,171 @@ mod tests {
         let later = "2026-12-14T11:00:00Z".parse().unwrap();
         a.problems.next_wake = Some(now);
         assert_eq!(wake_in(&a, later), Some(Duration::ZERO));
+    }
+
+    fn second(s: i64) -> Option<Timestamp> {
+        Some(Timestamp::from_second(s).unwrap())
+    }
+
+    fn sorted(mut rows: Vec<PodRow>, by: PodSort) -> Vec<String> {
+        rows.reverse();
+        let mut shown: Vec<&PodRow> = rows.iter().collect();
+        sort_pods(&mut shown, by);
+        let name = |p: &&PodRow| format!("{}/{}", p.namespace, p.name);
+        shown.iter().map(name).collect()
+    }
+
+    #[test]
+    fn restarts_sort_by_number_then_by_the_latest_one_then_by_namespace_and_name() {
+        let row = |ns, name, restarts, last_restart| PodRow {
+            restarts,
+            last_restart,
+            ..pod(ns, name)
+        };
+        let rows = vec![
+            row("a", "nine", 9, second(900)),
+            row("a", "ten", 10, second(100)),
+            row("b", "hundred", 100, None),
+            row("b", "hour-ago", 5, second(1_000)),
+            row("b", "minutes-ago", 5, second(4_480)),
+            row("b", "no-time", 5, None),
+            row("c", "a", 0, None),
+            row("b", "z", 0, None),
+            row("b", "y", 0, None),
+        ];
+        let want = [
+            "b/hundred",
+            "a/ten",
+            "a/nine",
+            "b/minutes-ago",
+            "b/hour-ago",
+            "b/no-time",
+            "b/y",
+            "b/z",
+            "c/a",
+        ];
+        assert_eq!(sorted(rows, PodSort::Restarts), want);
+    }
+
+    #[test]
+    fn age_sorts_the_newest_first_and_an_unknown_age_last() {
+        let row = |ns, name, created| PodRow {
+            created,
+            ..pod(ns, name)
+        };
+        let rows = vec![
+            row("a", "unknown", None),
+            row("a", "ten-hours", second(100_000 - 36_000)),
+            row("c", "a", second(100_000 - 540)),
+            row("b", "nine-minutes", second(100_000 - 540)),
+            row("a", "unknown-2", None),
+        ];
+        let want = [
+            "b/nine-minutes",
+            "c/a",
+            "a/ten-hours",
+            "a/unknown",
+            "a/unknown-2",
+        ];
+        assert_eq!(sorted(rows, PodSort::Age), want);
+    }
+
+    fn restarted(name: &str, restarts: i32, created: &str) -> Pod {
+        let mut v = serde_json::to_value(pod_json(name, None)).unwrap();
+        v["metadata"]["creationTimestamp"] = created.into();
+        v["status"]["containerStatuses"][0]["restartCount"] = restarts.into();
+        serde_json::from_value(v).unwrap()
+    }
+
+    // `a` 9 restarts, `b` 100, `c` 10; `c` is the newest, then `a`.
+    fn restarted_pods() -> App {
+        let mut a = connected(app());
+        a.tab = Tab::Pods;
+        let listed = vec![
+            restarted("a", 9, "2026-12-14T10:00:00Z"),
+            restarted("b", 100, "2026-12-13T10:00:00Z"),
+            restarted("c", 10, "2026-12-14T11:00:00Z"),
+        ];
+        apply_pods(&mut a, KindUpdate::Listed(listed));
+        a
+    }
+
+    #[test]
+    fn b_sorts_by_restarts_then_by_age_then_by_name_again_from_the_first_row() {
+        let mut a = restarted_pods();
+        for want in [["b", "c", "a"], ["c", "a", "b"], ["a", "b", "c"]] {
+            press(&mut a, KeyCode::Char('G'));
+            press(&mut a, KeyCode::Char('b'));
+            assert_eq!((names(&a), a.selected), (want.to_vec(), 0));
+        }
+        assert_eq!(a.pod_sort, PodSort::Name);
+    }
+
+    #[test]
+    fn the_sort_stays_with_the_filter_and_when_the_tab_or_the_namespace_changes() {
+        let mut a = restarted_pods();
+        press(&mut a, KeyCode::Char('b'));
+        press(&mut a, KeyCode::Char('4'));
+        press(&mut a, KeyCode::Char('3'));
+        assert_eq!(names(&a), ["b", "c", "a"]);
+        press(&mut a, KeyCode::Char('/'));
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!((a.filter.as_str(), a.pod_sort), ("b", PodSort::Restarts));
+        assert_eq!(names(&a), ["b"]);
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('n'));
+        press(&mut a, KeyCode::Char('b'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(names(&a), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn b_does_nothing_in_the_popup_the_help_and_before_the_first_load() {
+        let mut a = restarted_pods();
+        press(&mut a, KeyCode::Char('b'));
+        for open in [KeyCode::Enter, KeyCode::Char('?')] {
+            press(&mut a, KeyCode::Char('j'));
+            press(&mut a, open);
+            press(&mut a, KeyCode::Char('b'));
+            assert_eq!((a.pod_sort, a.selected), (PodSort::Restarts, 1));
+            press(&mut a, KeyCode::Esc);
+            press(&mut a, KeyCode::Char('g'));
+        }
+        a.overview = None;
+        press(&mut a, KeyCode::Char('b'));
+        assert_eq!(a.pod_sort, PodSort::Restarts);
+    }
+
+    #[test]
+    fn the_read_keys_open_the_highlighted_pod_of_a_sorted_list() {
+        for (key, want) in [
+            ('l', "log lab/c"),
+            ('d', "describe Pod · lab/c"),
+            ('y', "yaml Pod · lab/c"),
+        ] {
+            for detail in [false, true] {
+                let mut a = restarted_pods();
+                press(&mut a, KeyCode::Char('b'));
+                press(&mut a, KeyCode::Char('j'));
+                if detail {
+                    press(&mut a, KeyCode::Enter);
+                }
+                press(&mut a, KeyCode::Char(key));
+                assert_eq!(opened(&a).as_deref(), Some(want), "popup {detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_update_that_moves_the_selected_pod_in_a_sorted_list_keeps_it_selected() {
+        let mut a = restarted_pods();
+        press(&mut a, KeyCode::Char('b'));
+        press(&mut a, KeyCode::Char('G'));
+        press(&mut a, KeyCode::Enter);
+        let more = restarted("a", 101, "2026-12-14T10:00:00Z");
+        apply_pods(&mut a, KindUpdate::Applied(more));
+        assert_eq!(names(&a), ["a", "b", "c"]);
+        assert_eq!((a.selected, a.detail), (0, true));
     }
 
     fn table_row(ns: &str, name: &str) -> TableRow {
