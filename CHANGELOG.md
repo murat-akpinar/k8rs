@@ -243,6 +243,7 @@
 - Say that a shell may be left only when its connect was cut
 - Name the container of a shell also when the audit log hangs
 - Say a panic that comes while k8rs ends, and clean its text
+- Clean the text of every panic, also of the main thread and the login helper
 
 ### Maintenance
 

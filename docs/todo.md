@@ -2755,7 +2755,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Reproduced with both tests (`tests/hand_over.rs`). The panics are said twice (`print_panics`): before the waits of `end_session`, which Ctrl+C may end, and after everything else. Each is one line of at most 400 characters, without the password of an address in it (`message_text`, from the code review).
   - The late panic of the test is made by `K8RS_TEST_LATE_PANIC` (debug builds only), in the thread that ends the logins.
 
-- [ ] A panic of the main thread is cleaned too (from the work on the box above, 2026-12-29)
+- [x] A panic of the main thread is cleaned too (from the work on the box above, 2026-12-29)
   - From reading, not reproduced. `add_panic_hook` (`src/main.rs`) gives it to Rust's own hook, which prints the text as it is; a string of the API that is cut inside a character is quoted in it. Rust's hook also prints the backtrace of `RUST_BACKTRACE`, which should stay.
   - From the security review of that box, from reading too:
     - A panic of the main thread loses the ones of other threads that wait in `PANICS`: both `print_panics` are skipped. Say them on that path too.
@@ -2764,6 +2764,9 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - `PANICS` keeps each text whole and any number of them. Cut by characters when storing, and count the rest.
   - Acceptance: a test with `K8RS_TEST_PANIC` whose text has control characters and a password; one where a panic of another thread came first
   - security-reviewer
+  - Reproduced with ten tests (`tests/hand_over.rs`). k8rs has a hook of its own from the start of `main`, so Rust's is used only for arguments that are not UTF-8, which are read before. The text is cleaned in a thread of its own: when that one panics, only the place of the first panic is said. Ten panics are kept, the rest is counted (`2 more panics`).
+  - From the reviews: no rule finds every token in a text, so only the place is said of a panic in the login helper or in a library (the YAML parser may quote the object that is edited). A panic of another thread before the TUI is said at once. `--help` and `--version` say why stdout could not be written instead of panicking, because that text would be hidden too (`tests/closed_terminal.rs`).
+  - `RUST_BACKTRACE` still gives the backtrace, now with a few frames of the hook on top.
 
 - [ ] The README builds k8rs without the triggers of the tests (from the security review of "A panic is said on leaving also when it comes late, and cleaned", 2026-12-29)
   - `README.md` says `cargo build --locked`, a debug build, in which the `K8RS_TEST_*` variables act. Not a privilege problem: who sets them owns the environment. Likely fix: `--release`, in both READMEs.

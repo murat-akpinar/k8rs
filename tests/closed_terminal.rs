@@ -42,3 +42,19 @@ fn a_wrong_argument_with_an_unwritable_stderr_still_exits_with_2() {
     let code = exit_code_with_unwritable_stderr(&["--no-such-flag"]);
     assert_eq!(code, Some(2));
 }
+
+#[test]
+fn help_and_version_that_cannot_be_written_say_why_and_exit_with_1() {
+    for arg in ["--help", "--version"] {
+        let full = OpenOptions::new().write(true).open("/dev/full");
+        let out = Command::new(env!("CARGO_BIN_EXE_k8rs"))
+            .arg(arg)
+            .stdout(full.expect("/dev/full"))
+            .output()
+            .expect("k8rs runs");
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert!(told.contains("No space left on device"), "{told:?}");
+        assert!(!told.contains("panicked"), "{told:?}");
+        assert_eq!(out.status.code(), Some(1));
+    }
+}

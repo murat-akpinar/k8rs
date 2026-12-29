@@ -29,12 +29,14 @@ mod versions;
 mod waste;
 mod yaml;
 
+use std::backtrace::{Backtrace, BacktraceStatus};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::io::Write;
+use std::panic::PanicHookInfo;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -1703,22 +1705,34 @@ fn print_error(text: &str) {
     let _ = writeln!(std::io::stderr(), "k8rs: {text}");
 }
 
+// Not println: it panics when stdout cannot be written.
+fn print_answer(text: &str) -> ExitCode {
+    match writeln!(std::io::stdout(), "{text}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            print_error(&format!("could not write the answer: {err}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    add_panic_hook(args.first().is_some_and(|first| first == login::HELPER));
+    let _last = PrintPanics;
     if let [first, rest @ ..] = args.as_slice()
         && first == login::HELPER
     {
+        panic_for_test("K8RS_TEST_LOGIN_PANIC");
         return login::run_helper(rest);
     }
     let options = match parse(&args) {
         Command::Run(options) => options,
         Command::Help => {
-            println!("{USAGE}");
-            return ExitCode::SUCCESS;
+            return print_answer(USAGE);
         }
         Command::Version => {
-            println!("k8rs {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
+            return print_answer(concat!("k8rs ", env!("CARGO_PKG_VERSION")));
         }
         Command::Invalid(msg) => {
             print_error(&format!("{msg}\n\n{USAGE}"));
@@ -1752,6 +1766,9 @@ fn choose_flavour(chosen: Option<Flavour>, path: Option<&Path>) -> Flavour {
 }
 
 fn start(options: Options) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        let _ = thread::spawn(|| panic_for_test("K8RS_TEST_START_PANIC")).join();
+    }
     let runtime =
         Runtime::new().map_err(|err| format!("could not start the async runtime: {err}"))?;
     let cluster = runtime
@@ -1898,7 +1915,15 @@ fn hand_over_for_test(
         return Ok(Vec::new());
     };
     let run = |waiting| {
-        let _ = thread::spawn(|| panic_for_test("K8RS_TEST_THREAD_PANIC")).join();
+        let times = std::env::var("K8RS_TEST_THREAD_PANICS").map_or(1, |n| n.parse().unwrap_or(1));
+        // Called by its address, `unwrap` panics at its own place in the standard library.
+        let unwrap: fn(Result<(), String>) = Result::unwrap;
+        if let Ok(text) = std::env::var("K8RS_TEST_LIBRARY_PANIC") {
+            let _ = thread::spawn(move || unwrap(Err(text))).join();
+        }
+        for _ in 0..times {
+            let _ = thread::spawn(|| panic_for_test("K8RS_TEST_THREAD_PANIC")).join();
+        }
         std::process::Command::new("sh")
             .arg("-c")
             .arg(text)
@@ -1921,31 +1946,130 @@ fn leave_terminal(terminal: DefaultTerminal) {
     std::mem::forget(terminal);
 }
 
-// What a panic outside the main thread said while the terminal was in use, for the shell afterwards.
-static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+// What the panics outside the main thread said while the terminal was in use, for the shell
+// afterwards.
+struct Panics {
+    texts: Vec<String>,
+    more: usize,
+}
+
+const NO_PANICS: Panics = Panics {
+    texts: Vec::new(),
+    more: 0,
+};
+static PANICS: Mutex<Panics> = Mutex::new(NO_PANICS);
+const MAX_PANICS: usize = 10;
+const PANIC_CLEANER: &str = "panic-cleaner";
+
+// Set once the TUI takes the terminal, and never unset: what is kept is said by `print_panics`.
+static TUI_STARTED: AtomicBool = AtomicBool::new(false);
 
 // Only the main thread's panic ends k8rs. One of another thread leaves the terminal alone: k8rs
 // goes on, or another program has it. So `ratatui::try_init`, whose hook takes it back for every
-// thread, is not used.
-fn add_panic_hook() {
+// thread, is not used, nor Rust's own hook, which prints the text as it is. Set once: a second
+// `set_hook` could wait for ever for a panic that is being cleaned.
+fn add_panic_hook(is_login_helper: bool) {
     let main = thread::current().id();
-    let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if thread::current().id() == main {
+        let current = thread::current();
+        if current.name() == Some(PANIC_CLEANER) {
+            return;
+        }
+        let is_main = current.id() == main;
+        let in_tui = || TUI_STARTED.load(Ordering::Relaxed);
+        if is_main && in_tui() {
             suspend_terminal();
-            return hook(info);
+            print_panics();
         }
-        if let Ok(mut panics) = PANICS.lock() {
-            panics.push(info.to_string());
+        // The helper has the login in its hands, and no rule finds every token in a text.
+        let text = if is_login_helper {
+            panic_place(info)
+        } else {
+            panic_text(info)
+        };
+        // Asked again: the TUI may have started while the text was cleaned.
+        if !is_main && in_tui() {
+            return keep_panic(text);
         }
+        print_error(&text);
+        print_backtrace();
     }));
 }
 
-// Each is said once. A panic can quote text of the API, such as a string cut inside a character.
+fn panic_place(info: &PanicHookInfo) -> String {
+    let at = info.location().map(|at| format!(" at {at}"));
+    let at = at.unwrap_or_default();
+    format!("panicked{at}; its text is not shown, it may hold a secret")
+}
+
+// The files of a library have a path of their own, such as the one of the cargo registry.
+fn is_own_code(info: &PanicHookInfo) -> bool {
+    let src = file!().trim_end_matches("main.rs");
+    info.location().is_some_and(|at| at.file().starts_with(src))
+}
+
+// A panic can quote text of the API, and one of a parser the file or the login it reads. A panic
+// inside the hook aborts k8rs, and the cleaning may be what panicked, so it has its own thread.
+fn panic_text(info: &PanicHookInfo) -> String {
+    if !is_own_code(info) {
+        return panic_place(info);
+    }
+    let text = info.to_string();
+    let clean = move || {
+        panic_for_test("K8RS_TEST_CLEAN_PANIC");
+        bounded(&message_text(Some(&text)).replace('\n', " "))
+    };
+    let cleaner = thread::Builder::new().name(PANIC_CLEANER.into());
+    let cleaned = cleaner.spawn(clean).ok().and_then(|t| t.join().ok());
+    cleaned.unwrap_or_else(|| panic_place(info))
+}
+
+fn keep_panic(text: String) {
+    if let Ok(mut panics) = PANICS.lock() {
+        if panics.texts.len() < MAX_PANICS {
+            panics.texts.push(text);
+        } else {
+            panics.more += 1;
+        }
+    }
+}
+
+// Each is said once.
 fn print_panics() {
-    let panics = PANICS.lock().map(|mut all| std::mem::take(&mut *all));
-    for text in panics.unwrap_or_default() {
-        print_error(&bounded(&message_text(Some(&text)).replace('\n', " ")));
+    let taken = PANICS
+        .lock()
+        .map(|mut all| std::mem::replace(&mut *all, NO_PANICS));
+    let Panics { texts, more } = taken.unwrap_or(NO_PANICS);
+    texts.iter().for_each(|text| print_error(text));
+    match more {
+        0 => {}
+        1 => print_error("1 more panic"),
+        more => print_error(&format!("{more} more panics")),
+    }
+}
+
+// It has names of functions and files only.
+fn print_backtrace() {
+    let trace = Backtrace::capture();
+    let is_full = std::env::var_os("RUST_BACKTRACE").is_some_and(|set| set == "full");
+    let _ = match trace.status() {
+        BacktraceStatus::Captured if is_full => {
+            writeln!(std::io::stderr(), "stack backtrace:\n{trace:#}")
+        }
+        BacktraceStatus::Captured => writeln!(std::io::stderr(), "stack backtrace:\n{trace}"),
+        _ => writeln!(
+            std::io::stderr(),
+            "note: run with RUST_BACKTRACE=1 to see where it came from"
+        ),
+    };
+}
+
+// Dropped last, also when the main thread panics.
+struct PrintPanics;
+
+impl Drop for PrintPanics {
+    fn drop(&mut self) {
+        print_panics();
     }
 }
 
@@ -1996,7 +2120,7 @@ fn end_session(session: Session, limit: Duration) -> Option<String> {
 }
 
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
-    add_panic_hook();
+    TUI_STARTED.store(true, Ordering::Relaxed);
     match init_terminal() {
         Ok(mut terminal) => {
             begin_load(&session);
@@ -2025,8 +2149,6 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
             edit::left_behind()
                 .iter()
                 .for_each(|text| print_error(text));
-            // Again: the ends above can panic too.
-            print_panics();
             result
         }
         Err(err) => {
@@ -2341,7 +2463,9 @@ fn run(
         if fits {
             forget_shown_op(session);
         }
-        panic_for_test("K8RS_TEST_PANIC");
+        if script.is_none() {
+            panic_for_test("K8RS_TEST_PANIC");
+        }
         // Blocks until a key, a resize or a cluster change, or until the next finding is due:
         // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
         let wake = wake_for(app, session);

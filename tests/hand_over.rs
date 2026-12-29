@@ -276,6 +276,131 @@ fn a_panic_is_told_without_the_password_of_an_address_in_it() {
     assert!(told.contains("example.com/x\" failed"), "{told:?}");
 }
 
+// All that k8rs says after it gave the terminal back, when its main thread panics.
+fn told_on_a_panic(env: &[(&str, &str)]) -> String {
+    let k8rs = format!("'{}'; echo EX''IT $?", env!("CARGO_BIN_EXE_k8rs"));
+    let mut screen = Screen::run(&k8rs, env);
+    // The panic's own way back, after the one of a hand-over.
+    if env.iter().any(|(name, _)| *name == "K8RS_TEST_HAND_OVER") {
+        screen.until("DONE");
+    }
+    screen.until("\x1b[?1049l");
+    let told = screen.until("EXIT ");
+    let code = screen.until("\n");
+    assert_eq!(code.trim(), "101", "{told:?}");
+    told
+}
+
+const DIRTY: &str = "a\x1b]0;b\x07\nGet \"https://admin:hunter2@example.com/x\" end";
+const CLEAN: &str = " is set: a]0;b Get \"https://…@example.com/x\" end";
+
+#[test]
+fn a_panic_of_the_main_thread_is_told_in_one_clean_line() {
+    let told = told_on_a_panic(&[("K8RS_TEST_PANIC", DIRTY), ("RUST_BACKTRACE", "0")]);
+    assert!(!told.contains("hunter2"), "{told:?}");
+    assert!(
+        !told.contains("\x1b]0;") && !told.contains('\x07'),
+        "{told:?}"
+    );
+    let says = format!("K8RS_TEST_PANIC{CLEAN}");
+    assert_eq!(told.matches(&says).count(), 1, "{told:?}");
+    assert!(told.contains("RUST_BACKTRACE=1"), "{told:?}");
+    assert!(!told.contains("stack backtrace") && !told.contains("k8rs::main"));
+}
+
+#[test]
+fn a_panic_of_the_main_thread_still_has_the_backtrace_that_was_asked_for() {
+    let told = told_on_a_panic(&[("K8RS_TEST_PANIC", DIRTY), ("RUST_BACKTRACE", "1")]);
+    assert!(told.contains("k8rs::main"), "{told:?}");
+    assert!(!told.contains("hunter2"), "{told:?}");
+}
+
+#[test]
+fn a_panic_of_the_main_thread_does_not_lose_the_ones_before_it() {
+    let told = told_on_a_panic(&[
+        ("K8RS_TEST_HAND_OVER", "echo DO''NE"),
+        ("K8RS_TEST_THREAD_PANIC", "early"),
+        ("K8RS_TEST_PANIC", "main"),
+    ]);
+    let count = |text| told.matches(text).count();
+    assert_eq!(count("K8RS_TEST_THREAD_PANIC is set: early"), 1, "{told:?}");
+    assert_eq!(count("K8RS_TEST_PANIC is set: main"), 1, "{told:?}");
+    assert!(
+        told.find("is set: early") < told.find("is set: main"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_panic_while_a_panic_is_cleaned_does_not_abort_k8rs() {
+    let broken = ("K8RS_TEST_CLEAN_PANIC", "1");
+    let main = told_on_a_panic(&[broken, ("K8RS_TEST_PANIC", "hunter2")]);
+    let thread = told_on_leaving(&[broken, ("K8RS_TEST_THREAD_PANIC", "hunter2")]);
+    for told in [main, thread] {
+        assert!(told.contains("panicked at src/main.rs:"), "{told:?}");
+        assert!(told.contains("its text is not shown"), "{told:?}");
+        assert!(!told.contains("hunter2"), "{told:?}");
+    }
+}
+
+#[test]
+fn many_panics_are_told_up_to_ten_and_the_rest_is_counted() {
+    let told = told_on_leaving(&[
+        ("K8RS_TEST_THREAD_PANIC", "again"),
+        ("K8RS_TEST_THREAD_PANICS", "12"),
+    ]);
+    assert_eq!(told.matches("is set: again").count(), 10, "{told:?}");
+    assert!(told.contains("k8rs: 2 more panics"), "{told:?}");
+}
+
+#[test]
+fn a_full_backtrace_has_the_addresses_of_the_frames() {
+    let told = told_on_a_panic(&[("K8RS_TEST_PANIC", "x"), ("RUST_BACKTRACE", "full")]);
+    let frame = told.lines().find(|line| line.contains("::panic_for_test"));
+    let frame = frame.unwrap_or_else(|| panic!("no panic_for_test in {told:?}"));
+    assert!(frame.contains(" 0x"), "{frame:?}");
+}
+
+#[test]
+fn a_panic_before_the_screen_is_told_at_once_and_clean() {
+    let login = Login::new("start", "sleep 8", TOKEN);
+    let mut screen = login.open(&[("K8RS_TEST_START_PANIC", DIRTY)]);
+    let says = format!("K8RS_TEST_START_PANIC{CLEAN}");
+    screen.until(&says);
+    assert!(!screen.seen.contains("\x1b[?1049h"), "{:?}", screen.seen);
+}
+
+#[test]
+fn a_panic_of_another_thread_before_the_screen_has_the_backtrace_too() {
+    let login = Login::new("trace", "sleep 8", TOKEN);
+    let env = [("K8RS_TEST_START_PANIC", "x"), ("RUST_BACKTRACE", "1")];
+    let mut screen = login.open(&env);
+    screen.until("K8RS_TEST_START_PANIC is set: x");
+    screen.until("k8rs::start");
+}
+
+// Such as the YAML parser, with a line of the object that is edited.
+#[test]
+fn a_panic_of_a_library_says_only_its_place() {
+    let told = told_on_leaving(&[("K8RS_TEST_LIBRARY_PANIC", "password: made-up")]);
+    assert!(told.contains("result.rs:"), "{told:?}");
+    assert!(!told.contains("made-up"), "{told:?}");
+}
+
+#[test]
+fn a_panic_of_the_login_helper_says_only_its_place_and_leaves_stdout_to_kube() {
+    let out = Command::new(env!("CARGO_BIN_EXE_k8rs"))
+        .args(["--login-program", "/made-up", "true"])
+        .env("K8RS_TEST_LOGIN_PANIC", r#"{"status":{"token":"made-up"}}"#)
+        .output()
+        .expect("k8rs runs");
+    let told = String::from_utf8_lossy(&out.stderr);
+    assert!(told.contains("k8rs: panicked at src/main.rs:"), "{told:?}");
+    assert!(!told.contains("made-up"), "{told:?}");
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.status.code(), Some(101));
+}
+
 // Two contexts whose user is a login program. It notes for each run whether fd 0 and 2 are a
 // terminal, then does what `then` says; a run without a word on stdout gives no login.
 struct Login {

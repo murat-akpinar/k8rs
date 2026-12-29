@@ -147,7 +147,7 @@ Look here before writing something new. If something already does the job, don't
 | the lines two texts differ in (`line_diff`); what an edit changes, hidden values hidden and marked when they changed (`Changes`), and what that does with the pods (`told`) | src/changes.rs |
 | a new directory only this user can enter (`private_dir`), and `$XDG_RUNTIME_DIR` when it is usable (`runtime_dir`) | src/login.rs |
 | read and put back the settings of the terminal (`mode`, `set_mode`) | src/tty.rs |
-| a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!`. Panics of other threads wait in `PANICS` until k8rs is left (`print_panics`) | src/main.rs |
+| a line on stderr that never panics when the terminal is gone (`print_error`); use it instead of `eprintln!`. Every panic, of the login helper too, is cleaned by the hook (`add_panic_hook`), and only its place is said when a library or the login helper panicked; those of other threads wait in `PANICS` until k8rs is left (`print_panics`) | src/main.rs |
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | create that directory, private when it is new (`create_user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
