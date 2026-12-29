@@ -186,6 +186,7 @@
 - Show only the log lines of a time window
 - Read the logs of all containers of a pod at once
 - Keep reading the other containers when one ends or fails
+- Show the lines of all containers in the order of their time
 
 ### Fixes
 

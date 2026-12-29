@@ -5,7 +5,7 @@ use super::login::login_notice;
 use super::search::{Search, finder, has_prompt, next_match, step_from, step_match};
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
-    ApiFailure, Failure, LOG_STREAMS_MAX, LogBuffer, LogSpec, LogTarget, RunState,
+    ApiFailure, Failure, LOG_STREAMS_MAX, LogBuffer, LogSpec, LogTarget, Origin, RunState,
     default_container, log_targets, tail_for,
 };
 use crate::rules::Kind;
@@ -268,17 +268,19 @@ impl LogView {
         self.live && !self.ended && matches!(self.state, LogState::Ready(_))
     }
 
-    // Looks for the search text in the newest `count` lines; the matches in older ones are kept.
-    pub(super) fn find_in_newest(&mut self, count: usize) {
+    // Looks for the search text from the line at `first` on, counted from the oldest one kept. The
+    // matches above it are kept, and so is the current line.
+    pub(super) fn find_from(&mut self, first: usize) {
         let LogState::Ready(buffer) = &self.state else {
             return self.matches.clear();
         };
         let finds = finder(&self.search.text);
-        let old = buffer.lines().len().saturating_sub(count);
-        let numbers = (buffer.dropped()..).zip(buffer.lines()).skip(old);
+        let kept = buffer.dropped()..buffer.dropped() + first as u64;
+        let numbers = (buffer.dropped()..).zip(buffer.lines()).skip(first);
         let found = numbers.filter(|(_, line)| finds(line)).map(|(n, _)| n);
-        self.matches.retain(|&n| n >= buffer.dropped());
+        self.matches.retain(|n| kept.contains(n));
         self.matches.extend(found);
+        self.search.line = self.search.line.filter(|n| kept.contains(n));
     }
 
     pub fn dropped(&self) -> u64 {
@@ -313,6 +315,21 @@ impl LogView {
         }
     }
 
+    fn take_lines(&mut self, lines: LogBuffer, rows: usize) {
+        let top = self.top(rows);
+        let mut buffer = self.take_buffer();
+        let (first, below) = if self.all {
+            merge_around(&mut buffer, lines, top)
+        } else {
+            let added = lines.lines().len();
+            buffer.append(lines);
+            (buffer.lines().len() - added, added)
+        };
+        self.state = LogState::Ready(buffer);
+        self.find_from(first);
+        self.keep_paused(below, rows);
+    }
+
     fn begin(&mut self) -> Option<LogRequest> {
         self.from_end = 0;
         self.search.line = None;
@@ -340,6 +357,25 @@ impl LogView {
             others,
         })
     }
+}
+
+// The first line that is new or moved, and how many of the new ones stand below the line at `top`.
+// A container's lines keep their order, so that line is found again by how many of its own follow it.
+fn merge_around(buffer: &mut LogBuffer, lines: LogBuffer, top: usize) -> (usize, usize) {
+    let added = lines.lines().len();
+    let Some(source) = buffer.origins().get(top).map(|o| o.source) else {
+        return (buffer.merge(lines), added);
+    };
+    let is_own = |o: &&Origin| o.source == source;
+    let own_after = buffer.origins()[top + 1..].iter().filter(is_own).count()
+        + lines.origins().iter().filter(is_own).count();
+    let was_below = buffer.lines().len() - top - 1;
+    let first = buffer.merge(lines);
+    let from_end = buffer.origins().iter().rev().enumerate();
+    let mut own = from_end.filter(|(_, o)| is_own(o));
+    // Without it the line fell off the top, and the window goes to the oldest one kept.
+    let now_below = own.nth(own_after).map(|(i, _)| i);
+    (first, now_below.map_or(added, |now| now - was_below))
 }
 
 // The previous run exists only for a container that has restarted. In back-off the server gives the
@@ -542,12 +578,7 @@ pub fn apply_log(app: &mut App, id: u64, event: LogEvent) {
         }
         LogEvent::Lines(lines) if lines.is_empty() && matches!(view.state, LogState::Reading) => {}
         LogEvent::Lines(lines) => {
-            let added = lines.lines().len();
-            let mut buffer = view.take_buffer();
-            buffer.append(lines);
-            view.state = LogState::Ready(buffer);
-            view.find_in_newest(added);
-            view.keep_paused(added, rows);
+            view.take_lines(lines, rows);
         }
         LogEvent::Over(source, result) => {
             if let Some(state) = view.sources.get_mut(source) {

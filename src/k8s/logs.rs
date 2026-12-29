@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::error::Error;
 use std::io;
 use std::iter::successors;
@@ -96,6 +97,54 @@ impl LogBuffer {
         self.dropped += other.dropped;
         let lines = other.lines.into_iter().zip(other.origins);
         lines.for_each(|(line, origin)| self.add(line, origin));
+    }
+
+    // Puts the lines of several containers in the order of their time, and gives the place of the
+    // first one that is new or moved. A line never passes an earlier one of its own container, whose
+    // clock may step back: it counts as at least as late as that one. The lines here are sorted
+    // already, so the newest time down to a line is also the one it counts as.
+    // ponytail: when the node's clock steps back, a container that was quiet stands above the others
+    // until the clock is past them; hold all to the newest time if it shows.
+    pub fn merge(&mut self, other: LogBuffer) -> usize {
+        let (mut newest, mut last) = (None, HashMap::new());
+        let mut times = Vec::with_capacity(self.lines.len());
+        for origin in &self.origins {
+            newest = newest.max(origin.at);
+            last.insert(origin.source, newest);
+            times.push(newest);
+        }
+        let mut fresh = Vec::with_capacity(other.lines.len());
+        for origin in &other.origins {
+            let time = match last.get(&origin.source) {
+                Some(&before) => origin.at.max(before),
+                None => origin.at.or(newest),
+            };
+            newest = newest.max(time);
+            last.insert(origin.source, time);
+            fresh.push(time);
+        }
+        let oldest = fresh.iter().min();
+        let first = oldest.map_or(times.len(), |new| times.partition_point(|old| old <= new));
+        times.drain(..first);
+        times.extend(fresh);
+        let lines = self.lines.split_off(first).into_iter().chain(other.lines);
+        let origins = self.origins.split_off(first).into_iter();
+        let origins = origins.chain(other.origins);
+        let mut rest: Vec<_> = times.into_iter().zip(lines.zip(origins)).collect();
+        rest.sort_by_key(|(time, _)| *time);
+        for (_, (line, origin)) in rest {
+            self.lines.push(line);
+            self.origins.push(origin);
+        }
+        let over = self.lines.len().saturating_sub(LOG_LINES_MAX);
+        self.lines.drain(..over);
+        self.origins.drain(..over);
+        self.dropped += other.dropped + over as u64;
+        // Lines lost before they came give every line another number.
+        match other.dropped {
+            0 => first.saturating_sub(over),
+            _ => 0,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -521,6 +570,122 @@ mod tests {
         assert_eq!((a.lines()[0].as_str(), a.origins()[0]), ("5", from(5)));
         assert_eq!(a.lines().last().unwrap(), "9001");
         assert_eq!(a.origins().last(), Some(&from(9001)));
+    }
+
+    // Each line is `source time text`, with `-` for no time; the times are on 2026-12-29.
+    fn buffer(lines: &[&str]) -> LogBuffer {
+        let mut b = LogBuffer::default();
+        for line in lines {
+            let mut parts = line.splitn(3, ' ');
+            let mut part = || parts.next().unwrap();
+            let source = part().parse().unwrap();
+            let at = format!("2026-12-29T{}Z", part()).parse().ok();
+            b.push_from(part(), Origin { at, source });
+        }
+        b
+    }
+
+    fn merged(first: &[&str], then: &[&str]) -> (Vec<String>, usize) {
+        let mut b = buffer(first);
+        let changed = b.merge(buffer(then));
+        assert_eq!(b.origins().len(), b.lines().len());
+        (b.lines().to_vec(), changed)
+    }
+
+    #[test]
+    fn lines_of_two_containers_stand_in_the_order_of_their_time() {
+        let web = ["0 10:15:01 w1", "0 10:15:03 w3", "0 10:15:05 w5"];
+        let side = ["1 10:15:02 s2", "1 10:15:04 s4", "1 10:15:06 s6"];
+        let wanted = ["w1", "s2", "w3", "s4", "w5", "s6"];
+        assert_eq!(merged(&web, &side).0, wanted);
+        assert_eq!(merged(&side, &web).0, wanted);
+        assert_eq!(merged(&[], &[web, side].concat()).0, wanted);
+        let mut b = buffer(&web);
+        b.merge(buffer(&side));
+        let sources: Vec<_> = b.origins().iter().map(|o| o.source).collect();
+        assert_eq!(sources, [0, 1, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn a_merge_tells_the_first_line_that_is_new_or_moved() {
+        let old = ["0 10:15:01 a", "0 10:15:03 b", "0 10:15:05 c"];
+        assert_eq!(merged(&old, &["1 10:15:04 x"]).1, 2);
+        assert_eq!(merged(&old, &["1 10:15:06 x", "1 10:15:07 y"]).1, 3);
+        assert_eq!(merged(&old, &["0 10:15:06 x", "1 10:15:00 y"]).1, 0);
+        assert_eq!(merged(&old, &[]).1, 3);
+    }
+
+    #[test]
+    fn times_are_compared_as_times_and_not_as_text() {
+        let (half, whole) = (["0 10:15:03.5 half"], ["1 10:15:03 whole"]);
+        assert_eq!(merged(&half, &whole).0, ["whole", "half"]);
+        assert_eq!(merged(&whole, &half).0, ["whole", "half"]);
+    }
+
+    #[test]
+    fn lines_of_the_same_time_stay_in_the_order_they_came() {
+        let old = ["1 10:15:03 a", "0 10:15:03 b", "0 10:15:04 later"];
+        let new = ["2 10:15:03 c", "1 10:15:03 d"];
+        assert_eq!(merged(&old, &new).0, ["a", "b", "c", "d", "later"]);
+    }
+
+    #[test]
+    fn a_line_without_a_time_stays_under_the_line_before_it() {
+        let web = ["0 10:15:01 w1", "0 - none", "0 10:15:05 w5"];
+        let side = ["1 10:15:00 s0", "1 10:15:03 s3"];
+        let wanted = ["s0", "w1", "none", "s3", "w5"];
+        assert_eq!(merged(&web, &side).0, wanted);
+        assert_eq!(merged(&side, &web).0, wanted);
+        // The first line of its container has only its arrival.
+        let first = merged(
+            &["0 10:15:01 a", "0 10:15:05 b"],
+            &["1 - x", "0 10:15:06 c"],
+        );
+        assert_eq!(first.0, ["a", "b", "x", "c"]);
+        assert_eq!(merged(&["1 - x"], &["0 10:15:01 a"]).0, ["x", "a"]);
+    }
+
+    #[test]
+    fn a_clock_that_steps_back_does_not_turn_a_container_round() {
+        let web = ["0 10:15:05 w1", "0 10:15:02 w2", "0 10:15:06 w3"];
+        let side = ["1 10:15:03 s3", "1 10:15:05.5 s5"];
+        let wanted = ["s3", "w1", "w2", "s5", "w3"];
+        assert_eq!(merged(&web, &side).0, wanted);
+        assert_eq!(merged(&side, &web).0, wanted);
+        // Also when the step comes with a later batch.
+        let late = merged(&["0 10:15:05 w1", "1 10:15:06 s6"], &["0 10:15:02 w2"]);
+        assert_eq!(late, (vec!["w1".into(), "w2".into(), "s6".into()], 1));
+    }
+
+    #[test]
+    fn a_full_buffer_drops_its_oldest_lines_after_the_sort() {
+        let second = |s: usize| at(1_798_539_300 + i64::try_from(s).unwrap(), 0);
+        let mut b = LogBuffer::default();
+        for i in 0..LOG_LINES_MAX {
+            let at = second(10 + i);
+            b.push_from(&i.to_string(), Origin { at, source: 0 });
+        }
+        let one = |source: usize, s: usize, text: &str| {
+            let mut b = LogBuffer::default();
+            let at = second(s);
+            b.push_from(text, Origin { at, source });
+            b
+        };
+        // 0 and 1 stand before it; 0 goes.
+        assert_eq!(b.merge(one(1, 11, "late")), 1);
+        assert_eq!(b.lines()[..3], ["1", "late", "2"]);
+        assert_eq!((b.lines().len(), b.dropped()), (LOG_LINES_MAX, 1));
+        // Older than all: it goes itself, and every line has another number.
+        assert_eq!(b.merge(one(2, 0, "oldest")), 0);
+        assert_eq!(b.lines()[..3], ["1", "late", "2"]);
+        assert_eq!((b.lines().len(), b.dropped()), (LOG_LINES_MAX, 2));
+        // Lines lost before they came are counted, which renumbers every line.
+        let mut flood = one(1, 9000, "new");
+        flood.dropped = 4;
+        assert_eq!(b.merge(flood), 0);
+        assert_eq!(b.lines().last().unwrap(), "new");
+        assert_eq!(b.dropped(), 7);
+        assert_eq!(b.origins().len(), LOG_LINES_MAX);
     }
 
     #[test]

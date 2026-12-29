@@ -3640,7 +3640,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - security-reviewer
   - `tui-snapshot` of a closing line while others go on and of the end of all, at both sizes
 
-- [ ] Log view: the lines of all containers in the order of their time
+- [x] Log view: the lines of all containers in the order of their time
   - Why: the streams arrive one after the other, so after the first read the init container's lines may stand under newer ones.
   - Uses: `Origin.at`, `Origin.source`, `LogBuffer::append` (`src/k8s/logs.rs`); `LogView.all`, `find_in_newest`, `apply_log`, `LogView.matches` (`src/app/logs.rs`)
   - Produces: `LogBuffer::merge(&mut self, other: LogBuffer) -> usize`: the index of the first line that changed its place or is new. `append` stays for one container; `apply_log` takes `merge` when `all` is set.
@@ -3649,7 +3649,8 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - A line never passes an earlier line of its own container (`Origin.source`): its sort time is at least that of the line before it. A line without a stamp takes that time too.
     - Same time: the order of arrival. Old lines drop out after the sort, so the oldest go first.
     - The matches of `/` are found again from the returned index on. The current match goes only when it lies there.
-    - Known limit, as a `ponytail:` comment: a late line that belongs above a paused window moves it by a row.
+    - A paused window keeps its first line, also when late lines belong above it.
+    - Known limit, as a `ponytail:` comment: after the node's clock steps back, new lines of a container that was quiet stand above those of the others until the clock is past them.
     - The clock is the node's, and all containers of a pod run on one node.
   - Files: `src/k8s/logs.rs`, `src/app/logs.rs`, `docs/screens.md` (one sentence)
   - Acceptance: a failing test first with lines worked out by hand: two containers whose lines alternate come out alternating, also when one arrives whole before the other

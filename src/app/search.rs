@@ -131,8 +131,7 @@ pub(super) fn find_from_top(app: &mut App) {
         search.line = None;
     }
     if let Some(view) = app.log.as_mut() {
-        view.matches.clear();
-        view.find_in_newest(usize::MAX);
+        view.find_from(0);
     }
     step_match(app, true);
 }

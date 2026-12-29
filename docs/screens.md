@@ -3365,7 +3365,7 @@ Opens on the pod's default container: the first regular container, or, while the
   ```
 
   - `[name]` stands before each line, muted, as wide as the longest name; a name over 20 cells is cut with `…`. `/` does not find it. kubectl's own prefix is `[pod/two/web]` and stands before the time; the screen leaves the pod out and has the time first.
-  - Only running containers are followed. One that has not run is left out, and the title counts it. The lines stand in the order they arrive.
+  - Only running containers are followed. One that has not run is left out, and the title counts it. The lines stand in the order of their time; those of one container keep the order the server sent them in, also when its clock steps back.
   - `f`, `/`, `T` and `S` work for all together; `p` is not offered. Picking one container goes back to it; `T` and the time window stay both ways.
   - `$` line: `kubectl logs two -n lab --all-containers --prefix --tail=1000 -f --max-log-requests=10`, with `--timestamps` and `--since` as above. `--tail` counts per container: 1000 up to 5 containers, 833 for 6, 500 for 10, so that together they fit in the view's 5000 lines. `--ignore-errors` is there while a container has not started. Debug (ephemeral) containers are not read; kubectl may read them.
   - A container that ends or fails does not end the others. While they go on, one closing line under the log names it (approved by the user 2026-12-29). It has no `[name]`, so no line of a log can pass for it:

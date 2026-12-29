@@ -6215,6 +6215,93 @@ mod tests {
         b
     }
 
+    // Lines of one container, each at its second after 2026-12-29T10:15:00Z.
+    fn lines_at(source: usize, lines: &[(i64, &str)]) -> crate::app::LogEvent {
+        let mut b = crate::k8s::LogBuffer::default();
+        for &(second, text) in lines {
+            let at = Timestamp::new(1_798_539_300 + second, 0).ok();
+            b.push_from(text, crate::k8s::Origin { at, source });
+        }
+        crate::app::LogEvent::Lines(b)
+    }
+
+    fn log_texts(app: &App) -> Vec<String> {
+        match &app.log.as_ref().unwrap().state {
+            crate::app::LogState::Ready(b) => b.lines().to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_lines_of_all_containers_stand_in_the_order_of_their_time() {
+        let mut app = on_pod(&["a run", "b run"], 24);
+        pick_all(&mut app);
+        feed(&mut app, lines_at(1, &[(2, "b2"), (4, "b4")]));
+        feed(&mut app, lines_at(0, &[(1, "a1"), (3, "a3"), (5, "a5")]));
+        assert_eq!(log_texts(&app), ["a1", "b2", "a3", "b4", "a5"]);
+    }
+
+    #[test]
+    fn the_lines_of_one_container_stay_as_the_server_sent_them() {
+        let mut app = following(24);
+        feed(&mut app, lines_at(0, &[(5, "one"), (2, "two")]));
+        feed(&mut app, lines_at(0, &[(1, "three"), (6, "four")]));
+        assert_eq!(log_texts(&app), ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn a_late_line_moves_the_matches_and_only_a_current_one_below_it_goes() {
+        use ratatui::crossterm::event::KeyCode::Enter;
+        let mut app = on_pod(&["a run", "b run", "c run"], 24);
+        pick_all(&mut app);
+        let a = [(1, "hit a1"), (3, "a3"), (5, "hit a5"), (7, "hit a7")];
+        feed(&mut app, lines_at(0, &a));
+        keys(&mut app, "/hit");
+        push(&mut app, Enter);
+        assert_eq!(current_row(&app).as_deref(), Some("[a] hit a1"));
+        feed(&mut app, lines_at(1, &[(2, "hit b2"), (6, "b6")]));
+        // a1, b2, a3, a5, b6, a7
+        let view = |app: &App| {
+            let v = app.log.as_ref().unwrap();
+            (v.search.line, v.matches.clone())
+        };
+        assert_eq!(view(&app), (Some(0), vec![0, 1, 3, 5]));
+        let searched = crate::app::matching_lines(log_texts(&app), "hit");
+        assert_eq!(view(&app).1, searched);
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("[b] hit b2"));
+        press(&mut app, 'n');
+        assert_eq!(current_row(&app).as_deref(), Some("[a] hit a5"));
+        feed(&mut app, lines_at(2, &[(4, "c4")]));
+        assert_eq!(view(&app), (None, vec![0, 1, 4, 6]));
+        assert_eq!(current_row(&app), None);
+    }
+
+    #[test]
+    fn late_lines_of_another_container_do_not_move_a_paused_window() {
+        let mut app = on_pod(&["a run", "b run"], 24);
+        pick_all(&mut app);
+        let many = |source, from: i64, name: &str| {
+            let texts: Vec<_> = (0..100).map(|i| format!("{name} {i}")).collect();
+            let lines: Vec<_> = (from..).zip(texts.iter().map(String::as_str)).collect();
+            lines_at(source, &lines)
+        };
+        let top = |app: &App| {
+            let row = body_of(app)[0].trim_matches(['│', '▲', ' ']).to_owned();
+            row.trim_end().to_owned()
+        };
+        feed(&mut app, many(0, 1000, "a"));
+        (0..10).for_each(|_| press(&mut app, 'k'));
+        let before = top(&app);
+        assert!(before.starts_with("[a] a "), "{before}");
+        feed(&mut app, many(1, 0, "b"));
+        assert_eq!(top(&app), before, "all above it");
+        feed(&mut app, many(1, 1050, "c"));
+        assert_eq!(top(&app), before, "above, among and below its lines");
+        feed(&mut app, many(0, 2000, "d"));
+        assert_eq!(top(&app), before, "all below it");
+    }
+
     #[test]
     fn a_stamp_is_utc_to_the_second_and_always_as_wide() {
         let at = |s: &str| logs::stamp(Some(s.parse().unwrap()));
