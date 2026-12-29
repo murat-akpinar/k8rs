@@ -192,6 +192,7 @@
 - Copy the name of the selected object with Y
 - Suspend and resume a CronJob
 - Run a CronJob now
+- Name the new keys in the help popup
 
 ### Fixes
 

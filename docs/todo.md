@@ -3926,7 +3926,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - The key line at 80 columns has no room left for `/ filter` on CronJobs. Options: leave out `h run now`, or let the rule of today drop the filter. Taken: the rule of today; the help still names it.
     - The fixture `tick.json` is older than the CronJob in the cluster. Options: capture both anew, or put the new uid into the old one in the test. Taken: the uid; `scripts/cluster.sh capture` now writes both together.
 
-- [ ] Name the new keys in the help popup
+- [x] Name the new keys in the help popup
   - Approved for the unattended run of 2026-12-29: the user left the open questions of that night to Claude's own judgment. Claude compared the four rows of the table with the tests of a26fcd3 (they only add the new keys) and accepts them. This covers those four expectations only; any other older test that would have to change still stops the box. User to review.
   - It changes what older tests expect (CLAUDE.md, Workflow 2), so the user approves this table first. If another older test would have to change, stop and ask. Line numbers may have moved.
   - Uses: `help`, `log_keys`, `tab_keys`, `in_room`, `RETRY`, `TAB_ROWS` (`src/ui/help.rs`); `object_name`, `offers_window`, `offers_suspend`, `offers_run_now`
@@ -3954,6 +3954,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a failing test first: CronJobs name `z · h` with writes on, and neither with `--read-only`; Overview names `C` without `Y`
   - Acceptance: no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only`: `no_help_is_cut_at_80x24_on_any_tab_kind_and_view` also gets a CronJob row whose `suspended` is set, and a log of all containers
   - `tui-snapshot` of the help over Pods, CronJobs and a log at 80×24
+  - Decided by recommendation (unattended run), user to review:
+    - The words for `C` and `Y` in a row of their own. Options: the words of the tab row, `copy $ line · name`, or longer ones, `copy the $ command · the name`. Taken: those of the tab row, so one key reads the same everywhere.
+    - The words for `T · S`. Options: `time stamps · time window`, or `show / hide time · time window`. Taken: `time stamps · time window`, as in the key line.
+    - The words for `z · h`. Options: always `suspend / resume · run now`, or the one that works on this row. Taken: `suspend · run now` or `resume · run now`, as in the key line and as `o` does for cordon.
+    - A dialog whose write runs. Options: name `C`, which works while the help is open, or leave the row out. Taken: leave it out, because neither key works once the help is closed.
+    - A name that `Y` refuses, such as `--all`. Options: name `Y`, which then says why, or leave it out. Taken: leave it out, as the box says (`object_name` gives none).
+    - `Y` while the help itself is open. Options: let it copy the name of what is under the help, or nothing as today. Taken: nothing; the help only names it.
+    - Found by the review: under the two-line notice of a lost login the new row did not fit at 80×24, and the help of Pods with writes was already cut there. Options: join more rows, or let the help cover the notice, as the dialogs do. Taken: cover it; no key is lost, and the notice is back when the help closes.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

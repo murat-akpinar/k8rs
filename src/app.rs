@@ -58,8 +58,8 @@ pub use contexts::{
     ContextName, ContextPicker, open_contexts, renew_view, reset_for_context, resume_view,
     shown_name,
 };
-pub use copy::copy_told;
 use copy::{ask_copy, ask_name};
+pub use copy::{copy_told, object_name};
 pub use describe::{
     DescribeEvent, DescribeRequest, DescribeView, Object, Subject, Tone, apply_describe,
     describe_lines, describe_of, line_count, selected_subject,
@@ -706,11 +706,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 // Not while `q` is text, or while a write runs. "Terminal too small" names the key by this too,
 // and `C` and `Y` work where `q` does.
 pub fn q_quits(app: &App) -> bool {
-    if app.name_prompt.is_some() || app.typing || app.jump.is_some() {
-        return false;
-    }
+    let prompt = app.name_prompt.is_some() || app.typing || app.jump.is_some();
+    !prompt && (app.help || dialog_lets_quit(app))
+}
+
+// Also asked by the help, for the dialog under it.
+pub fn dialog_lets_quit(app: &App) -> bool {
     match (&app.confirm, &app.scale) {
-        _ if app.help => true,
         (Some(c), _) => !c.is_running() && !c.takes_letters(),
         (None, Some(input)) => !input.is_readable(),
         (None, None) => true,

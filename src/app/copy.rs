@@ -34,7 +34,7 @@ pub(super) fn ask_copy(app: &mut App, text: &str) {
 const TOO_LONG: &str = "Not copied: the name is too long.";
 const NOT_SAFE: &str = "Not copied: this name is not safe to paste.";
 
-// The name of what is on top, unless it is one that `Y` refuses.
+// The name of what is on top, or under the help, unless it is one that `Y` refuses.
 pub fn object_name(app: &App) -> Option<String> {
     own_name(app)?.ok()
 }
@@ -62,9 +62,7 @@ fn own_name(app: &App) -> Option<Result<String, &'static str>> {
 // And whether it was changed for the screen. An open view or dialog keeps its own object, whatever
 // the list behind it does.
 fn name_on_top(app: &App) -> Option<(String, bool)> {
-    let name = if app.help {
-        return None;
-    } else if let Some(c) = &app.confirm {
+    let name = if let Some(c) = &app.confirm {
         c.op.object().name.to_owned()
     } else if let Some(open) = asked_forward(app) {
         open.op.object().name.to_owned()
@@ -126,6 +124,9 @@ fn report_name(app: &App) -> Option<String> {
 }
 
 pub(super) fn ask_name(app: &mut App) {
+    if app.help {
+        return;
+    }
     if let Some(name) = object_name(app) {
         ask_copy(app, &name);
     } else if let Some(Err(why)) = own_name(app) {

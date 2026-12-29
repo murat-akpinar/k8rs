@@ -195,7 +195,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_name_prompt(frame, body, app, p);
     }
     if app.help {
-        draw_help(frame, body, app);
+        draw_help(frame, whole_body, app);
     }
     draw_command(frame, dollar, &command(app), t);
     draw_key_line(frame, keys, app);
@@ -2266,7 +2266,7 @@ mod tests {
                 "  1-6 · Tab         switch tab",
                 "  j k · ↑ ↓ · g G   move · first / last row",
                 "  x · :             switch context · go to a kind",
-                "  r                 try again after a failure",
+                "  r · C · Y         try again · copy $ line · name",
                 "  ? · q             help · quit",
                 "  On Pods",
                 "  Enter             open detail",
@@ -3584,7 +3584,7 @@ mod tests {
                     "  Everywhere",
                     "  1-6 · Tab         switch tab",
                     "  x                 switch context",
-                    "  r                 try again after a failure",
+                    "  r · C             try again · copy $ line",
                     "  ? · q             help · quit",
                 ]
             );
@@ -3708,7 +3708,7 @@ mod tests {
             help_group(&mut app),
             (
                 "In a log view".into(),
-                vec!["Esc".into(), "/".into(), "p".into()]
+                vec!["Esc".into(), "/".into(), "p".into(), "T · S".into()]
             )
         );
         let all = help_rows(&mut app, 80, 24).join("\n");
@@ -8174,7 +8174,7 @@ mod tests {
     fn help_over_a_view_says_that_esc_clears_the_search_before_it_closes() {
         let mut log = on_logs(&["crash"], 36);
         press(&mut log, 'l');
-        assert_eq!(help_group(&mut log).1, ["Esc", "p"], "no line yet");
+        assert_eq!(help_group(&mut log).1, ["Esc", "p", "S"], "no line yet");
         answer(&mut log, &["one"]);
         let yaml = on_lines(&["one"]);
         for mut app in [log, describing(24), yaml] {
@@ -8296,6 +8296,13 @@ mod tests {
                 assert_help_is_whole(&mut app, kind.title);
             }
         }
+        for suspended in [true, false] {
+            assert_help_is_whole(&mut on_cronjob(suspended), "a CronJob");
+        }
+        let mut all = on_pod(&THREE, 24);
+        pick_all(&mut all);
+        assert!(all.log.as_ref().unwrap().all);
+        assert_help_is_whole(&mut all, "a log of all containers");
         for view in ['l', 'd', 'y'] {
             let mut app = on_logs(&["crash"], 24);
             press(&mut app, view);
@@ -8318,6 +8325,126 @@ mod tests {
             app.detail = true;
             assert_help_is_whole(&mut app, "popup");
         }
+    }
+
+    fn on_cronjob(suspended: bool) -> App {
+        let mut app = on_deployment();
+        app.resources.kind = crate::k8s::KindId::CronJob;
+        let at = app.selected;
+        app.resources.rows[at].suspended = Some(suspended);
+        app
+    }
+
+    #[test]
+    fn no_help_is_cut_at_80x24_under_the_notice_of_a_lost_login() {
+        let mut pods = over_web();
+        key(&mut pods, ratatui::crossterm::event::KeyCode::Down);
+        for (mut app, what) in [(on_cronjob(false), "a CronJob"), (pods, "Pods")] {
+            (app.login_lost, app.width) = (true, 80);
+            let notice = &screen(80, 24, &app)[3];
+            assert!(notice.contains("Login needed"), "{what}: {notice}");
+            assert_help_is_whole(&mut app, what);
+        }
+    }
+
+    #[test]
+    fn the_help_on_cronjobs_names_z_and_h_only_where_they_work() {
+        for (suspended, row) in [
+            (false, "  z · h             suspend · run now"),
+            (true, "  z · h             resume · run now"),
+        ] {
+            let mut app = on_cronjob(suspended);
+            let rows = help_rows(&mut app, 80, 24);
+            assert!(rows.iter().any(|r| r == row), "{row}: {rows:#?}");
+            app.read_only = true;
+            let read = help_rows(&mut app, 80, 24);
+            (app.read_only, app.name_clash) = (false, true);
+            for rows in [read, help_rows(&mut app, 80, 24)] {
+                let named = |r: &String| r.contains("suspend") || r.contains("run now");
+                assert!(!rows.iter().any(named), "{rows:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_names_y_beside_c_only_where_an_object_is_selected() {
+        const BOTH: &str = "  r · C · Y         try again · copy $ line · name";
+        const ONLY_C: &str = "  r · C             try again · copy $ line";
+        let mut no_match = on_pods();
+        no_match.filter = "zzz".into();
+        let mut refused = on_pods();
+        refused.pods[0].name = "--all".into();
+        for (mut app, row) in [
+            (seeded(), ONLY_C),
+            (on_pods(), BOTH),
+            (no_match, ONLY_C),
+            (refused, ONLY_C),
+            (on_node(), BOTH),
+            (on_deployment(), BOTH),
+            (on_problems(), BOTH),
+            (on_drain(), BOTH),
+        ] {
+            let rows = help_rows(&mut app, 80, 24);
+            assert!(rows.iter().any(|r| r == row), "{row}: {rows:#?}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_c_and_y_over_what_is_open_but_not_over_an_input_or_a_running_write() {
+        use crate::app::{Stage, apply_current_pods};
+        const BOTH: &str = "  C · Y             copy $ line · name";
+        const ONLY_C: &str = "  C                 copy $ line";
+        let mut popup = on_pods();
+        popup.detail = true;
+        let mut names = on_pods();
+        press(&mut names, 'n');
+        let mut contexts = on_pods();
+        crate::app::open_contexts(&mut contexts, Ok((vec!["a".into()], Clashes::new())), "a");
+        let mut containers = on_pod(&THREE, 24);
+        press(&mut containers, 'c');
+        let mut node = on_drain();
+        push(&mut node, ratatui::crossterm::event::KeyCode::Enter);
+        let mut typed = confirm::tests::dialog(passed());
+        typed.confirm.as_mut().unwrap().needs_name = true;
+        let scaling = |answer: Result<i32, String>| {
+            let mut app = confirm::tests::on_web();
+            press(&mut app, 's');
+            let id = app.scale_request.take().unwrap().id;
+            apply_current_pods(&mut app, id, answer);
+            app
+        };
+        for (what, mut app, row) in [
+            ("popup", popup, Some(BOTH)),
+            ("log", on_pod(&THREE, 24), Some(BOTH)),
+            ("describe", describing(24), Some(BOTH)),
+            ("YAML", on_yaml(config_doc("one".into())), Some(BOTH)),
+            ("a node's pods", node, Some(BOTH)),
+            ("namespaces", names, Some(ONLY_C)),
+            ("contexts", contexts, Some(ONLY_C)),
+            ("containers", containers, Some(ONLY_C)),
+            ("dialog", confirm::tests::dialog(passed()), Some(BOTH)),
+            ("a refused scale", scaling(Err("denied".into())), Some(BOTH)),
+            ("a number", scaling(Ok(2)), None),
+            ("a typed name", typed, None),
+            ("running", confirm::tests::dialog(Stage::Sending), None),
+        ] {
+            let rows = help_rows(&mut app, 80, 24);
+            let named = rows.iter().find(|r| r.contains("copy $ line"));
+            assert_eq!(named.map(String::as_str), row, "{what}: {rows:#?}");
+            assert_help_is_whole(&mut app, what);
+        }
+    }
+
+    #[test]
+    fn the_help_over_a_log_names_t_and_s_only_where_they_work() {
+        let mut app = on_logs(&["crash"], 36);
+        press(&mut app, 'l');
+        assert!(has_help_row(&mut app, "  S                 time window"));
+        answer(&mut app, &["one"]);
+        let both = "  T · S             time stamps · time window";
+        assert!(has_help_row(&mut app, both));
+        app.pod_objs.clear();
+        assert!(has_help_row(&mut app, "  T                 time stamps"));
     }
 
     #[test]

@@ -6,10 +6,11 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::confirm::goes_back;
 use super::{WIDE, height, title, titled_block};
 use crate::app::{
-    App, LogView, Report, Search, Subject, Tab, can_reread, entry, is_protected, kind_failed,
-    offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
-    offers_previous, offers_restart, offers_scale, offers_shell, offers_undo, offers_writes,
-    selected_subject, table_len, takes_undo,
+    App, LogView, Report, Search, Subject, Tab, can_reread, dialog_lets_quit, entry, is_protected,
+    kind_failed, object_name, offers_approve, offers_cordon, offers_delete, offers_drain,
+    offers_forward, offers_pods_of, offers_previous, offers_restart, offers_run_now, offers_scale,
+    offers_shell, offers_suspend, offers_undo, offers_window, offers_writes, selected_subject,
+    table_len, takes_undo,
 };
 use crate::k8s::{KindId, has_describe, has_yaml};
 use crate::theme::Theme;
@@ -54,7 +55,10 @@ const MOVE: (&str, &str) = ("j k · ↑ ↓ · g G", "move · first / last row")
 const SCROLL: (&str, &str) = ("j k · ↑ ↓ · g G", "scroll · top / bottom");
 const CONTEXT: (&str, &str) = ("x", "switch context");
 const CONTEXT_KIND: (&str, &str) = ("x · :", "switch context · go to a kind");
-const RETRY: (&str, &str) = ("r", "try again after a failure");
+const RETRY_COPY: (&str, &str) = ("r · C", "try again · copy $ line");
+const RETRY_COPY_NAME: (&str, &str) = ("r · C · Y", "try again · copy $ line · name");
+const COPY: (&str, &str) = ("C", "copy $ line");
+const COPY_NAME: (&str, &str) = ("C · Y", "copy $ line · name");
 const HELP: (&str, &str) = ("? · q", "help · quit");
 const DETAIL: (&str, &str) = ("Enter", "open detail");
 const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
@@ -87,7 +91,12 @@ const DELETE: (&str, &str) = ("Delete", "delete the pod");
 const CORDON: (&str, &str) = ("o", "cordon");
 const UNCORDON: (&str, &str) = ("o", "uncordon");
 const DRAIN: (&str, &str) = ("i", "drain");
+const SUSPEND_RUN: (&str, &str) = ("z · h", "suspend · run now");
+const RESUME_RUN: (&str, &str) = ("z · h", "resume · run now");
 const APPROVE: (&str, &str) = ("a", "approve the request");
+const STAMPS: (&str, &str) = ("T", "time stamps");
+const WINDOW: (&str, &str) = ("S", "time window");
+const STAMPS_WINDOW: (&str, &str) = ("T · S", "time stamps · time window");
 const SHELL: (&str, &str) = ("e", "shell");
 const FORWARD: (&str, &str) = ("w", "forward a port");
 const INTO_POD: (&str, &str) = ("e · w", "shell · forward a port");
@@ -108,8 +117,21 @@ fn over(everywhere: Keys, title: &str, own: Keys) -> Help {
     }
 }
 
-// The keys of what is open under the popup, in the order `handle_key` gives them out.
 fn help(app: &App) -> Help {
+    let mut help = open_keys(app);
+    let named = object_name(app).is_some();
+    if let Some(retry) = help.everywhere.iter_mut().find(|k| **k == RETRY_COPY) {
+        *retry = if named { RETRY_COPY_NAME } else { RETRY_COPY };
+    } else if dialog_lets_quit(app) {
+        let at = help.everywhere.len().saturating_sub(1);
+        let copy = if named { COPY_NAME } else { COPY };
+        help.everywhere.insert(at, copy);
+    }
+    help
+}
+
+// The keys of what is open under the popup, in the order `handle_key` gives them out.
+fn open_keys(app: &App) -> Help {
     if let Some(c) = &app.confirm {
         let enter = c.can_confirm().then_some(("Enter", c.op.verb()));
         let esc = match c.can_cancel() {
@@ -157,7 +179,7 @@ fn help(app: &App) -> Help {
             None => vec![],
         };
         let context = app.overview.as_ref().map_or(CONTEXT, |_| CONTEXT_KIND);
-        let mut everywhere = vec![TABS, MOVE, context, RETRY, HELP];
+        let mut everywhere = vec![TABS, MOVE, context, RETRY_COPY, HELP];
         everywhere.retain(|k| *k != MOVE || has_rows(app));
         over(everywhere, &title, own)
     }
@@ -203,6 +225,11 @@ fn cordon_key(app: &App) -> Option<(&'static str, &'static str)> {
     offers_cordon(app).map(|cordon| if cordon { CORDON } else { UNCORDON })
 }
 
+fn cronjob_keys(app: &App) -> Option<(&'static str, &'static str)> {
+    let suspend = offers_suspend(app).filter(|_| offers_run_now(app))?;
+    Some(if suspend { SUSPEND_RUN } else { RESUME_RUN })
+}
+
 fn popup_keys(app: &App) -> Keys {
     match selected_subject(app) {
         Some(Subject::Pod { .. }) => {
@@ -229,12 +256,22 @@ fn has_rows(app: &App) -> bool {
     app.overview.is_some() && !failed && table_len(app) > 0
 }
 
+fn line_keys(app: &App, view: &LogView) -> Option<(&'static str, &'static str)> {
+    match (view.has_lines(), offers_window(app, view)) {
+        (true, true) => Some(STAMPS_WINDOW),
+        (true, false) => Some(STAMPS),
+        (false, true) => Some(WINDOW),
+        (false, false) => None,
+    }
+}
+
 fn log_keys(app: &App, view: &LogView) -> Keys {
     let resume = can_reread(app, view) && !view.can_retry();
     let mut keys = vec![close_key(&view.search)];
     keys.extend(search_keys(&view.search, view.has_lines()));
     keys.extend(view.can_follow().then_some(("f", "follow on / off")));
     keys.extend(offers_previous(app, view).then_some(("p", "previous run on / off")));
+    keys.extend(line_keys(app, view));
     keys.extend(view.can_pick().then_some(("c", "pick container")));
     keys.extend(view.can_retry().then_some(("r", "try again")));
     keys.extend(resume.then_some(("r", "resume the log")));
@@ -296,6 +333,7 @@ fn tab_keys(app: &App) -> Keys {
             keys.extend(write_keys(app, RESTART, WRITES_KEYS));
             keys.extend(offers_undo(app).then_some(UNDO));
             keys.extend(offers_restart(app).then_some(EDIT));
+            keys.extend(cronjob_keys(app));
             in_room(keys)
         }
     }

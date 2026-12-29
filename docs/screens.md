@@ -1021,7 +1021,7 @@ The help over them, 80×24:
 │            │  1-6 · Tab         switch tab                      │            │
 │            │  j k · ↑ ↓ · g G   move · first / last row         │            │
 │            │  x · :             switch context · go to a kind   │            │
-│            │  r                 try again after a failure       │            │
+│            │  r · C · Y         try again · copy $ line · name  │            │
 │            │  ? · q             help · quit                     │            │
 │            │  On Pods                                           │            │
 │            │  Enter             open detail                     │            │
@@ -1468,9 +1468,9 @@ Events denied (403):
 
 ## Help popup (`?`)
 
-The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With more than 9 own keys `/` and `n` share a row, then in Resources `← →` and `Shift+← →`, then on Pods `l` and `d · y`. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. The write keys and the closing lines of each mode are in "Write dialogs".
+The popup groups the keys by where they work: **Everywhere** first, then one group named after the screen underneath (`On Pods`, `On Problems`, `On Resources`, `In a log view`, …). It lists only keys that work there, so it is short enough for 80×24 without scrolling. With more than 9 own keys `/` and `n` share a row, then in Resources `← →` and `Shift+← →`, then on Pods `l` and `d · y`. With the popup open the key line shows `? close help   q quit`. At 80×24 the blank lines and the closing note are left out; at 120×36 they are kept. Like a dialog it may cover the notice above the body, such as `Login needed`, so that no key is cut. The write keys and the closing lines of each mode are in "Write dialogs".
 
-A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x`, `:` or `r` there; `:` is also left out before the first load. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
+A key that cannot work on the screen underneath is left out, from **Everywhere** too: Overview has no `j k`, and a view, popup or picker has no `1-6`, `x`, `:` or `r` there, but a row of its own for `C · Y` (`copy $ line · name`) before `? · q`; so has a dialog, unless it has an input or its write runs. On the tabs `C` and `Y` share the row of `r`. `Y` is left out where no object is selected or its name is not one that `Y` copies (`r · C`, `try again · copy $ line`); `:` is also left out before the first load. A table without rows names no key that needs a row (`j k`, `Enter`, `l`, `d · y`), and before the first load or while disconnected there is no own group. The groups:
 
 | Underneath | Own keys |
 |---|---|
@@ -1482,7 +1482,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `On Pods`, over the pods of an object | the keys of Pods without `n`; `Esc` clear filter / back |
 | `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
-| `In a log view` | `Esc` close view · `/` search, once there are lines · `n · N` next / previous match, with a search · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
+| `In a log view` | `Esc` close view · `/` search, once there are lines · `n · N` next / previous match, with a search · `f` follow on / off · `p` previous run on / off · `T · S` time stamps · time window, or the one of them that works · `c` pick container · `r` try again, or resume the log; each only when it works now |
 | `In a describe view` | `Esc` close view · `/` search, once there is text · `n · N` next / previous match, with a search |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden · `/` search, once there is text · `n · N` next / previous match, with a search |
 | Any of these three, with a search | `Esc` clear search / close view: the first `Esc` only clears the search |
@@ -1505,7 +1505,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 │ kube-system        etcd-k8rs-co│  1-6 · Tab         switch tab                      │0            5m                 │
 │ kube-system        kindnet-wxdz│  j k · ↑ ↓ · g G   move · first / last row         │0            5m                 │
 │ kube-system        kube-apiserv│  x · :             switch context · go to a kind   │0            5m                 │
-│ kube-system        kube-control│  r                 try again after a failure       │0            5m                 │
+│ kube-system        kube-control│  r · C · Y         try again · copy $ line · name  │0            5m                 │
 │ kube-system        kube-proxy-l│  ? · q             help · quit                     │0            5m                 │
 │ kube-system        kube-schedul│                                                    │0            5m                 │
 │ local-path-storage local-path-p│  On Pods                                           │0            5m                 │
@@ -1540,7 +1540,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 │ demo       │  1-6 · Tab         switch tab                      │         5m │
 │ demo       │  j k · ↑ ↓ · g G   move · first / last row         │         5m │
 │ kube-system│  x · :             switch context · go to a kind   │         5m │
-│ kube-system│  r                 try again after a failure       │         5m │
+│ kube-system│  r · C · Y         try again · copy $ line · name  │         5m │
 │ kube-system│  ? · q             help · quit                     │         5m │
 │ kube-system│  On Pods                                           │         5m │
 │ kube-system│  Enter             open detail                     │         5m │
@@ -5683,7 +5683,7 @@ Help over Pods in write mode, 120×36 and 80×24:
 │▶lab       chatty               │  1-6 · Tab         switch tab                      │                                │
 │ lab       clean-exit           │  j k · ↑ ↓ · g G   move · first / last row         │                                │
 │ lab       crash                │  x · :             switch context · go to a kind   │                                │
-│ lab       db-0                 │  r                 try again after a failure       │                                │
+│ lab       db-0                 │  r · C · Y         try again · copy $ line · name  │                                │
 │ lab       http                 │  ? · q             help · quit                     │                                │
 │ lab       init-crash           │                                                    │                                │
 │ lab       killed               │  On Pods                                           │                                │
@@ -5718,7 +5718,7 @@ Help over Pods in write mode, 120×36 and 80×24:
 │ lab       b│  1-6 · Tab         switch tab                      │           …│
 │ lab       b│  j k · ↑ ↓ · g G   move · first / last row         │           …│
 │ lab       b│  x · :             switch context · go to a kind   │           …│
-│ lab       b│  r                 try again after a failure       │           …│
+│ lab       b│  r · C · Y         try again · copy $ line · name  │           …│
 │▶lab       c│  ? · q             help · quit                     │ (19h ago) …│
 │ lab       c│  On Pods                                           │84 (4m ago)…│
 │ lab       c│  Enter             open detail                     │84 (3m ago)…│
@@ -5736,7 +5736,7 @@ Help over Pods in write mode, 120×36 and 80×24:
   ? close help  q quit
 ```
 
-The other write keys, each in its own group: Problems `u` go back to the previous version · Nodes `o · i` cordon · drain · Resources `t · s`, `u`, `m` (`edit, shows hidden values`) on the workloads · Analysis, Certificates `a` approve the request. `/ · n` is one row only where the open tab would have more than nine; else each has its own. The closing lines at 120×36:
+The other write keys, each in its own group: Problems `u` go back to the previous version · Nodes `o · i` cordon · drain · Resources `t · s`, `u`, `m` (`edit, shows hidden values`) on the workloads, `z · h` (`suspend · run now`, or `resume · run now`) on CronJobs · Analysis, Certificates `a` approve the request. `/ · n` is one row only where the open tab would have more than nine; else each has its own. The closing lines at 120×36:
 
 | Mode | Lines |
 |---|---|
