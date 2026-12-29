@@ -255,11 +255,12 @@ pub mod tests {
     use crate::ops::tests::{clean, ops, outcomes, scratch};
     use crate::shell::tests::{accept, frame, say};
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener as Listener, TcpStream as Client, UdpSocket};
+    use std::net::{Ipv4Addr, TcpListener as Listener, TcpStream as Client, UdpSocket};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Instant;
+    use tokio::net::TcpSocket;
     use tokio::runtime::Runtime;
     use tokio::task::JoinHandle;
 
@@ -387,16 +388,23 @@ pub mod tests {
                 return false;
             };
             std::mem::forget(held);
-            Listener::bind(("127.0.0.1", *port)).is_ok()
+            is_free(*port)
         };
         (20_000..30_000).find(free).expect("no free port")
+    }
+
+    // It never listens there itself: a copy of that listener (see `comes_free`) would take the port.
+    fn is_free(port: u16) -> bool {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind((Ipv4Addr::LOCALHOST, port).into()).is_ok()
     }
 
     // A program that another test starts holds a copy of every open listener until its `exec`, so
     // a port that was closed may be taken for a moment more.
     pub fn comes_free(port: u16) -> bool {
         let end = Instant::now() + Duration::from_secs(1);
-        while Listener::bind(("127.0.0.1", port)).is_err() {
+        while !is_free(port) {
             if Instant::now() > end {
                 return false;
             }
@@ -508,7 +516,7 @@ pub mod tests {
         let (mark, text) = t.runtime.block_on(t.run).unwrap();
         let ended = "The forward to lab/web-1 is closed.";
         assert_eq!((mark, text.as_str()), (Mark::Ok, ended));
-        assert!(Client::connect(("127.0.0.1", t.local)).is_err());
+        assert!(comes_free(t.local));
         assert!(!matches!(one.read(&mut [0; 9]), Ok(n) if n > 0), "cut off");
         assert_eq!(outcomes(&t.log), ["sending", ended]);
         clean(&t.log);
@@ -669,7 +677,7 @@ pub mod tests {
         let text = "Not allowed: your user needs create on pods/portforward.";
         assert_eq!(said, text);
         assert_eq!(lines, ["sending", text]);
-        assert!(Client::connect(("127.0.0.1", local)).is_err(), "closed");
+        assert!(comes_free(local), "closed");
 
         let (said, _) = refused("anew-open", Pod::NewAfter(0), local);
         let anew = "lab/web-1 was deleted and made again";
@@ -684,7 +692,7 @@ pub mod tests {
             Close this and choose it again.";
         assert_eq!(said, anew);
         assert_eq!(lines, ["sending".to_owned(), format!("refused: {anew}")]);
-        assert!(Client::connect(("127.0.0.1", local)).is_err(), "closed");
+        assert!(comes_free(local), "closed");
     }
 
     #[test]

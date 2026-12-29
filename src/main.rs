@@ -4368,9 +4368,28 @@ mod tests {
         clean(&log);
     }
 
+    // In a process where no other test starts a program: see `comes_free`.
+    fn assert_passes_alone(test: &str) {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(ran.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
+    const ALONE: &str = "K8RS_TEST_ALONE";
+
     // It waits for the step of the old one, whose port must be free by then.
     #[test]
     fn the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once() {
+        if std::env::var_os(ALONE).is_none() {
+            let test = "tests::the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once";
+            return assert_passes_alone(test);
+        }
         let (tx, rx) = mpsc::channel();
         // With one thread the new step runs before the task of the old forward.
         let mut one = tokio::runtime::Builder::new_multi_thread();
@@ -4436,7 +4455,7 @@ mod tests {
         let ends = |line: &str| line.rsplit('\t').next().unwrap().to_owned();
         let lines: Vec<String> = text.lines().map(ends).collect();
         assert_eq!(lines, ["sending", "cancelled"]);
-        assert!(std::net::TcpListener::bind(("127.0.0.1", local)).is_ok());
+        assert!(comes_free(local));
     }
 
     #[test]

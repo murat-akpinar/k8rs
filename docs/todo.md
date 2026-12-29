@@ -4020,11 +4020,22 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - How the test waits. Options: try the port again for up to 1 s, or look in `/proc` whether the test process itself still holds it. Taken: up to 1 s (`comes_free`), as the box allows; `/proc` is stricter but works on Linux only and is more code. What it no longer sees: a port that closes late, but within 1 s.
     - Five other tests that fail for the same cause. Options: change them here, or in a box of their own. Taken: the box below, since this one allows the wait for one test only.
 
-- [ ] Five more tests take a port that was just closed for one that stays open
+- [x] Five more tests take a port that was just closed for one that stays open
   - Why: same cause as the box above. Beside a test that starts programs all the time they failed in 20 runs each: `leaving_cancels_a_forward_that_is_still_opening` 6, `the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once` 2 (`src/main.rs`), `connections_reach_the_pod_until_it_is_stopped_and_then_nothing_listens` 2, `what_stands_in_the_way_is_said_before_anything_opens` 1, `a_forward_whose_pod_was_made_again_while_it_opened_does_not_open` 1 (`src/forward.rs`)
   - How: `comes_free` (`src/forward.rs`) for those that look whether the port is closed. `the_port_of_a_forward_that_was_left…` asks k8rs itself for the port again, so waiting would hide what it tests: propose a way and ask first
   - Also look at `free_port` (`src/forward.rs`): it closes a listener of its own on the port right before the test opens it, so the same can happen there. Read in the code, not seen: 0 of 40 runs of a test that opened the port at once
   - Acceptance: each fails beside such a test before the change and passes 40 times after it; each still fails when the port stays open
+  - How it is now: four of them wait with `comes_free`. `the_port_of_a_forward_that_was_left…` runs itself again in a process of its own, where no other test starts a program; what it expects is the same.
+  - `free_port` had the same gap: beside such programs 26 of 951, 31 of 1063 and 35 of 958 ports could not be opened right after it. It and `comes_free` now only bind the port and never listen on it, so no copy of their own listener can take it.
+  - What showed it (2026-12-30, a temporary test beside each that starts `true` all the time from 4 threads, with 3 ms before the `exec` so that it fails more often; 40 runs each). Failed before, in the order of the list above: 30, 27, 36, 26, 23. After: 0 each. A temporary test that opens each port of `free_port` at once failed in 40 of 40 runs before and in 0 after.
+  - With a port that never closes (a leaked copy of the listener) each of the five failed 3 of 3 times. The temporary code is not in the repository.
+  - Decided by recommendation (unattended run), user to review:
+    - How `the_port_of_a_forward_that_was_left…` gets rid of the other programs. Options: try again when the port is in use, a lock that every test which starts a program takes, or a process of its own. Taken: a process of its own. Trying again would hide what it tests, and a lock is forgotten by the next test that starts a program. Without the wait it tests, it fails as often as before: 34 of 60 runs in both ways.
+    - How `free_port` looks at a port. Options: listen and close as before, connect to it, or bind without listening. Taken: bind without listening; to connect would reach a stranger's program. Tried on Linux only.
+
+- [ ] The test of a port that is asked for again catches a missing wait every time (from the box above)
+  - Why: with `over.closed().await` taken out of `begin_forward` (`src/main.rs`), `the_port_of_a_forward_that_was_left_can_be_asked_for_again_at_once` fails in only 34 of 60 runs, before and after the box above. It never fails without a reason.
+  - Acceptance: without that wait it fails 40 of 40 times, with it it passes 40 of 40 times; what it expects stays
 
 - [ ] Split the functions over 50 lines (from the Phase 8 closure)
   - Measured on 04e20b4, without tests. Over the limit since this phase: `handle_key` 52 (`src/app.rs`), `send` 55 and `kubectl` 58 (`src/ops.rs`), `open_keys` 53 (`src/ui/help.rs`), `tab_hints` 51 (`src/ui.rs`). Already before it: `object` 71 (was 54) and `consequence` 56 (`src/ops.rs`), `drain_report` 52 and `drain_rows` 54 (`src/drain.rs`), `start` 54, `begin_op` 53 and `apply_msg` 51 (`src/main.rs`), `draw` 52 (`src/ui.rs`)
