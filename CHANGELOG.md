@@ -229,6 +229,7 @@
 - Leave k8rs without waiting for a disk that hangs
 - Say on leaving when the audit log has no line for the end of a shell
 - End a shell that cannot get the terminal back when leaving
+- Keep a shell that waits when a second one connects
 
 ### Maintenance
 

@@ -225,7 +225,7 @@ enum Msg {
     CurrentPods(u64, Result<i32, String>),
     Follow(u64, Box<KindUpdate<Rollout>>),
     Op(u64, Box<OpAnswer>),
-    // `Session.shell` has one that waits for the terminal.
+    // `Session.shells` has one more that waits for the terminal.
     Shell,
     // The object of an edit is in its file, or the sentence why not.
     Draft(u64, Result<(EditStart, Draft), String>),
@@ -284,8 +284,9 @@ struct Session {
     // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
     // them alone: their audit lines have to be written.
     op_tasks: RefCell<Vec<OpTask>>,
-    // Connected, by the dialog's id. Not in the message: leaving k8rs still has to end it.
-    shell: Arc<ShellSlot>,
+    // Connected and waiting for the terminal, oldest first, by the dialog's id. Not in the message:
+    // leaving k8rs still has to end them.
+    shells: Arc<WaitingShells>,
     // The edit that waits for the terminal, with its id.
     draft: RefCell<Option<(u64, EditStart, Draft)>>,
     // False while an editor has the terminal: what Ctrl+C sends is then for the editor only.
@@ -756,7 +757,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     check.inspect(|check| check.cut.abort());
     let (tx, what, label) = (session.tx.clone(), op.what(), op.object().label());
     let (halt, halted) = watch::channel(Halt::Go);
-    let (slot, forwards) = (session.shell.clone(), session.forwards.clone());
+    let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
         open_for_check(cluster.clone(), step).await;
         let answer = match (&op, step) {
@@ -764,7 +765,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
                 run_drain(&ops, (node, uid), halted, (id, &tx)).await
             }
             // Of these only a refusal is an answer.
-            (Op::Exec { .. }, Step::Send) => connect_shell(&ops, &op, id, (&slot, &tx)).await?,
+            (Op::Exec { .. }, Step::Send) => connect_shell(&ops, &op, id, (&shells, &tx)).await?,
             (Op::PortForward { .. }, Step::Send) => {
                 begin_forward(&ops, &op, (id, &halted), (&forwards, &tx)).await?
             }
@@ -806,18 +807,18 @@ fn tell_op(tx: &mpsc::Sender<Msg>, id: u64, answer: OpAnswer, op: &Op) -> Option
     text
 }
 
-type ShellSlot = Mutex<Option<(u64, Shell)>>;
+type WaitingShells = Mutex<Vec<(u64, Shell)>>;
 
-// Nothing when it connected: then the shell is in `slot`.
+// Nothing when it connected: then the shell is in `shells`.
 async fn connect_shell(
     ops: &Arc<Ops>,
     op: &Op,
     id: u64,
-    (slot, tx): (&ShellSlot, &mpsc::Sender<Msg>),
+    (shells, tx): (&WaitingShells, &mpsc::Sender<Msg>),
 ) -> Option<OpAnswer> {
     match ops.open_shell(op).await {
         Ok(Ok(shell)) => {
-            lock(slot).replace((id, shell));
+            lock(shells).push((id, shell));
             let _ = tx.send(Msg::Shell);
             None
         }
@@ -1075,17 +1076,29 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
     halt_drains(session, None, Halt::Quit);
     start_ops(app, session);
     let mut told = Vec::from_iter(finish_op(session, limit));
-    // It connected, but the event loop was over before it got the terminal.
-    if let Some((_, shell)) = lock(&session.shell).take() {
-        // On a task of its own: a disk that hangs would hold up the timeout too.
-        let end = async { shell.give_up(&End::NotOpened).await };
-        let end = session.runtime.spawn(end);
-        let wait = async { tokio::time::timeout(limit, end).await };
-        let over = session.runtime.block_on(wait).ok().and_then(Result::ok);
-        told.extend(shell_line(over.as_ref()));
-    }
+    told.extend(finish_shells(session, limit));
     told.extend(finish_forwards(session, limit));
     (!told.is_empty()).then(|| told.join("\n"))
+}
+
+// They connected, but the event loop was over before they got the terminal.
+fn finish_shells(session: &Session, limit: Duration) -> Vec<String> {
+    let shells = std::mem::take(&mut *lock(&session.shells));
+    // On tasks of their own: a disk that hangs would hold up the timeout too.
+    let give_up = |(_, shell): (u64, Shell)| {
+        let end = async { shell.give_up(&End::NotOpened).await };
+        session.runtime.spawn(end)
+    };
+    let ends: Vec<_> = shells.into_iter().map(give_up).collect();
+    let mut told = Vec::new();
+    session.runtime.block_on(async {
+        let by = tokio::time::Instant::now() + limit;
+        for end in ends {
+            let over = tokio::time::timeout_at(by, end).await;
+            told.extend(shell_line(over.ok().and_then(Result::ok).as_ref()));
+        }
+    });
+    told
 }
 
 // Leaving must neither lose the line of a cancel nor hang on a server that does not answer.
@@ -1662,7 +1675,7 @@ fn start(options: Options) -> Result<(), String> {
         version_task: RefCell::new(None),
         follow_task: RefCell::new(None),
         op_tasks: RefCell::new(Vec::new()),
-        shell: Arc::default(),
+        shells: Arc::default(),
         draft: RefCell::default(),
         alone: Arc::new(AtomicBool::new(true)),
         forwards: Arc::default(),
@@ -1819,16 +1832,23 @@ fn init_terminal() -> std::io::Result<DefaultTerminal> {
 // line of a shell that connected only now, so it has a thread of its own.
 fn end_session(session: Session, limit: Duration) -> Option<String> {
     session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
-    let shell = lock(&session.shell).take();
-    let late = shell.is_some();
+    let shells = std::mem::take(&mut *lock(&session.shells));
+    let late = shells.len();
     let logins = (session.logins, session.cluster);
     let (tx, ended) = mpsc::channel();
     thread::spawn(move || {
         drop(logins);
-        let _ = tx.send(shell.map(|(_, shell)| shell.end(&End::NotOpened)));
+        for (_, shell) in shells {
+            let _ = tx.send(shell.end(&End::NotOpened));
+        }
     });
-    let over = ended.recv_timeout(limit).ok().flatten();
-    late.then(|| shell_line(over.as_ref())).flatten()
+    let by = Instant::now() + limit;
+    let next = || ended.recv_timeout(by.saturating_duration_since(Instant::now()));
+    let lines = (0..late).filter_map(|_| shell_line(next().ok().as_ref()));
+    let told: Vec<String> = lines.collect();
+    // Closes when the thread is over, also without a shell.
+    let _ = next();
+    (!told.is_empty()).then(|| told.join("\n"))
 }
 
 fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> Result<(), String> {
@@ -1853,7 +1873,7 @@ fn run_in_terminal(mut app: App, session: Session, rx: mpsc::Receiver<Msg>) -> R
                 print_error(&text);
             }
             if let Some(text) = end_session(session, OP_EXIT_LIMIT) {
-                print_error(&text);
+                text.lines().for_each(print_error);
             }
             // A message that nobody read may still have the text of an edit.
             drop((app, rx));
@@ -2177,7 +2197,7 @@ fn run(
         panic_for_test();
         // Blocks until a key, a resize or a cluster change, or until the next finding is due:
         // no frame rate, no CPU use while idle. Whatever is queued is applied before the next draw.
-        let wake = wake_in(app, Timestamp::now());
+        let wake = wake_for(app, session);
         let first = match wait(rx, wake) {
             Wait::Closed => break,
             Wait::Woke => None,
@@ -2212,7 +2232,22 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     start_requests(app, session);
 }
 
-// The shell that waits for the terminal, if there is one and k8rs is not on its way out.
+// On the way out `leave_ops` ends them.
+fn next_shell(app: &App, session: &Session) -> Option<(u64, Shell)> {
+    let mut shells = lock(&session.shells);
+    (!app.quit && !shells.is_empty()).then(|| shells.remove(0))
+}
+
+// At once when a shell waits: its message was read while another program had the terminal.
+fn wake_for(app: &App, session: &Session) -> Option<Duration> {
+    if lock(&session.shells).is_empty() {
+        wake_in(app, Timestamp::now())
+    } else {
+        Some(Duration::ZERO)
+    }
+}
+
+// The shell that waits longest for the terminal, if there is one and k8rs is not on its way out.
 fn give_shell(
     terminal: &mut DefaultTerminal,
     reader: &mut TerminalReader,
@@ -2220,8 +2255,7 @@ fn give_shell(
     session: &Session,
     rx: &mpsc::Receiver<Msg>,
 ) -> std::io::Result<()> {
-    // On the way out `leave_ops` ends it.
-    let mut shell = lock(&session.shell).take_if(|_| !app.quit);
+    let mut shell = next_shell(app, session);
     if shell.is_none() {
         return Ok(());
     }
@@ -2234,9 +2268,7 @@ fn give_shell(
         // k8rs ends with this error, and `leave_ops` ends a shell that did not run. `in_shell` may
         // have put it back already.
         Err(err) => {
-            if shell.is_some() {
-                *lock(&session.shell) = shell;
-            }
+            lock(&session.shells).extend(shell);
             return Err(err);
         }
     };
@@ -2323,7 +2355,7 @@ fn in_shell(
         return Ok(());
     };
     if let Err(err) = enable_raw_mode() {
-        *lock(&session.shell) = Some((id, shell));
+        lock(&session.shells).push((id, shell));
         return Err(err);
     }
     let (halt, stop) = watch::channel(false);
@@ -2331,9 +2363,13 @@ fn in_shell(
         let end = shell.run(keys, tokio::io::stdout(), stop).await;
         shell.end(&end)
     });
-    let is_over = |msg: &Msg| matches!(msg, Msg::ShellOver(..));
-    run_unseen(app, session, (rx, waiting), &halt, is_over);
+    run_unseen(app, session, (rx, waiting), &halt, |msg| is_end_of(msg, id));
     tty::reset()
+}
+
+// Not of one before it, whose end may still be on its way.
+fn is_end_of(msg: &Msg, id: u64) -> bool {
+    matches!(msg, Msg::ShellOver(over, ..) if *over == id)
 }
 
 // The event loop while another program has the terminal: nothing is drawn and no key is read, but
@@ -2494,8 +2530,8 @@ mod tests {
     use super::*;
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
-    use crate::ops::tests::{clean, outcomes};
-    use crate::shell::tests::{keys, open_on_slow_disk};
+    use crate::ops::tests::{clean, outcomes, scratch};
+    use crate::shell::tests::{Pod as FakePod, keys, op as shell_op, open_on_slow_disk, pod};
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -2550,7 +2586,7 @@ mod tests {
             version_task: RefCell::new(None),
             follow_task: RefCell::new(None),
             op_tasks: RefCell::new(Vec::new()),
-            shell: Arc::default(),
+            shells: Arc::default(),
             draft: RefCell::default(),
             alone: Arc::new(AtomicBool::new(true)),
             forwards: Arc::default(),
@@ -3598,7 +3634,7 @@ mod tests {
         let session = session();
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
         let t = open_on_slow_disk("shell-hangs", HANGS);
-        *lock(&session.shell) = Some((1, t.shell));
+        lock(&session.shells).push((1, t.shell));
         let start = Instant::now();
         let told = leave_ops(&mut app, &session, Duration::from_millis(500));
         end_session(session, Duration::from_millis(50));
@@ -3619,7 +3655,7 @@ mod tests {
         ] {
             let session = session();
             let t = open_on_slow_disk(name, stall);
-            *lock(&session.shell) = Some((1, t.shell));
+            lock(&session.shells).push((1, t.shell));
             let start = Instant::now();
             let told = end_session(session, Duration::from_secs(1));
             let took = start.elapsed();
@@ -3631,6 +3667,95 @@ mod tests {
             }
             wait_for_line(&t.log, "\tThe shell did not open.\n");
             clean(&t.log);
+        }
+    }
+
+    // After `LoginGone` a second one may be asked for while the first still connects.
+    #[test]
+    fn a_second_shell_that_connects_does_not_take_the_place_of_one_that_waits() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let (url, typed) = pod(FakePod::EndsAtCtrlD);
+        let log = scratch("shell-second");
+        for id in [1, 2] {
+            leave_context(&mut app, &session, "dev");
+            let audit = audit::AuditLog::new(Some(log.clone()));
+            give_ops_at(&mut app, &session.runtime, &url, audit);
+            let (op, step) = (shell_op(), Step::Send);
+            begin_op(&app, &session, OpRequest { id, op, step });
+        }
+        assert_eq!(leave_ops(&mut app, &session, Duration::from_secs(5)), None);
+        let closed = "The shell did not open.";
+        assert_eq!(outcomes(&log), ["sending", "sending", closed, closed]);
+        let ended = typed.try_iter().filter(|keys| keys.contains(&4)).count();
+        assert_eq!(ended, 2, "a shell stays in the container");
+        clean(&log);
+    }
+
+    // The message of the second one was read while the first had the terminal.
+    #[test]
+    fn shells_that_wait_open_one_after_the_other_without_a_key() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        assert_eq!(wake_for(&app, &session), None);
+        let tries = ["shell-turn-1", "shell-turn-2"].map(|n| open_on_slow_disk(n, Duration::ZERO));
+        let mut logs = Vec::new();
+        for (id, t) in (1..).zip(tries) {
+            lock(&session.shells).push((id, t.shell));
+            logs.push(t.log);
+        }
+        for id in [1, 2] {
+            assert_eq!(wake_for(&app, &session), Some(Duration::ZERO));
+            app.quit = true;
+            assert!(next_shell(&app, &session).is_none(), "k8rs has to go");
+            app.quit = false;
+            assert_eq!(next_shell(&app, &session).map(|(id, _)| id), Some(id));
+        }
+        assert_eq!(wake_for(&app, &session), None);
+        assert!(next_shell(&app, &session).is_none());
+        logs.iter().for_each(|log| clean(log));
+    }
+
+    #[test]
+    fn a_shell_keeps_the_terminal_when_the_end_of_the_one_before_it_comes_late() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let (tx, rx) = mpsc::channel();
+        let over = |id| Msg::ShellOver(id, Mark::Ok, format!("{id} ended"), false);
+        let (halt, _stop) = watch::channel(false);
+        let late = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            tx.send(over(2)).unwrap();
+        });
+        run_unseen(&mut app, &session, (&rx, vec![over(1)]), &halt, |msg| {
+            is_end_of(msg, 2)
+        });
+        assert_eq!(app.status.unwrap().text, "1 ended. 2 ended");
+        late.join().unwrap();
+    }
+
+    #[test]
+    fn every_shell_that_never_opened_and_has_no_line_is_told_on_leaving() {
+        type Leave = fn(Session) -> Option<String>;
+        let before: Leave = |session| {
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            leave_ops(&mut app, &session, Duration::from_secs(5))
+        };
+        let too_late: Leave = |session| end_session(session, Duration::from_secs(5));
+        for (name, leave) in [("both-before", before), ("both-too-late", too_late)] {
+            let session = session();
+            let tries = [1, 2].map(|id| open_on_slow_disk(&format!("{name}-{id}"), Duration::ZERO));
+            let mut logs = Vec::new();
+            for (id, t) in (1..).zip(tries) {
+                refuse_lines(&t.log);
+                lock(&session.shells).push((id, t.shell));
+                logs.push((t.log, t.runtime));
+            }
+            let told = leave(session).unwrap_or_default();
+            let says = "the audit log has no line for the end of a shell: could not open ";
+            assert_eq!(told.lines().count(), 2, "{name}: {told}");
+            assert!(told.lines().all(|line| line.starts_with(says)), "{told}");
+            logs.iter().for_each(|(log, _)| remove_log(log, true));
         }
     }
 
@@ -3675,7 +3800,7 @@ mod tests {
                 if refused {
                     refuse_lines(&t.log);
                 }
-                *lock(&session.shell) = Some((1, t.shell));
+                lock(&session.shells).push((1, t.shell));
                 let start = Instant::now();
                 let told = leave(session);
                 assert!(start.elapsed() < limit, "{name}");
@@ -3736,7 +3861,7 @@ mod tests {
             if refused {
                 refuse_lines(&t.log);
             }
-            *lock(&session.shell) = Some((1, t.shell));
+            lock(&session.shells).push((1, t.shell));
             let screen = CrosstermBackend::new(std::io::stdout());
             let mut terminal = ratatui::Terminal::new(screen).unwrap();
             // One that has stopped: its end of the channel is gone.
@@ -3749,9 +3874,9 @@ mod tests {
             let gave = give_shell(&mut terminal, &mut reader, &mut app, &session, &rx);
             std::mem::forget(terminal);
             assert!(gave.is_err());
-            assert!(lock(&session.shell).is_some(), "the shell is lost");
+            assert!(!lock(&session.shells).is_empty(), "the shell is lost");
             let told = leave_ops(&mut app, &session, Duration::from_secs(5));
-            assert!(lock(&session.shell).is_none());
+            assert!(lock(&session.shells).is_empty());
             assert_told_once(told.as_deref(), refused, "no-terminal");
             if !refused {
                 assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);

@@ -276,7 +276,7 @@ pub mod tests {
     use std::sync::mpsc;
     use tokio::runtime::Runtime;
 
-    fn op() -> Op {
+    pub fn op() -> Op {
         Op::Exec {
             namespace: "lab".into(),
             pod: "web-1".into(),
@@ -293,9 +293,9 @@ pub mod tests {
         from_str(&text).unwrap()
     }
 
-    // A pod's end of the WebSocket: it takes one exec, says `$ `, and then does what `Pod` says.
+    // A pod's end of each WebSocket: it takes an exec, says `$ `, and then does what `Pod` says.
     #[derive(Clone, Copy, PartialEq)]
-    enum Pod {
+    pub enum Pod {
         EndsAtCtrlD,
         // Its shell gets SIGKILL, and the pod itself is on its way out or not.
         Killed { leaving: bool },
@@ -388,58 +388,60 @@ pub mod tests {
     }
 
     // What was typed into the pod arrives at the receiver.
-    fn pod(does: Pod) -> (String, mpsc::Receiver<Vec<u8>>) {
+    pub fn pod(does: Pod) -> (String, mpsc::Receiver<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, typed) = mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                let head: Vec<String> = lines
-                    .by_ref()
-                    .map_while(std::io::Result::ok)
-                    .take_while(|line| !line.is_empty())
-                    .collect();
-                let key = head.iter().find_map(|line| {
-                    let (name, value) = line.split_once(": ")?;
-                    name.eq_ignore_ascii_case("sec-websocket-key")
-                        .then_some(value)
-                });
-                let Some(key) = key else {
-                    let body = match does {
-                        Pod::Killed { leaving: true } => {
-                            r#"{"metadata":{"name":"web-1","uid":"u","deletionTimestamp":"2026-12-28T19:00:00Z"}}"#
-                        }
-                        _ => r#"{"metadata":{"name":"web-1","uid":"u"}}"#,
+                let (mut stream, tx) = (stream.unwrap(), tx.clone());
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    let head: Vec<String> = lines
+                        .by_ref()
+                        .map_while(std::io::Result::ok)
+                        .take_while(|line| !line.is_empty())
+                        .collect();
+                    let key = head.iter().find_map(|line| {
+                        let (name, value) = line.split_once(": ")?;
+                        name.eq_ignore_ascii_case("sec-websocket-key")
+                            .then_some(value)
+                    });
+                    let Some(key) = key else {
+                        let body = match does {
+                            Pod::Killed { leaving: true } => {
+                                r#"{"metadata":{"name":"web-1","uid":"u","deletionTimestamp":"2026-12-28T19:00:00Z"}}"#
+                            }
+                            _ => r#"{"metadata":{"name":"web-1","uid":"u"}}"#,
+                        };
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        return;
                     };
+                    let accept = accept(key);
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 101 X\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\nsec-websocket-protocol: v5.channel.k8s.io\r\n\r\n"
                     );
-                    continue;
-                };
-                let accept = accept(key);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 101 X\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\nsec-websocket-protocol: v5.channel.k8s.io\r\n\r\n"
-                );
-                say(&mut stream, 1, b"$ ");
-                if matches!(does, Pod::Killed { .. }) {
-                    say(&mut stream, 3, br#"{"status":"Failure","reason":"NonZeroExitCode","details":{"causes":[{"reason":"ExitCode","message":"137"}]}}"#);
-                    continue;
-                }
-                while let Some(data) = frame(&mut stream) {
-                    let Some((0, keys)) = data.split_first() else {
-                        continue;
-                    };
-                    let _ = tx.send(keys.to_vec());
-                    if does == Pod::EndsAtCtrlD && keys.contains(&4) {
-                        say(&mut stream, 3, br#"{"status":"Success"}"#);
-                        break;
+                    say(&mut stream, 1, b"$ ");
+                    if matches!(does, Pod::Killed { .. }) {
+                        say(&mut stream, 3, br#"{"status":"Failure","reason":"NonZeroExitCode","details":{"causes":[{"reason":"ExitCode","message":"137"}]}}"#);
+                        return;
                     }
-                }
+                    while let Some(data) = frame(&mut stream) {
+                        let Some((0, keys)) = data.split_first() else {
+                            continue;
+                        };
+                        let _ = tx.send(keys.to_vec());
+                        if does == Pod::EndsAtCtrlD && keys.contains(&4) {
+                            say(&mut stream, 3, br#"{"status":"Success"}"#);
+                            break;
+                        }
+                    }
+                });
             }
         });
         (url, typed)

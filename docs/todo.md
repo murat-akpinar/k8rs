@@ -2624,10 +2624,31 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - How the test makes both fail. Options: (a) take the decision out of `give_shell` into a function of its own and test that; (b) run the real `give_shell` where the terminal cannot be set. Taken: (b): no code only for the test, and it shows that the failure exists. It needs `script`, as `tests/hand_over.rs` does.
     - The fix. Options: (a) put the shell back only when there is one; (b) `in_shell` borrows the shell and takes it only once the terminal is raw. Taken: (a): the smallest change, as the box suggests.
 
-- [ ] A second shell that connects does not displace one that still waits (from the security review of "A shell that cannot get the terminal back is ended by `leave_ops`", 2026-12-29)
+- [x] A second shell that connects does not displace one that still waits (from the security review of "A shell that cannot get the terminal back is ended by `leave_ops`", 2026-12-29)
   - From reading, not reproduced; older than that box. `connect_shell` and `in_shell` (`src/main.rs`) write `session.shell` without looking whether a shell is in it. A second one may exist when `Msg::LoginGone` resets the context while the first is still connecting, and the user connects again and opens another. The one that is displaced has its audit line through `Drop`, but a refused line is not told, and its `sh` may stay in the container.
   - Reproduce it first with a test; if it cannot happen, say why and close the box.
   - Acceptance: a test with a shell in the slot and a second one that connects: both end with their line, and none is dropped without `give_up`.
+  - security-reviewer
+  - Reproduced: it happens when k8rs is left while the first shell still connects and a second one was asked for after the context was reset. `leave_ops` waits for both, nobody takes the first out in between, and the second replaced it: only one of the two got its Ctrl+D. Now they wait in a row (`Session.shells`).
+  - Found on the way and fixed here: a shell that connected while another program had the terminal waited for the next key, because its message was read already (`wake_for`); and the late end of the shell before it closed the one that was open (`is_end_of`).
+  - Tried on kind v1.37.0: a shell in each pod of `demo/web`, one left with `exit`, one with SIGTERM: both have their line and no `sh` stayed. Two shells that wait at once were not tried live, only in tests.
+  - Decided by recommendation (unattended run), user to review:
+    - What happens to the second shell. Options: (a) both wait in a row, and the second opens when the first is over; (b) the second is given up at once and its status line says so. Taken: (a): the user confirmed both, and it needs no new text.
+    - When the second opens. Options: (a) at once after the first is over; (b) at the next key, as it was. Taken: (a): a shell that opens on an unrelated key is a surprise.
+    - Two shells without a line on leaving. Options: (a) one line for each; (b) counted, as for cancels. Taken: (a): two are rare, and each reason stays whole.
+    - `docs/screens.md` got one sentence about the second shell.
+
+- [ ] A shell that connects while k8rs is being left is ended in the pod too (from the security review of "A second shell that connects does not displace one that still waits", 2026-12-29)
+  - From reading, not reproduced; older than that box. A shell that connects after `finish_shells` (`src/main.rs`) has looked gets its audit line from `end_session`, but no Ctrl+D, so its `sh` may stay in the container. The runtime still lives during `finish_forwards` and `finish_marks`, up to 2 s each. `finish_op` has said `no answer yet about …` by then.
+  - Reproduce it first with a test. Likely fix: end the connects that are still open once `finish_op` runs out of time, or look for shells again right before `end_session`; the second only makes the gap smaller.
+  - Acceptance: a test with a shell that connects after `finish_shells`: it gets Ctrl+D and its line, and leaving stays within its limits.
+  - security-reviewer
+
+- [ ] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)
+  - From reading, not reproduced; older than that box. `leave_context` (`src/main.rs`) leaves the steps of writes alone, and `give_shell` does not look at the context. A shell that still connects during a switch opens in the old context while the screen shows the new one.
+  - Reproduce it first with a test; if the context cannot be switched while a shell connects, say why and close the box.
+  - Ask the user what happens to it: ended with a status line, or opened as now. After `Msg::LoginGone` the context is the same one, so the epoch alone does not tell.
+  - Acceptance: a test for a switch to another context and one for a new login in the same context; the audit log has the line of the end in both.
   - security-reviewer
 
 - [ ] Hide the annotation values in a Gateway's `spec.infrastructure` (from the review of "Hide what the hiding rule does not cover yet", 2026-12-29)
