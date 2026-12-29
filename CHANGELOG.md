@@ -166,6 +166,7 @@
 - Say in the audit log when a certificate request asks to be a CA
 - Hide the annotation values in a Gateway's infrastructure
 - Search in an open log
+- Search in the describe view
 
 ### Fixes
 

@@ -134,8 +134,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `Enter` | choose the highlighted name | pickers: namespace, context, container |
 | `Esc` | close the popup, picker or view · clear an active filter or search (a search first, then the next `Esc` closes its view) | popup, picker, view, filter, search |
 | `/` | filter by name; in Resources, by object name | Pods, Resources (Nodes later, when clusters have many) |
-| `/` | search the text, or change the search text | log view with lines |
-| `n` `N` | next / previous line with a match | log view with a search |
+| `/` | search the text, or change the search text | log view with lines, describe view once the object is there |
+| `n` `N` | next / previous line with a match | log or describe view with a search |
 | `n` | pick a namespace, or all | Pods, Resources (namespaced kinds only; cluster-scoped kinds ignore it) |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
@@ -948,7 +948,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `On Analysis` | `← →` previous / next report, once there are two · `Enter` open the pods of the node (Drain safety) |
 | `In a node's pods` | `Esc` back to the nodes |
 | `In a log view` | `Esc` close view · `f` follow on / off · `p` previous run on / off · `c` pick container · `r` try again, or resume the log; each only when it works now |
-| `In a describe view` | `Esc` close view |
+| `In a describe view` | `Esc` close view · `/` search, once there is text · `n · N` next / previous match, with a search |
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden |
 | `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
 | `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect |
@@ -2548,7 +2548,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe deployment web -n demo                                                                kubectl parity
-  j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  j/k scroll   g/G top / bottom   esc close   / search   ? help   q quit
 ```
 
 80×24 (17 lines do not fit in 16 rows, so the scrollbar appears):
@@ -2577,7 +2577,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe deployment web -n demo                        kubectl parity
-  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  j/k scroll  g/G top / bottom  esc close  / search  ? help  q quit
 ```
 
 
@@ -3094,7 +3094,7 @@ Stream ended by a dropped connection, with the dropped-lines counter and `r resu
 
 #### Search (`/`)
 
-**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The parts are written for all three views; the log view has them now.
+**Drawn 2026-12-29 in an unattended run, not yet seen by the user.** The parts are written for all three views; the log and the describe view have them now.
 
 - **Plain text, not a pattern;** case is ignored. A line counts once, however often it matches: `3 of 12 lines`, `12 lines` while no line is current, `1 line`, `no match`.
 - **While typing** the first match from the top of the window down is current; without one the search starts again at the top. A match on screen does not scroll the view, any other is put in the middle. `↑` `↓` go to the previous / next match, `Enter` keeps the search, `Esc` clears it.
@@ -3270,6 +3270,11 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
   | anything else | `× cannot be read: <reason>` |
 
 - **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
+- **Search** (`/`, drawn 2026-12-29 in an unattended run, not yet seen by the user). As in a log (see "Search" under Logs), with these differences:
+  - Every line of the view is searched, headings too, as the text it has before it is cut at the edge, so the part of an event's message right of the edge counts too. k8rs keeps the first line of a message, at most 400 characters; what follows is not found. Values k8rs does not show here (env, commands, ConfigMap values) are not in the text, so they are never found.
+  - The view can change under a kept search. The current line keeps its place: when the text there no longer matches, no line is marked, and `n` / `N` go on from that place.
+  - `/` does nothing until the object has arrived.
+  - **Key line:** `/ search` stands after `esc close`. A kept search puts `n/N next / previous` first and says `esc clear search`.
 
 Pod describe (`d` on `demo/api`), 120×36:
 
@@ -3309,7 +3314,7 @@ Pod describe (`d` on `demo/api`), 120×36:
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                                                                      kubectl parity
-  j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  j/k scroll   g/G top / bottom   esc close   / search   ? help   q quit
 ```
 
 The same at 80×24, at the top:
@@ -3338,7 +3343,7 @@ The same at 80×24, at the top:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                              kubectl parity
-  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  j/k scroll  g/G top / bottom  esc close  / search  ? help  q quit
 ```
 
 At 80×24 after `G`: the Events table with MESSAGE cut:
@@ -3367,7 +3372,7 @@ At 80×24 after `G`: the Events table with MESSAGE cut:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                              kubectl parity
-  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  j/k scroll  g/G top / bottom  esc close  / search  ? help  q quit
 ```
 
 Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is no scrollbar:
@@ -3408,7 +3413,7 @@ Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe node k8rs-control-plane                                                              kubectl parity
-  j/k scroll   g/G top / bottom   esc close   ? help   q quit
+  j/k scroll   g/G top / bottom   esc close   / search   ? help   q quit
 ```
 
 The same at 80×24:
@@ -3437,7 +3442,147 @@ The same at 80×24:
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe node k8rs-control-plane                      kubectl parity
-  j/k scroll  g/G top / bottom  esc close  ? help  q quit
+  j/k scroll  g/G top / bottom  esc close  / search  ? help  q quit
+```
+
+Search while typing (`/ back` on `lab/crash`), 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────────────────────────────────────────────╮
+│  Name          crash                                                                                                 ▲
+│  Namespace     lab                                                                                                   █
+│  Node          k8rs-control-plane   pod IP 10.244.0.63                                                               █
+│  Created       2026-12-26 18:32 UTC (2d15h ago)                                                                      █
+│▶ Status        CrashLoopBackOff   QoS BestEffort                                                                     █
+│                                                                                                                      █
+│  What it means                                                                                                       █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             █
+│                                                                                                                      █
+│  Containers                                                                                                          █
+│    c   busybox:1.36.1   requests none   limits none                                                                  █
+│      state     × waiting · CrashLoopBackOff                                                                          █
+│      last run  Terminated · Error · exit code 1 · ran 0s                                                             █
+│      restarts  273   ready no                                                                                        █
+│                                                                                                                      █
+│  Conditions                                                                                                          █
+│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled                                                      █
+│    × Ready  containers with unready status: [c]                                                                      █
+│    × ContainersReady  containers with unready status: [c]                                                            █
+│                                                                                                                      █
+│  Network policies                                                                                                    █
+│    none                                                                                                              █
+│                                                                                                                      █
+│  Events (3)                                                                                                          █
+│  TYPE    REASON   AGE           FROM    MESSAGE                                                                      █
+│  Normal  Created  24m (x41)     kubelet Container created                                                            █
+│  Warning BackOff  4m45s (x183)  kubelet Back-off restarting failed container c in pod crash_lab(c05dafa9-87f1-47e2-… █
+│ / back█   1 of 3 lines                                                                                               ▼
+╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod crash -n lab                                                                     kubectl parity
+  type to search   ⏎ keep   esc clear   ↑↓ previous / next
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────╮
+│  Name          crash                                                         ▲
+│  Namespace     lab                                                           █
+│  Node          k8rs-control-plane   pod IP 10.244.0.63                       █
+│  Created       2026-12-26 18:32 UTC (2d15h ago)                              █
+│▶ Status        CrashLoopBackOff   QoS BestEffort                             █
+│                                                                              █
+│  What it means                                                               █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart     █
+│                                                                              █
+│  Containers                                                                  ║
+│    c   busybox:1.36.1   requests none   limits none                          ║
+│      state     × waiting · CrashLoopBackOff                                  ║
+│      last run  Terminated · Error · exit code 1 · ran 0s                     ║
+│      restarts  273   ready no                                                ║
+│                                                                              ║
+│ / back█   1 of 3 lines                                                       ▼
+╰────────────────────────────────────────────────────────────────── esc clear ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod crash -n lab                             kubectl parity
+  type to search  ⏎ keep  esc clear  ↑↓ previous / next
+```
+
+Kept with `Enter`, then `n`, 120×36:
+
+```text
+ ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────────────────────────────────────────────╮
+│  Name          crash                                                                                                 ▲
+│  Namespace     lab                                                                                                   █
+│  Node          k8rs-control-plane   pod IP 10.244.0.63                                                               █
+│  Created       2026-12-26 18:32 UTC (2d15h ago)                                                                      █
+│  Status        CrashLoopBackOff   QoS BestEffort                                                                     █
+│                                                                                                                      █
+│  What it means                                                                                                       █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             █
+│                                                                                                                      █
+│  Containers                                                                                                          █
+│    c   busybox:1.36.1   requests none   limits none                                                                  █
+│▶     state     × waiting · CrashLoopBackOff                                                                          █
+│      last run  Terminated · Error · exit code 1 · ran 0s                                                             █
+│      restarts  273   ready no                                                                                        █
+│                                                                                                                      █
+│  Conditions                                                                                                          █
+│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled                                                      █
+│    × Ready  containers with unready status: [c]                                                                      █
+│    × ContainersReady  containers with unready status: [c]                                                            █
+│                                                                                                                      █
+│  Network policies                                                                                                    █
+│    none                                                                                                              █
+│                                                                                                                      █
+│  Events (3)                                                                                                          █
+│  TYPE    REASON   AGE           FROM    MESSAGE                                                                      █
+│  Normal  Created  24m (x41)     kubelet Container created                                                            █
+│  Warning BackOff  4m46s (x183)  kubelet Back-off restarting failed container c in pod crash_lab(c05dafa9-87f1-47e2-… █
+│ / back   2 of 3 lines                                                                                                ▼
+╰─────────────────────────────────────────────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod crash -n lab                                                                     kubectl parity
+  n/N next / previous   j/k scroll   g/G top / bottom   esc clear search   / search   ? help   q quit
+```
+
+The same at 80×24:
+
+```text
+ ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────╮
+│  Name          crash                                                         ▲
+│  Namespace     lab                                                           █
+│  Node          k8rs-control-plane   pod IP 10.244.0.63                       █
+│  Created       2026-12-26 18:32 UTC (2d15h ago)                              █
+│  Status        CrashLoopBackOff   QoS BestEffort                             █
+│                                                                              █
+│  What it means                                                               █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart     █
+│                                                                              █
+│  Containers                                                                  ║
+│    c   busybox:1.36.1   requests none   limits none                          ║
+│▶     state     × waiting · CrashLoopBackOff                                  ║
+│      last run  Terminated · Error · exit code 1 · ran 0s                     ║
+│      restarts  273   ready no                                                ║
+│                                                                              ║
+│ / back   2 of 3 lines                                                        ▼
+╰─────────────────────────────────────────────────────────── esc clear search ─╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl describe pod crash -n lab                             kubectl parity
+  n/N next / previous  j/k scroll  g/G top / bottom  ? help  q quit
 ```
 
 ### YAML (`y`)

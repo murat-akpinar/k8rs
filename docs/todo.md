@@ -2963,7 +2963,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - at 80 columns `esc clear search`, and with `p` also `esc close`, no longer fit the key line and are left out from the right, as every hint is; the bottom border always names them (or put `esc` first: but then the order differs from every other view)
   - Measured 2026-12-29 in a release build, 5000 lines of 4 KiB, 80×24: a draw that counted the matches took 3-27 ms for ASCII and 121-406 ms for other text, over the 50 ms, so `LogView.matches` keeps them and only new lines are searched. Now a draw takes 0.1-1.5 ms and a key in the prompt 2-5 ms (ASCII) or 121-151 ms (other text)
 
-- [ ] Search in the describe view
+- [x] Search in the describe view
   - Uses: `Search`, `match_ranges`, `next_match`, `open_search`, `clear_search`, `marked_line`, `draw_prompt` (box above); `describe_of`, `line_count`, `describe_key` (`src/app/describe.rs`); `lines`, `row_lines`, `event_lines` (`src/ui/describe.rs`)
   - Produces: `DescribeView.search: Search`; `describe_texts(d: &Describe, events: &EventsState) -> Vec<String>` (`src/app/describe.rs`), one text per screen line, as many as `line_count`
   - Keys: as in a log. Free: `describe_key` binds only `j k g G` and the arrows (`src/app/describe.rs:433-439`).
@@ -2974,6 +2974,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a pod with `dummy-value-k8rs` in an env value, a command and a probe header, and a ConfigMap with it as a value: searching for it gives `no match`
   - Acceptance: `tui-snapshot` of `lab/crash`, searching for `back`
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - `describe_texts` has a third parameter, the namespace: the heading of events that cannot be read (403) names it, so without it a search would look through another text than the one on screen. The other option was to leave the namespace out of what is searched.
+    - The drawn lines are made from the same texts (`describe_lines`, moved from `src/ui/describe.rs`), or a second function would have to repeat the layout and could differ from it. For this `a_long_event_source_is_cut_so_the_message_stays_on_screen` moved with the code to `src/app/describe.rs` and calls it there; what it expects did not change.
+    - The current line keeps its place, not its text, as this box says. When lines are added above it and another match comes to stand at that place, that one is marked. The other option, to follow the text, fails on every line that holds an age.
+    - Headings (`Conditions`, `TYPE  REASON …`) are searched too, because they are on screen (or only values: but then text the user sees would not be found).
+    - Of the FROM column only the part before its `…` (28 characters) is searched; the box asks for the whole text of the message only.
+    - "The whole message" of an event is what k8rs keeps of it: the first line, at most 400 characters (`slim_event`, `src/k8s/events.rs`, a memory limit older than this box). `docs/screens.md` says so. The other option, to keep more, changes that limit for up to 1000 events and is the box "Say in describe when an event's message was cut".
+    - The key line of a kept search is `n/N next / previous`, `j/k scroll`, `g/G top / bottom`, `esc clear search`, `/ search`. At 80 columns the last two do not fit and are left out; the bottom border always names `esc clear search`.
 
 - [ ] Search in the YAML view, which never matches a hidden value
   - Why: a search that said "1 match" for a hidden value would give the value away, one letter at a time.
@@ -3178,8 +3186,14 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     | `service_accounts_are_a_list_only…` (`src/ui/resources.rs:1326`) | `… n namespace \| ? help …` | `… n namespace \| P pods \| ? help …` |
 
   - How it works: at 80 columns the key lines do not change, the new hints are the first to go (`src/ui.rs:3313`, 3369 and `src/ui/confirm.rs:2040` stay). In the help of Pods with writes `/ · n · b` share a row when there are more than 9, and `/ · b` over the pods of an object. The help of a log gets `/` once there are lines and `n · N` with a search, as describe and YAML have since their boxes; the help of ServiceAccounts gets `P`. The new hints stand after `j/k move`, so the old ones keep their place.
+  - Decide with it: with a kept search the help still says `Esc  close view`, in a log and in describe, although the first `Esc` clears the search (found 2026-12-29). Proposal: `clear search / close view`.
   - Acceptance: the user approved the table; only these expectations changed; no help popup is cut at 80×24 on any tab, kind and view, with writes and with `--read-only` (test over all of them)
   - Acceptance: `tui-snapshot` of the help over Pods, Nodes, Deployments and a log at 80×24
+
+- [ ] Say in describe when an event's message was cut (from `code-review` of "Search in the describe view", 2026-12-29)
+  - Why: `slim_event` (`src/k8s/events.rs`) and `event_row` (`src/describe.rs`) keep the first line of a message, at most 400 characters, and nothing on screen says that more followed. A search for a word after the cut says `no match`, although `kubectl describe` prints it. No event on `kind-k8rs` is that long (longest 272 characters, 2026-12-29).
+  - Ask the user first: end the kept text with `…` (proposed: no more memory, and the full text is one key away in the Events kind), or keep more of the message for an open describe view.
+  - Acceptance: a failing test first with a message of 401 characters, one of 400 and one of two lines; the rules still read the message as before
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

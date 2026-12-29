@@ -63,6 +63,8 @@ const CLOSE_OR_CLEAR: (&str, &str) = ("Esc", "close popup / clear filter");
 const FILTER: (&str, &str) = ("/", "filter by name");
 const NAMESPACE: (&str, &str) = ("n", "pick namespace, or all");
 const FILTER_NAMESPACE: (&str, &str) = ("/ · n", "filter · pick namespace, or all");
+const SEARCH: (&str, &str) = ("/", "search");
+const MATCHES: (&str, &str) = ("n · N", "next / previous match");
 const LOGS: (&str, &str) = ("l", "logs of the selected pod");
 const RESTART: (&str, &str) = ("t", "restart");
 const RESTART_OWNER: (&str, &str) = ("t", "restart its owner");
@@ -113,8 +115,11 @@ fn help(app: &App) -> Help {
         over(vec![HELP], "In a dialog", vec![("Esc", "close")])
     } else if app.shell_pick.is_some() {
         over(vec![MOVE, HELP], "In a picker", vec![PICK, CLOSE_POPUP])
-    } else if app.describe.is_some() {
-        over(vec![SCROLL, HELP], "In a describe view", vec![CLOSE_VIEW])
+    } else if let Some(view) = &app.describe {
+        let mut own = vec![CLOSE_VIEW];
+        own.extend(view.object.is_some().then_some(SEARCH));
+        own.extend((!view.search.text.is_empty()).then_some(MATCHES));
+        over(vec![SCROLL, HELP], "In a describe view", own)
     } else if let Some(view) = &app.yaml {
         let hidden = view.doc.as_ref().is_some_and(|d| d.hidden);
         let mut own = vec![CLOSE_VIEW];

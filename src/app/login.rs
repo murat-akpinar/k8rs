@@ -118,10 +118,11 @@ mod tests {
             object: None,
             object_error: None,
             events: Vec::new(),
-            events_state: crate::app::EventsState::Reading,
+            events_state: crate::app::describe::EventsState::Reading,
             policies: Default::default(),
             deleted: false,
             top: 3,
+            search: Default::default(),
         });
         crate::app::renew_view(&mut a);
         let request = a.describe_request.as_ref().unwrap();

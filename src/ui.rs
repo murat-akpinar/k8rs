@@ -237,7 +237,7 @@ fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
     match (&app.yaml, &app.describe, &app.log) {
         _ if app.help || app.name_prompt.is_some() => draw_keys(frame, keys, &hints(app), t),
         (Some(view), _, _) => draw_keys(frame, keys, &yaml::hints(view), t),
-        (None, Some(_), _) => draw_keys(frame, keys, &describe::hints(), t),
+        (None, Some(view), _) => draw_keys(frame, keys, &describe::hints(app, view), t),
         (None, None, Some(view)) => draw_keys(frame, keys, &logs::hints(app, view), t),
         (None, None, None) => draw_keys(frame, keys, &hints(app), t),
     }
@@ -536,6 +536,47 @@ pub(crate) fn marked_line(
         Span::styled(part, style)
     });
     Line::from_iter(styled)
+}
+
+const SEARCH_HINTS: [&str; 4] = [
+    "type to search",
+    "⏎ keep",
+    "esc clear",
+    "↑↓ previous / next",
+];
+
+// What `Esc` does in a view, in its bottom border.
+fn esc_label(typing: bool, searched: bool) -> &'static str {
+    match (typing, searched) {
+        (true, _) => " esc clear ",
+        (false, true) => " esc clear search ",
+        (false, false) => " esc close ",
+    }
+}
+
+// Which of the lines found is the current one, and how many there are.
+fn search_note(query: &str, matches: &[u64], line: Option<u64>) -> String {
+    if query.is_empty() {
+        return String::new();
+    }
+    let lines = match matches.len() {
+        0 => return "no match".into(),
+        1 => "1 line".into(),
+        n => format!("{n} lines"),
+    };
+    let current = matches.iter().position(|&m| Some(m) == line);
+    current.map_or(lines.clone(), |at| format!("{} of {lines}", at + 1))
+}
+
+// `▶` in the first column of the current line of a search, when it is on screen; `first` is the
+// number of the line at the top.
+fn draw_current(frame: &mut Frame, area: Rect, line: Option<u64>, first: u64, t: &Theme) {
+    let row = line.and_then(|line| line.checked_sub(first));
+    let row = row.and_then(|row| u16::try_from(row).ok());
+    if let Some(row) = row.filter(|&row| row < area.height) {
+        let at = Rect::new(area.x, area.y + row, 1, 1);
+        frame.render_widget(Span::styled(MARKER, t.text), at);
+    }
 }
 
 // " / " before the text and the cursor after it.
@@ -4937,6 +4978,232 @@ mod tests {
         assert!(all.contains("Warning BackOff"));
         assert!(all.contains("(x3)"));
         assert!(rows[35].starts_with("  j/k scroll   g/G top / bottom   esc close"));
+    }
+
+    #[test]
+    fn a_describe_search_goes_through_its_matches_and_each_esc_undoes_one_step() {
+        use ratatui::crossterm::event::KeyCode::{Backspace, Down, Enter, Esc, Up};
+        let mut app = describing(24);
+        assert!(screen(120, 24, &app)[23].starts_with(
+            "  j/k scroll   g/G top / bottom   esc close   / search   ? help   q quit"
+        ));
+        let events = vec![
+            event_of("BackOff", "Warning", "2026-12-14T19:58:00Z"),
+            event_of("BackOffLimit", "Warning", "2026-12-14T19:59:00Z"),
+        ];
+        let listed = crate::k8s::KindUpdate::Listed(events);
+        feed_describe(
+            &mut app,
+            crate::app::DescribeEvent::Events(Box::new(listed)),
+        );
+        keys(&mut app, "/BACKof");
+        assert_eq!(prompt_row(&app), " / BACKof█   1 of 2 lines");
+        assert!(current_row(&app).unwrap().starts_with("Warning BackOff "));
+        let rows = screen(80, 24, &app);
+        assert!(rows[20].contains(" esc clear ─╯"), "{}", rows[20]);
+        assert_eq!(
+            rows[23].trim_end(),
+            "  type to search  ⏎ keep  esc clear  ↑↓ previous / next"
+        );
+        push(&mut app, Down);
+        assert!(
+            current_row(&app)
+                .unwrap()
+                .starts_with("Warning BackOffLimit ")
+        );
+        assert_eq!(prompt_row(&app), " / BACKof█   2 of 2 lines");
+        push(&mut app, Up);
+        assert_eq!(prompt_row(&app), " / BACKof█   1 of 2 lines");
+        push(&mut app, Up);
+        assert_eq!(prompt_row(&app), " / BACKof█   2 of 2 lines");
+        push(&mut app, Backspace);
+        push(&mut app, Enter);
+        let rows = screen(120, 24, &app);
+        assert!(rows[20].contains(" esc clear search ─╯"), "{}", rows[20]);
+        assert_eq!(
+            rows[23].trim_end(),
+            "  n/N next / previous   j/k scroll   g/G top / bottom   esc clear search   / search   ? help   q quit"
+        );
+        assert!(rows[22].contains("$ kubectl describe pod crash -n lab "));
+        press(&mut app, 'g');
+        press(&mut app, 'n');
+        let first = current_row(&app).unwrap();
+        press(&mut app, 'n');
+        assert_ne!(current_row(&app).unwrap(), first);
+        press(&mut app, 'N');
+        assert_eq!(current_row(&app).unwrap(), first);
+        press(&mut app, '/');
+        press(&mut app, 'q');
+        assert_eq!(prompt_row(&app), " / BACKoq█   no match");
+        assert_eq!(current_row(&app), None);
+        push(&mut app, Esc);
+        assert!(app.describe.is_some() && !app.typing);
+        assert!(!body_of(&app).join("").contains(" / "));
+        keys(&mut app, "/back");
+        push(&mut app, Enter);
+        push(&mut app, Esc);
+        assert!(app.describe.is_some(), "the first Esc only clears");
+        assert_eq!(current_row(&app), None);
+        assert!(!body_of(&app).join("").contains(" / back"));
+        push(&mut app, Esc);
+        assert!(app.describe.is_none());
+    }
+
+    #[test]
+    fn a_describe_search_takes_a_paste_and_neither_a_filter_nor_the_next_view_gets_it() {
+        use ratatui::crossterm::event::KeyCode::{Enter, Esc};
+        let mut app = on_logs(&["bad-image", "crash", "web"], 24);
+        app.selected = 1;
+        press(&mut app, 'd');
+        press(&mut app, '/');
+        assert!(!app.typing, "nothing has arrived yet");
+        assert!(!screen(120, 24, &app)[23].contains("/ search"));
+        let object = crate::app::Object::Pod(Box::new(fixture_pod("crash")));
+        let listed = crate::k8s::KindUpdate::Listed(vec![object]);
+        feed_describe(
+            &mut app,
+            crate::app::DescribeEvent::Object(Box::new(listed)),
+        );
+        press(&mut app, '/');
+        crate::app::handle_paste(&mut app, "Name\nspace");
+        assert_eq!(prompt_row(&app), " / Namespace█   1 of 1 line");
+        assert!(app.filter.is_empty() && app.selected == 1);
+        push(&mut app, Enter);
+        push(&mut app, Esc);
+        push(&mut app, Esc);
+        assert!(app.describe.is_none() && app.selected == 1);
+        press(&mut app, 'd');
+        assert!(!app.typing && !body_of(&app).join("").contains("Namespace"));
+    }
+
+    #[test]
+    fn a_match_in_the_cut_part_of_an_event_message_is_on_screen_and_marked() {
+        use crate::app::DescribeEvent::Events;
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = describing(24);
+        let mut event = event_of("Pulled", "Normal", "2026-12-14T19:59:30Z");
+        event.message = Some(format!("{}needle{}", "a".repeat(150), "b".repeat(100)));
+        feed_describe(&mut app, Events(Box::new(Listed(vec![event]))));
+        keys(&mut app, "/needle");
+        let row = current_row(&app).unwrap();
+        assert!(row.starts_with("…a") && row.contains("aneedleb"), "{row}");
+        let y = body_of(&app).iter().position(|r| r.starts_with("│▶"));
+        let y = u16::try_from(4 + y.unwrap()).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let marked: String = (0..80)
+            .filter(|&x| Some(buf[(x, y)].bg) == app.theme.selected.bg)
+            .map(|x| buf[(x, y)].symbol())
+            .collect();
+        assert_eq!(marked, "needle");
+    }
+
+    #[test]
+    fn a_match_on_screen_leaves_the_describe_where_it_is_and_another_goes_to_the_middle() {
+        let mut app = describing(24);
+        press(&mut app, 'j');
+        let top = body_of(&app)[0].clone();
+        keys(&mut app, "/crashloop");
+        assert_eq!(body_of(&app)[0], top);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        assert_eq!(body_of(&app)[0], top);
+        press(&mut app, 'G');
+        keys(&mut app, "/what it means");
+        let at = body_of(&app).iter().position(|r| r.starts_with("│▶"));
+        assert_eq!(at, Some(6), "too near the top for the middle");
+        assert_eq!(app.describe.as_ref().unwrap().top, 0);
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        press(&mut app, 'g');
+        keys(&mut app, "/× ready");
+        let at = body_of(&app).iter().position(|r| r.starts_with("│▶"));
+        assert_eq!(at, Some(7), "the middle of 15 rows");
+    }
+
+    #[test]
+    fn a_describe_that_changes_under_a_search_drops_the_mark_and_n_goes_on_from_there() {
+        use crate::app::DescribeEvent::Events;
+        use crate::k8s::KindUpdate::Listed;
+        let mut app = describing(36);
+        let events = |reasons: [&str; 3]| {
+            let times = ["19:10:00", "19:20:00", "19:30:00"];
+            let made = |(r, t): (&str, &str)| event_of(r, "Normal", &format!("2026-12-14T{t}Z"));
+            Events(Box::new(Listed(
+                reasons.into_iter().zip(times).map(made).collect(),
+            )))
+        };
+        let current = |app: &App| {
+            let rows = screen(80, 36, app).into_iter();
+            let mut marked = rows.filter(|r| r.starts_with("│▶"));
+            marked
+                .next()
+                .map(|r| r.split_whitespace().nth(2).unwrap().to_owned())
+        };
+        feed_describe(&mut app, events(["FindA", "FindB", "FindC"]));
+        keys(&mut app, "/find");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        press(&mut app, 'n');
+        assert_eq!(current(&app).as_deref(), Some("FindB"));
+        feed_describe(&mut app, events(["FindA", "Other", "FindC"]));
+        assert_eq!(current(&app), None);
+        assert!(
+            screen(80, 36, &app)
+                .join("\n")
+                .contains(" / find   2 lines")
+        );
+        press(&mut app, 'n');
+        assert_eq!(current(&app).as_deref(), Some("FindC"));
+        press(&mut app, 'N');
+        assert_eq!(current(&app).as_deref(), Some("FindA"));
+    }
+
+    #[test]
+    fn a_search_in_describe_never_finds_a_value_it_does_not_show() {
+        use crate::app::{DescribeEvent, Object};
+        use crate::k8s::{ConfigMapKeys, KindUpdate::Listed};
+        const SECRET: &str = "dummy-value-k8rs";
+        let mut pod = pod_with_env();
+        let container = &mut pod.spec.as_mut().unwrap().containers[0];
+        container.command = Some(vec!["sh".into(), SECRET.into()]);
+        container.liveness_probe = Some(
+            from_value(json!({"httpGet": {"port": 80,
+                "httpHeaders": [{"name": "Authorization", "value": SECRET}]}}))
+            .unwrap(),
+        );
+        let map = from_value(
+            json!({"metadata": {"name": "app-settings", "namespace": "lab"},
+            "data": {"greeting": SECRET}}),
+        )
+        .unwrap();
+        let objects = [
+            Object::Pod(Box::new(pod)),
+            Object::ConfigMap(Box::new(ConfigMapKeys::of(&map))),
+        ];
+        for (object, shown) in objects.into_iter().zip(["crash", "greeting"]) {
+            let mut app = describing(24);
+            feed_describe(
+                &mut app,
+                DescribeEvent::Object(Box::new(Listed(vec![object]))),
+            );
+            press(&mut app, '/');
+            crate::app::handle_paste(&mut app, shown);
+            assert!(current_row(&app).is_some(), "{shown} is searched");
+            push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+            keys(&mut app, &format!("/{SECRET}"));
+            assert_eq!(prompt_row(&app), " / dummy-value-k8rs█   no match");
+        }
+    }
+
+    #[test]
+    fn help_over_describe_names_the_search_once_there_is_text() {
+        let mut app = describing(24);
+        assert_eq!(help_group(&mut app).1, ["Esc", "/"]);
+        keys(&mut app, "/back");
+        push(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+        assert_eq!(help_group(&mut app).1, ["Esc", "/", "n · N"]);
+        app.help = true;
+        push(&mut app, ratatui::crossterm::event::KeyCode::Esc);
+        assert!(!app.help && body_of(&app).join("").contains(" / back"));
     }
 
     #[test]

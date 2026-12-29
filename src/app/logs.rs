@@ -2,7 +2,7 @@ use k8s_openapi::api::core::v1::Pod;
 use ratatui::crossterm::event::KeyCode;
 
 use super::login::login_notice;
-use super::search::{Search, finder, has_prompt, next_match, step_match};
+use super::search::{Search, finder, has_prompt, next_match, step_from, step_match};
 use super::{App, Tab, moved, visible_pods};
 use crate::k8s::{
     ApiFailure, Failure, LogBuffer, LogSpec, LogTarget, RunState, default_container, log_targets,
@@ -396,13 +396,8 @@ pub(super) fn keep_top(app: &mut App, change: impl FnOnce(&mut App)) {
 // is put in the middle.
 pub(super) fn go_to_match(view: &mut LogView, rows: usize, forward: bool) {
     let (dropped, top) = (view.dropped(), view.top(rows));
-    let first = dropped + top as u64;
-    let from = match view.search.line.filter(|&line| line >= dropped) {
-        Some(line) if forward => line + 1,
-        Some(line) => line.wrapping_sub(1),
-        None if forward => first,
-        None => first.wrapping_sub(1),
-    };
+    let current = view.search.line.filter(|&line| line >= dropped);
+    let from = step_from(current, dropped + top as u64, forward);
     let Some(line) = next_match(&view.matches, from, forward) else {
         view.search.line = None;
         return;

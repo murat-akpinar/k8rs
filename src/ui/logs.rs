@@ -5,8 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
 
 use super::{
-    MARKER, draw_message, draw_prompt, draw_scrollbar, fit_text, marked_line, popup_block,
-    selectable_table, titled_block,
+    SEARCH_HINTS, draw_current, draw_message, draw_prompt, draw_scrollbar, esc_label, fit_text,
+    marked_line, popup_block, search_note, selectable_table, titled_block,
 };
 use crate::app::{App, LogState, LogView, end_reason, log_rows, pod_object};
 use crate::k8s::{ApiFailure, LOG_TAIL, LogTarget, RunState, ShellCommand, named_command};
@@ -17,12 +17,6 @@ const PICKER_FRAME: u16 = 4;
 const BORDERS: u16 = 2;
 const PICKER_SPACING: usize = 3;
 pub(super) const PICKER_HINTS: [&str; 5] = ["j/k move", "⏎ pick", "esc close", "? help", "q quit"];
-const SEARCH_HINTS: [&str; 4] = [
-    "type to search",
-    "⏎ keep",
-    "esc clear",
-    "↑↓ previous / next",
-];
 const NOT_STARTING: [&str; 2] = ["ContainerCreating", "PodInitializing"];
 
 pub(super) fn command(view: &LogView) -> ShellCommand {
@@ -84,32 +78,6 @@ pub(super) fn hints(app: &App, view: &LogView) -> Vec<&'static str> {
     hints
 }
 
-// What `Esc` does now, in the bottom border.
-fn esc_label(app: &App, view: &LogView) -> &'static str {
-    match view.search.text.is_empty() {
-        _ if app.typing => " esc clear ",
-        false if view.picker.is_none() => " esc clear search ",
-        _ => " esc close ",
-    }
-}
-
-// Which of the lines found is the current one, and how many there are.
-fn search_note(view: &LogView) -> String {
-    if view.search.text.is_empty() || !view.has_lines() {
-        return String::new();
-    }
-    let lines = match view.matches.len() {
-        0 => return "no match".into(),
-        1 => "1 line".into(),
-        n => format!("{n} lines"),
-    };
-    let current = view
-        .matches
-        .iter()
-        .position(|&m| Some(m) == view.search.line);
-    current.map_or(lines.clone(), |at| format!("{} of {lines}", at + 1))
-}
-
 fn exit_code(target: &LogTarget) -> Option<i32> {
     match target.state {
         RunState::Ended(code) => Some(code),
@@ -148,9 +116,10 @@ fn title(app: &App, view: &LogView) -> String {
 }
 
 fn frame_block<'a>(app: &App, view: &LogView, t: &Theme) -> ratatui::widgets::Block<'a> {
+    let clears = !view.search.text.is_empty() && view.picker.is_none();
     let mut block = titled_block(title(app, view), t).title_bottom(
         Line::from(vec![
-            Span::styled(esc_label(app, view), t.muted),
+            Span::styled(esc_label(app.typing, clears), t.muted),
             Span::styled("─", t.border),
         ])
         .right_aligned(),
@@ -268,14 +237,8 @@ fn draw_lines(frame: &mut Frame, body: Rect, inner: Rect, app: &App, view: &LogV
     let at = inner.inner(ratatui::layout::Margin::new(1, 0));
     frame.render_widget(Paragraph::new(window(app, view, rows, width)), at);
     let top = view.top(rows);
-    let current = view.search.line.and_then(|line| {
-        let row = line.checked_sub(view.dropped() + top as u64)?;
-        u16::try_from(row).ok().filter(|&row| row < inner.height)
-    });
-    if let Some(row) = current {
-        let y = inner.y + row;
-        frame.render_widget(Span::styled(MARKER, t.text), Rect::new(inner.x, y, 1, 1));
-    }
+    let first = view.dropped() + top as u64;
+    draw_current(frame, inner, view.search.line, first, t);
     if view.shown_len() > rows {
         draw_scrollbar(frame, body, top, view.shown_len().saturating_sub(rows), t);
     }
@@ -306,7 +269,10 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
         None => draw_lines(frame, body, lines, app, view),
     }
     if app.typing || !view.search.text.is_empty() {
-        let note = search_note(view);
+        let note = match view.has_lines() {
+            true => search_note(&view.search.text, &view.matches, view.search.line),
+            false => String::new(),
+        };
         draw_prompt(frame, inner, (&view.search.text, app.typing), &note, t);
     }
     if let Some(at) = view.picker {

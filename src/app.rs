@@ -51,8 +51,8 @@ pub use contexts::{
     shown_name,
 };
 pub use describe::{
-    DescribeEvent, DescribeRequest, DescribeView, EventsState, Object, Subject, apply_describe,
-    describe_of, line_count, selected_subject,
+    DescribeEvent, DescribeRequest, DescribeView, Object, Subject, Tone, apply_describe,
+    describe_lines, describe_of, line_count, selected_subject,
 };
 use describe::{close_describe, describe_key, open_describe};
 #[cfg(test)]
@@ -99,8 +99,8 @@ pub use resources::{
 use resources::{request_kind, resources_key};
 use scale::scale_key;
 pub use scale::{ScaleInput, ScaleRequest, apply_current_pods, scale_warning};
-pub use search::match_ranges;
 use search::{clear_search, find_from_top, step_match};
+pub use search::{match_ranges, matching_lines};
 pub use shell::{ShellPick, offers_shell, shell_over};
 use shell::{shell_key, shell_pick_key};
 pub use yaml::{
@@ -706,10 +706,11 @@ fn close(app: &mut App) {
 // The text the `/` prompt edits: the search of an open view, the object names of Resources, the
 // Pods filter elsewhere.
 fn filter_mut(app: &mut App) -> &mut String {
-    match (&mut app.log, app.tab) {
-        (Some(view), _) => &mut view.search.text,
-        (None, Tab::Resources) => &mut app.resources.row_filter,
-        (None, _) => &mut app.filter,
+    match (&mut app.describe, &mut app.log, app.tab) {
+        (Some(view), _, _) => &mut view.search.text,
+        (None, Some(view), _) => &mut view.search.text,
+        (None, None, Tab::Resources) => &mut app.resources.row_filter,
+        (None, None, _) => &mut app.filter,
     }
 }
 
@@ -3080,10 +3081,11 @@ mod tests {
             object: Some(Object::Job(Box::new(job))),
             object_error: None,
             events: Vec::new(),
-            events_state: EventsState::Ready,
+            events_state: describe::EventsState::Ready,
             policies: Default::default(),
             deleted: false,
             top: 0,
+            search: Default::default(),
         };
         let pods_of = |a: &App| {
             let d = describe_of(a, &view, a.now).unwrap();

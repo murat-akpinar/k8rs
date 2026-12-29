@@ -1,14 +1,15 @@
 use std::ops::Range;
 
 use super::App;
+use super::describe::step_describe;
 use super::logs::{go_to_match, keep_top, log_rows};
 
 // --- START FEATURE: search-view ---
 #[derive(Default)]
 pub struct Search {
     pub text: String,
-    // The number of the current line, counted from the first line ever read, so it stays on its
-    // text while old lines fall off.
+    // The number of the current line. In a log it counts from the first line ever read, so it
+    // stays on its text while old lines fall off.
     pub line: Option<u64>,
 }
 
@@ -65,17 +66,40 @@ pub fn next_match(matches: &[u64], from: u64, forward: bool) -> Option<u64> {
     }
 }
 
+// The numbers of the lines that have a match.
+pub fn matching_lines(texts: &[String], query: &str) -> Vec<u64> {
+    let finds = finder(query);
+    let numbered = (0..).zip(texts);
+    numbered
+        .filter(|(_, text)| finds(text))
+        .map(|(n, _)| n)
+        .collect()
+}
+
+// Where the next match is looked for: beside the current line, or from the first line on screen.
+pub(super) fn step_from(line: Option<u64>, first: u64, forward: bool) -> u64 {
+    match line {
+        Some(line) if forward => line + 1,
+        None if forward => first,
+        Some(at) => at.wrapping_sub(1),
+        None => first.wrapping_sub(1),
+    }
+}
+
 // The search of the open view; none while a list is open over it.
 pub fn open_search(app: &mut App) -> Option<&mut Search> {
+    if let Some(view) = app.describe.as_mut() {
+        return Some(&mut view.search);
+    }
     let view = app.log.as_mut().filter(|v| v.picker.is_none())?;
     Some(&mut view.search)
 }
 
 // Whether the last row of the open view is the prompt's.
 pub(super) fn has_prompt(app: &App) -> bool {
-    app.log
-        .as_ref()
-        .is_some_and(|v| app.typing || !v.search.text.is_empty())
+    let describe = app.describe.as_ref().map(|v| &v.search);
+    let search = describe.or(app.log.as_ref().map(|v| &v.search));
+    search.is_some_and(|s| app.typing || !s.text.is_empty())
 }
 
 pub fn clear_search(app: &mut App) -> bool {
@@ -97,8 +121,10 @@ pub fn clear_search(app: &mut App) -> bool {
 
 // After a change of the text: the first match from the top of the window down.
 pub(super) fn find_from_top(app: &mut App) {
+    if let Some(search) = open_search(app) {
+        search.line = None;
+    }
     if let Some(view) = app.log.as_mut() {
-        view.search.line = None;
         view.matches.clear();
         view.find_in_newest(usize::MAX);
     }
@@ -106,6 +132,9 @@ pub(super) fn find_from_top(app: &mut App) {
 }
 
 pub(super) fn step_match(app: &mut App, forward: bool) {
+    if app.describe.is_some() {
+        return step_describe(app, forward);
+    }
     let rows = log_rows(app);
     if let Some(view) = app.log.as_mut() {
         go_to_match(view, rows, forward);

@@ -9,18 +9,26 @@ use kube::core::DynamicObject;
 use ratatui::crossterm::event::KeyCode;
 
 use super::logs::selected_pod;
+use super::search::{Search, matching_lines, next_match, step_from, step_match};
 use super::{App, Tab, entry, log_rows, pod_object, pods_known, visible_rows};
 use crate::describe::{
-    Describe, describe_configmap, describe_cronjob, describe_daemonset, describe_deployment,
-    describe_gateway_api, describe_hpa, describe_ingress, describe_job, describe_network_policy,
-    describe_node, describe_pod, describe_pvc, describe_service, describe_statefulset, pods_of_job,
-    policies_section,
+    Describe, EventRow, KEY_WIDTH, describe_configmap, describe_cronjob, describe_daemonset,
+    describe_deployment, describe_gateway_api, describe_hpa, describe_ingress, describe_job,
+    describe_network_policy, describe_node, describe_pod, describe_pvc, describe_service,
+    describe_statefulset, pods_of_job, policies_section,
 };
 use crate::k8s::{
-    ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, ShellCommand,
-    apply_update, named_command, trim_events,
+    ApiFailure, ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, ShellCommand,
+    apply_update, named_command, strip_control, trim_events,
 };
 use crate::rules::Kind;
+use crate::ui::fit_text;
+
+const INDENT: &str = " ";
+const TYPE_WIDTH: usize = 8;
+const COLUMN_GAP: usize = 2;
+// The longest name of Kubernetes' own controllers fits; a provisioner's can be 98 characters.
+const FROM_MAX: usize = 28;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
@@ -175,6 +183,8 @@ pub struct DescribeView {
     pub policies: ReportList<NetworkPolicy>,
     pub deleted: bool,
     pub top: usize,
+    // Its line is the place in the view: another text can come to stand there.
+    pub search: Search,
 }
 
 pub struct DescribeRequest {
@@ -277,6 +287,111 @@ pub fn line_count(d: &Describe, events: &EventsState) -> usize {
     sections + 2 + table
 }
 
+// How a line of the view is coloured.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Text,
+    Title,
+    Header,
+    Warn,
+    Error,
+}
+
+fn value_tone(text: &str) -> Tone {
+    match text.trim_start().chars().next() {
+        Some('×') => Tone::Error,
+        Some('◷') => Tone::Warn,
+        _ => Tone::Text,
+    }
+}
+
+// The lines that go on keep the colour of the row's mark.
+fn row_lines(key: &str, value: &str) -> Vec<(Tone, String)> {
+    let tone = value_tone(value);
+    let pad = if key.is_empty() { 0 } else { KEY_WIDTH };
+    let line = |(i, part): (usize, &str)| {
+        let key = if i == 0 { key } else { "" };
+        (tone, format!("{INDENT}{key:<pad$}{part}"))
+    };
+    value.split('\n').enumerate().map(line).collect()
+}
+
+fn section_lines(d: &Describe) -> Vec<(Tone, String)> {
+    let mut lines = Vec::new();
+    for (i, (title, rows)) in d.sections.iter().enumerate() {
+        if i > 0 {
+            lines.push((Tone::Text, String::new()));
+        }
+        if !title.is_empty() {
+            lines.push((Tone::Title, format!("{INDENT}{title}")));
+        }
+        lines.extend(rows.iter().flat_map(|(k, v)| row_lines(k, v)));
+    }
+    lines
+}
+
+fn events_heading(d: &Describe, state: &EventsState, namespace: &str) -> String {
+    match state {
+        EventsState::Reading => "Events  ◌ reading…".into(),
+        EventsState::Failed(f) if f.kind == ApiFailure::Denied => {
+            let missing = format!("list + watch events in {}", strip_control(namespace));
+            format!("Events  × cannot be read: 403 Forbidden ({missing})")
+        }
+        EventsState::Failed(f) => format!("Events  × cannot be read: {}", f.text),
+        EventsState::Ready if d.events.is_empty() => "Events  none".into(),
+        EventsState::Ready => format!("Events ({})", d.events.len()),
+    }
+}
+
+fn column(rows: &[EventRow], f: fn(&EventRow) -> &str, head: &str) -> usize {
+    rows.iter()
+        .map(|r| f(r).chars().count())
+        .chain([head.len()])
+        .max()
+        .unwrap_or(0)
+}
+
+fn event_lines(rows: &[EventRow]) -> Vec<(Tone, String)> {
+    let reason = column(rows, |r| &r.reason, "REASON") + COLUMN_GAP;
+    let age = column(rows, |r| &r.age, "AGE") + COLUMN_GAP;
+    let from = column(rows, |r| &r.from, "FROM").min(FROM_MAX) + 1;
+    let line = |[kind, why, seen, source, message]: [&str; 5]| {
+        format!(
+            "{INDENT}{kind:<TYPE_WIDTH$}{why:<reason$}{seen:<age$}{:<from$}{message}",
+            fit_text(source, FROM_MAX)
+        )
+    };
+    let head = line(["TYPE", "REASON", "AGE", "FROM", "MESSAGE"]);
+    let event = |r: &EventRow| {
+        let warning = r.kind == "Warning";
+        let tone = if warning { Tone::Warn } else { Tone::Text };
+        (
+            tone,
+            line([&r.kind, &r.reason, &r.age, &r.from, &r.message]),
+        )
+    };
+    let head = std::iter::once((Tone::Header, head));
+    head.chain(rows.iter().map(event)).collect()
+}
+
+// The lines of the view, as many as `line_count` says, before they are cut to the screen's width.
+pub fn describe_lines(d: &Describe, events: &EventsState, namespace: &str) -> Vec<(Tone, String)> {
+    let mut lines = section_lines(d);
+    lines.push((Tone::Text, String::new()));
+    let heading = events_heading(d, events, namespace);
+    lines.push((Tone::Title, format!("{INDENT}{heading}")));
+    if matches!(events, EventsState::Ready) && !d.events.is_empty() {
+        lines.extend(event_lines(&d.events));
+    }
+    lines
+}
+
+// What a search looks through.
+pub fn describe_texts(d: &Describe, events: &EventsState, namespace: &str) -> Vec<String> {
+    let lines = describe_lines(d, events, namespace);
+    lines.into_iter().map(|(_, text)| text).collect()
+}
+
 fn node_subject(app: &App) -> Option<Subject> {
     let name = match app.tab {
         Tab::Nodes => app.nodes.get(app.selected)?.name.clone(),
@@ -360,6 +475,7 @@ pub fn open_describe(app: &mut App) {
         policies: ReportList::default(),
         deleted: false,
         top: 0,
+        search: Search::default(),
     });
 }
 
@@ -421,10 +537,41 @@ fn max_top(app: &App, view: &DescribeView) -> usize {
     lines.saturating_sub(log_rows(app))
 }
 
+// A match that is not on screen is put in the middle.
+pub(super) fn step_describe(app: &mut App, forward: bool) {
+    let rows = log_rows(app);
+    let texts = app.describe.as_ref().and_then(|view| {
+        let d = describe_of(app, view, app.now)?;
+        let namespace = view.subject.event_namespace();
+        Some(describe_texts(&d, &view.events_state, namespace))
+    });
+    let (Some(texts), Some(view)) = (texts, app.describe.as_mut()) else {
+        return;
+    };
+    let room = texts.len().saturating_sub(rows);
+    let top = view.top.min(room);
+    let from = step_from(view.search.line, top as u64, forward);
+    let line = next_match(&matching_lines(&texts, &view.search.text), from, forward);
+    let at = line.and_then(|line| usize::try_from(line).ok());
+    if let Some(at) = at.filter(|at| !(top..top + rows).contains(at)) {
+        view.top = at.saturating_sub(rows / 2).min(room);
+    }
+    view.search.line = line;
+}
+
 pub fn describe_key(app: &mut App, code: KeyCode) {
     let Some(view) = app.describe.as_ref() else {
         return;
     };
+    match code {
+        KeyCode::Char('/') => {
+            app.typing = view.object.is_some();
+            return;
+        }
+        KeyCode::Char('n') => return step_match(app, true),
+        KeyCode::Char('N') => return step_match(app, false),
+        _ => {}
+    }
     let max = max_top(app, view);
     let Some(view) = app.describe.as_mut() else {
         return;
@@ -437,4 +584,94 @@ pub fn describe_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('G') => max,
         _ => top,
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use k8s_openapi::api::core::v1::ConfigMap;
+    use k8s_openapi::serde_json::{from_str, from_value, json};
+
+    use super::*;
+
+    fn events() -> Vec<Event> {
+        let event = |reason: &str| {
+            from_value(
+                json!({"metadata": {"name": reason}, "reason": reason, "type": "Warning",
+                "message": "m".repeat(300)}),
+            )
+            .unwrap()
+        };
+        vec![event("BackOff"), event("Failed")]
+    }
+
+    fn denied() -> EventsState {
+        EventsState::Failed(Failure {
+            kind: crate::k8s::ApiFailure::Denied,
+            text: "forbidden".into(),
+        })
+    }
+
+    #[test]
+    fn a_describe_has_one_text_for_each_line_it_takes() {
+        let pod: Pod = from_str(include_str!("../../tests/fixtures/pods/crash.json")).unwrap();
+        let node: Node = from_str(include_str!("../../tests/fixtures/nodes/ready.json")).unwrap();
+        let map = include_str!("../../tests/fixtures/configmaps/app-settings.json");
+        let map = ConfigMapKeys::of(&from_str::<ConfigMap>(map).unwrap());
+        let now = "2026-12-14T20:00:00Z".parse().unwrap();
+        for events in [vec![], events()] {
+            let all = [
+                (describe_pod(&pod, &events, now), "Name          crash"),
+                (
+                    describe_node(&node, Some(3), &events, now),
+                    "Pods          3 on this node",
+                ),
+                (describe_configmap(&map, &events, now), "greeting  16 bytes"),
+            ];
+            for (d, line) in &all {
+                for state in [EventsState::Reading, EventsState::Ready, denied()] {
+                    let texts = describe_texts(d, &state, "lab");
+                    assert_eq!(texts.len(), line_count(d, &state), "{}", d.title);
+                    assert!(texts.iter().any(|t| t.trim() == *line), "{texts:#?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_is_one_text_with_its_whole_message() {
+        let now = "2026-12-14T20:00:00Z".parse().unwrap();
+        let d = describe_pod(&Pod::default(), &events(), now);
+        let texts = describe_texts(&d, &EventsState::Ready, "lab");
+        let last = texts.last().map(String::as_str).unwrap_or_default();
+        assert!(last.contains("Warning Failed") && last.ends_with(&"m".repeat(300)));
+        let heading = describe_texts(&d, &denied(), "lab").pop();
+        let want = "Events  × cannot be read: 403 Forbidden (list + watch events in lab)";
+        assert_eq!(heading.as_deref().map(str::trim), Some(want));
+    }
+
+    #[test]
+    fn a_long_event_source_is_cut_so_the_message_stays_on_screen() {
+        let event = |from: &str| EventRow {
+            kind: "Normal".into(),
+            reason: "ProvisioningSucceeded".into(),
+            age: "18s".into(),
+            from: from.into(),
+            message: "provisioned volume".into(),
+        };
+        let rows = [
+            event("persistentvolume-controller"),
+            event(&"rancher.io/local-path_".repeat(5)),
+        ];
+        let d = Describe {
+            events: rows.into(),
+            ..Default::default()
+        };
+        let lines = describe_lines(&d, &EventsState::Ready, "lab");
+        // A blank line and the heading stand before the table.
+        let shown = lines.iter().skip(2).map(|(_, line)| fit_text(line, 117));
+        let text: Vec<String> = shown.collect();
+        assert!(text[0].contains("MESSAGE"), "{text:?}");
+        assert!(text[1].contains("persistentvolume-controller  provisioned volume"));
+        assert!(text[2].contains("… provisioned volume"), "{text:?}");
+    }
 }
