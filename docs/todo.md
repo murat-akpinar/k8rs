@@ -2721,14 +2721,32 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - The line of a failed cancel after a switch. Options: (a) as before; (b) with the context in front, like the others. Taken: (b).
     - A long context name. Options: (a) cut at the end, as in the header; (b) cut at the start, 24 characters stay. Taken: (b): `…cluster/prod` and `…cluster/staging` differ only there.
 
-- [ ] A shell that may be left in the container is named at its other ends too (from the work on "A shell that may be left in the container is named while k8rs stays open too", 2026-12-29)
+- [x] A shell that may be left in the container is named at its other ends too (from the work on "A shell that may be left in the container is named while k8rs stays open too", 2026-12-29)
   - From reading, not reproduced; older than that box. Three places in `src/shell.rs` and `src/main.rs`:
     - A shell whose connection breaks while it is open (`End::CutOff` without a status) says `… was cut off: the pod is gone or the connection broke.`; when the pod is still there, so may be its `sh`.
     - A shell that is ended while k8rs is left and does not react to Ctrl+D has it only in the audit log: `shell_line` says nothing on the terminal.
     - A shell that is dropped without `close` (a panic, or no time left on leaving) says `The shell did not open.` or `… was cut off: k8rs failed.` in the audit log.
   - A fourth in `no_connection` (`src/ops.rs`), from the security review: a 502 or 504 of a load balancer after the exec was passed on says `Not done.`, although a `sh` may have started. A 500 of the API server stays `Not done.`, as a test expects.
-  - Needs the user's approval first: `a_shell_that_is_dropped_says_whether_it_ran` and `each_end_has_its_sentence` expect the texts of today.
+  - Approved by the user (2026-12-29): `a_shell_that_is_dropped_says_whether_it_ran` expected the texts without the container. `each_end_has_its_sentence` did not have to change: the sentence about the container comes before the one of the end.
   - Acceptance: a test for each place; `docs/screens.md` says it
+  - security-reviewer
+  - Reproduced with a test for each place. A `Shell` now counts as left from the moment it connected, until its status says that it ended, so an end that nobody thought of says it too.
+  - Decided while building, user to review:
+    - When it is said on leaving. Options: (a) also when the status line said it before; (b) only when nothing said it yet. Taken: (a), as for a missing audit line: the next key takes the status away, and the `sh` is still there.
+    - Which answers of the server mean that a `sh` may have started. Options: (a) only 502 and 504; (b) everything but 4xx and 500. Taken: (b): Envoy says 503 for a connection that broke after the exec was passed on, and a gateway's own answer may have no status in it. Every other write already counts them so.
+    - A 101 whose headers a proxy changed counts as "may have started" too (found by the security review): the exec was taken by then.
+  - Tried on kind v1.37.0: SIGTERM while `sleep 300` ran in the shell gave `k8rs: a sh may be left in the container c of lab/chatty`, and the `sh` was still there (killed afterwards); with an idle shell nothing was said and no `sh` was left. A connection that breaks and a gateway's answer were only tried in tests.
+
+- [ ] A shell that may be left is named also when the audit log hangs (from the security review of the box above, 2026-12-29)
+  - From reading, not reproduced. When the end of a shell is not over within the 2 s of leaving, because the disk hangs, only `the audit log may have no line for the end of a shell` (`NO_SHELL_LINE`, `src/main.rs`) is said, although its `sh` may be left too. Likely fix: name the container from the `Op` of the task (`finish_op`, `finish_shells`).
+  - A panic at the end of a shell says `The shell ended: <panic>` (`begin_end`), which is not known then.
+  - Needs the user's approval first: about five tests in `src/main.rs` expect the text of today, `leaving_does_not_wait_for_a_disk_that_hangs_on_the_end_of_a_shell` among them.
+  - Acceptance: a test with a disk that hangs and a pod that does not react to Ctrl+D; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] A shell that the server says failed after it was open may be left too (from the work on the box above, 2026-12-29)
+  - From reading, not reproduced. `End::Failed` from `run` (`src/shell.rs`) is said for a shell that never started and for one whose node the server lost; only the second may leave a `sh`. Tell them apart, for example by whether the shell wrote anything, and ask the user for the text.
+  - Acceptance: a test for each of the two
   - security-reviewer
 
 - [ ] Leaving does not say that a `sh` may be left when k8rs ended it after all (from the code review of "A shell whose connect is cut on leaving does not stay in the container", 2026-12-29)

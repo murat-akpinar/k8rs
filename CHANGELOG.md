@@ -239,6 +239,7 @@
 - Name the container a shell may be left in
 - End a port-forward whose context was left before it could open
 - Say the answer of a write whose context was left
+- Name the container a shell may be left in at every end
 
 ### Maintenance
 

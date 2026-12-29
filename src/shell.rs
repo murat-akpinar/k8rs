@@ -118,7 +118,7 @@ pub struct Shell {
     output: Option<ReadHalf<SimplexStream>>,
     ran: bool,
     told: bool,
-    // It was told to end, but nothing says that it did.
+    // Until its status says that it ended.
     left: bool,
 }
 
@@ -127,6 +127,8 @@ pub struct Over {
     pub text: String,
     // Why the audit log took no line; the mark is a warning for other ends too.
     pub lost: Option<String>,
+    // Where a sh may still be, for the terminal when k8rs is left.
+    pub left: Option<String>,
 }
 
 impl Shell {
@@ -139,7 +141,7 @@ impl Shell {
             process,
             ran: false,
             told: false,
-            left: false,
+            left: true,
         }
     }
 
@@ -175,6 +177,7 @@ impl Shell {
         }
         let status = tokio::time::timeout(STATUS_WAIT, status).await;
         let status = status.ok().flatten();
+        self.left = status.is_none();
         match End::of(status.as_ref()) {
             // Killed: with the pod, or only the last command in it was.
             End::CutOff if status.is_some() && !self.ops.is_leaving(&self.op).await => End::Exited,
@@ -211,30 +214,44 @@ impl Shell {
         self.end(end)
     }
 
+    fn left_in(&self) -> Option<String> {
+        match &self.op {
+            Op::Exec { container, .. } if self.left => Some(bounded(container)),
+            _ => None,
+        }
+    }
+
+    // That a sh may be left comes first, because one row of the status may cut the rest off.
+    fn said(&self, end: &End) -> String {
+        let text = end.text(&self.op);
+        match self.left_in() {
+            Some(container) => format!("A sh may be left in the container {container}. {text}"),
+            None => text,
+        }
+    }
+
     // The line in the audit log, and what the user reads.
     pub fn end(mut self, end: &End) -> Over {
         self.told = true;
-        // First, because one row of the status may cut the rest off.
-        let (mark, text) = match (&self.op, end.text(&self.op)) {
-            (Op::Exec { container, .. }, text) if self.left => (
-                Mark::Warn,
-                format!(
-                    "A sh may be left in the container {}. {text}",
-                    bounded(container)
-                ),
-            ),
-            (_, text) => (end.mark(), text),
-        };
+        let text = self.said(end);
+        let left = self.left_in();
+        let mark = left.as_ref().map_or(end.mark(), |_| Mark::Warn);
+        let left = left.map(|container| {
+            let name = self.op.object().label();
+            format!("a sh may be left in the container {container} of {name}")
+        });
         match self.ops.ended(&self.op, &text) {
             Ok(()) => Over {
                 mark,
                 text,
                 lost: None,
+                left,
             },
             Err(err) => Over {
                 mark: Mark::Warn,
                 text: format!("{text} {}", no_line(&err)),
                 lost: Some(bounded(&format!("{err:#}"))),
+                left,
             },
         }
     }
@@ -249,7 +266,7 @@ impl Drop for Shell {
                 End::NotOpened
             };
             // Nobody is left to tell when the log takes no line.
-            let _ = self.ops.ended(&self.op, &end.text(&self.op));
+            let _ = self.ops.ended(&self.op, &self.said(&end));
         }
     }
 }
@@ -509,6 +526,11 @@ pub mod tests {
         open_with(name, Pod::EndsAtCtrlD, stall)
     }
 
+    // Its pod never says that the shell ended.
+    pub fn open_deaf(name: &str) -> Try {
+        open(name, Pod::Silent)
+    }
+
     fn open_with(name: &str, does: Pod, stall: Duration) -> Try {
         let runtime = Runtime::new().unwrap();
         let (url, typed) = pod(does);
@@ -574,7 +596,8 @@ pub mod tests {
                 .runtime
                 .block_on(t.shell.run(keys, tokio::io::sink(), stop));
             assert_eq!(end, wanted, "leaving {leaving}");
-            drop(t.shell.end(&end));
+            let text = t.shell.end(&end).text;
+            assert!(text.starts_with("The shell in lab/web-1 "), "{text}");
             clean(&t.log);
         }
     }
@@ -625,6 +648,24 @@ pub mod tests {
             assert_eq!(outcomes(&t.log), ["sending", says], "{name}");
             clean(&t.log);
         }
+    }
+
+    #[test]
+    fn a_shell_whose_connection_breaks_while_it_is_open_may_be_left_in_the_container() {
+        let mut t = open("breaks-open", Pod::BreaksAtCtrlD);
+        let (mut hand, keys) = keys();
+        let (_halt, stop) = watch::channel(false);
+        hand.write_all(b"\x04").unwrap();
+        let end = t
+            .runtime
+            .block_on(t.shell.run(keys, tokio::io::sink(), stop));
+        assert_eq!(end, End::CutOff);
+        let over = t.shell.end(&end);
+        let says = "A sh may be left in the container c. The shell in lab/web-1 was cut off: \
+            the pod is gone or the connection broke.";
+        assert_eq!((over.mark, over.text.as_str()), (Mark::Warn, says));
+        assert_eq!(outcomes(&t.log), ["sending", says]);
+        clean(&t.log);
     }
 
     #[test]
@@ -708,7 +749,8 @@ pub mod tests {
     fn a_shell_that_is_dropped_says_whether_it_ran() {
         let t = open("dropped", Pod::Silent);
         drop(t.shell);
-        assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
+        let says = "A sh may be left in the container c. The shell did not open.";
+        assert_eq!(outcomes(&t.log), ["sending", says]);
         clean(&t.log);
 
         let mut t = open("dropped-late", Pod::Silent);
@@ -720,7 +762,9 @@ pub mod tests {
             .block_on(async { tokio::time::timeout(Duration::from_millis(100), run).await });
         drop(t.shell);
         let last = outcomes(&t.log).pop().unwrap();
-        assert_eq!(last, "The shell in lab/web-1 was cut off: k8rs failed.");
+        let says = "A sh may be left in the container c. \
+            The shell in lab/web-1 was cut off: k8rs failed.";
+        assert_eq!(last, says);
         clean(&t.log);
     }
 

@@ -235,7 +235,7 @@ enum Msg {
     // How it ended, with the epoch it started in; nothing when k8rs has to go.
     Edited(u64, Box<(EditStart, Option<Ended>)>),
     // How it ended, with its sentence.
-    // With whether there is something to say about its audit line on leaving.
+    // With whether there is something to say about it on leaving (`shell_line`).
     ShellOver(u64, Mark, String, bool),
     // The same of a port-forward, by its dialog's id.
     ForwardOver(u64, Mark, String),
@@ -1104,17 +1104,16 @@ fn begin_end(session: &Session, id: u64, end: impl Future<Output = Over> + Send 
     }
 }
 
-// What to say on leaving about the line for the end of a shell. Without an `Over` it is not known.
+// What to say on leaving about the end of a shell: where it may be left, and that its line is
+// missing. Without an `Over` neither is known.
 fn shell_line(over: Option<&Over>) -> Option<String> {
-    match over {
-        Some(over) => {
-            let why = over.lost.as_ref()?;
-            Some(format!(
-                "the audit log has no line for the end of a shell: {why}"
-            ))
-        }
-        None => Some(NO_SHELL_LINE.to_owned()),
-    }
+    let Some(over) = over else {
+        return Some(NO_SHELL_LINE.to_owned());
+    };
+    let lost = over.lost.as_ref();
+    let lost = lost.map(|why| format!("the audit log has no line for the end of a shell: {why}"));
+    let told: Vec<_> = over.left.iter().cloned().chain(lost).collect();
+    (!told.is_empty()).then(|| told.join("\n"))
 }
 
 // What is said on leaving stays until then: one row of the status may cut it off.
@@ -2655,7 +2654,7 @@ mod tests {
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
-        CONNECTS, Pod as FakePod, keys, op as shell_op, open_on_slow_disk, pod,
+        CONNECTS, Pod as FakePod, keys, op as shell_op, open_deaf, open_on_slow_disk, pod,
     };
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -4026,6 +4025,57 @@ mod tests {
         clean(&t.log);
     }
 
+    // Its pod does not react to Ctrl+D, and the audit log takes its line or not.
+    #[test]
+    fn a_shell_that_does_not_end_when_leaving_is_said_to_stay_in_its_container() {
+        let limit = Duration::from_secs(5);
+        let says = "a sh may be left in the container c of lab/web-1";
+        let new_app = || App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        for refused in [false, true] {
+            let session = session();
+            let t = open_deaf(&format!("deaf-waits-{refused}"));
+            if refused {
+                refuse_lines(&t.log);
+            }
+            lock(&session.shells).push((1, t.shell));
+            let told = leave_ops(&mut new_app(), &session, limit).unwrap_or_default();
+            let lines: Vec<_> = told.lines().collect();
+            assert_eq!(lines.first(), Some(&says), "{told}");
+            assert_eq!(lines.len(), if refused { 2 } else { 1 }, "{told}");
+            assert_eq!(end_session(session, limit), None);
+            remove_log(&t.log, refused);
+        }
+
+        let session = session();
+        let t = open_deaf("deaf-too-late");
+        lock(&session.shells).push((1, t.shell));
+        assert_eq!(end_session(session, limit).as_deref(), Some(says));
+        clean(&t.log);
+    }
+
+    // k8rs got SIGTERM while the shell had the terminal: its end is read, but no longer drawn.
+    #[test]
+    fn a_shell_that_does_not_end_at_a_signal_is_said_to_stay_in_its_container() {
+        let (tx, rx) = mpsc::channel();
+        let session = Session { tx, ..session() };
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let t = open_deaf("deaf-signal");
+        running(&session, Step::Send, async { None });
+        let mut shell = t.shell;
+        let (_hand, keys) = keys();
+        let (_halt, stop) = watch::channel(true);
+        begin_end(&session, 1, async move {
+            let end = shell.run(keys, tokio::io::sink(), stop).await;
+            shell.end(&end)
+        });
+        let over = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        apply_msg(&mut app, &session, over);
+        let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+        let says = "a sh may be left in the container c of lab/web-1";
+        assert_eq!(told.as_deref(), Some(says));
+        clean(&t.log);
+    }
+
     // It connected when `leave_ops` had looked for it already.
     #[test]
     fn a_shell_that_connects_too_late_has_its_line_but_a_disk_that_hangs_is_not_waited_for() {
@@ -4234,12 +4284,13 @@ mod tests {
         let mut logs = Vec::new();
         for (id, t) in (1..).zip(tries) {
             lock(&session.shells).push((id, t.shell));
-            logs.push(t.log);
+            // Its connection lives as long as its runtime.
+            logs.push((t.log, t.runtime));
         }
         assert_eq!(next_shell(&app, &session).map(|(id, _)| id), Some(2));
         assert!(next_shell(&app, &session).is_none());
         assert_eq!(leave_ops(&mut app, &session, Duration::from_secs(5)), None);
-        logs.iter().for_each(|log| clean(log));
+        logs.iter().for_each(|(log, _)| clean(log));
     }
 
     #[test]

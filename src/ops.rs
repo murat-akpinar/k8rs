@@ -1565,7 +1565,12 @@ fn no_connection(op: &Op, err: kube::Error) -> Refusal {
         )),
         None => {
             use kube::Error::{Api, UpgradeConnection};
-            let answered = matches!(&err, Api(_) | UpgradeConnection(_));
+            use kube::client::UpgradeConnectionError::ProtocolSwitch;
+            // Any other status may come from a gateway that had passed the exec on.
+            let answered = match &err {
+                Api(status) => matches!(status.code, 400..=500),
+                err => matches!(err, UpgradeConnection(ProtocolSwitch(_))),
+            };
             let text = Failure::from_error(&err.into()).text;
             // The node may still start a shell after we stopped waiting; a forward is only here.
             if answered || matches!(op, Op::PortForward { .. }) {
@@ -2119,6 +2124,25 @@ pub mod tests {
         let broken = r#"{"kind":"Status","status":"Failure","message":"no node","code":500}"#;
         let (said, ..) = refused_shell("shell-500", 500, broken);
         assert_eq!(said, "Not done.\nno node");
+    }
+
+    // A load balancer says it after it passed the exec on.
+    #[test]
+    fn a_shell_may_have_started_when_only_a_gateway_answered() {
+        const GATEWAY: &str = r#"{"message":"timed out"}"#;
+        for (code, body) in [(502, "bad"), (503, "reset"), (504, "late"), (504, GATEWAY)] {
+            let (said, lines, _) =
+                refused_shell(&format!("shell-{code}-{}", body.len()), code, body);
+            let says = "No answer. It may have been done; then a sh is left in the container c: \
+                it runs no command and ends with the container.\n";
+            assert!(said.starts_with(says), "{code}: {said}");
+            assert_eq!(lines, ["sending", &said.replace('\n', " ")]);
+        }
+        // The exec was taken, but a proxy lost the headers of the answer.
+        let (said, ..) = refused_shell("shell-101", 101, "");
+        assert!(said.starts_with("No answer. "), "{said}");
+        let (said, ..) = refused_shell("shell-404", 404, "no such pod");
+        assert!(said.starts_with("Not done.\n"), "{said}");
     }
 
     #[test]
