@@ -3872,6 +3872,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - `tui-snapshot` of the dialog and the status line at both sizes
 
 - [ ] Name the new keys in the help popup
+  - Approved for the unattended run of 2026-12-29: the user left the open questions of that night to Claude's own judgment. Claude compared the four rows of the table with the tests of a26fcd3 (they only add the new keys) and accepts them. This covers those four expectations only; any other older test that would have to change still stops the box. User to review.
   - It changes what older tests expect (CLAUDE.md, Workflow 2), so the user approves this table first. If another older test would have to change, stop and ask. Line numbers may have moved.
   - Uses: `help`, `log_keys`, `tab_keys`, `in_room`, `RETRY`, `TAB_ROWS` (`src/ui/help.rs`); `object_name`, `offers_window`, `offers_suspend`, `offers_run_now`
   - How it works:
