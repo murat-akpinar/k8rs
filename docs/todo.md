@@ -2895,6 +2895,12 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Left out, already in PROJECT.md: Secret view, CRD browser, ReplicaSets view, permission views, CPU and memory usage.
   - Left out, proposed: delete without a confirmation, marking many rows, a shell on a node (starts a privileged pod), attach, set image (edit does it), saving logs or YAML to a file, plugins, aliases and own key bindings, Helm, benchmarks, image scan, XRay, Pulses and Popeye (Problems and Analysis do that job).
 
+- [ ] Tests for a write whose answer is lost or cannot be read (from an old review, 2026-12-29)
+  - Both passed when tried against `283816c`, so the behaviour is right and only the tests are missing.
+  - `src/evict.rs`: the server answers the eviction itself (not its dry-run) with a 504 `Status`; the drain ends with "Stopped at shop/a: No answer. It may have been done", the eviction was sent once, the next pod is not touched, and both pods are listed as left. Today only a 429 is tested (`after_a_refused_eviction_nothing_else_is_sent_and_the_budget_is_named`).
+  - `src/ops.rs`: `apply` gets a body that is not a Kubernetes answer: 200 and 502 with HTML, 504 with other JSON; each is `NO_ANSWER`, never done or not done. Today `a_refused_write_is_recorded_and_never_sent_again` has only JSON with a `message`.
+  - Acceptance: both tests are in and green; no change outside the tests (green from the start: they pin what the code does)
+
 - [ ] Plan this phase
   - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
   - Acceptance (manual): the user approved the boxes of this phase
