@@ -2638,10 +2638,23 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - Two shells without a line on leaving. Options: (a) one line for each; (b) counted, as for cancels. Taken: (a): two are rare, and each reason stays whole.
     - `docs/screens.md` got one sentence about the second shell.
 
-- [ ] A shell that connects while k8rs is being left is ended in the pod too (from the security review of "A second shell that connects does not displace one that still waits", 2026-12-29)
+- [x] A shell that connects while k8rs is being left is ended in the pod too (from the security review of "A second shell that connects does not displace one that still waits", 2026-12-29)
   - From reading, not reproduced; older than that box. A shell that connects after `finish_shells` (`src/main.rs`) has looked gets its audit line from `end_session`, but no Ctrl+D, so its `sh` may stay in the container. The runtime still lives during `finish_forwards` and `finish_marks`, up to 2 s each. `finish_op` has said `no answer yet about …` by then.
   - Reproduce it first with a test. Likely fix: end the connects that are still open once `finish_op` runs out of time, or look for shells again right before `end_session`; the second only makes the gap smaller.
   - Acceptance: a test with a shell that connects after `finish_shells`: it gets Ctrl+D and its line, and leaving stays within its limits.
+  - security-reviewer
+  - Reproduced with a test: the shell got its line but no Ctrl+D. Now `end_session` cuts the connects that are still open and then looks for shells once more, so none connects after the last look.
+  - Tried on kind v1.37.0, through a proxy that holds back the answer to the exec: with 1 s the shell was ended and no `sh` stayed; with 4 s the connect was cut and its `sh` stayed in the container, see the next box. A connect between the two looks was only tried in tests: it needs a forward or a mark that is slow to end.
+  - The code review found that a disk that hangs could hold up the exit twice; the shell and the login programs share one limit again. No test for that part: removing the files of a login program cannot be made to hang in a test.
+  - Decided by recommendation (unattended run), user to review:
+    - When the open connects are cut. Options: (a) as soon as `finish_op` runs out of time; (b) right before the last look for shells. Taken: (b): a shell that connects while a forward or a mark is waited for is still ended properly, and cutting sooner would leave its `sh` behind.
+    - What is said about a shell that was `no answer yet` and then was ended. Options: (a) nothing more; (b) a second line that takes it back. Taken: (a): the text says that it may have been done, and the audit log has the end.
+
+- [ ] A shell whose connect is cut on leaving does not stay in the container (from the live try of "A shell that connects while k8rs is being left is ended in the pod too", 2026-12-29)
+  - Seen on kind v1.37.0, older than that box: the exec was sent and its answer took 4 s. k8rs left after its 2 s and said `no answer yet about the shell of …`, and an idle `sh` stayed in the container with only its `sending` line in the audit log.
+  - Reproduce it with a proxy that holds back the answer to the exec.
+  - Ask the user which: wait longer on leaving for a shell than for other writes, say in the text that a `sh` may be left in the container, or leave it as it is. Without the connection k8rs cannot end it.
+  - Acceptance: a test for the choice; `docs/screens.md` says it.
   - security-reviewer
 
 - [ ] A shell that was asked for in a context that was left does not take the terminal unannounced (from the work on "A second shell that connects does not displace one that still waits", 2026-12-29)

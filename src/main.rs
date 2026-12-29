@@ -284,6 +284,8 @@ struct Session {
     // The steps of writes, oldest first, each until its answer is drawn. A context switch leaves
     // them alone: their audit lines have to be written.
     op_tasks: RefCell<Vec<OpTask>>,
+    // The writes that leaving did not wait for any longer; a shell among them may still connect.
+    unanswered: RefCell<Vec<JoinHandle<Option<String>>>>,
     // Connected and waiting for the terminal, oldest first, by the dialog's id. Not in the message:
     // leaving k8rs still has to end them.
     shells: Arc<WaitingShells>,
@@ -1081,7 +1083,8 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
     (!told.is_empty()).then(|| told.join("\n"))
 }
 
-// They connected, but the event loop was over before they got the terminal.
+// They connected, but the event loop was over before they got the terminal. `end_session` looks again,
+// for one that connected since.
 fn finish_shells(session: &Session, limit: Duration) -> Vec<String> {
     let shells = std::mem::take(&mut *lock(&session.shells));
     // On tasks of their own: a disk that hangs would hold up the timeout too.
@@ -1109,18 +1112,21 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
     let mut lost: Vec<(Option<String>, usize)> = Vec::new();
     session.runtime.block_on(async {
         let end = tokio::time::Instant::now() + limit;
-        for task in tasks {
-            let done = tokio::time::timeout_at(end, task.handle).await;
+        for mut task in tasks {
+            let done = tokio::time::timeout_at(end, &mut task.handle).await;
             let text = done.map(|done| done.ok().flatten());
             match (task.step, text) {
                 (Step::Cancel, Ok(None)) | (Step::Check | Step::Stop | Step::Refuse, Err(_)) => {}
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
                 (_, Ok(text)) => told.extend(text),
                 (_, Err(_)) if task.ends => told.push(NO_SHELL_LINE.to_owned()),
-                (Step::Send, Err(_)) => told.push(format!(
-                    "no answer yet about the {} of {}. It may have been done; check it before you try again",
-                    task.what, task.label
-                )),
+                (Step::Send, Err(_)) => {
+                    session.unanswered.borrow_mut().push(task.handle);
+                    told.push(format!(
+                        "no answer yet about the {} of {}. It may have been done; check it before you try again",
+                        task.what, task.label
+                    ));
+                }
             }
         }
     });
@@ -1675,6 +1681,7 @@ fn start(options: Options) -> Result<(), String> {
         version_task: RefCell::new(None),
         follow_task: RefCell::new(None),
         op_tasks: RefCell::new(Vec::new()),
+        unanswered: RefCell::default(),
         shells: Arc::default(),
         draft: RefCell::default(),
         alone: Arc::new(AtomicBool::new(true)),
@@ -1828,26 +1835,33 @@ fn init_terminal() -> std::io::Result<DefaultTerminal> {
     ratatui::Terminal::new(CrosstermBackend::new(std::io::stdout()))
 }
 
-// Dropping the runtime would wait for a login program. The rest writes to the disk too, such as the
-// line of a shell that connected only now, so it has a thread of its own.
-fn end_session(session: Session, limit: Duration) -> Option<String> {
-    session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
-    let shells = std::mem::take(&mut *lock(&session.shells));
-    let late = shells.len();
-    let logins = (session.logins, session.cluster);
-    let (tx, ended) = mpsc::channel();
-    thread::spawn(move || {
-        drop(logins);
-        for (_, shell) in shells {
-            let _ = tx.send(shell.end(&End::NotOpened));
-        }
+// Before the last look for shells, so that none connects after it and stays in its container.
+fn cut_unanswered(session: &Session) {
+    let tasks = session.unanswered.take();
+    tasks.iter().for_each(JoinHandle::abort);
+    session.runtime.block_on(async {
+        // One that is held up by a disk stops when the runtime does.
+        let over = futures::future::join_all(tasks);
+        let _ = tokio::time::timeout(RUNTIME_EXIT_LIMIT, over).await;
     });
+}
+
+// Dropping the runtime would wait for a login program. The rest writes to the disk too, so it has a
+// thread of its own.
+fn end_session(session: Session, limit: Duration) -> Option<String> {
     let by = Instant::now() + limit;
-    let next = || ended.recv_timeout(by.saturating_duration_since(Instant::now()));
-    let lines = (0..late).filter_map(|_| shell_line(next().ok().as_ref()));
-    let told: Vec<String> = lines.collect();
-    // Closes when the thread is over, also without a shell.
-    let _ = next();
+    cut_unanswered(&session);
+    let told = finish_shells(&session, limit);
+    session.runtime.shutdown_timeout(RUNTIME_EXIT_LIMIT);
+    let logins = (session.logins, session.cluster);
+    let (tx, ended) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let _tx = tx;
+        drop(logins);
+    });
+    // Closes when the thread is over. Some time is left for it also when a shell took all of it.
+    let left = by.saturating_duration_since(Instant::now());
+    let _ = ended.recv_timeout(left.max(RUNTIME_EXIT_LIMIT));
     (!told.is_empty()).then(|| told.join("\n"))
 }
 
@@ -2531,7 +2545,9 @@ mod tests {
     use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
     use crate::k8s::KindLoaded;
     use crate::ops::tests::{clean, outcomes, scratch};
-    use crate::shell::tests::{Pod as FakePod, keys, op as shell_op, open_on_slow_disk, pod};
+    use crate::shell::tests::{
+        CONNECTS, Pod as FakePod, keys, op as shell_op, open_on_slow_disk, pod,
+    };
     use k8s_openapi::serde_json;
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -2586,6 +2602,7 @@ mod tests {
             version_task: RefCell::new(None),
             follow_task: RefCell::new(None),
             op_tasks: RefCell::new(Vec::new()),
+            unanswered: RefCell::default(),
             shells: Arc::default(),
             draft: RefCell::default(),
             alone: Arc::new(AtomicBool::new(true)),
@@ -3668,6 +3685,57 @@ mod tests {
             wait_for_line(&t.log, "\tThe shell did not open.\n");
             clean(&t.log);
         }
+    }
+
+    fn connect_slowly(session: &Session, app: &mut App, log: &Path) -> mpsc::Receiver<Vec<u8>> {
+        let (url, typed) = pod(FakePod::Slow);
+        let audit = audit::AuditLog::new(Some(log.to_owned()));
+        give_ops_at(app, &session.runtime, &url, audit);
+        let (id, op, step) = (1, shell_op(), Step::Send);
+        begin_op(app, session, OpRequest { id, op, step });
+        let told = leave_ops(app, session, Duration::from_millis(50)).unwrap_or_default();
+        let says = "no answer yet about the shell of lab/web-1.";
+        assert!(told.starts_with(says), "{told}");
+        typed
+    }
+
+    // While a mark is saved, for example.
+    #[test]
+    fn a_shell_that_connects_when_leaving_has_looked_is_ended_in_the_pod_too() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let log = scratch("shell-after-look");
+        let typed = connect_slowly(&session, &mut app, &log);
+        let by = Instant::now() + Duration::from_secs(5);
+        while lock(&session.shells).is_empty() {
+            assert!(Instant::now() < by, "it did not connect");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let start = Instant::now();
+        assert_eq!(end_session(session, Duration::from_secs(5)), None);
+        let took = start.elapsed();
+        assert_eq!(outcomes(&log), ["sending", "The shell did not open."]);
+        let keys: Vec<u8> = typed.try_iter().flatten().collect();
+        assert_eq!(keys, [21, 4], "the shell stays in the container");
+        assert!(took < AT_ONCE, "leaving took {took:?}");
+        clean(&log);
+    }
+
+    // The first one takes longer to end than the second one to connect.
+    #[test]
+    fn no_shell_connects_while_the_last_ones_are_ended() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let log = scratch("shell-after-last-look");
+        let typed = connect_slowly(&session, &mut app, &log);
+        let t = open_on_slow_disk("shell-last-look", 2 * CONNECTS);
+        lock(&session.shells).push((2, t.shell));
+        assert_eq!(end_session(session, Duration::from_secs(5)), None);
+        assert_eq!(outcomes(&t.log), ["sending", "The shell did not open."]);
+        assert_eq!(outcomes(&log), ["sending"], "it connected");
+        assert_eq!(typed.try_iter().count(), 0);
+        clean(&t.log);
+        clean(&log);
     }
 
     // After `LoginGone` a second one may be asked for while the first still connects.

@@ -230,6 +230,7 @@
 - Say on leaving when the audit log has no line for the end of a shell
 - End a shell that cannot get the terminal back when leaving
 - Keep a shell that waits when a second one connects
+- End a shell in the pod that connects while k8rs is being left
 
 ### Maintenance
 

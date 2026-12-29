@@ -293,6 +293,8 @@ pub mod tests {
         from_str(&text).unwrap()
     }
 
+    pub const CONNECTS: Duration = Duration::from_millis(400);
+
     // A pod's end of each WebSocket: it takes an exec, says `$ `, and then does what `Pod` says.
     #[derive(Clone, Copy, PartialEq)]
     pub enum Pod {
@@ -300,6 +302,8 @@ pub mod tests {
         // Its shell gets SIGKILL, and the pod itself is on its way out or not.
         Killed { leaving: bool },
         Silent,
+        // As `EndsAtCtrlD`, but it takes `CONNECTS` to answer.
+        Slow,
     }
 
     fn sha1(text: &[u8]) -> [u8; 20] {
@@ -422,6 +426,9 @@ pub mod tests {
                         return;
                     };
                     let accept = accept(key);
+                    if does == Pod::Slow {
+                        std::thread::sleep(CONNECTS);
+                    }
                     let _ = write!(
                         stream,
                         "HTTP/1.1 101 X\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\nsec-websocket-protocol: v5.channel.k8s.io\r\n\r\n"
@@ -436,7 +443,7 @@ pub mod tests {
                             continue;
                         };
                         let _ = tx.send(keys.to_vec());
-                        if does == Pod::EndsAtCtrlD && keys.contains(&4) {
+                        if does != Pod::Silent && keys.contains(&4) {
                             say(&mut stream, 3, br#"{"status":"Success"}"#);
                             break;
                         }
