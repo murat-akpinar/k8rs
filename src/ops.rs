@@ -2598,6 +2598,29 @@ pub mod tests {
     }
 
     #[test]
+    fn a_body_that_is_not_an_answer_of_kubernetes_leaves_open_whether_it_was_done() {
+        let runtime = Runtime::new().unwrap();
+        for (code, body) in [
+            (200, "<html><body>Sign in</body></html>"),
+            (502, "<html><body>Bad Gateway</body></html>"),
+            (504, r#"{"error":"upstream timed out"}"#),
+        ] {
+            let (url, requests) = edit_stub((200, WEB), (code, body));
+            let path = scratch(&format!("not-an-answer-{code}"));
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let outcome = runtime.block_on(ops.apply(&op())).unwrap();
+            let first = outcome.message.lines().next();
+            assert_eq!((outcome.ok, first), (false, Some(NO_ANSWER)), "{code}");
+            let sent = requests.try_iter().filter(|r| r.starts_with("PATCH "));
+            assert_eq!(sent.count(), 1, "{code}");
+            let lines = outcomes(&path);
+            assert_eq!((lines.len(), lines[0].as_str()), (2, "sending"), "{code}");
+            assert!(lines[1].starts_with(NO_ANSWER), "{lines:?}");
+            clean(&path);
+        }
+    }
+
+    #[test]
     fn the_replicasets_of_a_deployment_are_read_page_by_page() {
         const FIRST: &str = r#"{"apiVersion":"meta.k8s.io/v1","kind":"PartialObjectMetadataList",
             "metadata":{"continue":"next"},"items":[{"metadata":{"uid":"u-a","ownerReferences":[

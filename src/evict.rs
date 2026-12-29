@@ -607,6 +607,8 @@ mod tests {
         late: Option<Value>,
         // The pods of `lab/web`, by the call that is refused: the dry-run or the eviction itself.
         held: Option<(&'static str, bool)>,
+        // Its eviction gets no answer in time; the dry-run does.
+        unanswered: Option<&'static str>,
         // It stays although its eviction was accepted.
         stays: Option<&'static str>,
         // Gone, or without a controller, when its turn comes.
@@ -649,6 +651,9 @@ mod tests {
         "message":"Cannot evict pod as it would violate the pod's disruption budget.",
         "reason":"TooManyRequests","details":{"causes":[{"reason":"DisruptionBudget",
         "message":"The disruption budget web needs 2 healthy pods and has 2 currently"}]},"code":429}"#;
+    const TIMED_OUT: &str = r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",
+        "message":"Timeout: request did not complete within the allotted timeout",
+        "reason":"Timeout","code":504}"#;
     const NOT_FOUND: &str =
         r#"{"kind":"Status","status":"Failure","reason":"NotFound","code":404,"message":"no"}"#;
     const ACCEPTED: &str =
@@ -714,6 +719,9 @@ mod tests {
             }
             if self.held == Some((&name, dry)) {
                 return (429, HELD);
+            }
+            if !dry && self.unanswered == Some(&name) {
+                return (504, TIMED_OUT);
             }
             if !dry && self.stays != Some(&name) {
                 self.pods.remove(at);
@@ -1046,6 +1054,23 @@ mod tests {
             assert!(details.contains("The node stays closed"), "{details}");
             assert!(ran.lines.last().unwrap().starts_with(says));
         }
+    }
+
+    #[test]
+    fn an_eviction_without_an_answer_is_not_sent_again_and_ends_the_drain() {
+        let fake = Fake {
+            unanswered: Some("a"),
+            ..Fake::of(vec![pod("a"), pod("b")])
+        };
+        let ran = run("unanswered", fake, go);
+        let says = "Stopped at shop/a: No answer. It may have been done";
+        assert!(ran.headline().starts_with(says), "{}", ran.headline());
+        let sent = ran.sent();
+        let of_a = sent.iter().filter(|r| r.contains("/pods/a/eviction?"));
+        assert_eq!(of_a.filter(|r| !r.contains("dryRun")).count(), 1);
+        assert!(!sent.iter().any(|r| r.contains("/pods/b/")));
+        assert_eq!(names(&ran.drained().left), ["a", "b"]);
+        assert!(ran.lines.last().unwrap().starts_with(says));
     }
 
     #[test]
