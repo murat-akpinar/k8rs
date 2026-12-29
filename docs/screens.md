@@ -6024,7 +6024,7 @@ k8rs: context "prod" is not in ~/.kube/config
 
 ### Terminal too small
 
-Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, so the last line is `Ctrl+C  quit`; once the write is over it is `q  quit` again.
+Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.
 
 ```text
 

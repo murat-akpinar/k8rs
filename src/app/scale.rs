@@ -99,7 +99,6 @@ pub fn scale_key(app: &mut App, code: KeyCode) {
     };
     match code {
         KeyCode::Esc => app.scale = None,
-        KeyCode::Char('q') if !input.is_readable() => app.quit = true,
         KeyCode::Char('?') if !input.is_readable() => app.help = true,
         _ if !input.is_readable() => {}
         KeyCode::Backspace => {

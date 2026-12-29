@@ -34,10 +34,10 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Confirm, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected,
-    login_notice, login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete,
-    offers_drain, offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell,
-    offers_undo, pod_filter, pod_scope, restart_owner, selected_subject, shown_status, undo_offer,
+    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
+    login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
+    offers_forward, offers_pods_of, offers_restart, offers_scale, offers_shell, offers_undo,
+    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, undo_offer,
     visible_nodes,
 };
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -1112,9 +1112,7 @@ fn draw_keys(frame: &mut Frame, area: Rect, hints: &[&str], t: &Theme) {
 // Below 80×24 the frame would break, so only this message is drawn; it redraws on resize.
 fn too_small(frame: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
-    // `q` does nothing while a write runs.
-    let running = app.confirm.as_ref().is_some_and(Confirm::is_running);
-    let quit = if running { "Ctrl+C" } else { "q" };
+    let quit = if q_quits(app) { "q" } else { "Ctrl+C" };
     let lines = vec![
         Line::styled("Terminal too small", t.warn),
         Line::default(),

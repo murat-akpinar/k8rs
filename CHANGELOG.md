@@ -281,6 +281,7 @@
 - Open no namespace picker before the first load on Pods and Resources
 - Keep the selected row of Resources over a retry
 - Name Ctrl+C in a window too small while a write runs
+- Name Ctrl+C in a window too small while a text is typed
 
 ### Maintenance
 

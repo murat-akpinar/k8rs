@@ -3364,11 +3364,16 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - `q` is also no quit key while a text input is open. Options: (a) change that line here too; (b) a box of its own. Taken: (b), the next box: this one keeps `q  quit` for everything but a running write.
     - The live test. Options: (a) a real restart and drain; (b) the proxy above. Taken: (b): it holds the short `Sending` long enough to see, and the only node is not drained.
 
-- [ ] "Terminal too small" does not offer `q` while a text input is open (from the box above, 2026-12-29)
+- [x] "Terminal too small" does not offer `q` while a text input is open (from the box above, 2026-12-29)
   - Why: `too_small` (`src/ui.rs`) draws `q  quit`, but in a text input `q` is text. Seen on `kind-k8rs` at 70×20 with the filter prompt of Pods open: `q` went into the filter. By the code the same holds for the `:` box, the name prompt, the number of a scale, and a dialog that takes letters (`takes_letters`, `src/app/confirm.rs`).
   - Uses: `handle_key` (`src/app.rs`), `too_small` (`src/ui.rs`)
   - Proposed: the line is `Ctrl+C  quit` whenever `q` would not quit. What `q` does in an input does not change.
   - Acceptance: a failing test first, below 80×24, for each input: `Ctrl+C  quit` while it is open, `q  quit` once it is closed, and `q` pressed through `handle_key` does what the line says. "Terminal too small" in `docs/screens.md` says so
+  - Checked (2026-12-29) on `kind-k8rs` at 70×20, nothing sent but the dry-run of a deletion: with the filter of Pods, the `:` box, the number of a scale, the dialogs of a deletion and of a port-forward, and the name prompt of a protected context, the line was `Ctrl+C  quit` and `q` did not quit; after `Esc` it was `q  quit` and `q` quit. The other inputs are covered by tests only.
+  - Decided by recommendation (unattended run), user to review:
+    - How the line knows. Options: (a) `too_small` repeats the conditions of `handle_key`; (b) one function, `q_quits` (`src/app.rs`), decides for both, and the `q` arms of the dialogs go. Taken: (b): the line and the key cannot differ. What `q` does is unchanged.
+    - A dialog that will ask for a name but has no input yet (the dry-run is running). Options: (a) `q  quit`, as nothing is typed; (b) `Ctrl+C  quit`. Taken: (b): `q` is dropped there, so that a name typed early does not quit.
+    - What the screen says. Options: (a) only the key that quits; (b) also why, or that `Esc` closes the input. Taken: (a), as while a write runs.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:

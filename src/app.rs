@@ -656,13 +656,13 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     clear_status(app);
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        KeyCode::Char('q') if q_quits(app) => app.quit = true,
         code if app.name_prompt.is_some() => prompt_key(app, code),
         code if app.confirm.is_some() && !app.help => confirm_key(app, code),
         code if app.forward_stop.is_some() && !app.help => stop_key(app, code),
         code if app.scale.is_some() && !app.help => scale_key(app, code),
         code if app.typing => filter_key(app, code),
         code if app.jump.is_some() => jump_key(app, code),
-        KeyCode::Char('q') => app.quit = true,
         KeyCode::Esc => close(app),
         _ if app.contexts_loading => {}
         KeyCode::Char('?') => app.help = !app.help,
@@ -695,6 +695,19 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.shell_pick.is_some() => shell_pick_key(app, code),
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
+    }
+}
+
+// Not while `q` is text, or while a write runs. "Terminal too small" names the key by this too.
+pub fn q_quits(app: &App) -> bool {
+    if app.name_prompt.is_some() || app.typing || app.jump.is_some() {
+        return false;
+    }
+    match (&app.confirm, &app.scale) {
+        _ if app.help => true,
+        (Some(c), _) => !c.is_running() && !c.takes_letters(),
+        (None, Some(input)) => !input.is_readable(),
+        (None, None) => true,
     }
 }
 

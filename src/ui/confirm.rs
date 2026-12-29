@@ -1987,6 +1987,94 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_window_too_small_names_the_key_that_quits_while_a_text_is_typed() {
+        use crate::app::{OpenForward, apply_current_pods, apply_yaml, open_contexts};
+        use crate::marks::Marks;
+        let typing = ("Ctrl+C  quit".to_owned(), false);
+        let closed = ("q  quit".to_owned(), true);
+        let esc = KeyCode::Esc;
+        let keys = |mut a: App, text: &str| {
+            text.chars().for_each(|c| press(&mut a, c));
+            a
+        };
+        let named = |mut a: App| {
+            a.raw_context = "kind-k8rs".into();
+            a.marks = Marks::of(&["kind-k8rs"]);
+            a
+        };
+        let mut picker = named(on_web());
+        let names = vec!["kind-k8rs".into()];
+        open_contexts(&mut picker, Ok((names, Default::default())), "kind-k8rs");
+        let mut yaml = keys(on_web(), "y");
+        let doc = crate::yaml::YamlDoc {
+            lines: vec![crate::yaml::YamlLine {
+                text: "kind: Deployment".into(),
+                cut_from: None,
+            }],
+            hidden: false,
+        };
+        let id = yaml.yaml.as_ref().unwrap().id;
+        apply_yaml(&mut yaml, id, crate::k8s::KindUpdate::Listed(vec![doc]));
+        let asking = |mut a: App| {
+            let c = a.confirm.as_mut().unwrap();
+            (c.stage, c.needs_name) = (Stage::Asking, false);
+            a
+        };
+        let passed = || answered(true, "Dry-run passed: Kubernetes would accept this.");
+        for (what, mut a, close) in [
+            ("filter of Pods", keys(on_pod(), "/"), esc),
+            ("filter of Nodes", keys(on_node(false), "/"), esc),
+            ("filter of Resources", keys(on_web(), "/"), esc),
+            ("search in YAML", keys(yaml, "/"), KeyCode::Enter),
+            ("go to", keys(on_web(), ":"), esc),
+            ("name that turns writes on", keys(named(on_web()), "t"), esc),
+            ("name that unprotects", keys(picker, "p"), esc),
+            ("number of pods", keys(on_web(), "s"), esc),
+            ("ports", keys(on_pod(), "w"), esc),
+            ("deletion, asking", asking(deleting("p", "gone")), esc),
+            ("deletion", deleting("p", "gone"), esc),
+            ("drain, asking", asking(drain(passed(), None)), esc),
+            ("drain", drain(passed(), None), esc),
+            ("approval, asking", asking(approving("c", "u", "g")), esc),
+            ("approval", approving("c", "u", "g"), esc),
+        ] {
+            assert_eq!(way_out_when_too_small(&mut a), typing, "{what}");
+            handle_key(&mut a, KeyEvent::new(close, KeyModifiers::NONE));
+            assert_eq!(way_out_when_too_small(&mut a), closed, "after {what}");
+        }
+
+        // The dialog over the number takes no text, and `Esc` goes back to the number.
+        let mut a = keys(on_web(), "s");
+        let id = a.scale.as_ref().unwrap().id;
+        apply_current_pods(&mut a, id, Ok(2));
+        press(&mut a, '3');
+        handle_key(&mut a, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(a.confirm.is_some());
+        assert_eq!(way_out_when_too_small(&mut a), closed, "over the number");
+        handle_key(&mut a, KeyEvent::new(esc, KeyModifiers::NONE));
+        assert_eq!(way_out_when_too_small(&mut a), typing, "back at the number");
+        apply_current_pods(&mut a, id, Err("no".into()));
+        assert_eq!(way_out_when_too_small(&mut a), closed, "no number to type");
+        let mut stop = on_pod();
+        let op = Op::PortForward {
+            namespace: "lab".into(),
+            pod: "p".into(),
+            uid: "u".into(),
+            remote: 80,
+            local: 8080,
+        };
+        stop.forwards = vec![OpenForward { id: 1, op }];
+        let stop = keys(stop, "w");
+        assert!(stop.forward_stop.is_some());
+        for mut a in [dialog(Stage::Asking), dialog(passed()), stop, on_web()] {
+            assert_eq!(way_out_when_too_small(&mut a), closed);
+            press(&mut a, '?');
+            assert!(a.help);
+            assert_eq!(way_out_when_too_small(&mut a), closed, "in the help");
+        }
+    }
+
+    #[test]
     fn a_long_name_keeps_its_end_and_its_state_goes_to_the_next_row() {
         let name = format!("{}-nhzbc", "p".repeat(52));
         let mut at = progress();

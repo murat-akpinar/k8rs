@@ -631,7 +631,6 @@ pub fn confirm_key(app: &mut App, code: KeyCode) {
                 type_name(&mut c.typed, code);
             }
         }
-        KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         // A failure is not closed unread; `Esc` on anything else only stops what was asked.
         KeyCode::Esc if c.can_cancel() || c.seen => {

@@ -132,6 +132,7 @@ Look here before writing something new. If something already does the job, don't
 | What it does | Where |
 |---|---|
 | whether a failure stands in place of the Resources table (`kind_failed`), so keys of the table do not work | src/app/resources.rs |
+| whether `q` quits now (`q_quits`): not while it is text, or while a write runs; a new text input is added there | src/app.rs |
 | role styles for every flavour, 16-colour fallback (`theme`, `truecolor`) | src/theme.rs |
 | whether the context is protected (`is_protected`), and whether its name was typed since (`App.writes_on`); a protected context without it offers no write, `ask_for_writes` opens the prompt; match marks with `App.raw_context`, never with the drawn `App.context` | src/app/guard.rs |
 | a write to the cluster: `write_ops` (`App.ops` is private) gives the `Ops` of the connected context when `--read-only`, a name clash or a protection does not forbid it; `Ops::dry_run`, `apply`, `apply_unless` (taken back while nothing was sent) and `cancel` write the audit lines (decision 016); `connect_ops` builds it on every connection, with `Cluster.watch_client`, which never repeats a request | src/app/guard.rs, src/ops.rs, src/k8s.rs |

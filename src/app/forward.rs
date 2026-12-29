@@ -206,7 +206,6 @@ pub(super) fn stop_key(app: &mut App, code: KeyCode) {
             app.forward_ends.extend(stopped);
         }
         KeyCode::Esc => app.forward_stop = None,
-        KeyCode::Char('q') => app.quit = true,
         KeyCode::Char('?') => app.help = true,
         _ => {}
     }
