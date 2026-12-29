@@ -56,6 +56,7 @@
 - Put the open port-forward and write boxes first
 - Build k8rs in release mode in both READMEs
 - Name edit among the changes in the Turkish README
+- Record that k8rs does not renew the kubeconfig certificate
 
 ### Features
 

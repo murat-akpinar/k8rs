@@ -2817,7 +2817,7 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
   - Still shown, accepted: the objects of a controller that does not set the label, and, in the changes of an edit that removes the label, the values on the new side; the user has just had them in the editor.
   - security-reviewer
 
-- [ ] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
+- [x] Research: renew the kubeconfig client certificate through the CSR API (no code; an explicit exception to "one box = one commit")
   - Only with the user present, never in an unattended run: it reads the raw kubeconfig and signs a `system:masters` certificate.
   - This is an unverified assumption, so this box only finds out. By hand on kind, with no kubeconfig read into the session:
     1. Read only the subject: `kubectl config view --raw --minify --context kind-k8rs -o jsonpath='{.users[0].user.client-certificate-data}' | base64 -d | openssl x509 -noout -subject`
@@ -2831,6 +2831,13 @@ Found by the review on 2026-12-19. Each box is a `fix`, except the decision and 
     - what k8rs would have to write: a private key and a kubeconfig, which is credential handling and needs its own decision
     - whether a crate is needed to make keys
   - Acceptance (manual): the session summary gives the commands and their output, and the user decides whether this becomes a decision and new boxes. Only `docs/todo.md` changes.
+  - Found on kind (v1.37.0, 2026-12-29, run by hand with the user present; the temporary files and the CSR were removed):
+    - It works. The subject there is `CN=kubernetes-admin,O=kubeadm:cluster-admins`, not `system:masters`; a CSR with the same subject was approved and signed, and a kubeconfig copy with the new key and certificate passed `auth whoami` with the same user and group. `spec.expirationSeconds: 3600` was honoured.
+    - A certificate in `system:masters` cannot be renewed this way: the API server refuses the CSR (`use of kubernetes.io/kube-apiserver-client signer with system:masters group is not allowed`, tried with a server dry-run).
+    - RBAC (Kubernetes docs, not tried with a limited user): `create` and `get` on `certificatesigningrequests`, `update` (`patch` for k8rs) on `certificatesigningrequests/approval`, and `approve` on `signers` named `kubernetes.io/kube-apiserver-client`. The old certificate must still be valid.
+    - k8rs would have to write a new private key and change the user's kubeconfig, which needs its own decision.
+    - Keys: `ring` 0.17.14, already in the lock file through rustls, makes a P-256 key (`EcdsaKeyPair::generate_pkcs8`), but it would become a direct dependency, and the CSR itself needs a crate such as `rcgen` or hand-written DER.
+    - Taken (user, 2026-12-29): not built. It only helps while the old certificate is valid and the user may approve CSRs, and k8rs would have to write a private key and the kubeconfig; `kubeadm certs renew admin.conf` does it on kubeadm.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
