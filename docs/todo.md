@@ -4626,10 +4626,37 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - `BadToken` is now called `NoClient`, because it covers more than a token. The other way: a second kind with the same behaviour
     - The program of an old `auth-provider: gcp` with a `cmd-path` is not covered, as in decision 020; `docs/screens.md` says `exec:` (security review)
 
-- [ ] A login program whose fresh login is refused is not run again by itself
+- [x] A login program whose fresh login is refused is not run again by itself
   - Why: a token with an `expirationTimestamp` that is past or less than a minute away (short-lived tokens, a clock that is ahead) makes kube run the program inside the requests. When the server answers 401, the first load fails as `LoginExpired`, which is tried again every 30 s, so a program that keeps no login of its own may open a browser each time. Found by the security review of the box above (2026-12-31), read in the code, not tried; older than that box
   - Produces: a 401 of a load (`on_loaded`, `src/main.rs`) in a context with a login program (`Cluster.login`) does not retry on its own; without one it is tried every 30 s as today
   - Acceptance: a failing test first: a program with an expired token and a server that answers 401 give `Press r to try again`, and its runs do not grow; a token of the kubeconfig that is refused is still tried every 30 s; `docs/screens.md` says so, also in its table of states
+  - security-reviewer
+  - Tried live with a made-up server that answers 401 and a program whose login is over at once, at 120×36 and 80×24 (2026-12-31). Before: 11 runs at start, 13 after 34 s. After: 11 at start, still 11 after 38 s, 13 after `r`. A token of the kubeconfig: 5 requests at start, 10 after 38 s
+  - Decided by recommendation (unattended run), user to review:
+    - The block keeps its title `Your login has expired` and its text; only the last line changes to `Press r to try again`. The other way: the block `The login program gave no login`, which is not true, because it gave one
+    - It holds for every 401 of the first load with a login program, also when its login is not over yet and kube would not run the program again. The price: a 401 that passes by itself, for example while the token webhook of the server is down, now waits for `r` (code review). The other way: only for a login that is over, which kube does not tell k8rs
+    - After `r` the body says `Waiting for the login program…` until the answer, as when the program gave no login, also when kube still has a login and runs nothing. The other way: the old block stays under `◌ loading`, which looks dead while a browser is open
+    - Resources and Analysis, opened over the block or while the refused load still ran, read nothing until `r` (security and code review; seen in tests: 18 runs, 26 after 2.4 s with a tab opened during the load). The other way: read as after any other failed load, which runs the program again and again
+    - A kind of its own, `LoginRefused`. The other way: `NoClient`, which has another title and says `× error` in the header
+
+- [ ] A refused login does not make the open watches run the login program without an end
+  - Why: once k8rs is connected, a 401 of a watch is `LoginExpired`, which goes on (`step`, `src/k8s/watch.rs`), and kube runs the program for each new request when its login is over. Tried live with a server that begins to refuse (2026-12-31): 144 runs in 36 s, about 4 in a second, on Overview and on Resources; each may open a browser. The header says `◌ reconnecting`. A list on Resources is also asked for again every 30 s (`apply_kind`, `src/app/resources.rs`). Found while building the box above; older than it
+  - Uses: `Failure::with_login_program`, `take_msg`, `lose_login`, `close_login` (`src/main.rs`, `src/app/login.rs`)
+  - Produces: a 401 of a watch, a list of Resources, a report, a view or a log in a context with a login program ends in the notice of a lost login and waits for `r`; without a login program everything stays as today
+  - Acceptance: a failing test first: a program with a login that is over and a server that begins to answer 401 give the notice, and its runs do not grow; `r` starts the watches again; a refused token of the kubeconfig is still tried again; `docs/screens.md` says so, also in the table of the kind states
+  - security-reviewer
+
+- [ ] `r` after a refused login asks the login program for a new one
+  - Why: the block says to log in again and press `r`, but kube keeps a login until it is over, so `r` sends the refused one again. Tried live with a login that is good until 2099 (2026-12-31): 9 runs at start, still 9 after `r`, 5 more requests. A login without an `expirationTimestamp` is never asked for again (`kube-client-5.3.0/src/client/auth/mod.rs`, read, not tried). Today only another context or a new start helps
+  - Uses: `begin_attempt`, `Attempt::Connect` (`src/main.rs`), `ApiFailure::LoginRefused`
+  - Produces: `r` after `LoginRefused` connects anew, so the program runs
+  - Acceptance: a failing test first: a program that gives a refused login and then a good one is connected after one `r`; a refused token that was changed in the kubeconfig is read again after `r` or the box says why not; `docs/screens.md` says so
+  - security-reviewer
+
+- [ ] An API server that cannot be reached, or answers something else than a 401, does not make a login program run every 30 s
+  - Why: kube asks for the login before it opens the connection, so with a login that is over each try of the first load runs the program, also when nothing listens at the address. Tried live (2026-12-31): 10 runs at start, 11 after 38 s, with `Retrying every 30 s` on the screen. A program without a cache may open a browser each time, for example while a VPN is off. The same holds for every `ApiFailure::Other` of the load: a 5xx, a 429, an answer that is not JSON, and a 401 of a proxy whose JSON body has no `code`, for which kube drops the HTTP status (`handle_api_errors`, `kube-client-5.3.0/src/client/mod.rs`; security review, read, not tried). A tab opened over such a block also starts reads of its own. Older than the boxes above
+  - Produces: a decision first: either no retry on its own in a context with a login program, or a retry that does not run the program; `docs/screens.md` says today that an unreachable server is retried forever
+  - Acceptance: a failing test first: the runs of the program do not grow while the server is away; without a login program it is tried every 30 s as today; `docs/screens.md` says so
   - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection

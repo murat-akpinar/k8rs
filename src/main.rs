@@ -1665,6 +1665,16 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
             resume_view(app);
         }
         Err(failure) => {
+            let failure = match session.cluster().login {
+                Some(_) => failure.with_login_program(),
+                None => failure,
+            };
+            if failure.kind == k8s::ApiFailure::LoginRefused {
+                // Of a tab that was opened while this load ran; `resume_view` asks again.
+                stop_kind(session);
+                stop_reports(session);
+                stop_version(session);
+            }
             if apply_load_failure(app, failure) {
                 retry_later(session.tx.clone(), Msg::Retry(session.epoch.get()));
             }
@@ -1806,9 +1816,11 @@ fn begin_attempt(session: &Session) {
 }
 
 // Until the new connection exists `session.cluster` is still the old context's: no view may
-// start a read through it. `resume_view` asks for the kind again once connected.
+// start a read through it. `resume_view` asks for the kind again once connected. After a refused
+// login each read would run the login program, and a list goes on asking.
 fn drop_requests_until_connected(app: &mut App, session: &Session) {
-    if !session.connected.get() {
+    let refused = |f: &Failure| f.kind == k8s::ApiFailure::LoginRefused;
+    if !session.connected.get() || app.failure.as_ref().is_some_and(refused) {
         app.kind_request = None;
         app.report_request = None;
         app.version_request = false;
@@ -6424,6 +6436,32 @@ mod tests {
         });
         drop_requests_until_connected(&mut app, &session);
         assert!(app.kind_request.is_some());
+    }
+
+    #[test]
+    fn a_tab_over_a_refused_login_reads_nothing_until_a_load_ends_well() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let refused = || Failure {
+            kind: k8s::ApiFailure::LoginRefused,
+            text: String::new(),
+        };
+        app.failure = Some(refused());
+        for (key, asked) in [
+            ('6', (|a| a.kind_request.is_some()) as fn(&App) -> bool),
+            ('5', |a| a.report_request.is_some() && a.version_request),
+        ] {
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char(key)));
+            assert!(asked(&app), "{key}");
+            drop_requests_until_connected(&mut app, &session);
+            assert!(!asked(&app), "{key}");
+            on_loaded(&mut app, &session, Ok(loaded_in("lab")));
+            drop_requests_until_connected(&mut app, &session);
+            assert!(asked(&app), "{key}: after a good load");
+            (app.kind_request, app.report_request) = (None, None);
+            app.version_request = false;
+            (app.failure, app.overview) = (Some(refused()), None);
+        }
     }
 
     #[test]

@@ -566,7 +566,10 @@ pub fn wants_retry(app: &mut App, timer: bool) -> bool {
     let heals = |f: &Failure| !timer || f.kind.retries_on_its_own();
     let start = asked && app.failure.as_ref().is_some_and(heals) && !app.loading;
     app.loading |= start;
-    let login = |f: &Failure| f.kind == crate::k8s::ApiFailure::LoginNeeded;
+    let login = |f: &Failure| {
+        use crate::k8s::ApiFailure::{LoginNeeded, LoginRefused};
+        matches!(f.kind, LoginNeeded | LoginRefused)
+    };
     app.login_wait |= start && app.failure.as_ref().is_some_and(login);
     start
 }

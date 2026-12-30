@@ -66,7 +66,9 @@ fn resources_state(app: &App, t: &Theme) -> Option<(&'static str, Style)> {
 fn failed_state(failure: Option<&Failure>, t: &Theme) -> (&'static str, Style) {
     let label = match failure.map(|f| &f.kind) {
         Some(ApiFailure::Unreachable) => "× unreachable",
-        Some(ApiFailure::LoginExpired | ApiFailure::LoginNeeded) => "× login expired",
+        Some(ApiFailure::LoginExpired | ApiFailure::LoginNeeded | ApiFailure::LoginRefused) => {
+            "× login expired"
+        }
         Some(ApiFailure::Denied) => "× access denied",
         Some(ApiFailure::NotFound) => "× not found",
         _ => "× error",
@@ -105,7 +107,7 @@ fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
             "Can't reach the API server",
             unreachable_lines(server, context),
         ),
-        ApiFailure::LoginExpired => (
+        ApiFailure::LoginExpired | ApiFailure::LoginRefused => (
             "Your login has expired",
             login_expired_lines(server, context),
         ),

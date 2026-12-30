@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(5);
+// Longer than a run of a login program and the first waits of a watch that is refused.
+const SETTLED: Duration = Duration::from_millis(1200);
 
 // k8rs in a terminal of its own, 120×36, made by `script`.
 struct Screen {
@@ -474,6 +476,21 @@ impl Login {
         let text = std::fs::read_to_string(self.dir.join(context)).unwrap_or_default();
         text.lines().map(str::to_owned).collect()
     }
+
+    // A load ends at its first refusal, while kube may still run the program for another request.
+    fn settled_runs(&self, context: &str) -> usize {
+        let end = Instant::now() + LIMIT;
+        let mut runs = self.runs(context).len();
+        while Instant::now() < end {
+            thread::sleep(SETTLED);
+            let now = self.runs(context).len();
+            if now == runs {
+                return runs;
+            }
+            runs = now;
+        }
+        panic!("the program is run again and again: {runs}");
+    }
 }
 
 impl Drop for Login {
@@ -664,6 +681,68 @@ fn a_broken_certificate_without_a_login_program_is_tried_again_by_itself() {
     screen.until("Retrying every 30 s");
     screen.press("q");
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+// The server refuses a login that is over at once, so every request runs the program.
+#[test]
+fn a_login_program_whose_login_is_refused_is_not_run_again_by_itself() {
+    let login = Login::new("refused", OLD_TOKEN, OLD_TOKEN);
+    let mut screen = login.open(&[]);
+    for context in ["first", "second"] {
+        screen.until("credentials");
+        let end = screen.until("quit");
+        assert!(end.contains("Press r to try again"), "{context}: {end:?}");
+        let runs = login.settled_runs(context);
+        screen.press("r");
+        screen.until("program…");
+        screen.until("to try again");
+        assert!(login.runs(context).len() > runs, "{context}: r runs it");
+        if context == "first" {
+            switch(&mut screen);
+        }
+    }
+}
+
+// Resources and Analysis read lists of their own, each with its own tries.
+#[test]
+fn a_tab_opened_over_a_refused_login_does_not_run_the_program() {
+    let login = Login::new("refused-tab", OLD_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("to try again");
+    for tab in ["6", "5"] {
+        let runs = login.settled_runs("first");
+        screen.press(tab);
+        thread::sleep(SETTLED);
+        assert_eq!(login.runs("first").len(), runs, "tab {tab}");
+    }
+}
+
+#[test]
+fn a_tab_opened_before_a_login_is_refused_does_not_run_the_program_after_it() {
+    for tab in ["6", "5"] {
+        let slow = format!("sleep 0.2; {OLD_TOKEN}");
+        let login = Login::new(&format!("early-tab-{tab}"), &slow, TOKEN);
+        let mut screen = login.open(&[]);
+        screen.until("loading");
+        screen.press(tab);
+        screen.until("to try again");
+        // A read that was on its way still ends its run.
+        thread::sleep(SETTLED);
+        let runs = login.runs("first").len();
+        thread::sleep(2 * SETTLED);
+        assert_eq!(login.runs("first").len(), runs, "tab {tab}");
+    }
+}
+
+#[test]
+fn a_refused_token_without_a_login_program_is_tried_again_by_itself() {
+    let login = Login::new("refused-token", TOKEN, TOKEN);
+    give_broken_user(&login, "second", "{token: made-up}");
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until("credentials");
+    screen.until("Retrying every 30 s");
 }
 
 #[test]

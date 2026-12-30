@@ -12,6 +12,8 @@ pub enum ApiFailure {
     LoginExpired,
     // The login program of the kubeconfig gave no login.
     LoginNeeded,
+    // It gave one, and the API server answered 401.
+    LoginRefused,
     // The client could not be built, after a login program ran or most likely because of the token.
     NoClient,
     Denied,
@@ -28,7 +30,7 @@ impl ApiFailure {
     pub fn retries_on_its_own(&self) -> bool {
         !matches!(
             self,
-            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::NoClient
+            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::LoginRefused | Self::NoClient
         )
     }
 }
@@ -107,7 +109,9 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
             resource: resource.into(),
         },
         ApiFailure::NotFound => Loaded::NotInstalled,
-        ApiFailure::LoginExpired | ApiFailure::LoginNeeded => Loaded::LoginExpired,
+        ApiFailure::LoginExpired | ApiFailure::LoginNeeded | ApiFailure::LoginRefused => {
+            Loaded::LoginExpired
+        }
         ApiFailure::Unreachable
         | ApiFailure::Unreadable
         | ApiFailure::NoClient
@@ -146,6 +150,14 @@ impl Failure {
             failure.kind = ApiFailure::NoClient;
         }
         failure
+    }
+
+    // Of a load in a context with a login program: kube may run it again for every request.
+    pub fn with_login_program(mut self) -> Self {
+        if self.kind == ApiFailure::LoginExpired {
+            self.kind = ApiFailure::LoginRefused;
+        }
+        self
     }
 
     pub fn from_error(err: &anyhow::Error) -> Self {
@@ -316,6 +328,20 @@ mod tests {
         let needed = kube::Error::Auth(AuthError::ExecPluginFailed).into();
         let failure = Failure::after_login(&needed);
         assert_eq!(failure.kind, ApiFailure::LoginNeeded);
+    }
+
+    #[test]
+    fn a_login_program_changes_only_what_a_401_does() {
+        let of = |code| Failure::from_error(&api(code, "x").into()).with_login_program();
+        let refused = of(401);
+        assert_eq!(refused.kind, ApiFailure::LoginRefused);
+        assert!(!refused.kind.retries_on_its_own() && refused.text == "x");
+        assert_eq!(
+            loaded_failure::<()>(&refused, "list", "pods"),
+            Loaded::LoginExpired
+        );
+        assert_eq!(of(403).kind, ApiFailure::Denied);
+        assert_eq!(of(500).kind, ApiFailure::Other("x".into()));
     }
 
     #[test]

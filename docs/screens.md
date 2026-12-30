@@ -80,7 +80,7 @@ A tab's number never changes. The final bar has six tabs:
 | `read-only` (muted), left of the state | `--read-only` was given |
 | `name clash` (warn), left of the state; `name clash · read-only` with `--read-only` | another kubeconfig file defines the same name differently, so this context may not be the one meant (section "Context picker") |
 | `PROTECTED · writes off` / `writes ON` / `read-only` / `name clash` / `name clash · read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
-| `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403) |
+| `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403). At the first load it is tried again every 30 s, but only with `r` when the user is a login program (section "Login program") |
 
 ## Palette
 
@@ -6424,11 +6424,12 @@ A kubeconfig user can be a program (`exec:`). At start it has the terminal, befo
 
 - **While it runs** after a context switch or `r`, the tab body says `Waiting for the login program…`; the header says `◌ loading`. Every key works, also `q`.
 - **When it gave no login**, the body is a block titled `The login program gave no login` with one wrapped sentence: `Login needed. Run "kubectl get ns --context <name>" in another terminal, then press r.` and under it `Press r to try again`. The header says `× login expired`. k8rs does not try again by itself, because each try may open a browser.
+- **When the server refuses the login it gave** (401) at the first load, the body is the block `Your login has expired`, as for any refused login, but its last line is `Press r to try again` instead of `Retrying every 30 s`: kube may run the program for each request, and each run may open a browser. A tab that is opened meanwhile reads nothing. After `r` the body says `Waiting for the login program…` until the answer. A refused token of the kubeconfig itself is still tried every 30 s.
 - **When a login runs out later** and the program gives no new one, the data stays, the lists stop as their connections end, and the same sentence stands above the body on every tab, in the error colour, wrapped and never cut. `r` starts them again, also over an open view or detail; a kind on Resources says `This list is read once you are logged in again.` Until the answer the row says `Waiting for the login program…`.
 
 ### API server unreachable
 
-This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible. An error with no block of its own (`Something went wrong talking to the cluster`) has its text wrapped in the block, not cut.
+This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404, or a 401 with a login program, is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible. An error with no block of its own (`Something went wrong talking to the cluster`) has its text wrapped in the block, not cut.
 
 ```text
  ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                 kind-k8rs   × unreachable
