@@ -1305,3 +1305,19 @@ fn a_huge_old_class_is_held_cut_keeps_what_it_hides_and_its_row_says_it_was_cut(
     assert!(told.ends_with('…'), "{told}");
     assert_eq!(told.chars().count(), 400);
 }
+
+#[test]
+fn the_metrics_of_an_hpa_say_when_they_were_cut_before_a_hidden_character() {
+    let metric = |name: &str| {
+        json!({"type": "Resource", "resource": {"name": name,
+        "target": {"type": "Utilization", "averageUtilization": 50}}})
+    };
+    let hpa: HorizontalPodAutoscaler = from_value(json!({"metadata": {"name": "h"}, "spec": {
+        "maxReplicas": 2, "scaleTargetRef": {"kind": "Deployment", "name": "web"},
+        "metrics": [metric(&"a".repeat(377)), metric("memory\u{200b}")]}}))
+    .unwrap();
+    let view = describe_hpa(&hpa, &[], now());
+    let told = value(rows(&view, ""), "Metrics");
+    assert!(told.ends_with('…'), "{told}");
+    assert_eq!(told.chars().count(), 400);
+}

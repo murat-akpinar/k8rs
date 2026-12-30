@@ -15,7 +15,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::config_maps::{bytes_text, key_sizes};
 use super::events::EventListRow;
-use super::hpas::HpaRow;
+use super::hpas::{HpaRow, targets_text};
 use super::ingresses::{IngressClassRow, IngressRow, raw_parameters};
 use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
@@ -303,7 +303,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
         sentence: sentence(&text),
         facts: vec![
             fact("Target", &told_name(&target)),
-            fact("Metrics", &row.targets),
+            fact("Metrics", &targets_text(obj, told_name)),
             fact("Pods", &format!("{now} now · {min} to {max}")),
         ],
     }

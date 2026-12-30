@@ -4824,6 +4824,12 @@ pub mod tests {
         described(spec, |o| describe_gateway_api(kind, o, &[], AT))
     }
 
+    fn hpa_metric(name: &str) -> Value {
+        let target = json!({"type": "Utilization", "averageUtilization": 50});
+        json!({"maxReplicas": 2, "scaleTargetRef": {"kind": "Deployment", "name": "other"},
+            "metrics": [{"type": "Resource", "resource": {"name": name, "target": target}}]})
+    }
+
     // The names that the API server takes with nearly any character. A new one is a new row.
     #[test]
     fn no_sentence_tells_a_hidden_name_as_another() {
@@ -4955,6 +4961,7 @@ pub mod tests {
                 spec_text::<HpaRow>(json!({"maxReplicas": 2,
                     "scaleTargetRef": {"kind": "Deployment", "name": n}}))
             }),
+            ("metric of an HPA", &|n| spec_text::<HpaRow>(hpa_metric(n))),
             ("volume of a claim", &|n| {
                 spec_text::<PvcRow>(json!({"volumeName": n}))
             }),
@@ -5022,6 +5029,9 @@ pub mod tests {
                     |o| describe_hpa(o, &[], AT),
                 )
             }),
+            ("metric of an HPA in describe", &|n| {
+                described(hpa_metric(n), |o| describe_hpa(o, &[], AT))
+            }),
             ("volume of a claim in describe", &|n| {
                 described(json!({"volumeName": n}), |o| describe_pvc(o, &[], AT))
             }),
@@ -5053,6 +5063,13 @@ pub mod tests {
             }),
             ("class of a Gateway in describe", &|n| {
                 described_gateway(GatewayKind::Gateway, json!({"gatewayClassName": n}))
+            }),
+            ("certificate of a listener in describe", &|n| {
+                described_gateway(
+                    GatewayKind::Gateway,
+                    json!({"listeners": [{"name": "https", "protocol": "HTTPS", "port": 443,
+                        "tls": {"certificateRefs": [{"name": n}]}}]}),
+                )
             }),
             ("Gateway of a route in describe", &|n| {
                 described_gateway(GatewayKind::Route, json!({"parentRefs": [{"name": n}]}))

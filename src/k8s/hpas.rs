@@ -21,8 +21,15 @@ fn quantity_text(quantity: Option<&Quantity>) -> String {
     quantity.map_or_else(|| "<nil>".into(), |q| bounded(&q.0))
 }
 
+// How a metric text writes the name of a resource: the API checks it only in a container metric.
+type Tell = fn(&str) -> String;
+
 // The metric texts follow kubectl v1.37.0 `formatHPAMetrics` (printers.go:2543).
-fn resource_text(name: &str, target: &MetricTarget, current: Option<&MetricValueStatus>) -> String {
+fn resource_text(
+    name: String,
+    target: &MetricTarget,
+    current: Option<&MetricValueStatus>,
+) -> String {
     let (seen, wanted) = match &target.average_value {
         Some(average) => (
             current.map(|c| quantity_text(c.average_value.as_ref())),
@@ -38,7 +45,7 @@ fn resource_text(name: &str, target: &MetricTarget, current: Option<&MetricValue
         ),
     };
     let seen = seen.unwrap_or_else(|| UNKNOWN.into());
-    format!("{}: {seen}/{wanted}", bounded(name))
+    format!("{name}: {seen}/{wanted}")
 }
 
 fn pods_text(target: &MetricTarget, current: Option<&MetricValueStatus>) -> String {
@@ -69,13 +76,13 @@ fn value_text(target: &MetricTarget, current: Option<&MetricValueStatus>) -> Str
     format!("{seen}/{}{suffix}", quantity_text(wanted))
 }
 
-fn metric_text(spec: &MetricSpec, status: Option<&MetricStatus>) -> String {
+fn metric_text(spec: &MetricSpec, status: Option<&MetricStatus>, tell: Tell) -> String {
     if let Some(r) = &spec.resource {
         let current = status.and_then(|s| s.resource.as_ref()).map(|s| &s.current);
-        resource_text(&r.name, &r.target, current)
+        resource_text(tell(&r.name), &r.target, current)
     } else if let Some(r) = &spec.container_resource {
         let current = status.and_then(|s| s.container_resource.as_ref());
-        resource_text(&r.name, &r.target, current.map(|s| &s.current))
+        resource_text(tell(&r.name), &r.target, current.map(|s| &s.current))
     } else if let Some(p) = &spec.pods {
         let current = status.and_then(|s| s.pods.as_ref()).map(|s| &s.current);
         pods_text(&p.target, current)
@@ -91,7 +98,7 @@ fn metric_text(spec: &MetricSpec, status: Option<&MetricStatus>) -> String {
 }
 
 // Every metric, in spec order; the table cell shows the first `MAX_SHOWN`, describe all of them.
-pub fn metric_texts(hpa: &HorizontalPodAutoscaler) -> Vec<String> {
+pub fn metric_texts(hpa: &HorizontalPodAutoscaler, tell: Tell) -> Vec<String> {
     let specs = hpa.spec.metrics.as_deref().unwrap_or_default();
     let statuses = hpa
         .status
@@ -100,12 +107,12 @@ pub fn metric_texts(hpa: &HorizontalPodAutoscaler) -> Vec<String> {
         .unwrap_or_default();
     let texts = specs.iter().enumerate();
     texts
-        .map(|(i, spec)| metric_text(spec, statuses.get(i)))
+        .map(|(i, spec)| metric_text(spec, statuses.get(i), tell))
         .collect()
 }
 
-pub fn targets_text(hpa: &HorizontalPodAutoscaler) -> String {
-    let all = metric_texts(hpa);
+pub fn targets_text(hpa: &HorizontalPodAutoscaler, tell: Tell) -> String {
+    let all = metric_texts(hpa, tell);
     match all.len() {
         0 => "<none>".into(),
         n if n <= MAX_SHOWN => all.join(", "),
@@ -159,7 +166,7 @@ impl KindRow for HpaRow {
         Self {
             id: identity(&obj.metadata),
             reference: format!("{}/{}", bounded(&target.kind), bounded(&target.name)),
-            targets: targets_text(obj),
+            targets: targets_text(obj, bounded),
             min_pods: spec
                 .min_replicas
                 .map_or_else(|| "<unset>".into(), |n| n.to_string()),
@@ -299,7 +306,7 @@ mod tests {
                 {"type": "Resource", "resource": {"name": "memory", "current": {"averageValue": "100Mi"}}}]}
         }));
         assert_eq!(
-            targets_text(&obj),
+            targets_text(&obj, bounded),
             "cpu: 80%/50%, memory: 100Mi/200Mi + 1 more..."
         );
         let row = row_of::<HpaRow>(&obj);
@@ -318,14 +325,14 @@ mod tests {
             ("<none>", "<unset>")
         );
         assert_eq!(
-            metric_text(&from_value(json!({"type": "New"})).unwrap(), None),
+            metric_text(&from_value(json!({"type": "New"})).unwrap(), None, bounded),
             "<unknown type>"
         );
         let auto = hpa(
             json!({"metadata": {"name": "h"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "w"}, "maxReplicas": 3,
             "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization"}}}]}}),
         );
-        assert_eq!(targets_text(&auto), "cpu: <unknown>/<auto>");
+        assert_eq!(targets_text(&auto, bounded), "cpu: <unknown>/<auto>");
     }
 
     // The text kubectl v1.37.4 printed for the pairs on kind-k8rs (2026-12-25).
@@ -341,7 +348,7 @@ mod tests {
             let status = (!current.is_null())
                 .then(|| from_value::<MetricStatus>(source("current", &current)).unwrap());
             assert_eq!(
-                metric_text(&spec, status.as_ref()),
+                metric_text(&spec, status.as_ref(), bounded),
                 want,
                 "{kind} {current}"
             );
@@ -419,7 +426,11 @@ mod tests {
                     side: {"type": "T", field: long}}})
             };
             let status = from_value(source("current")).unwrap();
-            let text = metric_text(&from_value(source("target")).unwrap(), Some(&status));
+            let text = metric_text(
+                &from_value(source("target")).unwrap(),
+                Some(&status),
+                bounded,
+            );
             assert!(text.starts_with("[2J9") && text.contains("/[2J9"), "{kind}");
             assert!(
                 !text.contains('\x1b') && text.chars().count() <= most,

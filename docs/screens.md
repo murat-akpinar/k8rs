@@ -2420,6 +2420,8 @@ The same for an image, wherever it is named outside a describe view: the fact `I
 
 The describe views (`d`) write the same names out the same way, so a row there and the box under the table never disagree: `Reference  Deployment/web\u{200b}` of an HPA, `Volume` and `StorageClass` of a claim (the class also when it stands in the old annotation), `Backend` and the rules of an Ingress, `Parameters` of a GatewayClass, `Class` of a Gateway, the Gateways and targets of a route, and the image of every container row (`Container   c   nginx\u{200b}`, and `c   nginx\u{200b}   requests …` of a pod). The row `Annotation` is no name and stays cleaned. **Added 2026-12-30, user to review.**
 
+The same holds for the two other names the API server takes with a hidden character (server dry-run on `kind-k8rs`, 2026-12-30): the resource of an HPA metric, in the row `Metrics` of the describe view and in the fact `Metrics` of the box under the table (`cpu\u{200b}: <unknown>/50%`), and the certificate of a Gateway listener (`certificate cert\u{200b}`). The cell TARGETS stays as kubectl prints it. A `Metrics` row that is cut ends in `…`. The Secret of an Ingress `tls` entry, the Service of a StatefulSet and the resource and container of a container metric are checked by the API server and need nothing. **Added 2026-12-30, user to review.**
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.

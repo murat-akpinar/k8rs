@@ -100,7 +100,8 @@ fn listener_rows(listener: &Value, statuses: &[Value], generation: Option<i64>) 
         allowed_routes(listener)
     );
     let secrets = items(listener, "/tls/certificateRefs").iter();
-    let secrets: Vec<&str> = secrets.filter_map(|s| text_at(s, "/name")).collect();
+    let secrets = secrets.filter_map(|s| text_at(s, "/name")).map(told_name);
+    let secrets: Vec<String> = secrets.collect();
     if !secrets.is_empty() {
         text += &format!(" · certificate {}", secrets.join(", "));
     }

@@ -4170,12 +4170,24 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first for each name that the shared test already has and a describe view shows; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] The other names of a describe view are told with what they hide, where the API does not check them
+- [x] The other names of a describe view are told with what they hide, where the API does not check them
   - Why: found while building the box above. A describe view also names the Secret of an Ingress `tls` entry (`tls_line`), the certificate of a listener (`listener_rows`, `src/describe/gateway.rs`), the Service of a StatefulSet and the metrics of an HPA; none is a row of `no_sentence_tells_a_hidden_name_as_another`, and all pass only through `bounded` or `cut_text`. Whether the API server takes a hidden character in each is not verified.
   - First: a server dry-run on `kind-k8rs` for each; a name the API checks needs nothing
   - Uses: `told_name` (`src/audit.rs`), on the raw name and once only
   - Acceptance: a failing test first: a row in the shared test for each name the API takes, for the fact where the box under the table names it and for the describe row; `docs/screens.md` says it
   - security-reviewer
+  - Server dry-run on `kind-k8rs` (v1.37.0, Gateway API CRDs installed), 2026-12-30, each with U+200B in the name. Refused: `spec.tls[].secretName` of an Ingress (`a lowercase RFC 1123 subdomain must consist of …`), `spec.serviceName` of a StatefulSet (`a lowercase RFC 1123 label must consist of …`), `containerResource.name` and `containerResource.container` of an HPA metric, and the `name`, `protocol` and `hostname` of a Gateway listener (`should match '^[a-z0-9]…'`). Taken: `tls.certificateRefs[].name` of a Gateway listener and `resource.name` of an HPA metric (`created (server dry run)`); these two got rows and `told_name`. Also taken, but shown nowhere by k8rs: `pods.metric.name`, `external.metric.name`, `object.metric.name` and `object.describedObject.name`.
+  - The box under the table of a Gateway does not name the certificate, so it has only the describe row. The cell TARGETS of an HPA stays cleaned, like REFERENCE.
+
+- [ ] A long name in a metric of an HPA does not push the values and the other metrics out
+  - Why: found by the code-review of the box above, read in the code and not tried: `resource.name` of a metric with about 50 hidden characters is written out to 400 characters by `told_name`, and `row` and `fact` cut at 400, so `Metrics` shows the name only: no `<unknown>/50%`, no second metric, no `+ 1 more...`. Before that box the hidden characters were taken out and the values stayed. The row ends in `…`, so the cut is told.
+  - Needs the user's decision: a smaller budget for a name inside a metric text, or one wrapped line per metric in describe (`long_fact`)
+  - Acceptance: a failing test first: such an HPA still shows the value of the metric and that there are more; `docs/screens.md` says it
+
+- [ ] The certificate of a listener says its namespace when it is not the Gateway's
+  - Why: found by the same code-review, read in the code and not tried: `listener_rows` (`src/describe/gateway.rs`) reads only `name` of a `certificateRefs` entry, so the Secret `web-tls` of another namespace reads as the one of the Gateway's own. The targets of a route say it (`target_text`).
+  - First: a server dry-run on `kind-k8rs`: whether `namespace`, `group` and `kind` of the entry take a hidden character; if so they go through `told_name`
+  - Acceptance: a failing test first; `docs/screens.md` says it
 
 - [ ] The dialog of going back shows the start of an image name that is too long
   - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
@@ -4192,6 +4204,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
   - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
   - Also the lists `Sends to` and `Attached to` (`ingress` in `src/k8s/summary.rs`, `route_cells` in `src/k8s/gateway.rs`): an Ingress with the one backend `Bucket/a, web:80` reads as one that also sends to the Service `web`. Found by the code-review of the box above. The API server takes such a name in an Ingress `resource` backend and in `backendRefs` and `parentRefs` of a route (server dry-run on `kind-k8rs`, 2026-12-30).
+  - Also the metrics of an HPA and the certificates of a listener: `resource.name` `cpu: 10%/50%, memory` reads as two metrics in `Metrics` and TARGETS, and the certificate `a, b` as two. Found by the code-review of the box about the other names of a describe view, read in the code. The API server takes a hidden character in both names (server dry-run on `kind-k8rs`, 2026-12-30); a comma or a space was not tried.
   - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
   - security-reviewer
 

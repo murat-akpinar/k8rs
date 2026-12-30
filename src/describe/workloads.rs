@@ -465,11 +465,12 @@ pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Descr
 }
 
 fn metrics_text(hpa: &HorizontalPodAutoscaler) -> String {
-    let all = crate::k8s::metric_texts(hpa);
+    let all = crate::k8s::metric_texts(hpa, told_name);
     if all.is_empty() {
         NONE.to_owned()
     } else {
-        all.join(", ")
+        // A cut that fell before a hidden character would leave a name reading as another.
+        cut_text(&all.join(", "))
     }
 }
 
