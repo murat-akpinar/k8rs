@@ -4600,10 +4600,24 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - A value with a file that exists still connects, as with kubectl, whatever else is in it. The other way: refuse it
     - A path is shown up to 200 characters, its beginning. Base64 of a kubeconfig can look like a path; when it has a `/` often enough, its first 200 characters are still shown, about 150 bytes of the file, where a kubeconfig written by kubectl has the cluster and not yet the user. The other way: show no missing path at all, which hides the usual typing error. A bare token is no kubeconfig and cannot be told from the name of a file, so it is shown as before (code review)
 
-- [ ] A panic while the client is built ends the connecting with a reason
+- [x] A panic while the client is built ends the connecting with a reason
   - Why: a `token` with a line break at its end makes tower-http panic (`token is not valid header`). At start k8rs then ends with 101 and no reason; in a running k8rs the text of the `JoinError` goes to the screen, and it repeats the text of the panic, which `panic_text` (`src/main.rs`) never shows for a library. No secret is known to be in one. Found by the security review of the box above (2026-12-30), read in the code, not tried
   - Produces: a panic in `build_cluster` (`src/k8s.rs`) becomes a fixed sentence for `connect` and for `reconnect`; no text of a `JoinError` reaches the screen, also in `read_target`
   - Acceptance: failing tests first: such a token gives the sentence at the start and in a running k8rs, and nothing of the token or of the panic is in it; `docs/screens.md` has the sentence
+  - security-reviewer
+  - Seen with the built binary before the fix (2026-12-30): only the place of the panic at start, no reason, and `task 26 panicked with message "token is not valid header: InvalidHeaderValue"` with k8rs open. The token was in neither
+  - Found while building it: a login program that prints such a token was run again every 30 s, and each run may open a browser (code review and security review). Older than this box; fixed here, because its sentence now names login programs
+  - Decided by recommendation (unattended run), user to review:
+    - The sentence is `could not build the API client; the token of this user may have a line break or another character that a token cannot have`. It says `may`, because any panic while the client is built gets it. The other way: only `could not build the API client`, which leaves the user without a hint for the one known cause
+    - The panic is caught, as the box says. The other way: also check the token before, which gives a certain sentence, but a login program's token is only seen inside kube
+    - k8rs does not try again by itself after it, also for a token written in the kubeconfig: the block says `Press r to try again`. The other way: go on every 30 s when there is no login program, which cannot help until the file is changed
+    - The text for any other task that panicked, such as a log read, is `k8rs failed during this step`, set in `error_text` for all of them. The other way: a sentence per place, for something that is a bug of k8rs each time
+    - At start, the line `k8rs: panicked at …; its text is not shown, it may hold a secret` still stands above the sentence, and with k8rs open it is told at the end, as for a broken kubeconfig (box above). The other way: silence the hook here, which would hide the place of a new bug
+
+- [ ] A login program whose answer cannot be used is not run again by itself
+  - Why: a login program that gives a broken client certificate or key, or a user with an `as:` that cannot be sent, makes the building of the client fail as `ApiFailure::Other`, which is tried again every 30 s; each try runs the program, which may open a browser. A bad token is already told apart (`BadToken`, box above). Found by the security review of the box above (2026-12-30), read in the code, not tried; older than that box
+  - Produces: when there is a login program and `build_cluster` fails (`reconnect`, `src/k8s.rs`), the kind of the failure is one that does not retry on its own; the text stays the one of today
+  - Acceptance: a failing test first: a program that prints a broken certificate and key gives `Press r to try again`, and its runs do not grow; a broken certificate file without a login program is still tried every 30 s; `docs/screens.md` says so
   - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection

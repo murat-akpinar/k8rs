@@ -3,13 +3,17 @@ use std::iter::successors;
 
 use kube::client::AuthError;
 
-use super::{NOT_UNDERSTOOD, bounded_message, broken_credential, error_text, unsupported_proxy};
+use super::{
+    ClientPanic, NOT_UNDERSTOOD, bounded_message, broken_credential, error_text, unsupported_proxy,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
     LoginExpired,
     // The login program of the kubeconfig gave no login.
     LoginNeeded,
+    // The client could not be built, most likely because of the token.
+    BadToken,
     Denied,
     NotFound,
     Unreachable,
@@ -22,7 +26,10 @@ impl ApiFailure {
     // A 403 or 404 does not fix itself, and each try of a login program may open a browser, so only
     // `r` asks again; the rest are tried every 30 s.
     pub fn retries_on_its_own(&self) -> bool {
-        !matches!(self, Self::Denied | Self::NotFound | Self::LoginNeeded)
+        !matches!(
+            self,
+            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::BadToken
+        )
     }
 }
 
@@ -101,9 +108,10 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
         },
         ApiFailure::NotFound => Loaded::NotInstalled,
         ApiFailure::LoginExpired | ApiFailure::LoginNeeded => Loaded::LoginExpired,
-        ApiFailure::Unreachable | ApiFailure::Unreadable | ApiFailure::Other(_) => {
-            Loaded::Failed(failure.text.clone())
-        }
+        ApiFailure::Unreachable
+        | ApiFailure::Unreadable
+        | ApiFailure::BadToken
+        | ApiFailure::Other(_) => Loaded::Failed(failure.text.clone()),
     }
 }
 
@@ -134,10 +142,12 @@ impl Failure {
     pub fn from_error(err: &anyhow::Error) -> Self {
         let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
             let text = error_text(err);
-            return Self {
-                kind: ApiFailure::Other(text.clone()),
-                text,
+            let kind = if err.is::<ClientPanic>() {
+                ApiFailure::BadToken
+            } else {
+                ApiFailure::Other(text.clone())
             };
+            return Self { kind, text };
         };
         let kind = classify(kube);
         let text = match kube {

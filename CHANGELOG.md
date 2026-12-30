@@ -358,6 +358,7 @@
 - Say that the pod was made again when its log ends
 - Show nothing of a key when a certificate or the kubeconfig is broken
 - Show nothing of a kubeconfig that was put into $KUBECONFIG itself
+- End the connecting with a reason when a token cannot be sent
 
 ### Maintenance
 

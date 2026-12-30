@@ -131,7 +131,7 @@ fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
                 "Check it yourself:  kubectl cluster-info".into(),
             ],
         ),
-        ApiFailure::Unreadable | ApiFailure::Other(_) => {
+        ApiFailure::Unreadable | ApiFailure::BadToken | ApiFailure::Other(_) => {
             ("Something went wrong talking to the cluster", vec![text])
         }
     }
@@ -173,7 +173,7 @@ pub(super) fn draw_failure(frame: &mut Frame, body: Rect, app: &App, failure: &F
     let room = usize::from(width).saturating_sub(BOX_FRAME);
     // This text is all the block says, so it is shown whole.
     let lines = match failure.kind {
-        ApiFailure::Other(_) | ApiFailure::LoginNeeded => {
+        ApiFailure::Other(_) | ApiFailure::BadToken | ApiFailure::LoginNeeded => {
             lines.iter().flat_map(|l| wrap(l, "", "", room)).collect()
         }
         _ => lines,

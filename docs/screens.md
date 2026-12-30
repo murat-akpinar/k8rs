@@ -6568,6 +6568,14 @@ the kubeconfig has no client-key
 
 The last three are said of `client-certificate` and the first two of them of `certificate-authority` too.
 
+A token that cannot be sent, for example with a line break at its end, from the kubeconfig or from a login program, ends the connecting in the same places. The token is not repeated, and k8rs does not try again by itself, because each try may run a login program: the block says `Press r to try again`.
+
+```text
+could not build the API client; the token of this user may have a line break or another character that a token cannot have
+```
+
+When a task of k8rs itself panics, the text of the panic is never on the screen, only `k8rs failed during this step`; the place of the panic is told when k8rs is left.
+
 ### Terminal too small
 
 Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward, the path of a kubeconfig file) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.

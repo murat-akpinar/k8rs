@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fmt::Debug;
+use std::fmt::{self, Debug, Display, Formatter};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use kube::core::{NamespaceResourceScope, Selector, SelectorExt};
 use kube::{Api, Client, Config, Resource};
 use ratatui::buffer::CellWidth;
 use ratatui::text::Span;
+use tokio::task::JoinError;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::login::{self, Gate};
@@ -324,12 +326,18 @@ const NOT_UNDERSTOOD: &str = "the answer was not understood";
 const BROKEN_KUBECONFIG: &str =
     "the kubeconfig is not valid YAML; check it with `kubectl config view`";
 
+const STEP_FAILED: &str = "k8rs failed during this step";
+
 // --- START FEATURE: safe-error-text ---
 // kube errors can carry an exec plugin's whole stdout (tokens) or a raw proxy/HTML body;
 // auth failures get a fixed sentence, everything else is stripped and bounded.
 pub fn error_text(err: &anyhow::Error) -> String {
     if is_auth(err) {
         return "authentication with the kubeconfig's credentials failed".into();
+    }
+    // Its text repeats the one of the panic, which can quote a login or an object.
+    if err.chain().any(|e| e.is::<JoinError>()) {
+        return STEP_FAILED.into();
     }
     if is_kubeconfig_parse(err) {
         return BROKEN_KUBECONFIG.into();
@@ -955,9 +963,26 @@ async fn read_target(context: Option<&ContextId>) -> Result<Target, SetupError> 
     })
 }
 
+#[derive(Debug)]
+struct ClientPanic;
+
+impl Error for ClientPanic {}
+
+impl Display for ClientPanic {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str("could not build the API client; the token of this user may have a line break or another character that a token cannot have")
+    }
+}
+
+// kube panics on a token that cannot stand in a header, from the kubeconfig or a login program.
+fn build_cluster(target: Target) -> Result<Cluster> {
+    catch_unwind(AssertUnwindSafe(|| build_clients(target)))
+        .unwrap_or_else(|_| Err(ClientPanic.into()))
+}
+
 // Runs the login program, if there is one. TLS comes from the kubeconfig untouched; the timeouts
 // bound every request on this client.
-fn build_cluster(target: Target) -> Result<Cluster> {
+fn build_clients(target: Target) -> Result<Cluster> {
     let mut config = target.config;
     // A watch idles longer than API_TIMEOUT, so it gets its own read timeout.
     config.connect_timeout = Some(API_TIMEOUT);
@@ -1675,6 +1700,18 @@ pub(crate) mod tests {
             let text = error_text(&anyhow::Error::new(err).context("get /version"));
             assert!(!text.contains("secret"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_task_that_panicked_is_told_without_the_text_of_the_panic() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let task = runtime.spawn(async { panic!("token hunter2") });
+        let joined: Result<()> = runtime
+            .block_on(task)
+            .context("could not read the kubeconfig");
+        let failure = Failure::from_error(&joined.unwrap_err());
+        assert_eq!(failure.text, "k8rs failed during this step");
+        assert_eq!(failure.kind, ApiFailure::Other(failure.text.clone()));
     }
 
     #[test]

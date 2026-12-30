@@ -541,6 +541,70 @@ fn a_kubeconfig_that_kube_panics_on_ends_a_connection_with_the_reason() {
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
 
+// The user of `context` gets a token that kube panics on.
+fn break_token(login: &Login, context: &str) {
+    let file = login.dir.join("config");
+    let text = std::fs::read_to_string(&file).expect("the kubeconfig");
+    let user = format!("user: {context}}}");
+    assert!(text.contains(&user), "{text}");
+    let text = text.replace(&user, "user: broken}");
+    let broken = "  - name: broken\n    user: {token: \"made-up-bad\\n\"}\n";
+    std::fs::write(&file, text + broken).expect("the kubeconfig");
+}
+
+// As much of the sentence as stands on one line of the screen.
+const BAD_TOKEN: &str = "could not build the API client; the token of this";
+
+#[test]
+fn a_token_that_kube_panics_on_ends_the_start_with_the_reason() {
+    let login = Login::new("token-start", TOKEN, TOKEN);
+    break_token(&login, "first");
+    let mut screen = login.open(&[]);
+    let told = screen.until(BAD_TOKEN);
+    assert!(told.ends_with(&format!("k8rs: {BAD_TOKEN}")), "{told:?}");
+    assert!(
+        !told.contains("made-up-bad") && !told.contains("valid header"),
+        "{told:?}"
+    );
+    assert_eq!(screen.exit_code(), Some(1));
+}
+
+#[test]
+fn a_token_that_kube_panics_on_ends_a_connection_with_the_reason() {
+    let login = Login::new("token-switch", TOKEN, TOKEN);
+    break_token(&login, "second");
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    let told = screen.until(BAD_TOKEN);
+    assert!(
+        !told.contains("made-up-bad") && !told.contains("valid header"),
+        "{told:?}"
+    );
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+// Each try may open a browser.
+#[test]
+fn a_login_program_with_a_token_that_kube_panics_on_is_not_run_again_by_itself() {
+    let token = TOKEN
+        .replace("echo", "printf %s")
+        .replace("made-up", "made-up-bad\\n");
+    let login = Login::new("token-program", TOKEN, &token);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    let told = screen.until(BAD_TOKEN);
+    assert!(!told.contains("made-up-bad"), "{told:?}");
+    screen.until("Press r to try again");
+    assert_eq!(login.runs("second"), ["no no"]);
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+    let left: Vec<_> = std::fs::read_dir(&login.dir).unwrap().collect();
+    assert_eq!(left.len(), 5, "a file is left behind: {left:?}");
+}
+
 #[test]
 fn a_login_that_is_asked_for_again_does_not_get_the_terminal() {
     let login = Login::new("again", OLD_TOKEN, TOKEN);
