@@ -4359,8 +4359,8 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Then one pure function in `src/app/logs.rs` that says whether the run shown has passed and its exit code, used by the four for a view of one container. A view of all containers (`all_ended`, `source_note`) is not touched.
   - Acceptance: no behaviour change; the table test and every existing test stay green with their expectations unchanged; none of the four works out the run or the exit code itself
 
-- [ ] Plan this phase
-  - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
+- [x] Plan this phase
+  - `architect` → `plan-reviewer` turn the notes of this phase into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
   - Decided by Claude on 2026-12-30 (the user had left it to Claude), to be shown with the plan and written as decision 026 before any code. Points 5 and 7 cost the user a key press more; ask about those two if in doubt.
     1. An added file stands alone, as with `kubectl --kubeconfig <file>`. `$KUBECONFIG` keeps its merge and the clash rule of decision 015.
     2. The same context name in two files is not a clash: a context is its file and its raw name, and the picker shows the file.
@@ -4373,17 +4373,281 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
     9. Files are added and removed with keys in the context picker. No `--kubeconfig` flag for now.
     10. One connected cluster at a time, switched with `x`. Several side by side is out of scope; `docs/PROJECT.md` says so.
     11. The report on kubeconfig certificates reads the file of the connected context only.
-  - To confirm for the plan: how kube 5.3.0 resolves relative paths inside a kubeconfig that is read alone
-  - Acceptance (manual): the user approved the boxes of this phase
+  - Confirmed in the source of kube-client 5.3.0 (`Kubeconfig::read_from`): the certificate, key and token paths, and an `exec` command that holds a `/`, are resolved beside the file. A `cmd-path` is not.
+  - Acceptance (manual): the user approved the boxes of this phase. On 2026-12-30 the user got the plan with seven questions and left the answers to Claude. Decided, each as recommended:
+    1. Points 5 and 7 stay.
+    2. In the context picker `A` adds a file and `D` removes one.
+    3. `--kubeconfig` and `--context` stand right after `kubectl`.
+    4. A context that is not the current one of the user's own kubeconfig is named on the `$` line too: a box of its own.
+    5. The file of the connected context cannot be removed.
+    6. Without a kubeconfig of their own, the user starts on the first added file that can be used, protected.
+    7. `.claude/rules/kubernetes.md` gets the line about added files.
+  - Still to be approved by the user: the drawings of the screens, before any UI code.
 
-- [ ] Several kubeconfigs at once, as in Lens: manage remote clusters from your own PC (user, 2026-12-25)
-  - Today: `x` switches between the contexts k8rs read from the kubeconfig, and `$KUBECONFIG` may list several files (`a:b`). A remote cluster already works when its API server is reachable from this PC.
-  - Look at: adding a kubeconfig file from inside k8rs and remembering it (its path only, never its content). Two files that use the same name have their own box in Phase 6.
-  - Credential handling: point 6 of the box above.
+Test files for the live checks of this phase. Never `cat` them; remove them by name afterwards, then `rmdir`:
+
+    d=$(mktemp -d); mkdir -p "$d/cfg/k8rs" "$d/state"
+    kubectl config view --raw --minify --context kind-k8rs > "$d/a.yaml"; cp "$d/a.yaml" "$d/b.yaml"; chmod 600 "$d"/*.yaml
+    export XDG_CONFIG_HOME="$d/cfg" XDG_STATE_HOME="$d/state"
+
+`a.yaml`, `b.yaml` and the own kubeconfig then all have a context `kind-k8rs`, and all reach the kind cluster.
+
+- [ ] Decision 026: several kubeconfig files
+  - Files: `docs/decisions/026-several-kubeconfigs.md` (new), `docs/PROJECT.md`
+  - The 11 points of the planning box, with these additions:
+    - Point 3: `--kubeconfig <path>` and `--context <name>` together, right after each `kubectl`; the path is absolute. Commands inside a view (`Check it yourself: …`, `Next step to learn`) carry neither.
+    - Points 4 and 5: a context of an added file is protected when its name is marked OR it has no exception of its own. An exception is one line `<path><tab><name>` in `unprotected-contexts`, beside `marked-contexts`. Taking the protection off such a context writes only its exception, never the name mark. Adding a file first drops old exceptions of its path. When either file cannot be read, every context counts as protected.
+    - Point 7: also the `cmd-path` of an old auth provider. Asked once, when the file is added; a program written into the file later is not asked about, as with `~/.kube/config`.
+    - Point 8: a path is absolute, valid UTF-8, at most 400 characters and hides no character. A file is read only when it is a regular file of at most 4 MiB, and k8rs waits 2 s for it. At most 50 files; of a longer list, edited by hand, the first 50 by path are read and the picker says so.
+    - Start: `$KUBECONFIG` or `~/.kube/config` as today. When neither exists or they hold no context, the current-context of the first added file that has one. `--context` looks only in `$KUBECONFIG` / `~/.kube/config`.
+    - The file of the connected context cannot be removed.
+  - Consequences to write down: a file replaced at the same path keeps its exceptions, although it may name another cluster; a file that is added and also in `$KUBECONFIG` shows twice, and the `$KUBECONFIG` row follows the name marks only
+  - It adds to 014 (marks, files k8rs writes) and 015 (its clash rule stays for `$KUBECONFIG` only)
+  - `docs/PROJECT.md`: the line in Decisions. In v2 read scope: "Several kubeconfigs: works when a file added by its path in the context picker is still there after a restart, `x` switches between the contexts of all files, each connection uses only its own file, and the `$` line reaches the same cluster when pasted." Out of scope: several clusters side by side, a `--kubeconfig` flag, a file browser
+  - A line for `.claude/rules/kubernetes.md` under "The client comes from the kubeconfig …": "A file the user added inside k8rs (decision 026) is read alone, as `kubectl --kubeconfig <file>` does, and its contexts are reached through that file only. It is still the user's kubeconfig, not another credential source." `.claude/` is git-ignored, so it is not part of the commit
+  - Acceptance: `grep -c '026-several-kubeconfigs' docs/PROJECT.md` prints 1; the rule line stands in `.claude/rules/kubernetes.md` (both decided with the plan, see the planning box)
+  - No red test: docs only
+
+- [ ] Draw the screens of several kubeconfigs
+  - Files: `docs/screens.md` (Context picker, Protected contexts, Header, Keys, "No kubeconfig")
+  - Draw at 120×36 and 80×24, with the wording below, and get the user's approval before any UI code
+  - Keys, in the picker only: `A` add file, `D` remove file (only on a row of an added file). All 26 small letters are taken by read and write keys; neither capital is bound
+  - Order: the contexts of `$KUBECONFIG` first, as today; then the added files by path, each with its contexts by name. The box is 72 wide as soon as there is an added file; a long path loses its start.
+
+        ╭─ Context ────────────────────────────────────────────────────────────╮
+        │                                                                      │
+        │  kind-k8rs   current                                                 │
+        │  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │
+        │▶ kubernetes-admin@kubernetes   ~/clusters/izmir.yaml · protected     │
+        │  ~/clusters/old.yaml   cannot be read                                │
+        │                                                                      │
+        ╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
+
+  - Under the list, for the highlighted row:
+    - `× ~/clusters/old.yaml is not there.` The other reasons: `could not be read (permission denied)`, `is not a regular file`, `is larger than 4 MiB`, `is not valid YAML`, `gave no answer in 2 s`, `has no contexts`; `is not a path that k8rs can use` for a bad line of the list
+    - `! Other users of this computer can read ~/clusters/izmir.yaml. chmod 600 closes it.`
+    - `× prod is protected by its name, in every file. Take that off on the prod without a file, or in ~/.config/k8rs/marked-contexts.`
+    - `× k8rs is connected through this file. Pick a context of another file first.`
+  - Under the list, for every row:
+    - `× ~/.config/k8rs/kubeconfigs could not be read (permission denied), so no added file is listed.`
+    - `! Only the first 50 files of ~/.config/k8rs/kubeconfigs are read.`
+  - Status line after `D`: `Forgot ~/clusters/izmir.yaml. The file is still there.`
+  - Add box:
+
+        ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+        │                                                                      │
+        │  k8rs remembers only the path and reads the file each time. The file │
+        │  stays as it is. Its contexts start protected.                       │
+        │                                                                      │
+        │  File     ~/clusters/izmir.yaml▏                                     │
+        │                                                                      │
+        ╰───────────────────────────────────────────────── ⏎ add   esc cancel ─╯
+
+    - A refusal stands under the path as a `×` line and the text stays for editing: `Type the whole path, starting with / or ~/.`, `The path has a character that cannot be seen.`, `The path is longer than 400 characters.`, `k8rs reads this file already.`, `50 files are the most k8rs remembers.`, or a reason of the list above. While it is read: `◌ Reading the file…`
+  - When the file names a login program:
+
+        ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+        │                                                                      │
+        │  This file names programs that log in to its clusters:               │
+        │    aws                                                               │
+        │    /home/me/clusters/bin/get-token                                   │
+        │                                                                      │
+        │  k8rs starts one when you switch to a context that needs it, as      │
+        │  kubectl does. Add the file only if you trust it.                    │
+        │                                                                      │
+        ╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
+
+    - At most 5 programs, then `+2 more`
+  - Header and Overview, for a context of an added file: the last two parts of the path first, so a cut keeps what tells two files apart: `clusters/izmir.yaml · kubernetes-admin@kubernetes`
+  - Row `Context` of the write dialogs: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when it is too long, its start is cut. The prompts "Writes are off" and "Remove the protection" get a row `File` under `Context`; what is typed stays the name alone
+  - `$` line: `kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get pods -A`, cut on the right as today; `C` copies all of it. In the picker, on a row of an added file: `kubectl --kubeconfig <path> config get-contexts`
+  - A context that is gone from an added file: `context "prod" is not in ~/clusters/izmir.yaml`, with `Check yourself:  kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts`
+  - No kubeconfig at start, but added files that cannot be used: one more line, `Added files: ~/clusters/old.yaml (is not there)`; when the list itself cannot be read: `Added files: ~/.config/k8rs/kubeconfigs could not be read (permission denied)`
+  - Acceptance: the user approved the drawings; the Keys table and the letters list name `A` and `D`
+  - No red test: docs only
+
+- [ ] A context is known by its file and its name
+  - Why: two files may hold the same context name (decision 026), and today everything is keyed by the raw name
+  - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/ops.rs`, `src/shell.rs`, `src/forward.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/app/guard.rs`, `src/ui/confirm.rs`, `src/ui/forward.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `shown_name` (`src/app/contexts.rs`), `bounded`, `tilde`, `path_end`, `fit_start` (`src/ui/undo.rs`)
+  - Produces, `src/k8s/setup.rs`:
+    - `pub struct ContextId { pub file: Option<PathBuf>, pub name: String }`, deriving `Clone, Debug, Default, PartialEq, Eq`; `file: None` is `$KUBECONFIG` or `~/.kube/config`
+    - `From<String>`, `From<&str>` and `From<&ContextId>` for it (the first two with `file: None`), so most tests keep their text
+    - `ContextId::label(&self) -> String`: `bounded(name)`, or `clusters/izmir.yaml · name` with a file
+  - Produces, `src/app/contexts.rs`: `place_name(id: &ContextId) -> String`: `shown_name`, then ` · ` and `path_end(tilde(file))` when there is one
+  - Produces: `App.kubeconfig: Option<PathBuf>` beside `App.raw_context`, and `App::context_id(&self) -> ContextId`
+  - `ContextId` instead of a raw name in: `Cluster.context`, `Ops.context`, `Ops::new`, `Ops::context`, `Session.target`, `App.switch_request`, `App::new`, `reset_for_context`, `begin_connect`, `OpTask.asked`, `ForwardTask.context`, `place_of`, `ContextName` (`id` instead of `raw`). `leave_context` takes `impl Into<ContextId>`. `connect`, `reconnect` and `read_target` still take a name; the box that reads one file changes all three
+  - Drawn: `App.context` and `Overview.context` are the label; the `Context` row of the dialogs, `In <context>: …` and the lines on leaving use `place_name`
+  - The forward dialog cuts its `Context` row at the end today (`fit_text`, `src/ui/forward.rs:69`), which would lose the file: `fit_start` instead, as in the other dialogs
+  - Stays by name: `Clashes` and `name_clash` (`$KUBECONFIG` only), the context column of the audit log, the typed text. `writes_on` belongs to the connection and is dropped by `reset_for_context`
+  - Acceptance: a failing test first: two ids with one name and two files are not equal and have two labels; `~/ankara/config` and `~/izmir/config` have two labels; a reset to an id with a file sets `App.kubeconfig`, a reset to one without clears it
+  - Acceptance: a failing test first, at 80×24: a context name of 253 characters in two files gives two different `Context` rows in the dialogs of restart, undo, scale, delete, cordon, drain, exec, port-forward, approve, suspend and run now, each with its last line (`esc … ─╯`) on the screen
+  - Acceptance: nothing else changes for a context without a file; existing tests change only where a type needs it
+  - security-reviewer
+
+- [ ] A command for a context of an added file names the file and the context
+  - Files: `src/k8s/command.rs`, `src/k8s/setup.rs`, `src/app/contexts.rs`, `src/app/login.rs`, `src/ui.rs`, `src/ops.rs`, `docs/MAP.md`
+  - Uses: `ContextId`, `App::context_id`; `ShellCommand::word` for the quoting, `is_ambiguous`, `escape_hidden`
+  - Produces, `src/k8s/command.rs`: `ShellCommand::to_cluster(&self, flags: &Self) -> Self`, which puts the flags after every `kubectl` of the command. `then` notes where a `kubectl` stands in fixed text, `join` moves these places, `word` never adds one. Never search the finished text: a pod may be called `kubectl`, and a filter `x kubectl $(y)` would be opened out of its quotes
+  - Produces, `src/k8s/setup.rs`:
+    - `ContextId::flags(&self) -> ShellCommand`: empty without a file, else ` --kubeconfig <path> --context <name>`, both through `word` with the raw text. The path is absolute: `word` quotes `~`, and a quoted `~` is not expanded
+    - `contexts_command(file: Option<&Path>) -> ShellCommand`: `kubectl config get-contexts`, or `kubectl --kubeconfig <path> config get-contexts`
+  - Produces, `src/app/contexts.rs`: `aim(app: &App, command: ShellCommand) -> ShellCommand`. Without a file it gives the command back unchanged, whatever the name is. With a file: an empty command stays empty; for a name that `is_ambiguous` it is `contexts_command(file)`; else `to_cluster`
+  - `ui::command` passes everything through `aim`, except the picker's own command; `Ops::record` writes `op.kubectl().to_cluster(&self.context.flags())` through `escape_hidden`
+  - `login_text`: without a file as today, `kubectl get ns --context <App.context>`. With a file the base is `kubectl get ns` through `aim`: `App.context` is the label there and never goes into a command
+  - Acceptance: a failing test first, one table over `ui::command`: a list, the Overview line (flags three times), a list with a `/` filter that holds `kubectl`, a pod called `kubectl`, a name after `--`, exec, port-forward, edit, drain
+  - Acceptance: two rows for the context name `de\u{200b}v`: with a file the line is `contexts_command`; without one it is the same as before this box
+  - Acceptance: the login sentence for a file holds `--context` exactly once, followed by the raw name, and the path; it does not hold ` · `
+  - Acceptance: with the path `/tmp/a b/it's $(x).yaml` and the context `a; rm b`: `sh -c 'printf "%s\n" "$@"' sh <flags>` gives back exactly the four words
+  - Acceptance: the audit line of a write has the same flags; without a file no `$` line and no audit line changes
+  - security-reviewer
+
+- [ ] A command names the context when it is not the current one of the kubeconfig
+  - Why: after `x`, or a start with `--context`, the `$` line names no context, so a pasted command, a delete too, goes to the cluster of the current-context. Older than this phase; found while planning it. The command in the audit log has the same gap
+  - Files: `src/k8s.rs`, `src/k8s/setup.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ops.rs`, `src/main.rs`, `docs/screens.md`, `docs/MAP.md`
+  - Uses: `aim`, `to_cluster`, `is_ambiguous`, `contexts_command` of the box above
+  - Produces: `read_target` says whether the context is the current-context of the merged kubeconfig, and `Cluster`, `App` and `Ops` keep that. When it is not, the flags of a context without a file are ` --context <name>`, right after each `kubectl`
+  - From a switch until the connection stands, and when it fails, the line names the context: k8rs does not know yet whether it is the current one
+  - A name that `is_ambiguous`: `kubectl config get-contexts`, as with an added file. The login sentence stays as it is; it names the context already
+  - Known limit: the current-context is read when k8rs connects. `kubectl config use-context` in another terminal later moves a line without `--context` to the other cluster
+  - Acceptance: failing tests first: a list, the Overview line and a delete after a switch have `--context` with the raw name, quoted where the shell needs it; on the current-context every line stays as it is, also after switching away and back; a failed connection to `dev` shows `kubectl --context dev cluster-info`; the audit line of a write has the same flag
+  - Acceptance (live, 80×24 and 120×36): on a second context for the kind cluster that is not the current one, the text that `C` copies has `--context` and prints the same pods when pasted
+  - security-reviewer
+
+- [ ] The contexts of an added file are protected until each is opened by its name
+  - Why: decision 026. A name mark taken off one `dev` would open every other `dev`, and a context that comes into the file later has no mark
+  - Files: `src/marks.rs`, `src/app/contexts.rs`, `src/app/guard.rs`, `src/ui/contexts.rs`, `src/ui/guard.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `ContextId`; `read_names`, `write_names`, `reason` (`src/marks.rs`)
+  - Produces, `src/marks.rs`:
+    - `Marks::covers(&self, context: impl Into<ContextId>) -> bool`: `unread`, or the name is marked, or there is a file and no exception
+    - `Marks::by_name(&self, context: &ContextId) -> bool`
+    - `Marks::agree(&self, other: &Self, context: &ContextId) -> bool`
+    - `MarksFile::change(&self, context: impl Into<ContextId>, protect: bool) -> (Marks, Option<String>)`: writes one file, `marked-contexts` without a file, `unprotected-contexts` with one
+    - `MarkRequest.context: ContextId`; `NamePrompt.id: ContextId` instead of `raw`
+  - Produces, `src/app/contexts.rs`: `ContextPicker.note: Option<String>`, the `×` line of the last key, gone with the next key in the picker. Not `mark_error`: that stays until the next change of a mark
+  - Acceptance: failing tests first:
+    - a context of an added file is covered with both files missing; so is one that nobody has seen before
+    - an exception for `dev` of `a.yaml` leaves `dev` of `b.yaml` covered, and a mark on `dev` stays
+    - a mark on `dev` covers every `dev`, also one with an exception
+    - `unprotected-contexts` that cannot be read covers everything; made by k8rs it has mode 0600
+    - a name with a line break cannot get an exception
+    - `writes_on` goes off when the exception goes
+  - Acceptance: failing tests first, through `handle_key`, on a picker built with rows of added files:
+    - `p`, the name, `Enter` asks for the exception of that file only
+    - `p` on a row whose name is marked: no `MarkRequest`, no prompt, and the `×` line is on the screen; the next `j` takes it away
+  - Acceptance: every older test of the marks keeps its expectation
+  - security-reviewer
+
+- [ ] k8rs connects to a context of an added file through that file alone
+  - Before the list, so no commit shows a row that cannot be connected. Nothing on the screen leads here yet; the tests do
+  - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `ContextId`, `contexts_command`, `server_of`, `context_names`, `kubeconfig_certs`
+  - Produces, `src/k8s/setup.rs`:
+    - `answer_within<T: Send + 'static>(limit: Duration, read: impl FnOnce() -> T + Send + 'static) -> Option<T>`: runs it on a thread of its own and stops waiting at the limit
+    - `read_added(path: &Path) -> Result<Kubeconfig, String>`: inside `answer_within` with 2 s: a regular file of at most 4 MiB, then `Kubeconfig::read_from`. The text is one of the reasons in `docs/screens.md`, without content of the file and without kube's error, whose text would name `kubectl config view` for the wrong file (`src/k8s.rs:328`)
+    - `SetupError::UnknownContext` gets `file: Option<PathBuf>`; its `Check yourself` line is `contexts_command(file)`
+  - Produces, `src/k8s.rs`: `read_target(context: Option<&ContextId>)`, `connect(context: Option<&ContextId>)` and `reconnect(context: &ContextId, waits: impl FnOnce())`. With a file: `read_added` alone, no merge and no clashes. `src/main.rs`: `begin_connect` and the call of `connect` in `start`, which makes a `ContextId` without a file from `--context`; the two tests that call `connect` (`src/main.rs:4044`, `5988`)
+  - Acceptance: failing tests first:
+    - a missing file, a directory, a FIFO, one over 4 MiB and bad YAML each give their reason; `s3cretvalue` of the bad file is in no text
+    - `answer_within` with a read that never ends gives `None` soon after its limit (the FIFO is refused before the wait, so it does not show this)
+    - two files with the same context, cluster and user names give two targets with two servers, both without `name_clash`
+    - a certificate path in the file is resolved beside the file
+    - the server in the file is changed between two calls of `read_target`: the second target has the new one
+    - the certificates of such a target are those of its file, while the own kubeconfig has others (`tests/fixtures/cert.pem` on one side only)
+    - a context that is gone from `/tmp/a b/c.yaml`: the message has `kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts`
+  - Acceptance: a context without a file connects as before; the older tests of `setup.rs` keep their expectations
+  - security-reviewer
+
+- [ ] The context picker lists the contexts of the added files
+  - Files: `src/kubeconfigs.rs` (new), `src/marks.rs`, `src/k8s.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/main.rs`, `docs/MAP.md`. The list is written by hand until the add box
+  - Uses: `read_names` and `reason` (made `pub(crate)`), `user_dir`, `context_names`, `read_added`, `contexts_command`, `told_name`, `fit_start`, `hides_something`, `Marks::covers`
+  - Produces, `src/kubeconfigs.rs`:
+    - `pub struct AddedFile { pub path: PathBuf, pub problem: Option<String> }`; the problem is that of the line: relative, over 400 characters, or with a hidden character
+    - `pub struct Added { pub files: Vec<AddedFile>, pub problem: Option<String> }`; the problem is that of the list: it could not be read, or it has more than 50 lines
+    - `pub struct AddedFiles`, with `new(xdg: Option<&str>, home: Option<&str>) -> Self` and `read(&self) -> Added`; the file is `kubeconfigs`. `read` sorts by path and gives the first 50
+  - Produces, `src/k8s.rs`: `pub struct AddedContexts { pub path: PathBuf, pub names: Result<Vec<String>, String> }` and `list_added(files: &[AddedFile]) -> Vec<AddedContexts>`; all files are read side by side, so 2 s in all
+  - Produces: `open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>, added: (Vec<AddedContexts>, Option<String>), current: &ContextId)`, the second part being the problem of the list; `Msg::Contexts` carries `added` too; `ContextName.problem: Option<String>` for the row of a file that cannot be read, on which `Enter` and `p` do nothing
+  - Produces, `src/ui/contexts.rs`: `command(p: &ContextPicker) -> ShellCommand` in place of the fixed `COMMAND`: `contexts_command` with the file of the highlighted row; `ui::command` uses it without `aim`
+  - A clash warning is looked up only for a row without a file (today by raw name, `src/app/contexts.rs:48`)
+  - Without `$KUBECONFIG` and `~/.kube/config` the picker shows the added files and no error; an own kubeconfig that is broken is a `×` line under them
+  - Acceptance: failing tests first:
+    - one broken file leaves the rows of the others; ten files that each never answer still open the picker after about 2 s
+    - `Enter` on the second of two equal names asks for the second file; `current` is on the right one
+    - `dev` clashes in `$KUBECONFIG` and is also in `a.yaml`: only the row without a file has the warning, and the prompt of the added one has `name_clash: false`
+    - on an added row the `$` line is `kubectl --kubeconfig <path> config get-contexts`, on an own row as today, also while connected to an added context
+    - a line of 400 characters is used, one of 401 is a row with its reason; with 51 lines there are 50 files and the `!` line
+    - a list that cannot be read (mode 000, not UTF-8): the own contexts are there with the `×` line
+  - Acceptance (live, 80×24 and 120×36): with both paths in `$d/cfg/k8rs/kubeconfigs`, `x` shows three `kind-k8rs`; picking that of `b.yaml` gives a red header with `b.yaml` in it and the pods. The text that `C` copies there, pasted into a shell, prints the same pods. Analysis, Certificates shows the certificates of `b.yaml` once. With `mkfifo "$d/f"` in the list, `x` opens within 3 s
+  - Acceptance (live): opening that context with `p`, then restarting `lab/web` there: `$d/state/k8rs/audit.log` has `--kubeconfig $d/b.yaml --context kind-k8rs`, and `kind-k8rs` of `a.yaml` is still protected
+  - security-reviewer
+
+- [ ] k8rs starts with only added files
+  - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/main.rs`
+  - Uses: `AddedFiles::read`, `read_added`, `ContextId`, `connect(Option<&ContextId>)`
+  - Produces, `src/k8s.rs`: `start_context(flag: Option<&str>, added: &AddedFiles) -> Result<Option<ContextId>, SetupError>`; `start` gives its answer to `connect`:
+    - with a flag: `Some(ContextId { file: None, name: flag })`, and the added files are not read
+    - an own kubeconfig with a context: `None`, which `connect` resolves by its current-context as today
+    - neither `$KUBECONFIG` nor `~/.kube/config`, or no context in them: the first added file, by path, that can be read and whose current-context is in it
+  - `SetupError::NoKubeconfig` gets `added: Vec<String>` for its extra line
+  - Acceptance: failing tests first: the own kubeconfig wins; the first file is broken and the second starts; an own kubeconfig without contexts counts as none; no usable file gives the message with every added file and its reason; a list that cannot be read gives its own line in the message; `--context dev` with `dev` only in an added file is refused as today
+  - Acceptance (live): `KUBECONFIG=/nonexistent` with a missing file and `b.yaml` in the list opens on `b.yaml`, protected; with an empty list it still ends with exit code 1 and today's text
+  - security-reviewer
+
+- [ ] `D` in the context picker forgets an added file
+  - Files: `src/kubeconfigs.rs`, `src/marks.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `write_names` (made `pub(crate)`), `start_marks_worker`, `marks_pending`, `ContextPicker.note`, `say`
+  - Produces: `AddedFiles::remove(&self, path: &Path) -> Option<String>` (the text says why nothing was written; it starts from the whole file, as `MarksFile::change` does); `App.file_request: Option<FileRequest>` with `enum FileRequest { Forget(PathBuf) }`; `MarkJob::Forget(PathBuf)`; `Msg::FilesChanged(Marks, Option<String>)`, after which an open picker is read again and keeps its highlighted row, or the nearest one
+  - `finish_marks` counts down only on `Msg::MarkChanged` today (`src/main.rs:2426`): it takes `Msg::FilesChanged` in the same way. Its text at the limit becomes `the last change to the protected contexts or the added files may not be saved`
+  - No question before it: the file is not touched. The status line is the one of `docs/screens.md`
+  - Acceptance: failing tests first, through `handle_key`: `D` on a file, on a broken file and on a bad line asks for it; on a context of `$KUBECONFIG` nothing; on the file of the connected context the `×` line; under the help nothing
+  - Acceptance: failing tests first: with a `Forget` on its way, `finish_marks` with a limit of 5 s returns in under 1 s once `FilesChanged` has come, and `marks_pending` is 0; an error in it is told; a list of 51 lines loses only the chosen one; the mode of the list stays
+  - Acceptance (live, 80×24 and 120×36): after `D` the row is gone, also after a new start, and the file still exists
+
+- [ ] `A` in the context picker adds a kubeconfig file
+  - Files: `src/app/add_file.rs` (new), `src/ui/add_file.rs` (new), `src/app.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/k8s/setup.rs`, `src/kubeconfigs.rs`, `src/marks.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `type_name` (`src/app/guard.rs`), `labelled` and `CURSOR` (`src/ui/guard.rs`), `popup_block`, `wrap`, `read_added`, `same_file_key`, `kubeconfig_paths`, `told_name`, `FileRequest`, `Msg::FilesChanged`
+  - Produces:
+    - `src/app/add_file.rs`: `pub struct AddFile { pub typed: String, pub stage: AddStage }`; `pub enum AddStage { Typing, Refused(String), Reading(PathBuf), Programs(PathBuf, Vec<String>), Saving(PathBuf) }`; `add_file_key(app: &mut App, code: KeyCode)`; `App.add_file: Option<AddFile>`
+    - `src/k8s/setup.rs`: `typed_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String>`: spaces at the ends dropped, `~/` expanded, then absolute, nothing hidden, at most 400 characters; `login_programs(config: &Kubeconfig) -> Vec<String>`: each `exec` command and each `cmd-path` of an auth provider once, through `told_name`, never an argument or `env`
+    - `FileRequest::Look(PathBuf)` and `Add(PathBuf)`; `MarkJob::Add(PathBuf)`; `Msg::FileLooked(PathBuf, Result<Vec<String>, String>)`
+    - `AddedFiles::add(&self, path: &Path) -> Option<String>`; `MarksFile::drop_exceptions(&self, path: &Path) -> Option<String>`, called first: when it fails, the file is not added
+  - The file is read off the event loop. An answer counts only while the box still waits for that path
+  - Every key but Ctrl+C belongs to the box: `q_quits` is false while it is open. A paste goes into the path: control characters and line breaks are dropped, and it never counts as `Enter`. While it is saved, no key but Ctrl+C does anything
+  - After adding, the picker is read again and stands on the first context of the new file
+  - The picker's border and key line get `A add file`: the older tests that hold them whole (`src/ui.rs:4420-4539`) change for this reason only
+  - Acceptance: failing tests first, through `handle_key` and `handle_paste`:
+    - `q`, `?`, `C` and `x` are text; a paste with a line break adds nothing by itself; `Esc` while typing, reading and at the question writes nothing and goes back to the picker
+    - `clusters/a.yaml`, a path with U+200B, a FIFO, a file without contexts, the same file under a second spelling, a file of `$KUBECONFIG` and a 51st file are each refused with their text, and the typed path stays
+    - a path of 400 characters is taken, one of 401 refused, also when only `~/` makes it that long
+    - a file with an `exec` program, and one whose only program is a `cmd-path`, show it and are added only by the second `Enter`; arguments and `env` are on no screen; a file without a program is added by the first
+    - an old exception for the path is gone after adding; when it cannot be dropped, `kubeconfigs` is unchanged
+    - a late answer after `Esc` changes nothing; a context switch closes the box
+    - `kubeconfigs` is new with mode 0600 and holds the path and nothing else
+  - Acceptance (live, 80×24 and 120×36): paste the path of `a.yaml`, `Enter`, pick it, quit, start again: it is listed and protected. `b.yaml` after `kubectl --kubeconfig "$d/b.yaml" config set-credentials kind-k8rs --exec-command=/bin/false --exec-api-version=client.authentication.k8s.io/v1` shows `/bin/false` and asks
+  - security-reviewer
+
+- [ ] The picker warns about a file that others can read, and the READMEs tell of added files
+  - Files: `src/k8s.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `README.md`, `README_TR.md`
+  - Uses: `list_added`, `noted` (`src/ui/contexts.rs`)
+  - Produces: `AddedContexts.open_to_others: bool` (mode & 0o044), and from it a `!` line for every row of that file. A warning, not a refusal: the file still connects
+  - Both READMEs: "Choosing a cluster" and the key tables name `A` and `D`; "Safety" says that added files start protected and that only their path is kept
+  - Acceptance: a failing test first: modes 644, 640 and 604 give the line, 600 and 400 do not; it is no `name clash`, and writes can be turned on there
+  - Acceptance (live, 80×24 and 120×36): `chmod 644 "$d/a.yaml"`: the line shows, and is gone after `chmod 600` and `x` again
+  - security-reviewer
 
 - [ ] The pictures of both READMEs show the header as it is now
   - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.
+  - Taken with an `XDG_CONFIG_HOME` of their own; no real path of this computer is on them
   - Acceptance: taken again as `docs/MAP.md` says (`kind-k8rs`, 112×32, a new name for the animation); both READMEs link to them
 
 - [ ] Phase closure: security and tests
-  - Same as the Phase 1 closure box; `architect` adds what this phase needs.
+  - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
+  - Also for this phase:
+    - k8rs keeps no content of a kubeconfig: after a session that added, used and removed `a.yaml` and `b.yaml`, `grep -rlE 'certificate-authority-data|client-certificate-data|client-key-data|token:' "$d/cfg" "$d/state"` prints nothing
+    - `kubeconfigs`, `marked-contexts` and `unprotected-contexts` made by k8rs have mode 0600 and their directory 0700 → `stat -c '%a %n'`
+    - the checksums of `a.yaml` and `b.yaml` are the same before and after that session → `sha256sum`
+    - `git grep -n '"kubectl' src`: every new command reaches the `$` line only through `ui::command`
+    - with `--read-only`, no write is offered in a context of an added file
+    - every box in `docs/screens.md` for this phase compared with the running app at both sizes
+    - `security-reviewer` looks at three things over the whole phase: can an added file open a context by itself, can a path or a name leave its quotes, can a read hang the event loop
+  - Both READMEs: Phase 9 is ticked in the roadmap
