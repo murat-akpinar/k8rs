@@ -733,7 +733,7 @@ pub(super) fn role_binding(subjects: &[Subject], role: &RoleRef, reach: &str) ->
     Summary {
         sentence: sentence(&text),
         facts: vec![
-            fact("Role", &format!("{}/{role_name}", role.kind)),
+            fact("Role", &short(&format!("{}/{role_name}", role.kind))),
             named("Service accounts", "ServiceAccount", account_text),
             named("Users", "User", name),
             named("Groups", "Group", name),
@@ -1443,6 +1443,17 @@ mod tests {
         let secrets = json!([{"name": "x".repeat(391)}, {"name": "regcred\u{200b}"}]);
         let told = lines::<ServiceAccountRow>(json!({"imagePullSecrets": secrets}));
         assert!(told[1].ends_with('…'), "{}", told[1]);
+    }
+
+    #[test]
+    fn a_cut_role_of_a_binding_never_ends_as_if_nothing_were_hidden() {
+        let role = |name: String| {
+            let role = json!({"roleRef": {"kind": "Role", "name": name}});
+            lines::<RoleBindingRow>(role).remove(1)
+        };
+        let told = role("x".repeat(388) + "\u{200b}");
+        assert!(told.ends_with('…'), "{told}");
+        assert_eq!(role("reader\u{200b}".into()), r"Role: Role/reader\u{200b}");
     }
 
     #[test]

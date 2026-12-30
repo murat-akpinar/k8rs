@@ -4123,10 +4123,16 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for a verb, a group, a resource, a URL and a pull secret; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] The Role fact of a binding is cut with a mark
+- [x] The Role fact of a binding is cut with a mark
   - Why: `role_binding` (`src/k8s/summary.rs`) gives the fact `Role` the told name without `short` or `list`, so `fact` cuts it at 400 characters without `…`: a role of 388 `x` and `\u{200b}` ends as if nothing were hidden. Seen only where the value has 400 columns; the sentence above it has the mark. Found by the security review of the box above, read in the code.
   - Uses: `short` in `role_binding`
   - Acceptance: a failing test first: the fact of such a role ends in `…`; an ordinary role stays as it is
+  - security-reviewer
+
+- [ ] The title of the summary box is cut with a mark
+  - Why: `row_of` (`src/k8s/kinds.rs`) builds `told` with `told_name`, which cuts at 400 characters without `…`, so the title of a role of 392 `x` and `\u{200b}` ends as if nothing were hidden. The API server takes such a name (server dry-run on `kind-k8rs`, 2026-12-30). Seen only on a terminal of about 400 columns or more; a narrower one adds the mark. Found by the security review of the box above.
+  - Uses: `fit_text` where `told` is built, as `node_label` in `src/ops.rs` does
+  - Acceptance: a failing test first: the title of such a row ends in `…`; an ordinary name stays as it is
   - security-reviewer
 
 - [ ] The target of an HPA and the volume of a claim are told with what they hide

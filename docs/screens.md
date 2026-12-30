@@ -3024,7 +3024,7 @@ Describe of `lab/app-settings`:
 | RoleBindings | `NAMESPACE` `NAME` `ROLE` `AGE` | `kubectl get rolebindings -A` |
 
 - `CREATED AT` is the creation time as kubectl prints it (`2026-12-20T09:37:49Z`): kubectl has no `AGE` for Roles. It is the last column, so it is always kept, as `AGE` is.
-- `ROLE` is `Role/<name>` or `ClusterRole/<name>`. Where it does not fit it is hidden, and the sentence still names the role.
+- `ROLE` is `Role/<name>` or `ClusterRole/<name>`. Where it does not fit it is hidden, and the sentence still names the role. In the sentence and in the row `Role` under it a name ends in `…` at about 120 characters.
 - A rule reads `<verbs> on <resources>`, then ` named <names>` when it is limited to some objects. A resource outside the core group is written `leases.coordination.k8s.io`, and a part of one `deployments.apps/scale`, as `kubectl describe role` does. The verb `*` reads `every action`; the resource `*` reads `every resource`, with ` in <group>` unless the group is `*` (`in the core group` for the empty one).
 - A list of verbs, resources, object names or accounts stops at about 120 characters with `, …`, so a long one never pushes ` named <names>` out of the text.
 - An account in a sentence is `lab/limited`, a user `user jane`, a group `group system:nodes`. With several, the sentence names the first in the object's order and counts the rest.
