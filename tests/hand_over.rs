@@ -514,6 +514,33 @@ fn a_login_program_has_the_terminal_at_start_and_never_after_it() {
     assert_eq!(left.len(), 5, "a file is left behind: {left:?}");
 }
 
+// kube panics on half a character of UTF-16.
+const HALF_A_CHARACTER: [u8; 3] = [0xff, 0xfe, b'A'];
+const BROKEN: &str = "the kubeconfig is not valid YAML; check it with `kubectl config view`";
+
+#[test]
+fn a_kubeconfig_that_kube_panics_on_ends_the_start_with_the_reason() {
+    let login = Login::new("half-start", TOKEN, TOKEN);
+    std::fs::write(login.dir.join("config"), HALF_A_CHARACTER).expect("the kubeconfig");
+    let mut screen = login.open(&[]);
+    screen.until(&format!("k8rs: {BROKEN}"));
+    assert_eq!(screen.exit_code(), Some(1));
+}
+
+#[test]
+fn a_kubeconfig_that_kube_panics_on_ends_a_connection_with_the_reason() {
+    let login = Login::new("half-switch", TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    screen.press("x");
+    screen.until("second");
+    std::fs::write(login.dir.join("config"), HALF_A_CHARACTER).expect("the kubeconfig");
+    screen.press("j\r");
+    screen.until("not valid YAML");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
 #[test]
 fn a_login_that_is_asked_for_again_does_not_get_the_terminal() {
     let login = Login::new("again", OLD_TOKEN, TOKEN);

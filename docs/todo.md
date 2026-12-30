@@ -4573,18 +4573,37 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - A read that a dead network mount never ends leaves its thread behind, one more with each retry every 30 s, until the mount is back (code review). The other way: remember which paths are being read, a state shared by all connections for a rare case
   - Connected live through a file of its own with `KUBECONFIG=/nonexistent`: the 34 pods of `kind-k8rs`, by `connect` and by `reconnect` (a test that was not kept, 2026-12-30)
 
-- [ ] A broken certificate or text in a kubeconfig shows no line of a key and always ends the connecting
+- [x] A broken certificate or text in a kubeconfig shows no line of a key and always ends the connecting
   - Why: `KubeconfigError::ParseCertificates` prints `PemError::InvalidHeader(line)`, a line of the file. A `certificate-authority` that also holds a private key with a blank line in it can so put a line of the key on the screen, or on stderr at the start; `error_text` (`src/k8s.rs`) lets it through. Found by the security review of the box above (2026-12-30), read in the code of kube 5.3.0 and pem 4.0.0, not tried; it is older than that box and holds for the own kubeconfig too. First of the open boxes, because it is about a credential
   - Also from that review: kube panics on a kubeconfig that starts with `FF FE` and has an odd number of bytes. `read_added` catches it; for the own kubeconfig (`read_config`) the task of `begin_connect` dies and the screen stays at `loading`
   - Produces: a fixed sentence for `ParseCertificates` in `error_text`, as `is_kubeconfig_parse` has one for `Parse`; a panic while the own kubeconfig is read becomes the text for a broken one
   - Acceptance: failing tests first: a CA file with such a key gives the sentence, and no line of the key is in the text; the 3 bytes `FF FE 41` as the own kubeconfig give an error, at the start and in a running k8rs
   - security-reviewer
+  - Found while building it: the same leak for `client-certificate` and `client-key`. A key on one line made rustls-pki-types repeat it as numbers (`illegal section start: [45, 45, …]`), so `InvalidIdentityPem` has a fixed sentence too, also in `classify`
+  - Decided by recommendation (unattended run), user to review:
+    - Two sentences, `the certificate-authority in the kubeconfig is not valid PEM text` and `the client certificate or the client key is not valid PEM text`: they name what to look at. The second does not say `kubeconfig`, because a login program can give a broken one as well. The other way: one sentence for both, which leaves the user to find out which file is meant. The context is not named in them; the header and `--context` have it
+    - No path of a certificate or key file is shown: `the file of client-key in the kubeconfig could not be read (no such file or directory)`. A key written under `client-key` instead of `client-key-data` was taken for a path and printed, up to 400 characters (code review and security review); base64 of a key looks like a path, so no rule tells them apart. The other way: show the path when it looks harmless, more helpful for a missing file, but a short key would pass
+    - Data that is not base64 has a sentence without the parser's text, which can name a character of the key. The other way: leave that one character
+    - The panic of kube is caught and gives the sentence for broken YAML, without the path of the file; `kubectl config view`, which it names, does say the path. The other way: a sentence of its own for text that is not UTF-8 or UTF-16
+    - At start, the line `k8rs: panicked at …; its text is not shown, it may hold a secret` still stands above the sentence, and with k8rs open it is told at the end, as for an added file. The other way: silence the hook for this read, which would also hide the place of a new bug in the parser
+
+- [ ] A kubeconfig that was put into `$KUBECONFIG` itself is not printed
+  - Why: with the content in `$KUBECONFIG` instead of a path (`KUBECONFIG="$(cat config)"`, or a CI secret), the value is split at `:` and `looked_in` (`src/k8s/setup.rs`) lists every piece as `… (missing)`, the token and the key too: on stderr without a limit, in a running k8rs up to 400 characters. Found by the security review of the box above (2026-12-30), read in the code, not tried
+  - Produces: a value that cannot be a list of paths (a line break in it, or a piece longer than a path can be) gives a fixed sentence without the value; each path that is shown has a limit
+  - Acceptance: a failing test first: such a value gives the sentence and nothing of it; a missing path is told as before; `docs/screens.md` has the sentence
+  - security-reviewer
+
+- [ ] A panic while the client is built ends the connecting with a reason
+  - Why: a `token` with a line break at its end makes tower-http panic (`token is not valid header`). At start k8rs then ends with 101 and no reason; in a running k8rs the text of the `JoinError` goes to the screen, and it repeats the text of the panic, which `panic_text` (`src/main.rs`) never shows for a library. No secret is known to be in one. Found by the security review of the box above (2026-12-30), read in the code, not tried
+  - Produces: a panic in `build_cluster` (`src/k8s.rs`) becomes a fixed sentence for `connect` and for `reconnect`; no text of a `JoinError` reaches the screen, also in `read_target`
+  - Acceptance: failing tests first: such a token gives the sentence at the start and in a running k8rs, and nothing of the token or of the panic is in it; `docs/screens.md` has the sentence
+  - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection
   - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else
   - Uses: `answer_within`, `ADDED_FILE_MAX_BYTES` (`src/k8s/setup.rs`)
-  - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing stays kube's error, as today
-  - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the file, never its content; `docs/screens.md` has the sentence
+  - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing keeps the sentence of `broken_credential` (`src/k8s.rs`)
+  - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the field, never the path or the content (the path can be a key that was written in the wrong field, see the box above); `docs/screens.md` has the sentence
   - security-reviewer
 
 - [ ] The block for a context that is gone keeps its lines

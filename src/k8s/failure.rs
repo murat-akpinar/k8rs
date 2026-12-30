@@ -3,7 +3,7 @@ use std::iter::successors;
 
 use kube::client::AuthError;
 
-use super::{NOT_UNDERSTOOD, bounded_message, error_text, unsupported_proxy};
+use super::{NOT_UNDERSTOOD, bounded_message, broken_credential, error_text, unsupported_proxy};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApiFailure {
@@ -36,7 +36,9 @@ pub struct Failure {
 // Every error screen and the watcher's stop-on-403 go through here. Auth errors can carry an
 // exec plugin's output (tokens), so they never reach `Other`; the text is already stripped.
 pub fn classify(err: &kube::Error) -> ApiFailure {
-    use kube::Error::{Api, Auth, HyperError, ReadEvents, SerdeError, Service};
+    use kube::Error::{
+        Api, Auth, HyperError, InferKubeconfig, ReadEvents, RustlsTls, SerdeError, Service,
+    };
     let auth = successors(Some(err as &(dyn Error + 'static)), |e| (*e).source())
         .find_map(|e| e.downcast_ref::<AuthError>());
     let has_auth = auth.is_some();
@@ -52,6 +54,8 @@ pub fn classify(err: &kube::Error) -> ApiFailure {
         Auth(_) => ApiFailure::LoginExpired,
         HyperError(_) | Service(_) | ReadEvents(_) => ApiFailure::Unreachable,
         SerdeError(_) => ApiFailure::Other(NOT_UNDERSTOOD.into()),
+        RustlsTls(tls) if let Some(text) = broken_credential(tls) => ApiFailure::Other(text),
+        InferKubeconfig(err) if let Some(text) = broken_credential(err) => ApiFailure::Other(text),
         other => ApiFailure::Other(
             unsupported_proxy(other).unwrap_or_else(|| bounded_message(Some(&other.to_string()))),
         ),

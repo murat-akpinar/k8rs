@@ -6,11 +6,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::{fs, io, thread};
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use kube::config::{Kubeconfig, KubeconfigError};
 
 use super::clashes::{Clashes, KubeFile, name_clashes};
-use super::{ShellCommand, bounded, strip_control};
+use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, strip_control};
 use crate::marks::reason;
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
@@ -189,8 +189,10 @@ pub fn read_kubeconfig(
 ) -> anyhow::Result<(Kubeconfig, Clashes)> {
     let read = |path: &PathBuf| {
         let shown = tilde(path, home);
-        let config =
-            Kubeconfig::read_from(path).with_context(|| format!("could not read {shown}"))?;
+        // kube panics on some broken text; the task that connects would end without an answer.
+        let config = catch_unwind(|| Kubeconfig::read_from(path))
+            .map_err(|_| anyhow!(BROKEN_KUBECONFIG))?
+            .with_context(|| format!("could not read {shown}"))?;
         Ok((shown, config))
     };
     let mut seen = HashSet::new();
@@ -525,6 +527,19 @@ mod tests {
         let refused = read_added(&file).err();
         std::fs::remove_file(file).unwrap();
         assert_eq!(refused.as_deref(), Some("is not valid YAML"));
+    }
+
+    #[test]
+    fn an_own_kubeconfig_that_kube_panics_on_reads_as_a_broken_one() {
+        let file = scratch("own-half.yaml", "");
+        std::fs::write(&file, [0xff, 0xfe, b'A']).unwrap();
+        let read = std::panic::catch_unwind(|| read_kubeconfig(&[minimal(), file.clone()], None));
+        std::fs::remove_file(file).unwrap();
+        let err = read.expect("the panic of kube is caught").unwrap_err();
+        assert_eq!(
+            crate::k8s::error_text(&err),
+            "the kubeconfig is not valid YAML; check it with `kubectl config view`"
+        );
     }
 
     #[test]

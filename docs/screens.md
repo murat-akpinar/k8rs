@@ -6543,6 +6543,19 @@ context "prod" is not in ~/clusters/izmir.yaml
   Check yourself:  kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts
 ```
 
+A kubeconfig that cannot be used says which part is broken, and never repeats a line of a file, nor the path of a certificate or key: it can be one of a private key, or a key that was written where a path belongs. At start the sentence goes to stderr after `k8rs: `; with k8rs open the same block has it. One sentence each:
+
+```text
+the kubeconfig is not valid YAML; check it with `kubectl config view`
+the certificate-authority in the kubeconfig is not valid PEM text
+the client certificate or the client key is not valid PEM text
+the file of client-key in the kubeconfig could not be read (no such file or directory)
+client-key-data in the kubeconfig is not valid base64
+the kubeconfig has no client-key
+```
+
+The last three are said of `client-certificate` and the first two of them of `certificate-authority` too.
+
 ### Terminal too small
 
 Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward, the path of a kubeconfig file) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.

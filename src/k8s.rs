@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use ratatui::text::Span;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
 use crate::login::{self, Gate};
+use crate::marks::reason;
 use crate::rules::{Severity, pod_findings};
 
 mod access;
@@ -319,6 +321,9 @@ fn is_auth(err: &anyhow::Error) -> bool {
 // The parser's own text can quote a value of the object, for example an env value.
 const NOT_UNDERSTOOD: &str = "the answer was not understood";
 
+const BROKEN_KUBECONFIG: &str =
+    "the kubeconfig is not valid YAML; check it with `kubectl config view`";
+
 // --- START FEATURE: safe-error-text ---
 // kube errors can carry an exec plugin's whole stdout (tokens) or a raw proxy/HTML body;
 // auth failures get a fixed sentence, everything else is stripped and bounded.
@@ -327,10 +332,13 @@ pub fn error_text(err: &anyhow::Error) -> String {
         return "authentication with the kubeconfig's credentials failed".into();
     }
     if is_kubeconfig_parse(err) {
-        return "the kubeconfig is not valid YAML; check it with `kubectl config view`".into();
+        return BROKEN_KUBECONFIG.into();
     }
     if is_answer_parse(err) {
         return NOT_UNDERSTOOD.into();
+    }
+    if let Some(text) = err.chain().find_map(broken_credential) {
+        return text;
     }
     let mut causes = err.chain().filter_map(|e| e.downcast_ref());
     if let Some(text) = causes.find_map(unsupported_proxy) {
@@ -399,6 +407,39 @@ fn is_kubeconfig_parse(err: &anyhow::Error) -> bool {
             e.downcast_ref::<kube::config::KubeconfigError>(),
             Some(kube::config::KubeconfigError::Parse(_))
         )
+    })
+}
+
+// kube's own text repeats what stands in the file or the field: a line of a private key, or a key
+// that was written where a path belongs. So neither the text nor the path is shown.
+fn broken_credential(err: &(dyn Error + 'static)) -> Option<String> {
+    use kube::client::RustlsTlsError::InvalidIdentityPem;
+    use kube::config::KubeconfigError::{
+        LoadCertificateAuthority, LoadClientCertificate, LoadClientKey, ParseCertificates,
+    };
+    if let Some(InvalidIdentityPem(_)) = err.downcast_ref() {
+        return Some("the client certificate or the client key is not valid PEM text".into());
+    }
+    let (field, cause): (_, &dyn Error) = match err.downcast_ref()? {
+        ParseCertificates(_) => {
+            return Some(
+                "the certificate-authority in the kubeconfig is not valid PEM text".into(),
+            );
+        }
+        LoadCertificateAuthority(cause) => ("certificate-authority", cause),
+        LoadClientCertificate(cause) => ("client-certificate", cause),
+        LoadClientKey(cause) => ("client-key", cause),
+        _ => return None,
+    };
+    Some(match cause.source() {
+        None => format!("the kubeconfig has no {field}"),
+        Some(cause) => match cause.downcast_ref() {
+            Some(io) => format!(
+                "the file of {field} in the kubeconfig could not be read ({})",
+                reason(io)
+            ),
+            None => format!("{field}-data in the kubeconfig is not valid base64"),
+        },
     })
 }
 
@@ -1492,6 +1533,85 @@ pub(crate) mod tests {
             !text.contains("s3cretvalue") && !text.contains("kubectl"),
             "{text}"
         );
+    }
+
+    // What stands before a blank line is a header to the parser, and its error repeats it.
+    #[test]
+    fn a_broken_certificate_authority_is_told_without_a_line_of_the_key_in_it() {
+        let text = admin_config("https://a:6443", ", certificate-authority: ca.pem");
+        let file = AddedFile::new("broken-ca", &text);
+        let ca = "-----BEGIN PRIVATE KEY-----\nMadeUpKeyLine\n\nrest\n-----END PRIVATE KEY-----\n";
+        std::fs::write(file.0.with_file_name("ca.pem"), ca).unwrap();
+        let text = file.target("admin").err().unwrap().message();
+        assert_eq!(
+            text,
+            "the certificate-authority in the kubeconfig is not valid PEM text"
+        );
+    }
+
+    // The parser takes a key on one line for the name of a section, and its error repeats it as
+    // numbers.
+    #[test]
+    fn a_broken_client_key_is_told_without_the_key() {
+        let config = admin_config("https://a:6443", "").replace(
+            "user: {}",
+            "user: {client-certificate: cert.pem, client-key: key.pem}",
+        );
+        let file = AddedFile::new("broken-key", &config);
+        let beside = |name| file.0.with_file_name(name);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let open = "-----BEGIN PRIVATE KEY----- MadeUpKeyLine\n";
+        let whole = "-----BEGIN PRIVATE KEY----- MadeUpKeyLine -----END PRIVATE KEY-----\n";
+        for (cert, key) in [("", open), (whole, "")] {
+            std::fs::write(beside("cert.pem"), cert).unwrap();
+            std::fs::write(beside("key.pem"), key).unwrap();
+            let err = build_cluster(found(file.target("admin"))).err().unwrap();
+            let expected = "the client certificate or the client key is not valid PEM text";
+            let failure = Failure::from_error(&err);
+            assert_eq!(failure.text, expected);
+            assert_eq!(failure.kind, ApiFailure::Other(expected.into()));
+        }
+    }
+
+    // A key written in the field for a path: the error of the read repeats the path.
+    #[test]
+    fn a_key_in_the_place_of_a_path_is_not_told() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let told = |cluster: &str, user: &str| {
+            let config = admin_config("https://a:6443", cluster)
+                .replace("user: {}", &format!("user: {{{user}}}"));
+            let file = AddedFile::new("key-as-path", &config);
+            let built = file.target("admin").and_then(|t| Ok(build_cluster(t)?));
+            let SetupError::Other(err) = built.err().unwrap() else {
+                panic!("another error");
+            };
+            let failure = Failure::from_error(&err);
+            assert_eq!(failure.kind, ApiFailure::Other(failure.text.clone()));
+            failure.text
+        };
+        let expected = |field: &str| {
+            format!(
+                "the file of {field} in the kubeconfig could not be read (no such file or directory)"
+            )
+        };
+        let ca = told(", certificate-authority: TWFkZVVwS2V5", "");
+        assert_eq!(ca, expected("certificate-authority"));
+        let cert = told("", "client-certificate: TWFkZVVwS2V5, client-key: k");
+        assert_eq!(cert, expected("client-certificate"));
+        let key =
+            r#"client-certificate-data: "", client-key: "-----BEGIN PRIVATE KEY-----\nMadeUp""#;
+        assert_eq!(told("", key), expected("client-key"));
+
+        // The parser's text has a character of the key.
+        let data = "client-certificate-data: '', client-key-data: 'TWFkZR=='";
+        assert_eq!(
+            told("", data),
+            "client-key-data in the kubeconfig is not valid base64"
+        );
+        let missing = "client-certificate-data: ''";
+        assert_eq!(told("", missing), "the kubeconfig has no client-key");
     }
 
     #[test]

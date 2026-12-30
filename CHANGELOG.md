@@ -356,6 +356,7 @@
 - Name the context of every write that was left when k8rs ends
 - Offer p and r in the log view as the pod is now
 - Say that the pod was made again when its log ends
+- Show nothing of a key when a certificate or the kubeconfig is broken
 
 ### Maintenance
 
