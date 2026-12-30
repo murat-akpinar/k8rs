@@ -90,6 +90,16 @@ pub fn told_target(raw: &str) -> String {
     told_apart(raw, &[' ', ',', '"', '/', ':'])
 }
 
+// The same for a kind or a resource, which its group follows: `Bucket.example.io`.
+pub fn told_before_group(raw: &str) -> String {
+    told_apart(raw, &[' ', ',', '"', '/', ':', '.'])
+}
+
+// The same for a path before its target, as in `/api → web:80`. A comma is common in a pattern.
+pub fn told_path(raw: &str) -> String {
+    told_apart(raw, &[' ', '"', '→'])
+}
+
 fn told_apart(raw: &str, separators: &[char]) -> String {
     // A space at an end is written out, so it separates nothing.
     if !raw.trim_matches(' ').contains(separators) {

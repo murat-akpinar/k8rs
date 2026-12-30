@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::hash::Hash;
 
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
@@ -21,8 +22,8 @@ use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
 use super::services::{MAX_SELECTOR_LABELS, NONE, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, raw_class, storage};
-use super::{bounded, cut_text};
-use crate::audit::{told_name, told_part, told_target};
+use super::{cut_text, strip_control};
+use crate::audit::{told_before_group, told_name, told_part, told_target};
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
 use crate::ui::{fit_text, format_age};
@@ -588,7 +589,7 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
         "Pods that run as it get no API token, unless the pod asks for one."
     };
     let pull = obj.image_pull_secrets.iter().flatten();
-    let pull = list(pull.map(|s| told_name(&s.name)));
+    let pull = list(pull.map(|s| told_or_none(&s.name)));
     let secrets = match obj.secrets.as_ref().map_or(0, Vec::len) {
         0 => "none".into(),
         n => n.to_string(),
@@ -599,6 +600,14 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
             fact("Pull secrets", &fact_text(&pull, "none")),
             fact("Secrets", &secrets),
         ],
+    }
+}
+
+// For a list that reads `none` when it is empty.
+fn told_or_none(raw: &str) -> String {
+    match raw {
+        "none" => "\"none\"".into(),
+        raw => told_part(raw),
     }
 }
 
@@ -617,12 +626,13 @@ fn has_open_quote(text: &str) -> bool {
 
 // A name that `told_part` put in quotes keeps its closing one, or the text after it would read as
 // quoted and the next quoted name as ours.
-fn fit_item(item: &str) -> String {
-    let cut = fit_text(item, LIST_MAX);
-    if cut == item || !has_open_quote(&cut) {
+pub(crate) fn fit_item(item: &str, max: usize) -> String {
+    let item = &strip_control(item);
+    let cut = fit_text(item, max);
+    if cut == *item || !has_open_quote(&cut) {
         return cut;
     }
-    let shorter = fit_text(item, LIST_MAX - 1);
+    let shorter = fit_text(item, max - 1);
     match has_open_quote(&shorter) {
         true => shorter + "\"",
         false => shorter,
@@ -633,7 +643,7 @@ fn fit_item(item: &str) -> String {
 pub(super) fn list(items: impl Iterator<Item = String>) -> String {
     let mut out = String::new();
     for item in items {
-        let item = fit_item(&bounded(&item));
+        let item = fit_item(&item, LIST_MAX);
         if out.is_empty() {
             out = item;
         } else if out.chars().count() + item.chars().count() > LIST_MAX {
@@ -654,32 +664,31 @@ fn distinct(items: Option<&Vec<String>>) -> Vec<&str> {
 }
 
 // As `kubectl describe role` names it: `deployments.apps/scale`; only `*` alone is put in words.
-fn resource_text(group: &str, resource: &str) -> String {
-    match (resource, group) {
-        ("*", "*") => return "every resource".into(),
-        ("*", "") => return "every resource in the core group".into(),
-        ("*", _) => return format!("every resource in {group}"),
-        (_, "") => return resource.into(),
-        _ => {}
-    }
-    match resource.split_once('/') {
-        Some((base, part)) => format!("{base}.{group}/{part}"),
-        None => format!("{resource}.{group}"),
+fn resource_text(group: &str, (base, part): &ToldResource) -> String {
+    match (base.as_str(), part.as_str(), group) {
+        ("*", "", "*") => "every resource".into(),
+        ("*", "", "") => "every resource in the core group".into(),
+        ("*", "", _) => format!("every resource in {group}"),
+        (_, _, "") => format!("{base}{part}"),
+        _ => format!("{base}.{group}{part}"),
     }
 }
 
 // Distinct as told, too: long names can be cut to the same text.
-fn told_distinct(items: Option<&Vec<String>>, tell: fn(&str) -> String) -> Vec<String> {
+fn told_distinct<T: Clone + Eq + Hash>(items: Option<&Vec<String>>, tell: fn(&str) -> T) -> Vec<T> {
     let mut seen = HashSet::new();
     let told = distinct(items).into_iter().map(tell);
     told.filter(|name| seen.insert(name.clone())).collect()
 }
 
-// Each side of the `/` on its own: `resource_text` puts the group between them.
-fn told_resource(raw: &str) -> String {
-    match raw.split_once('/') {
-        Some((base, part)) => format!("{}/{}", told_part(base), told_part(part)),
-        None => told_part(raw),
+// `pods` and `/log`, or nothing: `resource_text` puts the group between them.
+type ToldResource = (String, String);
+
+// Without a base it is no part of a resource: `/healthz` would read as a URL.
+fn told_resource(raw: &str) -> ToldResource {
+    match raw.split_once('/').filter(|(base, _)| !base.is_empty()) {
+        Some((base, part)) => (told_before_group(base), format!("/{}", told_part(part))),
+        None => (told_before_group(raw), String::new()),
     }
 }
 
@@ -694,9 +703,14 @@ fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
 }
 
 fn url_text(url: &str) -> String {
-    match url {
-        "*" => "every URL".into(),
-        url => told_part(url),
+    if url == "*" {
+        return "every URL".into();
+    }
+    let told = told_part(url);
+    // Without the word it would read as a resource, also in quotes.
+    match told.starts_with('/') {
+        true => told,
+        false => format!("URL {told}"),
     }
 }
 
@@ -750,13 +764,13 @@ pub(super) fn role(rules: &[PolicyRule]) -> Summary {
 
 fn account_text(subject: &Subject) -> String {
     match subject.namespace.as_deref() {
-        Some(namespace) => format!("{}/{}", told_name(namespace), told_name(&subject.name)),
-        None => told_name(&subject.name),
+        Some(namespace) => format!("{}/{}", told_target(namespace), told_target(&subject.name)),
+        None => told_target(&subject.name),
     }
 }
 
 fn subject_text(subject: &Subject) -> String {
-    let name = told_name(&subject.name);
+    let name = told_part(&subject.name);
     match subject.kind.as_str() {
         "ServiceAccount" => account_text(subject),
         "User" => format!("user {name}"),
@@ -766,8 +780,8 @@ fn subject_text(subject: &Subject) -> String {
 }
 
 pub(super) fn role_binding(subjects: &[Subject], role: &RoleRef, reach: &str) -> Summary {
-    let short = |text: &str| fit_text(&bounded(text), LIST_MAX);
-    let role_name = told_name(&role.name);
+    let short = |text: &str| fit_item(text, LIST_MAX);
+    let role_name = told_part(&role.name);
     let given = short(&format!("{} {role_name}", role.kind));
     let gives = format!("what {given} allows, {reach}.");
     let text = match subjects {
@@ -785,7 +799,7 @@ pub(super) fn role_binding(subjects: &[Subject], role: &RoleRef, reach: &str) ->
         let of_kind = subjects.iter().filter(|s| s.kind == kind).map(text);
         fact(label, &fact_text(&list(of_kind), "none"))
     };
-    let name = |s: &Subject| told_name(&s.name);
+    let name = |s: &Subject| told_or_none(&s.name);
     Summary {
         sentence: sentence(&text),
         facts: vec![
@@ -1326,7 +1340,7 @@ mod tests {
                 "leases.coordination.k8s.io",
             ),
         ] {
-            assert_eq!(resource_text(group, resource), want);
+            assert_eq!(resource_text(group, &told_resource(resource)), want);
         }
         let all = json!({"rules": [rule(&["*"], &["*"], &["get", "*"])]});
         assert_eq!(
@@ -1347,7 +1361,7 @@ mod tests {
         );
         assert_eq!(
             of(json!({"nonResourceURLs": [star], "verbs": ["get"]})),
-            r"Allows get on *\u{200b}."
+            r"Allows get on URL *\u{200b}."
         );
     }
 
@@ -1371,7 +1385,7 @@ mod tests {
         );
         assert_eq!(
             of(json!({"nonResourceURLs": ["every URL", "/a,/b"], "verbs": ["get"]})),
-            r#"Allows get on "every URL", "/a,/b"."#
+            r#"Allows get on URL "every URL", URL "/a,/b"."#
         );
     }
 
@@ -1419,15 +1433,115 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_a_binding_cannot_imitate_a_list_or_a_sentence() {
+        let of = |subjects: Value, role: &str| {
+            lines::<RoleBindingRow>(json!({"subjects": subjects,
+                "roleRef": {"kind": "Role", "name": role}}))
+        };
+        let user = |name: &str| json!({"kind": "User", "name": name});
+        let group = |name: &str| json!({"kind": "Group", "name": name});
+        let told = of(json!([user("jane and 2 more"), user("jane, bob")]), "r");
+        assert_eq!(
+            told[0],
+            r#"user "jane and 2 more" and 1 more get what Role r allows, in this namespace only."#
+        );
+        assert_eq!(told[3], r#"Users: "jane and 2 more", "jane, bob""#);
+        let told = of(
+            json!([group("Domain Admins"), group("devs")]),
+            "a allows, b",
+        );
+        assert_eq!(
+            told[0],
+            r#"group "Domain Admins" and 1 more get what Role "a allows, b" allows, in this namespace only."#
+        );
+        assert_eq!(told[1], r#"Role: Role/"a allows, b""#);
+        assert_eq!(told[4], r#"Groups: "Domain Admins", devs"#);
+        let account = json!([{"kind": "ServiceAccount", "name": "a", "namespace": "x/y, lab"}]);
+        assert_eq!(of(account, "r")[2], r#"Service accounts: "x/y, lab"/a"#);
+        let long = of(json!([user(&format!("a {}", "b".repeat(500)))]), "r");
+        assert!(
+            long[0].contains("…\" gets what Role r allows"),
+            "{}",
+            long[0]
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_our_word_for_an_empty_list_is_in_quotes() {
+        let subjects = json!([{"kind": "User", "name": "none"}, {"kind": "Group", "name": "none"}]);
+        let told = lines::<RoleBindingRow>(json!({"subjects": subjects,
+            "roleRef": {"kind": "Role", "name": "r"}}));
+        assert_eq!(told[3..], [r#"Users: "none""#, r#"Groups: "none""#]);
+        let secrets = json!({"imagePullSecrets": [{"name": "none"}]});
+        assert_eq!(
+            lines::<ServiceAccountRow>(secrets)[1],
+            r#"Pull secrets: "none""#
+        );
+    }
+
+    #[test]
+    fn a_pull_secret_cannot_imitate_a_second_one() {
+        let secrets = json!({"imagePullSecrets": [{"name": "a, b"}, {"name": "c"}]});
+        assert_eq!(
+            lines::<ServiceAccountRow>(secrets)[1],
+            r#"Pull secrets: "a, b", c"#
+        );
+    }
+
+    #[test]
+    fn a_resource_cannot_imitate_one_of_another_group_or_a_url() {
+        let of = |rule: Value| says::<ClusterRoleRow>(json!({"rules": [rule]}));
+        assert_eq!(
+            of(rule(&["", "b"], &["deployments.apps", "a.b/c"], &["get"])),
+            r#"Allows get on "deployments.apps", "deployments.apps".b, "a.b"/c, "a.b".b/c."#
+        );
+        assert_eq!(
+            of(rule(&["", "apps"], &["/healthz"], &["get"])),
+            r#"Allows get on "/healthz", "/healthz".apps."#
+        );
+        assert_eq!(
+            of(json!({"nonResourceURLs": ["secrets", "/healthz"], "verbs": ["get"]})),
+            "Allows get on URL secrets, /healthz."
+        );
+        let two = json!({"rules": [rule(&[""], &["/a b"], &["get"]),
+            {"nonResourceURLs": ["/a b"], "verbs": ["get"]}]});
+        assert_eq!(
+            says::<ClusterRoleRow>(two),
+            r#"Its 2 rules cover "/a b", URL "/a b"."#
+        );
+    }
+
+    #[test]
+    fn backends_of_two_groups_are_two() {
+        let path = |group: &str, kind: &str| {
+            json!({"backend": {"resource":
+            {"apiGroup": group, "kind": kind, "name": "a"}}})
+        };
+        let paths = [
+            path("a.io", "Bucket"),
+            path("b.io", "Bucket"),
+            path("", "Bucket.a.io"),
+        ];
+        let ingress = json!({"spec": {"rules": [{"http": {"paths": paths}}]}});
+        assert_eq!(
+            lines::<IngressRow>(ingress)[3],
+            r#"Sends to: Bucket.a.io/a, Bucket.b.io/a, "Bucket.a.io"/a"#
+        );
+    }
+
+    #[test]
     fn a_backend_of_an_ingress_cannot_imitate_a_list() {
         let backend = |name: &str| {
             json!({"spec": {"defaultBackend": {"resource":
             {"apiGroup": "example.io", "kind": "Bucket", "name": name}}}})
         };
         let sends_to = |name: &str| lines::<IngressRow>(backend(name)).remove(3);
-        assert_eq!(sends_to("a"), "Sends to: Bucket/a");
-        assert_eq!(sends_to("a, web:80"), r#"Sends to: Bucket/"a, web:80""#);
-        assert_eq!(sends_to(" a"), r"Sends to: Bucket/\u{20}a");
+        assert_eq!(sends_to("a"), "Sends to: Bucket.example.io/a");
+        assert_eq!(
+            sends_to("a, web:80"),
+            r#"Sends to: Bucket.example.io/"a, web:80""#
+        );
+        assert_eq!(sends_to(" a"), r"Sends to: Bucket.example.io/\u{20}a");
     }
 
     #[test]

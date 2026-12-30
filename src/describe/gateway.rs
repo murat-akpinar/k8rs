@@ -8,10 +8,11 @@ use super::workloads::{
     MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, selects_all, wrap_rule,
 };
 use super::{Describe, NONE, Row, Section, row, selector_text};
-use crate::audit::told_name;
+use crate::audit::{told_name, told_part, told_path};
 use crate::k8s::{
-    Condition, ConditionHealth, GatewayKind, MAX_LISTENERS, addresses, conditions, cut_text,
-    hostnames, items, listener_text, parameters, parents, target_text, target_weight, text_at,
+    Condition, ConditionHealth, GatewayKind, MAX_ERROR_CHARS, MAX_LISTENERS, addresses, conditions,
+    cut_text, fit_item, hostnames, items, listener_text, parameters, parents, target_text,
+    target_weight, text_at,
 };
 
 fn condition_text(c: &Condition, width: usize) -> String {
@@ -158,16 +159,16 @@ fn parent_rows(obj: &DynamicObject) -> Vec<Row> {
 // Only the names of the headers and query parameters: a value can be a token (security.md).
 fn match_text(rule_match: &Value) -> String {
     let method = text_at(rule_match, "/method").map(|m| format!("{m} "));
-    let path = text_at(rule_match, "/path/value").unwrap_or("/");
+    let path = told_path(text_at(rule_match, "/path/value").unwrap_or("/"));
     let path = match text_at(rule_match, "/path/type").unwrap_or("PathPrefix") {
         "Exact" => format!("exactly {path}"),
         "RegularExpression" => format!("matching {path}"),
         _ => format!("{path} and below"),
     };
     let named = |key: &str, word: &str| {
-        let names: Vec<&str> = items(rule_match, key)
+        let names: Vec<String> = items(rule_match, key)
             .iter()
-            .filter_map(|p| text_at(p, "/name"))
+            .filter_map(|p| text_at(p, "/name").map(told_part))
             .collect();
         if names.is_empty() {
             String::new()
@@ -215,8 +216,13 @@ fn rule_rows(rule: &Value, namespace: &str) -> Vec<Row> {
     } else {
         matches
     };
-    let line =
-        |m: &Value| wrapped(&format!("{} → {to}", cut_text(&match_text(m)))).collect::<Vec<Row>>();
+    let line = |m: &Value| {
+        wrapped(&format!(
+            "{} → {to}",
+            fit_item(&match_text(m), MAX_ERROR_CHARS)
+        ))
+        .collect::<Vec<Row>>()
+    };
     matches.iter().flat_map(line).collect()
 }
 

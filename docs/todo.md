@@ -4279,13 +4279,22 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
     - TARGETS of an HPA stays as kubectl prints it, as for a hidden character; the fact `Metrics` and the describe row have the quotes.
     - The API server takes the metric `cpu: 10%/50%, memory` (server dry-run on `kind-k8rs`, 2026-12-30).
 
-- [ ] The other names of a role, a binding, a route and an Ingress cannot imitate one another
+- [x] The other names of a role, a binding, a route and an Ingress cannot imitate one another
   - Why: `Users`, `Groups` and `Pull secrets` (`role_binding`, `service_account` in `src/k8s/summary.rs`) join names with `, ` as they are, so the one user `jane, bob` reads as two, and a user `jane and 2 more` as three. Read in the code while building the box above, not tried on a server.
   - Also a resource with a dot in the core group: `deployments.apps` in `""` allows nothing real and reads as the Deployments of `apps`; `kubectl describe role` shows the same.
   - Also, from the security review of the box above (read in the code, no server tried): the URL `secrets` of a ClusterRole reads as the resource, and the resource `/healthz` as the URL (`url_text`); `Bucket/a` of the group `a.io` and of `b.io` read the same, and `Sends to` shows them as one (`backend_text`, `src/describe/workloads.rs`; `target_text` does show the group); a path `/a → web:80, x` of an Ingress or a route reads as one more target in the describe view (`rule_lines`, `match_text`)
   - Ask before the code: a real group can have a space (`Domain Admins`), so it would be shown in quotes
   - Uses: `told_part` (`src/audit.rs`)
   - Acceptance: a failing test first for each; ordinary names stay as they are; `docs/screens.md` says it
+  - security-reviewer
+  - Decided 2026-12-30: quotes everywhere, also for a group with a space (user). Decided while building, user to review: `URL secrets` for a URL without `/`; the group of a resource backend is shown (`Bucket.example.io/a`); a path is quoted for a space, a `"` or a `→` but not for a comma, which patterns have.
+  - The API server takes all of these names (server dry-run on `kind-k8rs`, 2026-12-30), but not such a Secret in the TLS of an Ingress nor an `Exact` or `PathPrefix` path of a route.
+
+- [ ] A kind with a dot cannot imitate the group of a parameter, a target or an object
+  - Why: from the security review of the box above, read in the code and not tried: `raw_parameters` (`src/k8s/ingresses.rs`) and `parameters` (`src/k8s/gateway.rs`) join kind, group and name before `told_name`, so the kind `Bucket.a.io` without a group and `Bucket` of the group `a.io` both read `Bucket.a.io/x`. The same join: the target of an HPA (`src/k8s/summary.rs`, `src/describe/workloads.rs`), the claim of a volume and the object of an event (`src/k8s/summary.rs`).
+  - First: a server dry-run for each; one that the API server refuses is left as it is
+  - Uses: `told_before_group`, `told_target` (`src/audit.rs`)
+  - Acceptance: a failing test first for each that is taken; ordinary names stay as they are; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] Every value of a describe view and every cell but the name is cut with a mark

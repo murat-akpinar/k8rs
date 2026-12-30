@@ -148,6 +148,48 @@ fn a_certificate_or_target_cannot_imitate_another_one() {
 }
 
 #[test]
+fn a_path_of_a_route_cannot_imitate_a_target() {
+    let text = |path: &str| {
+        let of = json!([{"path": {"type": "RegularExpression", "value": path}}]);
+        let spec = json!({"rules": [{"matches": of,
+            "backendRefs": [{"name": "real", "port": 80}]}]});
+        let d = describe_gateway_api(GatewayKind::Route, &object(spec, json!({})), &[], now());
+        let rows = section_of(&d, "Rules");
+        let all: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+        all.join(" ")
+    };
+    assert_eq!(
+        text("/a → web:80, x"),
+        r#"matching "/a → web:80, x" → real:80"#
+    );
+    assert_eq!(text("/v[0-9]{1,2}"), "matching /v[0-9]{1,2} → real:80");
+    let long = text(&format!("/a {}", "b".repeat(500)));
+    assert!(long.ends_with("…\" → real:80"), "{long}");
+}
+
+#[test]
+fn a_quoted_name_that_fits_in_a_line_is_not_broken() {
+    for n in 30..=43 {
+        let path = format!("/a{} /b and below → evil:80", "x".repeat(n));
+        let rule = json!({"matches": [{"path": {"type": "RegularExpression", "value": path}}],
+            "backendRefs": [{"name": "real", "port": 80}]});
+        let all: Vec<String> = rule_rows(&rule, "lab").into_iter().map(|r| r.1).collect();
+        let whole = format!("\"{path}\"");
+        assert!(all.iter().any(|l| l.contains(&whole)), "{all:?}");
+        assert!(all.last().unwrap().ends_with("real:80"), "{all:?}");
+    }
+}
+
+#[test]
+fn a_name_in_a_match_reaches_the_screen_without_control_characters() {
+    let named = json!([{"name": "a\u{1b}[2J\u{202e}b", "value": "v"}]);
+    let rule =
+        json!({"matches": [{"method": "GET\u{1b}", "headers": named, "queryParams": named}]});
+    let all: String = rule_rows(&rule, "lab").into_iter().map(|r| r.1).collect();
+    assert!(!all.contains(['\u{1b}', '\u{202e}']), "{all:?}");
+}
+
+#[test]
 fn a_target_of_another_group_says_so_in_its_rule() {
     let targets = json!([{"group": "example.io", "kind": "Service", "name": "web", "port": 80},
         {"group": "example.io", "name": "bare", "namespace": "lab", "port": 80},

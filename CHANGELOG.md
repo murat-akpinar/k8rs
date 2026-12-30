@@ -339,6 +339,7 @@
 - Write the API group of a route parent that is not of the Gateway API
 - Show the start of a long image name in the key of going back
 - Put a name in quotes when it could be read as a wildcard or a list
+- Put the other names of a binding, a role, a route and an Ingress in quotes when they mislead
 
 ### Maintenance
 

@@ -875,6 +875,28 @@ fn an_ingress_describe_names_hosts_tls_and_each_backend_form() {
     }
 }
 
+#[test]
+fn a_path_of_an_ingress_cannot_imitate_a_target() {
+    let line = |path: &str| {
+        let backend = json!({"service": {"name": "real", "port": {"number": 80}}});
+        let paths = json!([{"path": path, "backend": backend}]);
+        let ing = from_value(json!({"metadata": {"name": "i"},
+            "spec": {"rules": [{"host": "a.example", "http": {"paths": paths}}]}}));
+        describe_ingress(&ing.unwrap(), &[], now()).sections[1].1[0]
+            .1
+            .clone()
+    };
+    assert_eq!(
+        line("/a → web:80, x"),
+        r#"  a.example"/a → web:80, x" → real:80"#
+    );
+    assert_eq!(line("/a→web:80"), r#"  a.example"/a→web:80" → real:80"#);
+    assert_eq!(line("/v[0-9]{1,2}"), "  a.example/v[0-9]{1,2} → real:80");
+    let long = line(&format!("/a → web:80, {}", "x".repeat(500)));
+    assert!(long.ends_with("…\" → real:80"), "{long}");
+    assert!(long.chars().count() <= 400, "{long}");
+}
+
 fn policy_sections(spec: Value) -> Vec<(String, Vec<String>)> {
     let np = from_value(json!({"metadata": {"name": "p", "namespace": "lab"}, "spec": spec}));
     let view = describe_network_policy(&np.unwrap(), &[], now());

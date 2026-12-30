@@ -17,10 +17,10 @@ use super::{
     mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
 use crate::app::hard_wrap;
-use crate::audit::{told_name, told_part, told_target};
+use crate::audit::{told_before_group, told_name, told_part, told_path, told_target};
 use crate::k8s::{
-    ConfigMapKeys, IngressRow, KindRow, PvcRow, bytes_text, cut_text, external_ip_text,
-    message_text, raw_class, strip_control,
+    ConfigMapKeys, IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, bytes_text, cut_text,
+    external_ip_text, fit_item, message_text, raw_class, strip_control,
 };
 use crate::ui::fit_text;
 use crate::yaml::Shown;
@@ -624,14 +624,19 @@ pub(crate) fn backend_text(backend: &IngressBackend) -> String {
     }
     let resource = backend.resource.as_ref();
     let told = |r: &TypedLocalObjectReference| {
+        let group = r.api_group.as_deref().filter(|g| !g.is_empty());
+        let group = group.map(|g| format!(".{}", told_target(g)));
         cut_text(&format!(
-            "{}/{}",
-            told_target(&r.kind),
+            "{}{}/{}",
+            told_before_group(&r.kind),
+            group.unwrap_or_default(),
             told_target(&r.name)
         ))
     };
     resource.map_or_else(|| NONE.into(), told)
 }
+
+const INDENT: &str = "  ";
 
 fn rule_lines(rule: &IngressRule) -> Vec<Row> {
     let host = rule.host.as_deref().filter(|h| !h.is_empty());
@@ -639,11 +644,12 @@ fn rule_lines(rule: &IngressRule) -> Vec<Row> {
     let paths = rule.http.iter().flat_map(|http| &http.paths);
     paths
         .map(|p| {
-            let path = p.path.as_deref().unwrap_or_default();
-            row(
-                "",
-                &format!("  {host}{path} → {}", backend_text(&p.backend)),
-            )
+            let path = told_path(p.path.as_deref().unwrap_or_default());
+            let to = format!(" → {}", backend_text(&p.backend));
+            // A long path is cut itself: `row` would cut its closing quote and the target away.
+            let room = MAX_ERROR_CHARS.saturating_sub(INDENT.len() + to.chars().count());
+            let from = fit_item(&format!("{host}{path}"), room.max(MAX_ERROR_CHARS / 2));
+            row("", &format!("{INDENT}{from}{to}"))
         })
         .collect()
 }
@@ -736,10 +742,19 @@ fn cells(text: &str) -> usize {
 
 // Breaks at spaces, or inside a word that is longer than a line; `width` counts cells.
 pub(crate) fn wrap(text: &str, indent: &str, deeper: &str, width: usize) -> Vec<String> {
+    wrap_words(text.split(' '), indent, deeper, width)
+}
+
+fn wrap_words<'a>(
+    words: impl Iterator<Item = &'a str>,
+    indent: &str,
+    deeper: &str,
+    width: usize,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = indent.to_owned();
     let mut fresh = true;
-    for word in text.split(' ') {
+    for word in words {
         if !fresh && cells(&line) + 1 + cells(word) > width {
             lines.push(std::mem::replace(&mut line, deeper.to_owned()));
             fresh = true;
@@ -762,7 +777,16 @@ pub(crate) fn wrap(text: &str, indent: &str, deeper: &str, width: usize) -> Vec<
 
 // A rule goes on in deeper lines instead of losing its end, where the ports are.
 pub(super) fn wrap_rule(text: &str) -> Vec<String> {
-    wrap(text, "  ", "    ", RULE_WIDTH)
+    let (mut quoted, mut escaped) = (false, false);
+    // A name in quotes is one word: broken at a space, its end would read as a rule of its own.
+    // One longer than a line is still broken by width; only the deeper lines tell it then.
+    let words = text.split(move |c| {
+        let plain = !std::mem::replace(&mut escaped, false);
+        escaped = quoted && plain && c == '\\';
+        quoted ^= plain && c == '"';
+        c == ' ' && !quoted
+    });
+    wrap_words(words, "  ", "    ", RULE_WIDTH)
 }
 
 // One free row that goes on in deeper lines; they stay one row, so they keep its mark's colour.
