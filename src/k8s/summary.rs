@@ -22,7 +22,7 @@ use super::kinds::{KindRow, Mark};
 use super::services::{MAX_SELECTOR_LABELS, NONE, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, raw_class, storage};
 use super::{bounded, cut_text};
-use crate::audit::told_name;
+use crate::audit::{told_name, told_part, told_target};
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
 use crate::ui::{fit_text, format_age};
@@ -303,7 +303,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
         sentence: sentence(&text),
         facts: vec![
             fact("Target", &told_name(&target)),
-            fact("Metrics", &targets_text(obj, told_name)),
+            fact("Metrics", &targets_text(obj, told_part)),
             fact("Pods", &format!("{now} now · {min} to {max}")),
         ],
     }
@@ -403,7 +403,6 @@ pub(super) fn ingress(obj: &Ingress, row: &IngressRow) -> Summary {
         .chain(paths)
         .map(backend_text)
         .filter(|text| seen.insert(text.clone()))
-        .map(|text| told_name(&text))
         .collect();
     let tls = spec.and_then(|s| s.tls.as_deref()).unwrap_or_default();
     let secrets: Vec<&str> = tls
@@ -603,11 +602,38 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
     }
 }
 
+fn has_open_quote(text: &str) -> bool {
+    let mut open = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if open => drop(chars.next()),
+            '"' => open = !open,
+            _ => {}
+        }
+    }
+    open
+}
+
+// A name that `told_part` put in quotes keeps its closing one, or the text after it would read as
+// quoted and the next quoted name as ours.
+fn fit_item(item: &str) -> String {
+    let cut = fit_text(item, LIST_MAX);
+    if cut == item || !has_open_quote(&cut) {
+        return cut;
+    }
+    let shorter = fit_text(item, LIST_MAX - 1);
+    match has_open_quote(&shorter) {
+        true => shorter + "\"",
+        false => shorter,
+    }
+}
+
 // Stops at `LIST_MAX` and says so with `…`, so a huge list costs no more than its shown part.
 pub(super) fn list(items: impl Iterator<Item = String>) -> String {
     let mut out = String::new();
     for item in items {
-        let item = fit_text(&bounded(&item), LIST_MAX);
+        let item = fit_item(&bounded(&item));
         if out.is_empty() {
             out = item;
         } else if out.chars().count() + item.chars().count() > LIST_MAX {
@@ -643,18 +669,26 @@ fn resource_text(group: &str, resource: &str) -> String {
 }
 
 // Distinct as told, too: long names can be cut to the same text.
-fn told_distinct(items: Option<&Vec<String>>) -> Vec<String> {
+fn told_distinct(items: Option<&Vec<String>>, tell: fn(&str) -> String) -> Vec<String> {
     let mut seen = HashSet::new();
-    let told = distinct(items).into_iter().map(told_name);
+    let told = distinct(items).into_iter().map(tell);
     told.filter(|name| seen.insert(name.clone())).collect()
+}
+
+// Each side of the `/` on its own: `resource_text` puts the group between them.
+fn told_resource(raw: &str) -> String {
+    match raw.split_once('/') {
+        Some((base, part)) => format!("{}/{}", told_part(base), told_part(part)),
+        None => told_part(raw),
+    }
 }
 
 // Groups and resources are made distinct first: repeated ones would multiply without end.
 // Each text is built only when asked for: `list` stops early, and one name can be very long. That is
 // also why a name is told once here and not for every pair.
 fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
-    let groups = told_distinct(rule.api_groups.as_ref());
-    let names = told_distinct(rule.resources.as_ref());
+    let groups = told_distinct(rule.api_groups.as_ref(), told_target);
+    let names = told_distinct(rule.resources.as_ref(), told_resource);
     let pairs = 0..names.len() * groups.len();
     pairs.map(move |i| resource_text(&groups[i % groups.len()], &names[i / groups.len()]))
 }
@@ -662,7 +696,7 @@ fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
 fn url_text(url: &str) -> String {
     match url {
         "*" => "every URL".into(),
-        url => told_name(url),
+        url => told_part(url),
     }
 }
 
@@ -675,14 +709,14 @@ fn rule_text(rule: &PolicyRule) -> String {
     let verbs = if rule.verbs.iter().any(|v| v == "*") {
         "every action".into()
     } else {
-        list(rule.verbs.iter().map(|verb| told_name(verb)))
+        list(rule.verbs.iter().map(|verb| told_part(verb)))
     };
     let what = fact_text(&list(targets(rule)), "nothing");
     match rule.resource_names.as_deref().unwrap_or_default() {
         [] => format!("{verbs} on {what}"),
         only => format!(
             "{verbs} on {what} named {}",
-            list(only.iter().map(|name| told_name(name)))
+            list(only.iter().map(|name| told_part(name)))
         ),
     }
 }
@@ -1314,6 +1348,97 @@ mod tests {
         assert_eq!(
             of(json!({"nonResourceURLs": [star], "verbs": ["get"]})),
             r"Allows get on *\u{200b}."
+        );
+    }
+
+    #[test]
+    fn a_name_in_a_rule_cannot_imitate_a_wildcard_a_list_or_a_limit() {
+        let of = |rule: Value| says::<ClusterRoleRow>(json!({"rules": [rule]}));
+        assert_eq!(
+            of(rule(&[""], &["every resource"], &["every action"])),
+            r#"Allows "every action" on "every resource"."#
+        );
+        assert_eq!(
+            of(rule(&["apps, b"], &["*", "a b/c,d"], &["get, list"])),
+            r#"Allows "get, list" on every resource in "apps, b", "a b"."apps, b"/"c,d"."#
+        );
+        let mut limited = rule(&[""], &["pods named a"], &["get"]);
+        assert_eq!(of(limited.clone()), r#"Allows get on "pods named a"."#);
+        limited["resourceNames"] = json!(["a, b", "system:node", r#"c", "d"#]);
+        assert_eq!(
+            of(limited),
+            r#"Allows get on "pods named a" named "a, b", system:node, "c\", \"d"."#
+        );
+        assert_eq!(
+            of(json!({"nonResourceURLs": ["every URL", "/a,/b"], "verbs": ["get"]})),
+            r#"Allows get on "every URL", "/a,/b"."#
+        );
+    }
+
+    #[test]
+    fn a_quoted_name_still_writes_out_what_it_hides_and_keeps_its_quotes() {
+        let of = |verb: &str| says::<RoleRow>(json!({"rules": [rule(&[""], &["pods"], &[verb])]}));
+        assert_eq!(of(" get"), r"Allows \u{20}get on pods.");
+        assert_eq!(of("a b\u{200b}\\"), r#"Allows "a b\u{200b}\\" on pods."#);
+        assert_eq!(of(r"a b\u{200b}"), r#"Allows "a b\\u{200b}" on pods."#);
+    }
+
+    #[test]
+    fn a_long_quoted_name_keeps_its_closing_quote() {
+        let of = |rule: Value| says::<RoleRow>(json!({"rules": [rule]}));
+        let long = format!("a {}", "b".repeat(130));
+        let cut = |n: usize| format!("\"a {}…\"", "b".repeat(n));
+        assert_eq!(
+            of(rule(&[""], &["every resource"], &[&long])),
+            format!(r#"Allows {} on "every resource"."#, cut(115))
+        );
+        let mut limited = rule(&["g h"], &[&long], &["get"]);
+        limited["resourceNames"] = json!(["a, b"]);
+        assert_eq!(
+            of(limited),
+            format!(r#"Allows get on {} named "a, b"."#, cut(115))
+        );
+        // The cut falls right behind an opening quote.
+        let edge = list([format!("{}\"a b\"", "x".repeat(118))].into_iter());
+        assert_eq!(edge, format!("{}…", "x".repeat(118)));
+    }
+
+    #[test]
+    fn a_group_with_a_slash_is_not_told_as_a_part_of_a_resource() {
+        let of = |group: &str, resource: &str| {
+            says::<RoleRow>(json!({"rules": [rule(&[group], &[resource], &["get"])]}))
+        };
+        assert_eq!(
+            of("apps", "deployments/scale"),
+            "Allows get on deployments.apps/scale."
+        );
+        assert_eq!(
+            of("apps/scale", "deployments"),
+            r#"Allows get on deployments."apps/scale"."#
+        );
+    }
+
+    #[test]
+    fn a_backend_of_an_ingress_cannot_imitate_a_list() {
+        let backend = |name: &str| {
+            json!({"spec": {"defaultBackend": {"resource":
+            {"apiGroup": "example.io", "kind": "Bucket", "name": name}}}})
+        };
+        let sends_to = |name: &str| lines::<IngressRow>(backend(name)).remove(3);
+        assert_eq!(sends_to("a"), "Sends to: Bucket/a");
+        assert_eq!(sends_to("a, web:80"), r#"Sends to: Bucket/"a, web:80""#);
+        assert_eq!(sends_to(" a"), r"Sends to: Bucket/\u{20}a");
+    }
+
+    #[test]
+    fn a_metric_cannot_imitate_a_second_one() {
+        let hpa = json!({"spec": {"maxReplicas": 2,
+            "scaleTargetRef": {"kind": "Deployment", "name": "web"},
+            "metrics": [{"type": "Resource", "resource": {"name": "cpu: 10%/50%, memory",
+                "target": {"type": "Utilization", "averageUtilization": 80}}}]}});
+        assert_eq!(
+            lines::<crate::k8s::hpas::HpaRow>(hpa)[2],
+            r#"Metrics: "cpu: 10%/50%, memory": <unknown>/80%"#
         );
     }
 

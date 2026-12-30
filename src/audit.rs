@@ -79,6 +79,26 @@ pub fn told_name(raw: &str) -> String {
     cut_text(&name_on_screen(raw))
 }
 
+// For a name that stands in a list or a sentence: in quotes when it could be read as more than one
+// name or as words of ours. No real one has a space, a comma or a quote.
+pub fn told_part(raw: &str) -> String {
+    told_apart(raw, &[' ', ',', '"'])
+}
+
+// The same for a name beside a namespace, a kind or a port, as in `shop/web:80`.
+pub fn told_target(raw: &str) -> String {
+    told_apart(raw, &[' ', ',', '"', '/', ':'])
+}
+
+fn told_apart(raw: &str, separators: &[char]) -> String {
+    // A space at an end is written out, so it separates nothing.
+    if !raw.trim_matches(' ').contains(separators) {
+        return told_name(raw);
+    }
+    let inner = raw.replace('\\', r"\\").replace('"', r#"\""#);
+    format!("\"{}\"", cut_text(&escape_hidden(&inner)))
+}
+
 pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let (xdg, home) = (env("XDG_STATE_HOME"), env("HOME"));
     let dir = user_dir(xdg.as_deref(), home.as_deref(), ".local/state")?;

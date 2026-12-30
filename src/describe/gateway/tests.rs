@@ -127,6 +127,27 @@ fn a_certificate_of_another_group_says_so() {
 }
 
 #[test]
+fn a_certificate_or_target_cannot_imitate_another_one() {
+    let refs = json!([{"name": "a, b"}, {"name": "infra/web-tls"}, {"name": "Cert issued"},
+        {"name": " web-tls", "namespace": "infra"}]);
+    let spec = json!({"listeners": [{"name": "s", "protocol": "HTTPS", "port": 443,
+        "tls": {"certificateRefs": refs}}], "rules": [{"backendRefs": [{"name": "a (weight 0)"}]}]});
+    let of = |kind, title: &str| {
+        let d = describe_gateway_api(kind, &object(spec.clone(), json!({})), &[], now());
+        let rows = section_of(&d, title);
+        let all: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+        all.join(" ")
+    };
+    let listener = of(GatewayKind::Gateway, "Listeners");
+    let want = r#"certificate "a, b", "infra/web-tls", "Cert issued", infra/\u{20}web-tls"#;
+    assert!(listener.ends_with(want), "{listener}");
+    assert_eq!(
+        of(GatewayKind::Route, "Rules"),
+        r#"/ and below → "a (weight 0)""#
+    );
+}
+
+#[test]
 fn a_target_of_another_group_says_so_in_its_rule() {
     let targets = json!([{"group": "example.io", "kind": "Service", "name": "web", "port": 80},
         {"group": "example.io", "name": "bare", "namespace": "lab", "port": 80},

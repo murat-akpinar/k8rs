@@ -1,7 +1,9 @@
 use k8s_openapi::api::apps::v1::{DaemonSet, DaemonSetSpec, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job, JobCondition};
-use k8s_openapi::api::core::v1::{Event, PersistentVolumeClaim, Pod, PodTemplateSpec, Service};
+use k8s_openapi::api::core::v1::{
+    Event, PersistentVolumeClaim, Pod, PodTemplateSpec, Service, TypedLocalObjectReference,
+};
 use k8s_openapi::api::networking::v1::{
     IPBlock, Ingress, IngressBackend, IngressRule, IngressTLS, NetworkPolicy, NetworkPolicyPeer,
     NetworkPolicyPort, NetworkPolicySpec,
@@ -15,7 +17,7 @@ use super::{
     mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
 use crate::app::hard_wrap;
-use crate::audit::told_name;
+use crate::audit::{told_name, told_part, told_target};
 use crate::k8s::{
     ConfigMapKeys, IngressRow, KindRow, PvcRow, bytes_text, cut_text, external_ip_text,
     message_text, raw_class, strip_control,
@@ -466,7 +468,7 @@ pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Descr
 
 const MAX_METRICS: usize = 20;
 
-// One metric a line. A line is not cut again: `told_name` has cut the name, and a second cut would
+// One metric a line. A line is not cut again: `told_part` has cut the name, and a second cut would
 // take the value after it. It breaks by width alone and goes on deeper: a name may hold spaces, and
 // a break at one would hide how many there are, or let its end read as the next metric.
 fn metric_lines(text: &str) -> Vec<String> {
@@ -478,7 +480,7 @@ fn metric_lines(text: &str) -> Vec<String> {
 }
 
 fn metrics_row(hpa: &HorizontalPodAutoscaler) -> Row {
-    let all = crate::k8s::metric_texts(hpa, told_name);
+    let all = crate::k8s::metric_texts(hpa, told_part);
     if all.is_empty() {
         return row("Metrics", NONE);
     }
@@ -609,18 +611,26 @@ pub fn describe_configmap(cm: &ConfigMapKeys, events: &[Event], now: Timestamp) 
     finish("ConfigMap", &cm.metadata, sections, events, now)
 }
 
+// Told as it stands, as `target_text` for the Gateway API.
 pub(crate) fn backend_text(backend: &IngressBackend) -> String {
     if let Some(service) = &backend.service {
         let port = service.port.as_ref();
         let number = port.and_then(|p| p.number).filter(|&n| n != 0);
         let port = number
             .map(|n| n.to_string())
-            .or_else(|| port.and_then(|p| p.name.clone()));
+            .or_else(|| port.and_then(|p| p.name.as_deref().map(told_target)));
         let port = port.map(|p| format!(":{p}")).unwrap_or_default();
-        return format!("{}{port}", service.name);
+        return cut_text(&format!("{}{port}", told_target(&service.name)));
     }
     let resource = backend.resource.as_ref();
-    resource.map_or_else(|| NONE.into(), |r| format!("{}/{}", r.kind, r.name))
+    let told = |r: &TypedLocalObjectReference| {
+        cut_text(&format!(
+            "{}/{}",
+            told_target(&r.kind),
+            told_target(&r.name)
+        ))
+    };
+    resource.map_or_else(|| NONE.into(), told)
 }
 
 fn rule_lines(rule: &IngressRule) -> Vec<Row> {
@@ -632,7 +642,7 @@ fn rule_lines(rule: &IngressRule) -> Vec<Row> {
             let path = p.path.as_deref().unwrap_or_default();
             row(
                 "",
-                &format!("  {host}{path} → {}", told_name(&backend_text(&p.backend))),
+                &format!("  {host}{path} → {}", backend_text(&p.backend)),
             )
         })
         .collect()
@@ -653,7 +663,6 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
     // The table's own text, but broken after a comma.
     let (key, address) = long_fact("Address", &address.unwrap_or(NONE).replace(',', ", "));
     let backend = spec.default_backend.as_ref().map(backend_text);
-    let backend = backend.as_deref().map(told_name);
     let facts = vec![
         row("Class", spec.ingress_class_name.as_deref().unwrap_or(NONE)),
         (key, address.replace(", ", ",")),

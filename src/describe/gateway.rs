@@ -106,7 +106,7 @@ fn listener_rows(
     );
     let secrets = items(listener, "/tls/certificateRefs").iter();
     let secrets = secrets.filter(|s| text_at(s, "/name").is_some());
-    let secrets = secrets.map(|s| told_name(&target_text(s, namespace, "Secret")));
+    let secrets = secrets.map(|s| target_text(s, namespace, "Secret"));
     let secrets: Vec<String> = secrets.collect();
     if !secrets.is_empty() {
         text += &format!(" · certificate {}", secrets.join(", "));
@@ -183,7 +183,7 @@ fn match_text(rule_match: &Value) -> String {
 fn targets_text(rule: &Value, namespace: &str) -> String {
     let targets = items(rule, "/backendRefs");
     let text = |target: &Value| {
-        let name = told_name(&target_text(target, namespace, "Service"));
+        let name = target_text(target, namespace, "Service");
         let weight = target_weight(target);
         if targets.len() > 1 || weight == 0 {
             format!("{name} (weight {weight})")

@@ -9,7 +9,7 @@ use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
 use super::{bounded, bounded_message, cut_text, is_ambiguous};
-use crate::audit::told_name;
+use crate::audit::{told_name, told_target};
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -271,12 +271,14 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
         let port = key.port.map(|p| format!(" · port {p}"));
         let group = match key.group {
             GROUP | "" => String::new(),
-            other => format!(".{other}"),
+            other => format!(".{}", told_target(other)),
         };
         Parent {
-            name: told_name(&format!(
+            name: cut_text(&format!(
                 "{}{group} {}/{}",
-                key.kind, key.namespace, key.name
+                told_target(key.kind),
+                told_target(key.namespace),
+                told_target(key.name)
             )),
             part: section.unwrap_or_default() + &port.unwrap_or_default(),
             answer: answer(&conditions),
@@ -293,19 +295,22 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
 // `web:80`; with its namespace when it is not the namespace of the object that names it, with its
 // kind when it is not the usual one (a Service for a route, a Secret for a certificate). Both usual
 // kinds are of the core group, so any group makes it another kind: `Service.example.io web:80`.
+// Told as it stands: a name that could be read as another target is in quotes.
 pub(crate) fn target_text(target: &Value, namespace: &str, usual: &str) -> String {
-    let name = text_at(target, "/name").unwrap_or(NONE);
+    let name = text_at(target, "/name").map_or_else(|| NONE.into(), told_target);
     let elsewhere = text_at(target, "/namespace").filter(|&ns| ns != namespace);
-    let elsewhere = elsewhere.map(|ns| format!("{ns}/")).unwrap_or_default();
+    let elsewhere = elsewhere
+        .map(|ns| format!("{}/", told_target(ns)))
+        .unwrap_or_default();
     let kind = text_at(target, "/kind").unwrap_or(usual);
     let kind = match text_at(target, "/group") {
-        Some(group) => format!("{kind}.{group} "),
+        Some(group) => format!("{}.{} ", told_target(kind), told_target(group)),
         None if kind == usual => String::new(),
-        None => format!("{kind} "),
+        None => format!("{} ", told_target(kind)),
     };
     let port = target.get("port").and_then(Value::as_i64);
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
-    format!("{kind}{elsewhere}{name}{port}")
+    cut_text(&format!("{kind}{elsewhere}{name}{port}"))
 }
 
 // The API's default is 1; a target with 0 gets no traffic.
@@ -502,7 +507,7 @@ fn route_cells(obj: &DynamicObject, parents: &[Parent]) -> (Vec<String>, Facts) 
     let rules = items(data, "/spec/rules").iter();
     let targets = rules.flat_map(|r| items(r, "/backendRefs"));
     let targets = targets.filter(|t| target_weight(t) > 0);
-    let targets = distinct(targets.map(|t| told_name(&target_text(t, namespace, "Service"))));
+    let targets = distinct(targets.map(|t| target_text(t, namespace, "Service")));
     let names = distinct(parents.iter().map(|p| p.name.clone()));
     let facts = vec![
         ("Hostnames", list_or(hostnames(data), "any")),

@@ -4264,7 +4264,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: the test passes; `bounded` and `cut_text` give the same for every text that is not cut
   - Done: the claim held (`각a` after two passes, `각` U+200D `a` after one). `redraw_emoji` judged each part as the text was cut before any joiner went; without the joiner at its end a part grows into the next one (Hangul parts, a sign such as U+0600 before an emoji), and the second pass judged the two as one. Now the part after such a joiner loses its joiners too when the two grow together (`grows`), in the same pass. Every text of up to four of eleven such characters is tried. No live run: a pure function.
 
-- [ ] A rule cannot imitate the words for a wildcard
+- [x] A rule cannot imitate the words for a wildcard
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
   - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
   - Also the lists `Sends to` and `Attached to` (`ingress` in `src/k8s/summary.rs`, `route_cells` in `src/k8s/gateway.rs`): an Ingress with the one backend `Bucket/a, web:80` reads as one that also sends to the Service `web`. Found by the code-review of the box above. The API server takes such a name in an Ingress `resource` backend and in `backendRefs` and `parentRefs` of a route (server dry-run on `kind-k8rs`, 2026-12-30).
@@ -4273,6 +4273,19 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Also a name that imitates a group, from the security review of the box about another API group (read in the code): the core target named `Service.example.io web` reads as the Service `web` of the group `example.io`, and `distinct` shows the two as one
   - Also a space at the start of such a name, from the security review of the same box (read in the code, not tried): `hides_something` looks only at the ends of the whole text, so with a namespace or a kind in front the name ` web-tls` reads `infra/ web-tls` and the space is not written out as `\u{20}`
   - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
+  - security-reviewer
+  - Decided while building (2026-12-30, user to review):
+    - What is quoted. Taken: each name on its own, before it is joined with a group, a kind, a namespace or a port, so the quotes show where it starts and ends. Beside a namespace, a kind or a port also a name with a `/` or a `:`, and so the group of a rule; not its other names, where `pods/log`, `/healthz` and `system:node` are real.
+    - TARGETS of an HPA stays as kubectl prints it, as for a hidden character; the fact `Metrics` and the describe row have the quotes.
+    - The API server takes the metric `cpu: 10%/50%, memory` (server dry-run on `kind-k8rs`, 2026-12-30).
+
+- [ ] The other names of a role, a binding, a route and an Ingress cannot imitate one another
+  - Why: `Users`, `Groups` and `Pull secrets` (`role_binding`, `service_account` in `src/k8s/summary.rs`) join names with `, ` as they are, so the one user `jane, bob` reads as two, and a user `jane and 2 more` as three. Read in the code while building the box above, not tried on a server.
+  - Also a resource with a dot in the core group: `deployments.apps` in `""` allows nothing real and reads as the Deployments of `apps`; `kubectl describe role` shows the same.
+  - Also, from the security review of the box above (read in the code, no server tried): the URL `secrets` of a ClusterRole reads as the resource, and the resource `/healthz` as the URL (`url_text`); `Bucket/a` of the group `a.io` and of `b.io` read the same, and `Sends to` shows them as one (`backend_text`, `src/describe/workloads.rs`; `target_text` does show the group); a path `/a → web:80, x` of an Ingress or a route reads as one more target in the describe view (`rule_lines`, `match_text`)
+  - Ask before the code: a real group can have a space (`Domain Admins`), so it would be shown in quotes
+  - Uses: `told_part` (`src/audit.rs`)
+  - Acceptance: a failing test first for each; ordinary names stay as they are; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] Every value of a describe view and every cell but the name is cut with a mark

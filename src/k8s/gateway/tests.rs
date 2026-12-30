@@ -371,6 +371,24 @@ fn a_target_of_another_group_is_not_told_as_the_service() {
 }
 
 #[test]
+fn a_name_in_a_route_cannot_imitate_a_list_a_namespace_a_port_or_a_group() {
+    let targets = json!([{"name": "a, web:80"}, {"name": "shop/web"}, {"name": "web:80"},
+        {"name": "Service.example.io web"}, {"name": " web", "namespace": "shop"},
+        {"group": "example.io", "kind": "Service", "name": "web"}]);
+    let refs = json!([{"name": "front, Gateway lab/b"}, {"name": " front"}]);
+    let spec = json!({"parentRefs": refs, "rules": [{"backendRefs": targets}]});
+    let all = facts(GatewayKind::Route, &object(spec, json!({})));
+    assert_eq!(
+        all[1],
+        r#"Attached to: Gateway lab/"front, Gateway lab/b", Gateway lab/\u{20}front"#
+    );
+    assert_eq!(
+        all[2],
+        r#"Sends to: "a, web:80", "shop/web", "web:80", "Service.example.io web", shop/\u{20}web, Service.example.io web"#
+    );
+}
+
+#[test]
 fn an_object_being_deleted_and_one_of_the_wrong_shape_are_still_rows() {
     for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
         let mut obj = fixture("gateway-front");
