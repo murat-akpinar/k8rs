@@ -55,7 +55,7 @@ A file or module is created only when the project needs it, not up front.
 - `mattpocock-skills:prototype`: throwaway layouts while designing `docs/screens.md`.
 - `mattpocock-skills:tdd`: test-first for the pure functions (summaries, row conversion, certificate math).
 - `code-review` / `simplify`: over the box's diff before the commit. `code-review` always means the built-in skill, not `mattpocock-skills:code-review`, which reviews only committed changes and spawns agents.
-- `superpowers` and `ponytail` plugins: these rules win where they disagree (tests follow `testing.md`). From `superpowers` use only `verification-before-completion`, `systematic-debugging` and `receiving-code-review`; nothing else from it (planning is `docs/todo.md` + `architect`, tests are `mattpocock-skills:tdd`, work stays on `main`, a box is delegated only the way **Agents** says).
+- `superpowers` and `ponytail` plugins: these rules win where they disagree (tests follow `testing.md`). From `superpowers` use only `verification-before-completion`, `systematic-debugging` and `receiving-code-review`; nothing else from it (planning is `docs/todo.md` + `architect`, tests are `mattpocock-skills:tdd`, work stays on `main`, implementation is never delegated).
 
 ## Facts, not guesses
 - Don't describe what a file, function or config contains without having read it in this session; cite `file:line`.
@@ -71,7 +71,7 @@ Three sections: **Directories**, **Feature index**, **Shared helpers**. Updated 
 
 ## Agents
 Defined in `.claude/agents/`. Do targeted lookups (a known file, a known symbol, one grep) yourself; every spawn costs time and tokens.
-- Box agent (`general-purpose`): implements one box of `docs/todo.md` end to end (failing test, code, live snapshot, `code-review` of its own diff, docs) and never commits. One at a time, never two on the same tree. The main session writes the brief, waits for the completion notification, reads the diff against the box text, runs `test-runner` and `security-reviewer`, commits and pushes, then briefs the next box. Findings go back to the same agent. Phase closures are done by the main session itself.
+- Implementation is never delegated: the main session writes the test, the code and the docs of every box itself, runs the live snapshot and `code-review`, and closes the phases (user, 2026-12-30). Agents only search, plan, run the checks and review; a reviewer has not written the code it reads.
 - `Explore`: open-ended searches across many files or web docs, when you don't know where to look. Runs on Haiku.
 - `architect` → `plan-reviewer`: only for the todo.md draft in setup, the boxes of a new phase, or splitting a box that turned out too big for one commit. A normal box is already planned in `docs/todo.md`; don't re-plan it. If plan-reviewer returns FIX, send the findings back to architect once; if the revision still fails, show me both.
 - `test-runner`: before every box commit (the setup skeleton commit has no tests yet). The result is the exit codes it reports: any non-zero means no commit.

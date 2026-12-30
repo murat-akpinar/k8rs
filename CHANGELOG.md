@@ -74,6 +74,7 @@
 - Let one agent implement each box
 - Sort findings into four, the fourth is not worth doing
 - Close two boxes that are not worth doing
+- Let the main session write every box itself
 
 ### Features
 
