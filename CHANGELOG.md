@@ -210,6 +210,7 @@
 - Name the context in a command when it is not the current one
 - Protect the contexts of an added kubeconfig until each is opened by its name
 - Connect to a context of an added kubeconfig through that file alone
+- List the contexts of added kubeconfig files in the picker
 
 ### Fixes
 

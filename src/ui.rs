@@ -41,9 +41,7 @@ use crate::app::{
     selected_subject, shown_status, table_len, undo_offer, visible_nodes,
 };
 use crate::audit::told_name;
-use crate::k8s::{
-    RowFilter, ShellCommand, contexts_command, filtered_list, named_command, strip_control,
-};
+use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::ops::Op;
 use crate::theme::Theme;
 use analysis::draw_analysis;
@@ -105,8 +103,11 @@ fn dialog_command(op: &Op) -> ShellCommand {
 
 pub fn command(app: &App) -> ShellCommand {
     match asked_command(app) {
-        None if app.contexts.is_some() => contexts_command(None),
-        asked => aim(app, asked.unwrap_or_else(|| view_command(app))),
+        Some(asked) => aim(app, asked),
+        None => match &app.contexts {
+            Some(p) => contexts::command(p),
+            None => aim(app, view_command(app)),
+        },
     }
 }
 
@@ -3900,7 +3901,12 @@ mod tests {
             ("In a picker".into(), vec!["Enter".into(), "Esc".into()])
         );
         app.picker = None;
-        crate::app::open_contexts(&mut app, Ok((vec!["a".into()], Clashes::new())), "a");
+        crate::app::open_contexts(
+            &mut app,
+            Ok((vec!["a".into()], Clashes::new())),
+            Default::default(),
+            "a",
+        );
         assert_eq!(help_group(&mut app).0, "In a picker");
     }
 
@@ -4420,6 +4426,7 @@ mod tests {
         crate::app::open_contexts(
             &mut app,
             Ok((vec!["kind-k8rs".into(), "kind-test".into()], Clashes::new())),
+            Default::default(),
             "kind-k8rs",
         );
         for (width, height) in [(80, 24), (120, 36)] {
@@ -4439,11 +4446,17 @@ mod tests {
                 vec!["kind-k8rs".into(), "bad\x1b[2Jname".into()],
                 Clashes::new(),
             )),
+            Default::default(),
             "kind-k8rs",
         );
         let all = screen(80, 24, &app).join("\n");
         assert!(all.contains("bad[2Jname") && !all.contains('\x1b'));
-        crate::app::open_contexts(&mut app, Err("no kubeconfig found".into()), "");
+        crate::app::open_contexts(
+            &mut app,
+            Err("no kubeconfig found".into()),
+            Default::default(),
+            "",
+        );
         assert!(
             screen(80, 24, &app)
                 .join("\n")
@@ -4455,7 +4468,7 @@ mod tests {
         let mut app = on_pods();
         let clashes = Clashes::from([("dev".to_owned(), warnings.to_vec())]);
         let names = vec!["dev".into(), "prod".into()];
-        crate::app::open_contexts(&mut app, Ok((names, clashes)), "prod");
+        crate::app::open_contexts(&mut app, Ok((names, clashes)), Default::default(), "prod");
         app
     }
 
@@ -4518,7 +4531,7 @@ mod tests {
         let mut app = clashing(&["why".to_owned()]);
         let names: Vec<String> = (0..60).map(|i| format!("ctx-{i:02}")).collect();
         let clashes = Clashes::from([("ctx-59".to_owned(), vec!["why".to_owned()])]);
-        crate::app::open_contexts(&mut app, Ok((names, clashes)), "ctx-59");
+        crate::app::open_contexts(&mut app, Ok((names, clashes)), Default::default(), "ctx-59");
         let all = screen(80, 24, &app).join("\n");
         assert!(
             all.contains("▶ ctx-59   current · ! name clash") && all.contains("│  ! why "),
@@ -4561,7 +4574,12 @@ mod tests {
     fn the_picker_says_why_the_marks_could_not_be_read_or_written() {
         let mut app = on_pods();
         let names = vec!["dev".into(), "prod".into()];
-        crate::app::open_contexts(&mut app, Ok((names, Clashes::new())), "dev");
+        crate::app::open_contexts(
+            &mut app,
+            Ok((names, Clashes::new())),
+            Default::default(),
+            "dev",
+        );
         let text = "~/.config/k8rs/marked-contexts could not be written (permission denied), so nothing changed.";
         app.mark_error = Some(text.into());
         let all = screen(80, 24, &app).join("\n");
@@ -4589,7 +4607,12 @@ mod tests {
         use ratatui::crossterm::event::{KeyCode, KeyEvent};
         let mut app = on_pods();
         let names = vec!["prod".into(), "prod".into()];
-        crate::app::open_contexts(&mut app, Ok((names, Clashes::new())), "kind-k8rs");
+        crate::app::open_contexts(
+            &mut app,
+            Ok((names, Clashes::new())),
+            Default::default(),
+            "kind-k8rs",
+        );
         app.marks = crate::marks::Marks::of(&["prod"]);
         let p = app.contexts.as_mut().unwrap();
         (p.names[1].id.file, p.at) = (Some("/c/izmir.yaml".into()), 1);
@@ -4609,11 +4632,199 @@ mod tests {
         }
     }
 
+    fn added(path: &str, names: Result<&[&str], &str>) -> crate::k8s::AddedContexts {
+        crate::k8s::AddedContexts {
+            path: path.into(),
+            names: names
+                .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
+                .map_err(str::to_owned),
+        }
+    }
+
+    // The rows of docs/screens.md, with paths outside of the home directory.
+    fn with_files(problem: Option<&str>) -> App {
+        let mut app = on_pods();
+        let admin: &[&str] = &["kubernetes-admin@kubernetes"];
+        let files = vec![
+            added("/m/clusters/ankara.yaml", Ok(admin)),
+            added("/m/clusters/izmir.yaml", Ok(admin)),
+            added("/m/clusters/old.yaml", Err("is not there")),
+        ];
+        let own = Ok((vec!["kind-k8rs".into()], Clashes::new()));
+        let listed = (files, problem.map(str::to_owned));
+        crate::app::open_contexts(&mut app, own, listed, "kind-k8rs");
+        app
+    }
+
+    #[test]
+    fn a_context_of_an_added_file_has_the_path_after_its_name() {
+        let mut app = with_files(None);
+        app.contexts.as_mut().unwrap().at = 2;
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let all = rows.join("\n");
+            for row in [
+                "│  kind-k8rs   current                                                 │",
+                "│  kubernetes-admin@kubernetes   /m/clusters/ankara.yaml · protected   │",
+                "│▶ kubernetes-admin@kubernetes   /m/clusters/izmir.yaml · protected    │",
+                "│  /m/clusters/old.yaml   cannot be read                               │",
+                " ⏎ pick  p unprotect  esc ─╯",
+            ] {
+                assert!(all.contains(row), "{row}\n{all}");
+            }
+            assert!(!all.contains("is not there"), "{all}");
+            let dollar = " $ kubectl --kubeconfig /m/clusters/izmir.yaml config get-contexts";
+            assert!(rows[rows.len() - 2].starts_with(dollar), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_contexts_says_why_and_offers_only_what_works() {
+        let mut app = with_files(None);
+        app.contexts.as_mut().unwrap().at = 3;
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let all = rows.join("\n");
+            assert!(
+                all.contains("▶ /m/clusters/old.yaml   cannot be read "),
+                "{all}"
+            );
+            assert!(
+                all.contains("│  × /m/clusters/old.yaml is not there. "),
+                "{all}"
+            );
+            assert!(all.contains("── esc ─╯"), "{all}");
+            let last = rows[rows.len() - 1].trim_end();
+            assert!(
+                !last.contains("pick") && !last.contains("protect"),
+                "{last}"
+            );
+        }
+        app.help = true;
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            !all.contains("pick the highlighted") && !all.contains("unprotect"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_row_that_is_too_long_cuts_the_path_first_and_then_the_name() {
+        let mut app = with_files(None);
+        let name = "kubernetes-admin@kubernetes";
+        let long = "n".repeat(60);
+        let files = vec![
+            added("/m/clusters/izmir.yaml", Ok(&[name])),
+            added("/m/clusters/of/ankara.yaml", Ok(&[&long])),
+        ];
+        let current = crate::k8s::ContextId {
+            file: Some("/m/clusters/izmir.yaml".into()),
+            name: name.into(),
+        };
+        let own = Ok(Default::default());
+        crate::app::open_contexts(&mut app, own, (files, None), &current);
+        let all = screen(80, 24, &app).join("\n");
+        let cut_name = format!("│  …{}   …/of/ankara.yaml · protected│", "n".repeat(36));
+        for row in [
+            "│▶ kubernetes-admin@kubernetes   …ters/izmir.yaml · current · protected│",
+            &cut_name,
+        ] {
+            assert!(all.contains(row), "{row}\n{all}");
+        }
+    }
+
+    #[test]
+    fn two_long_names_of_one_file_that_differ_at_the_end_are_two_rows() {
+        let mut app = on_pods();
+        let arn = |name: &str| format!("arn:aws:eks:eu-central-1:123456789012:cluster/{name}");
+        let (dev, prod) = (arn("dev"), arn("prod"));
+        let files = vec![added("/m/clusters/eks.yaml", Ok(&[&dev, &prod]))];
+        crate::app::open_contexts(&mut app, Ok(Default::default()), (files, None), "");
+        for (width, height) in [(80, 24), (120, 36)] {
+            let all = screen(width, height, &app).join("\n");
+            assert!(all.contains("cluster/dev   …"), "{all}");
+            assert!(all.contains("cluster/prod   …"), "{all}");
+        }
+    }
+
+    #[test]
+    fn what_is_wrong_with_the_list_or_the_own_kubeconfig_stands_under_every_row() {
+        let mut long = with_files(Some("Only the first 50 files of X are read."));
+        let mut closed = clashing(&[]);
+        let text = "X could not be read (permission denied), so no added file is listed.";
+        let own = || Ok((vec!["dev".to_owned(), "prod".to_owned()], Clashes::new()));
+        let unread = (vec![], Some(text.to_owned()));
+        crate::app::open_contexts(&mut closed, own(), unread, "prod");
+        let mut broken = on_pods();
+        let files = vec![
+            added("/c/a.yaml", Ok(&["dev"])),
+            added("/c/b.yaml", Ok(&["dev"])),
+        ];
+        let own = Err("the kubeconfig is not valid YAML".to_owned());
+        crate::app::open_contexts(&mut broken, own, (files, None), "");
+        for (app, line) in [
+            (&mut long, "│  ! Only the first 50 files of X are read. "),
+            (
+                &mut closed,
+                "│  × X could not be read (permission denied), so no added file is",
+            ),
+            (&mut broken, "│  × the kubeconfig is not valid YAML "),
+        ] {
+            for at in [0, 1] {
+                app.contexts.as_mut().unwrap().at = at;
+                for (width, height) in [(80, 24), (120, 36)] {
+                    let all = screen(width, height, app).join("\n");
+                    assert!(all.contains(line), "{line}\n{all}");
+                    assert!(all.contains("▶ "), "{all}");
+                }
+            }
+        }
+    }
+
+    // Nothing to pick, and still both reasons.
+    #[test]
+    fn without_any_context_the_picker_says_what_is_wrong_with_both() {
+        let mut app = on_pods();
+        let unread = (vec![], Some("X could not be read.".to_owned()));
+        let own = Err("no kubeconfig found".to_owned());
+        crate::app::open_contexts(&mut app, own, unread, "");
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("no kubeconfig found"), "{all}");
+        assert!(all.contains("× X could not be read."), "{all}");
+    }
+
+    #[test]
+    fn the_command_of_the_picker_follows_the_row_and_never_the_open_context() {
+        let mut app = with_files(None);
+        app.kubeconfig = Some("/m/clusters/izmir.yaml".into());
+        app.raw_context = "kubernetes-admin@kubernetes".into();
+        let of = |file: &str| format!("kubectl --kubeconfig {file} config get-contexts");
+        for (at, expected) in [
+            (0, "kubectl config get-contexts".to_owned()),
+            (1, of("/m/clusters/ankara.yaml")),
+            (3, of("/m/clusters/old.yaml")),
+        ] {
+            app.contexts.as_mut().unwrap().at = at;
+            assert_eq!(command(&app).to_string(), expected);
+        }
+        // Such a path goes into no command: it would read as another one, or start where k8rs did.
+        for path in ["/c/a\u{200b}.yaml", "a.yaml"] {
+            let files = vec![added(path, Err("is not a path that k8rs can use"))];
+            crate::app::open_contexts(&mut app, Ok(Default::default()), (files, None), "");
+            assert_eq!(command(&app).to_string(), "kubectl config get-contexts");
+        }
+    }
+
     #[test]
     fn a_long_name_with_marks_widens_the_picker_instead_of_losing_its_end() {
         let mut app = on_pods();
         let name = "gke_project_europe-west1_payments";
-        crate::app::open_contexts(&mut app, Ok((vec![name.into()], Clashes::new())), name);
+        crate::app::open_contexts(
+            &mut app,
+            Ok((vec![name.into()], Clashes::new())),
+            Default::default(),
+            name,
+        );
         app.marks = crate::marks::Marks::of(&[name]);
         let all = screen(80, 24, &app).join("\n");
         assert!(
@@ -8557,7 +8768,12 @@ mod tests {
             (off.raw_context, off.off_current) = (name.into(), true);
             assert_eq!(dollar(&off), "");
             let mut app = in_file(connected(), name);
-            crate::app::open_contexts(&mut app, Ok((vec!["dev".into()], Clashes::new())), "dev");
+            crate::app::open_contexts(
+                &mut app,
+                Ok((vec!["dev".into()], Clashes::new())),
+                Default::default(),
+                "dev",
+            );
             assert_eq!(dollar(&app), "kubectl config get-contexts");
         }
     }
@@ -9063,7 +9279,12 @@ mod tests {
         let mut names = on_pods();
         press(&mut names, 'n');
         let mut contexts = on_pods();
-        crate::app::open_contexts(&mut contexts, Ok((vec!["a".into()], Clashes::new())), "a");
+        crate::app::open_contexts(
+            &mut contexts,
+            Ok((vec!["a".into()], Clashes::new())),
+            Default::default(),
+            "a",
+        );
         let mut containers = on_pod(&THREE, 24);
         press(&mut containers, 'c');
         let mut node = on_drain();

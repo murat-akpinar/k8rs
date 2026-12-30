@@ -8,11 +8,16 @@ use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
+use crate::audit::told_name;
 use crate::k8s::{
-    Clashes, ContextId, ShellCommand, bounded, contexts_command, is_ambiguous, path_end, tilde,
+    AddedContexts, Clashes, ContextId, ShellCommand, bounded, contexts_command, hides_something,
+    is_ambiguous, path_end, tilde,
 };
 
 const UNPRINTABLE: &str = "(unprintable name)";
+const HIDDEN: &str = "A line of the list";
+const HIDDEN_WHY: &str =
+    "is not a path that k8rs can use. It is not shown, because it may hold a secret";
 
 // `id` is what `connect` matches; `shown` is the only copy that is ever drawn or compared with
 // `App.context`.
@@ -21,17 +26,32 @@ pub struct ContextName {
     pub shown: String,
     // Why it may not be the context the user means (decision 015).
     pub warnings: Vec<String>,
+    // The row is a file without contexts: why it has none.
+    pub problem: Option<String>,
+    // Its path is shown nowhere.
+    pub is_hidden: bool,
 }
 
-// Names only, as read from the kubeconfig when `x` was pressed; `error` is why that read failed.
+// Names only, as read from the kubeconfigs when `x` was pressed; `error` is why the user's own could
+// not be read.
 pub struct ContextPicker {
     pub names: Vec<ContextName>,
     pub at: usize,
     // The row of the context the session is on (matched by its id); `⏎` on it changes nothing.
     pub current: Option<usize>,
     pub error: Option<String>,
+    // The same for the list of added files, and what is left out of a long one.
+    pub list_error: Option<String>,
+    pub list_warning: Option<String>,
     // Why the last key did nothing; the next key takes it away.
     pub note: Option<String>,
+}
+
+impl ContextPicker {
+    // The highlighted row is a file without contexts, so there is nothing to pick or to protect.
+    pub fn has_problem(&self) -> bool {
+        self.names.get(self.at).is_some_and(|n| n.problem.is_some())
+    }
 }
 
 // A row, and a name to type, is never blank.
@@ -68,26 +88,84 @@ pub fn aim(app: &App, command: ShellCommand) -> ShellCommand {
     command.to_cluster(&flags)
 }
 
+pub type OwnContexts = Result<(Vec<String>, Clashes), String>;
+// The added files, and what is wrong with their list. Only one that could not be read has no files.
+pub type Listed = (Vec<AddedContexts>, Option<String>);
+
+// `Clashes` go by the name and are only of the user's own kubeconfig (decision 026).
+fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
+    let AddedContexts { path, names } = added;
+    let row = |name: String, shown, problem: Option<String>| ContextName {
+        id: ContextId {
+            file: Some(path.clone()),
+            name,
+        },
+        shown,
+        warnings: Vec::new(),
+        is_hidden: is_suspect && problem.is_some(),
+        problem,
+    };
+    let reason = match names {
+        Ok(names) => {
+            let named = |raw: String| (shown_name(&raw), raw);
+            let rows = names.into_iter().map(named);
+            return rows.map(|(shown, raw)| row(raw, shown, None)).collect();
+        }
+        Err(reason) => reason,
+    };
+    let (shown, reason) = match is_suspect {
+        true => (HIDDEN.to_owned(), HIDDEN_WHY),
+        false => (told_file(&path), reason.as_str()),
+    };
+    let problem = format!("{shown} {reason}.");
+    vec![row(String::new(), shown, Some(problem))]
+}
+
+// A kubeconfig or a key was perhaps written into the list. A line of a key can start with `/` too, so
+// then no line that leads to no contexts is shown.
+fn is_suspect(files: &[AddedContexts]) -> bool {
+    let is_path = |path: &Path| path.is_absolute() || path.starts_with("~");
+    !files.iter().all(|file| is_path(&file.path))
+}
+
+// What hides something is written out.
+fn told_file(file: &Path) -> String {
+    let raw = file.display().to_string();
+    match hides_something(&raw) {
+        true => path_end(&told_name(&raw)),
+        false => shown_file(file),
+    }
+}
+
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
 pub fn open_contexts(
     app: &mut App,
-    read: Result<(Vec<String>, Clashes), String>,
+    read: OwnContexts,
+    added: Listed,
     current: impl Into<ContextId>,
 ) {
     let ((names, clashes), error) = match read {
         Ok(read) => (read, None),
         Err(text) => (Default::default(), Some(text)),
     };
-    let names: Vec<ContextName> = names
-        .into_iter()
-        .map(|raw| ContextName {
-            shown: shown_name(&raw),
-            warnings: clashes.get(&raw).cloned().unwrap_or_default(),
-            id: raw.into(),
-        })
-        .collect();
+    let own = names.into_iter().map(|raw| ContextName {
+        shown: shown_name(&raw),
+        warnings: clashes.get(&raw).cloned().unwrap_or_default(),
+        id: raw.into(),
+        problem: None,
+        is_hidden: false,
+    });
+    let (files, list_problem) = added;
+    let (list_error, list_warning) = match files.is_empty() {
+        true => (list_problem, None),
+        false => (None, list_problem),
+    };
+    let is_suspect = is_suspect(&files);
+    let added = files.into_iter().flat_map(|file| rows_of(file, is_suspect));
+    let names: Vec<ContextName> = own.chain(added).collect();
     let current = current.into();
-    let current = names.iter().position(|n| n.id == current);
+    let is_current = |n: &ContextName| n.problem.is_none() && n.id == current;
+    let current = names.iter().position(is_current);
     let at = current.unwrap_or(0);
     app.contexts_loading = false;
     app.contexts = Some(ContextPicker {
@@ -95,6 +173,8 @@ pub fn open_contexts(
         at,
         current,
         error,
+        list_error,
+        list_warning,
         note: None,
     });
 }
@@ -109,6 +189,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('k') | KeyCode::Up => p.at = moved(p.at, len, -1),
         KeyCode::Char('g') => p.at = 0,
         KeyCode::Char('G') => p.at = len.saturating_sub(1),
+        KeyCode::Char('p') | KeyCode::Enter if p.has_problem() => {}
         KeyCode::Char('p') => mark_key(app),
         KeyCode::Enter => {
             let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -21,6 +22,7 @@ use ratatui::text::Span;
 use tokio::task::JoinError;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
+use crate::kubeconfigs::AddedFile;
 use crate::login::{self, Gate};
 use crate::marks::reason;
 use crate::rules::{Severity, pod_findings};
@@ -835,6 +837,43 @@ pub fn list_contexts() -> Result<(Vec<String>, Clashes), SetupError> {
     read_config().map(|read| (context_names(&read.kubeconfig), read.clashes))
 }
 
+// What an added file says when it is asked for the picker: its names, or why there are none.
+#[derive(Debug, PartialEq)]
+pub struct AddedContexts {
+    pub path: PathBuf,
+    pub names: Result<Vec<String>, String>,
+}
+
+pub fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
+    list_files(files, setup::read_added)
+}
+
+fn list_files(
+    files: &[AddedFile],
+    read: impl Fn(&Path) -> Result<Kubeconfig, String> + Sync,
+) -> Vec<AddedContexts> {
+    let names = |file: &AddedFile| {
+        let problem = file.problem.clone().map_or(Ok(()), Err);
+        let names = context_names(&problem.and_then(|()| read(&file.path))?);
+        let is_empty = names.is_empty();
+        (!is_empty).then_some(names).ok_or("has no contexts".into())
+    };
+    let names = &names;
+    // Side by side: the wait is that of the slowest file, not of all together.
+    thread::scope(|scope| {
+        let start = |file| thread::Builder::new().spawn_scoped(scope, move || names(file));
+        let started: Vec<_> = files.iter().map(start).collect();
+        let answers = started.into_iter().zip(files).map(|(thread, file)| {
+            let answer = thread.ok().and_then(|thread| thread.join().ok());
+            AddedContexts {
+                path: file.path.clone(),
+                names: answer.unwrap_or_else(|| Err("could not be read".into())),
+            }
+        });
+        answers.collect()
+    })
+}
+
 struct ReadConfig {
     kubeconfig: Kubeconfig,
     clashes: Clashes,
@@ -1269,6 +1308,7 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    use crate::kubeconfigs;
     use k8s_openapi::api::core::v1::{
         ContainerState, ContainerStateWaiting, ContainerStatus, NodeCondition, NodeStatus,
         PodStatus,
@@ -1516,6 +1556,71 @@ pub(crate) mod tests {
             assert_eq!(target.context.file.as_ref(), Some(&file.0));
             assert_eq!(target.context.name, "admin");
         }
+    }
+
+    fn line(path: impl Into<PathBuf>) -> kubeconfigs::AddedFile {
+        kubeconfigs::AddedFile {
+            path: path.into(),
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn the_picker_gets_the_names_of_each_added_file_or_why_it_has_none() {
+        let two = "contexts:\n- name: b\n  context: {cluster: k, user: u}\n- name: a\n  context: {cluster: k, user: u}\n";
+        let good = AddedFile::new("listed", two);
+        let broken = AddedFile::new("listed-broken", "users: s3cretvalue12345\n");
+        let empty = AddedFile::new("listed-empty", "contexts: []\n");
+        let unusable = kubeconfigs::AddedFile {
+            problem: Some("is not a path that k8rs can use".into()),
+            ..line("a.yaml")
+        };
+        let files = [
+            line(&broken.0),
+            line("/nonexistent/c.yaml"),
+            unusable,
+            line(&empty.0),
+            line(&good.0),
+        ];
+        let listed = list_added(&files);
+        let paths: Vec<_> = listed.iter().map(|l| l.path.clone()).collect();
+        assert_eq!(paths, files.each_ref().map(|f| f.path.clone()));
+        let names: Vec<_> = listed.into_iter().map(|l| l.names).collect();
+        let why = |text: &str| Err(text.to_owned());
+        let expected = [
+            why("is not valid YAML"),
+            why("is not there"),
+            why("is not a path that k8rs can use"),
+            why("has no contexts"),
+            Ok(vec!["a".to_owned(), "b".to_owned()]),
+        ];
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn files_that_never_answer_take_no_longer_than_one_of_them() {
+        let limit = Duration::from_millis(300);
+        let files: Vec<_> = (0..10).map(|i| line(format!("/c/{i}.yaml"))).collect();
+        let read = |_: &Path| {
+            let (_open, never) = std::sync::mpsc::channel::<()>();
+            let answer = setup::answer_within(limit, move || never.recv().is_ok());
+            assert_eq!(answer, None);
+            Err("gave no answer in 2 s".to_owned())
+        };
+        let start = std::time::Instant::now();
+        let listed = list_files(&files, read);
+        assert!(start.elapsed() < limit * 5, "{:?}", start.elapsed());
+        assert_eq!(listed.len(), 10);
+        assert!(listed.iter().all(|l| l.names.is_err()));
+    }
+
+    // A panic in the thread would leave the picker waiting for ever.
+    #[test]
+    fn a_file_whose_read_panics_is_a_row_with_a_reason() {
+        let read = |_: &Path| -> Result<Kubeconfig, String> { panic!("made up") };
+        let listed = list_files(&[line("/c/a.yaml")], read);
+        let names: Vec<_> = listed.into_iter().map(|l| l.names).collect();
+        assert_eq!(names, [Err("could not be read".to_owned())]);
     }
 
     #[test]

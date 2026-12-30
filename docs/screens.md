@@ -3416,12 +3416,12 @@ Over Pods, 120×36:
   j/k move  ⏎ pick  p unprotect  A add file  D remove file  ? help  q quit
 ```
 
-- **A row that is too long:** the words at its end stay whole. The path loses its start first, down to 16 cells; then the end of the name is cut. The `$` line has both whole.
+- **A row that is too long:** the words at its end stay whole. The path loses its start first, down to 16 cells; then the name loses its start too, because the clusters of one cloud account differ at the end (`…:cluster/dev`). The `$` line has the whole path (**name cut at its start instead of its end 2026-12-31 in an unattended run, user to review**).
 - **The `$` line** follows the highlighted row: on a row without a file it is `kubectl config get-contexts`.
 - **`p`** works as in "Protected contexts", for this name in this file only.
 - **`D`** asks nothing, because the file is not touched. The row is gone and the status line says `✓ Forgot ~/clusters/izmir.yaml. The file is still there.`
 - **`A`** is not offered while the list of added files cannot be read.
-- `$KUBECONFIG` that cannot be read is a `×` line under the list; the added files are listed all the same.
+- `$KUBECONFIG` that cannot be read is a `×` line under the list; the added files are listed all the same. So is one that is set and leads to no file. Without the variable and without `~/.kube/config` there is no such line.
 
 **Under the list, for the highlighted row.** The box is as high as its longest text needs, as with a name clash. A file that cannot be read is one row, on which `Enter` and `p` do nothing:
 
@@ -3439,6 +3439,8 @@ Over Pods, 120×36:
 ```
 
 The other reasons: `could not be read (permission denied)`, `is not a regular file`, `is larger than 4 MiB`, `is not valid YAML`, `gave no answer in 2 s`, `has no contexts`; `is not a path that k8rs can use` for a bad line of the list.
+
+When a line starts with neither `/` nor `~/`, perhaps a kubeconfig or a key was written into the list. No line without contexts is then shown: the row is `A line of the list   cannot be read`, the text `× A line of the list is not a path that k8rs can use. It is not shown, because it may hold a secret.`, and the `$` line has no path (**added 2026-12-31 in an unattended run, user to review**).
 
 A file that other users can read:
 

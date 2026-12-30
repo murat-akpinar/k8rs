@@ -3,7 +3,7 @@
 Bookmarks. Updated in the same commit whenever a file is added, moved or deleted, or a new feature marker is opened. Kept short.
 
 ## Directories
-- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `approve.rs`, `cronjob.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs`, `edit.rs`, `changes.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `tty.rs` (the terminal's raw keys), `login.rs` (runs the login program of a kubeconfig user), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
+- `src/` → Rust sources: `main.rs` (arguments, terminal, event loop, tasks), `app.rs` + `app/` (state, keys), `ui.rs` + `ui/` (drawing), `theme.rs` (colours), `k8s.rs` + `k8s/` (client, reads, watch, rows per kind), `describe.rs` + `describe/` and `yaml.rs` (object text), `rules.rs` + `rules/` (findings), `ops.rs` (the only file that writes to the cluster), `evict.rs`, `restart.rs`, `undo.rs`, `scale.rs`, `delete.rs`, `approve.rs`, `cronjob.rs`, `shell.rs`, `forward.rs`, `follow.rs`, `owner.rs`, `edit.rs`, `changes.rs` (what a write does, in words, and its progress), `audit.rs`, `marks.rs` (files k8rs writes), `kubeconfigs.rs` (the list of added kubeconfig files), `tty.rs` (the terminal's raw keys), `login.rs` (runs the login program of a kubeconfig user), `drain.rs`, `capacity.rs`, `waste.rs`, `versions.rs`, `certs.rs`, `cert_report.rs` (Analysis reports)
 - `docs/screens.md` → TUI layout, palette, keys and every state as 120×36 / 80×24 mockups; binding for `src/` screens
 - `img/logo.png` → the logo at the top of both READMEs
 - `img/tour.gif`, `img/screenshots/` → the animation and the stills of both READMEs, captured from the running TUI against `kind-k8rs` at 112×32 (narrow enough to leave out the kernel version of the computer); give a new animation a new name, browsers keep the old one
@@ -42,6 +42,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | classify-failure | src/k8s/failure.rs |
 | setup-errors | src/k8s/setup.rs |
 | added-kubeconfig | src/k8s/setup.rs |
+| added-files | src/kubeconfigs.rs |
 | pods-fallback | src/k8s.rs |
 | failure-screen | src/ui/failure.rs |
 | pod-rules | src/rules.rs |
@@ -157,6 +158,8 @@ Look here before writing something new. If something already does the job, don't
 | work that a stop takes back, also one that comes as the work ends (`unless`; it looks only when the work waits, so work with a second call yields before it, as `Ops::check` does; `unless_quit` for a drain, a forward and a shell that opens) | src/ops.rs, src/evict.rs |
 | read or change the files of the marks (`marked-contexts`, `unprotected-contexts`) off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
 | read an added kubeconfig alone, with a size and a time limit and a reason that has nothing of its content (`read_added`); stop waiting for a read of the disk at a limit (`answer_within`); it holds its thread for that long, so never on the event loop | src/k8s/setup.rs |
+| the added kubeconfig files (`AddedFiles::read`: one spelling per path, at most 50, a line of no use with its problem; `is_usable` for a path that may be read and stand in a command) and their contexts, all files read side by side (`list_added`); the picker's row of a file without contexts has a `problem`, and its path is shown nowhere when `is_hidden` | src/kubeconfigs.rs, src/k8s.rs, src/app/contexts.rs |
+| a file of k8rs with one entry per line, and its path for the screen (`NamesFile`, `read_names`) | src/marks.rs |
 | the reason of an I/O error inside a sentence (`reason`) | src/marks.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
 | a context: its file and its raw name (`ContextId`; `App::context_id` for the open one), never the name alone; name marks, `Clashes` and the audit column go by the name, an exception from the protection by both. Drawn as `label` (file first) in the header and on Overview, as `place_name` (path last; the path alone is `shown_file`) in dialogs and in `In <context>: …`, in one row through `fit_place`, which keeps the end of both. A command reaches it through `ContextId::flags`, never through the label; `off_current` (`Cluster`, `App`, `Ops`) says that a context without a file has to be named too | src/k8s/setup.rs, src/app/contexts.rs, src/ui/undo.rs |

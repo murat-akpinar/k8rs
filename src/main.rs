@@ -17,6 +17,7 @@ mod evict;
 mod follow;
 mod forward;
 mod k8s;
+mod kubeconfigs;
 mod login;
 mod marks;
 mod ops;
@@ -36,7 +37,7 @@ mod yaml;
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::io::Write;
@@ -94,8 +95,8 @@ use crate::app::{
     shell_over, wake_in, wants_retry, wants_version_retry, writes_off,
 };
 use crate::app::{
-    EditRequest, EditStart, MarkRequest, edit_over, edit_refused, give_back, lose_login,
-    take_again, takes_draft,
+    EditRequest, EditStart, Listed, MarkRequest, OwnContexts, edit_over, edit_refused, give_back,
+    lose_login, take_again, takes_draft,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::edit::{Draft, Ended, edit_file, edited};
@@ -109,11 +110,12 @@ use crate::k8s::{
     IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, LogSpec,
     NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
-    connect, gateway_api, gateway_row, list_contexts, load, reconnect, row_of, scoped_api, slim,
-    slim_certificate, slim_csr, slim_event, slim_event_saying_cut, slim_hpa, slim_ingress,
-    slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service, stream_logs, watch_kind,
-    watch_with_relist,
+    connect, gateway_api, gateway_row, list_added, list_contexts, load, reconnect, row_of,
+    scoped_api, slim, slim_certificate, slim_csr, slim_event, slim_event_saying_cut, slim_hpa,
+    slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service, stream_logs,
+    watch_kind, watch_with_relist,
 };
+use crate::kubeconfigs::{Added, AddedFiles};
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target, current_object};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
@@ -265,7 +267,7 @@ enum Msg {
     Marks(Marks),
     // The same after a change, and why it was not written.
     MarkChanged(Marks, Option<String>),
-    Contexts(Result<(Vec<String>, Clashes), String>),
+    Contexts(OwnContexts, Listed),
 }
 
 struct Session {
@@ -2397,7 +2399,7 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     handle_key(app, key);
     if std::mem::take(&mut app.contexts_request) {
         let _ = session.marks.send(MarkJob::Read);
-        read_contexts(session.tx.clone(), contexts_text);
+        read_contexts(session.tx.clone(), read_all_contexts);
     }
     if let Some(request) = app.mark_request.take()
         && session.marks.send(MarkJob::Change(request)).is_ok()
@@ -2452,17 +2454,34 @@ fn finish_marks(session: &Session, rx: &mpsc::Receiver<Msg>, limit: Duration) ->
     failed
 }
 
-fn contexts_text() -> Result<(Vec<String>, Clashes), String> {
-    list_contexts().map_err(|err| picker_error(&err))
+fn read_all_contexts() -> (OwnContexts, Listed) {
+    let var = |name| std::env::var(name).ok();
+    let added = AddedFiles::new(var("XDG_CONFIG_HOME").as_deref(), var("HOME").as_deref()).read();
+    let is_enough = added_are_enough(&added, std::env::var_os("KUBECONFIG").as_deref());
+    let own = own_contexts(list_contexts(), is_enough);
+    (own, (list_added(&added.files), added.problem))
+}
+
+// A kubeconfig that is not there is then no error, unless `$KUBECONFIG` names one.
+fn added_are_enough(added: &Added, kubeconfig: Option<&OsStr>) -> bool {
+    !added.files.is_empty() && kubeconfig.is_none_or(OsStr::is_empty)
+}
+
+fn own_contexts(read: Result<(Vec<String>, Clashes), SetupError>, is_enough: bool) -> OwnContexts {
+    match read {
+        Err(SetupError::NoKubeconfig { .. }) if is_enough => Ok(Default::default()),
+        read => read.map_err(|err| picker_error(&err)),
+    }
 }
 
 // The kubeconfig may sit on a stalled mount: the read must never hold the loop, or `q` is dead.
 fn read_contexts(
     tx: mpsc::Sender<Msg>,
-    read: impl FnOnce() -> Result<(Vec<String>, Clashes), String> + Send + 'static,
+    read: impl FnOnce() -> (OwnContexts, Listed) + Send + 'static,
 ) {
     thread::spawn(move || {
-        let _ = tx.send(Msg::Contexts(read()));
+        let (own, added) = read();
+        let _ = tx.send(Msg::Contexts(own, added));
     });
 }
 
@@ -2658,12 +2677,12 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             on_shell_over(app, session, id, (mark, &text), lost);
         }
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
-        Msg::Contexts(read) if app.contexts_loading => {
-            open_contexts(app, read, &*session.target.borrow());
+        Msg::Contexts(own, added) if app.contexts_loading => {
+            open_contexts(app, own, added, &*session.target.borrow());
         }
         Msg::Marks(marks) => apply_marks(app, marks),
         Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
-        Msg::Retry(_) | Msg::Contexts(_) | Msg::Shell => {}
+        Msg::Retry(_) | Msg::Contexts(..) | Msg::Shell => {}
     }
     false
 }
@@ -3051,6 +3070,7 @@ mod tests {
     use crate::drain::PodRef;
     use crate::forward::tests::{comes_free, free_port, is_free};
     use crate::k8s::KindLoaded;
+    use crate::kubeconfigs::AddedFile;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
         CONNECTS, Pod as FakePod, keys, op as shell_op, open_deaf, open_deaf_on_slow_disk,
@@ -3534,7 +3554,8 @@ mod tests {
         let (release, gate) = mpsc::channel::<()>();
         read_contexts(tx, move || {
             gate.recv().ok();
-            Ok((vec!["a".into()], Clashes::new()))
+            let own = Ok((vec!["a".into()], Clashes::new()));
+            (own, Default::default())
         });
         assert!(rx.try_recv().is_err());
         for msg in [
@@ -3549,14 +3570,49 @@ mod tests {
         release.send(()).unwrap();
         assert!(matches!(
             rx.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Msg::Contexts(Ok((names, _)))) if names == ["a"]
+            Ok(Msg::Contexts(Ok((names, _)), _)) if names == ["a"]
         ));
+    }
+
+    #[test]
+    fn without_an_own_kubeconfig_added_files_are_enough() {
+        let missing = || {
+            let looked_in = String::new();
+            Err(SetupError::NoKubeconfig { looked_in })
+        };
+        assert_eq!(own_contexts(missing(), true), Ok(Default::default()));
+        let none = Err("no kubeconfig found".to_owned());
+        assert_eq!(own_contexts(missing(), false), none);
+        let broken = Err(SetupError::Other(anyhow::anyhow!("broken")));
+        assert_eq!(own_contexts(broken, true), Err("broken".to_owned()));
+    }
+
+    // The user names a file there, so its absence is worth a line.
+    #[test]
+    fn a_kubeconfig_variable_that_leads_nowhere_is_an_error_also_with_added_files() {
+        let some = Added {
+            files: vec![AddedFile {
+                path: "/c/a.yaml".into(),
+                problem: None,
+            }],
+            problem: None,
+        };
+        let enough =
+            |added: &Added, value: Option<&str>| added_are_enough(added, value.map(OsStr::new));
+        assert!(enough(&some, None) && enough(&some, Some("")));
+        assert!(!enough(&some, Some("/typo.yaml")));
+        assert!(!enough(&Added::default(), None));
     }
 
     #[test]
     fn the_read_result_opens_the_picker_only_when_one_was_asked_for_and_only_once() {
         let mut app = App::new(theme(Flavour::Mocha, true), "b".into(), String::new());
-        let names = || Msg::Contexts(Ok((vec!["a".into(), "b".into()], Clashes::new())));
+        let names = || {
+            Msg::Contexts(
+                Ok((vec!["a".into(), "b".into()], Clashes::new())),
+                Default::default(),
+            )
+        };
         let session = session();
         *session.target.borrow_mut() = "b".into();
         apply_msg(&mut app, &session, names());
@@ -3641,7 +3697,7 @@ mod tests {
         let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
         app.contexts_loading = true;
         let names = Ok((vec!["prod".into()], Clashes::new()));
-        apply_msg(&mut app, &session, Msg::Contexts(names));
+        apply_msg(&mut app, &session, Msg::Contexts(names, Default::default()));
         let press = |app: &mut App, code| {
             apply_msg(app, &session, key(code, KeyModifiers::NONE));
         };

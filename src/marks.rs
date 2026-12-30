@@ -79,13 +79,13 @@ fn exception(file: &Path, name: &str) -> io::Result<String> {
 }
 
 #[derive(Clone)]
-struct NamesFile {
+pub(crate) struct NamesFile {
     path: Option<PathBuf>,
-    shown: String,
+    pub(crate) shown: String,
 }
 
 impl NamesFile {
-    fn new(dir: Option<&Path>, name: &str, home: Option<&str>) -> Self {
+    pub(crate) fn new(dir: Option<&Path>, name: &str, home: Option<&str>) -> Self {
         let path = dir.map(|dir| dir.join(name));
         let shown = path.as_ref().map_or_else(
             || name.to_owned(),
@@ -99,8 +99,12 @@ impl NamesFile {
         self.path.as_deref().ok_or_else(missing)
     }
 
+    pub(crate) fn names(&self) -> io::Result<BTreeSet<String>> {
+        self.located().and_then(read_names)
+    }
+
     fn read(&self) -> Result<BTreeSet<String>, String> {
-        self.located().and_then(read_names).map_err(|err| {
+        self.names().map_err(|err| {
             format!(
                 "{} could not be read ({}), so every context counts as protected.",
                 self.shown,

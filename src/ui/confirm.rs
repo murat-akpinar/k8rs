@@ -2528,7 +2528,12 @@ pub(super) mod tests {
         };
         let mut picker = named(on_web());
         let names = vec!["kind-k8rs".into()];
-        open_contexts(&mut picker, Ok((names, Default::default())), "kind-k8rs");
+        open_contexts(
+            &mut picker,
+            Ok((names, Default::default())),
+            Default::default(),
+            "kind-k8rs",
+        );
         let mut yaml = keys(on_web(), "y");
         let doc = crate::yaml::YamlDoc {
             lines: vec![crate::yaml::YamlLine {

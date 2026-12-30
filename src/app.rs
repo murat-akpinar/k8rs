@@ -56,8 +56,8 @@ pub use confirm::{
 };
 use contexts::contexts_key;
 pub use contexts::{
-    ContextName, ContextPicker, aim, open_contexts, place_name, renew_view, reset_for_context,
-    resume_view, shown_file,
+    ContextName, ContextPicker, Listed, OwnContexts, aim, open_contexts, place_name, renew_view,
+    reset_for_context, resume_view, shown_file,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};
@@ -1045,6 +1045,7 @@ fn go_to(app: &mut App, tab: Tab) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::k8s::AddedContexts;
     use crate::k8s::{
         ApiFailure, Clashes, DeploymentRow, EventListRow, GatewayKind, KINDS, KindId, KindLoaded,
         ReportUpdate, bounded, gateway_row, row_of,
@@ -1072,6 +1073,7 @@ mod tests {
                 names.iter().map(|n| (*n).to_owned()).collect(),
                 Clashes::new(),
             )),
+            Default::default(),
             current,
         );
         a
@@ -1178,7 +1180,12 @@ mod tests {
         let raw = ["a\x1b[2Jb".to_owned(), long.clone(), "ok".to_owned()];
         let mut a = app();
         a.context = bounded("a\x1b[2Jb");
-        open_contexts(&mut a, Ok((raw.to_vec(), Clashes::new())), "a\x1b[2Jb");
+        open_contexts(
+            &mut a,
+            Ok((raw.to_vec(), Clashes::new())),
+            Default::default(),
+            "a\x1b[2Jb",
+        );
         let p = a.contexts.as_ref().unwrap();
         assert_eq!(p.at, 0);
         assert!(p.names.iter().all(|n| bounded(&n.shown) == n.shown));
@@ -1186,7 +1193,12 @@ mod tests {
         assert_eq!(p.names.len(), 3);
         press(&mut a, KeyCode::Enter);
         assert!(a.switch_request.is_none());
-        open_contexts(&mut a, Ok((raw.to_vec(), Clashes::new())), "a\x1b[2Jb");
+        open_contexts(
+            &mut a,
+            Ok((raw.to_vec(), Clashes::new())),
+            Default::default(),
+            "a\x1b[2Jb",
+        );
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
         assert_eq!(
@@ -1200,7 +1212,7 @@ mod tests {
         let mut a = app();
         let clashes = Clashes::from([("d\x1bev".to_owned(), vec!["why".to_owned()])]);
         let names = vec!["d\x1bev".to_owned(), "dev".to_owned()];
-        open_contexts(&mut a, Ok((names, clashes)), "dev");
+        open_contexts(&mut a, Ok((names, clashes)), Default::default(), "dev");
         let p = a.contexts.as_ref().unwrap();
         assert_eq!(p.names[0].warnings, ["why"]);
         assert!(p.names[1].warnings.is_empty());
@@ -1217,7 +1229,7 @@ mod tests {
         let mut a = app();
         let clashes = Clashes::from([("dev".to_owned(), vec!["why".to_owned()])]);
         let names = vec!["dev".to_owned(), "dev".to_owned()];
-        open_contexts(&mut a, Ok((names, clashes)), "");
+        open_contexts(&mut a, Ok((names, clashes)), Default::default(), "");
         let p = a.contexts.as_ref().unwrap();
         assert!(p.names.iter().all(|n| n.warnings == ["why"]));
     }
@@ -1230,6 +1242,7 @@ mod tests {
         open_contexts(
             &mut a,
             Ok((vec![first, second.clone()], Clashes::new())),
+            Default::default(),
             "p\x1bq",
         );
         press(&mut a, KeyCode::Char('j'));
@@ -1243,7 +1256,12 @@ mod tests {
     #[test]
     fn a_name_of_control_characters_only_is_not_a_blank_row() {
         let mut a = app();
-        open_contexts(&mut a, Ok((vec!["\x1b".into()], Clashes::new())), "");
+        open_contexts(
+            &mut a,
+            Ok((vec!["\x1b".into()], Clashes::new())),
+            Default::default(),
+            "",
+        );
         assert_eq!(
             a.contexts.as_ref().unwrap().names[0].shown,
             "(unprintable name)"
@@ -1268,14 +1286,24 @@ mod tests {
     fn opening_the_picker_ends_the_loading_state() {
         let mut a = app();
         press(&mut a, KeyCode::Char('x'));
-        open_contexts(&mut a, Ok((vec!["a".into()], Clashes::new())), "a");
+        open_contexts(
+            &mut a,
+            Ok((vec!["a".into()], Clashes::new())),
+            Default::default(),
+            "a",
+        );
         assert!(!a.contexts_loading && a.contexts.is_some());
     }
 
     #[test]
     fn a_kubeconfig_that_cannot_be_read_opens_the_picker_with_the_reason() {
         let mut a = app();
-        open_contexts(&mut a, Err("no kubeconfig found".into()), "");
+        open_contexts(
+            &mut a,
+            Err("no kubeconfig found".into()),
+            Default::default(),
+            "",
+        );
         let p = a.contexts.as_ref().unwrap();
         assert!(p.names.is_empty() && p.error.is_some());
         press(&mut a, KeyCode::Enter);
@@ -1338,6 +1366,162 @@ mod tests {
         assert!(is_protected(&a));
         press(&mut a, KeyCode::Char('p'));
         assert!(a.mark_request.is_none() && a.name_prompt.is_none());
+    }
+
+    fn added_files(files: &[(&str, Result<&[&str], &str>)]) -> Listed {
+        let file = |(path, names): &(&str, Result<&[&str], &str>)| AddedContexts {
+            path: path.into(),
+            names: names
+                .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
+                .map_err(str::to_owned),
+        };
+        (files.iter().map(file).collect(), None)
+    }
+
+    fn rows(a: &App) -> Vec<(Option<&str>, &str)> {
+        let names = a.contexts.iter().flat_map(|p| &p.names);
+        names
+            .map(|n| {
+                (
+                    n.id.file.as_deref().and_then(|f| f.to_str()),
+                    n.id.name.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    // `dev` clashes in the own kubeconfig; it is in both files too, and the session is on that of `b`.
+    fn with_files() -> App {
+        let mut a = app();
+        let clashes = Clashes::from([("dev".to_owned(), vec!["why".to_owned()])]);
+        let added = added_files(&[
+            ("/c/a.yaml", Ok(&["dev", "prod"])),
+            ("/c/b.yaml", Ok(&["dev"])),
+            ("/c/old.yaml", Err("is not there")),
+        ]);
+        let own = Ok((vec!["dev".into()], clashes));
+        open_contexts(&mut a, own, added, of_file("/c/b.yaml", "dev"));
+        a
+    }
+
+    #[test]
+    fn the_contexts_of_added_files_follow_the_own_ones_file_by_file() {
+        let a = with_files();
+        let expected = [
+            (None, "dev"),
+            (Some("/c/a.yaml"), "dev"),
+            (Some("/c/a.yaml"), "prod"),
+            (Some("/c/b.yaml"), "dev"),
+            (Some("/c/old.yaml"), ""),
+        ];
+        assert_eq!(rows(&a), expected);
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!((p.at, p.current), (3, Some(3)));
+        assert_eq!(p.names[4].shown, "/c/old.yaml");
+        let problems = p.names.iter().map(|n| n.problem.as_deref());
+        let problems: Vec<_> = problems.collect();
+        let why = Some("/c/old.yaml is not there.");
+        assert_eq!(problems, [None, None, None, None, why]);
+    }
+
+    #[test]
+    fn enter_on_one_of_two_equal_names_asks_for_its_file() {
+        for (up, file) in [(3, None), (2, Some("/c/a.yaml")), (0, Some("/c/b.yaml"))] {
+            let mut a = with_files();
+            (0..up).for_each(|_| press(&mut a, KeyCode::Char('k')));
+            press(&mut a, KeyCode::Enter);
+            let asked = a.switch_request.take();
+            // The session is on that of `b.yaml` already.
+            let expected = (up > 0).then(|| ContextId {
+                file: file.map(Into::into),
+                name: "dev".into(),
+            });
+            assert_eq!(asked, expected, "{file:?}");
+            assert!(a.contexts.is_none());
+        }
+    }
+
+    #[test]
+    fn a_clash_of_the_own_kubeconfig_is_no_clash_of_an_added_file() {
+        let mut a = with_files();
+        let warned = |a: &App| -> Vec<bool> {
+            let names = a.contexts.iter().flat_map(|p| &p.names);
+            names.map(|n| !n.warnings.is_empty()).collect()
+        };
+        assert_eq!(warned(&a), [true, false, false, false, false]);
+        press(&mut a, KeyCode::Char('p'));
+        let prompt = a.name_prompt.as_ref().unwrap();
+        assert!(!prompt.name_clash && prompt.id == of_file("/c/b.yaml", "dev"));
+    }
+
+    #[test]
+    fn enter_and_p_do_nothing_on_a_file_without_contexts() {
+        let mut a = with_files();
+        press(&mut a, KeyCode::Char('G'));
+        for code in [KeyCode::Enter, KeyCode::Char('p')] {
+            press(&mut a, code);
+            assert_eq!(a.contexts.as_ref().map(|p| p.at), Some(4), "{code:?}");
+            assert!(a.switch_request.is_none() && a.mark_request.is_none());
+            assert!(a.name_prompt.is_none());
+        }
+    }
+
+    // `kubectl` takes an empty name for none, so the session can only have failed there.
+    #[test]
+    fn a_file_without_contexts_is_never_the_current_row() {
+        let mut a = app();
+        let added = added_files(&[("/c/a.yaml", Err("is not there"))]);
+        let own = Ok((vec!["dev".into()], Clashes::new()));
+        open_contexts(&mut a, own, added, of_file("/c/a.yaml", ""));
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!((p.at, p.current), (0, None));
+    }
+
+    #[test]
+    fn a_line_that_hides_something_is_written_out_in_its_row() {
+        let mut a = app();
+        let bad = Err("is not a path that k8rs can use");
+        let added = added_files(&[("/c/a\u{200b}.yaml", bad), ("/c/a.yaml", Ok(&["dev"]))]);
+        open_contexts(&mut a, Ok(Default::default()), added, "");
+        let row = &a.contexts.as_ref().unwrap().names[0];
+        assert_eq!(row.shown, r"/c/a\u{200b}.yaml");
+        let why = r"/c/a\u{200b}.yaml is not a path that k8rs can use.";
+        assert_eq!(row.problem.as_deref(), Some(why));
+    }
+
+    // Made up: a kubeconfig or a key written into the list instead of a path.
+    #[test]
+    fn a_line_that_is_no_path_is_not_shown_because_it_may_hold_a_secret() {
+        let bad = Err("is not a path that k8rs can use");
+        let gone = Err("is not there");
+        let hidden = "A line of the list is not a path that k8rs can use. It is not shown, because it may hold a secret.";
+        let dollar = |a: &App| crate::ui::command(a).to_string();
+        for line in ["    token: MadeUpToken", "MadeUpToken", ""] {
+            let mut a = app();
+            // A line of a key can start with a slash too.
+            let files = [
+                (line, bad),
+                ("/MadeUpKey", gone),
+                ("/c/a.yaml", Ok(&["dev"][..])),
+            ];
+            open_contexts(&mut a, Ok(Default::default()), added_files(&files), "");
+            for at in [0, 1] {
+                a.contexts.as_mut().unwrap().at = at;
+                let row = &a.contexts.as_ref().unwrap().names[at];
+                assert_eq!(row.shown, "A line of the list");
+                assert_eq!(row.problem.as_deref(), Some(hidden));
+                assert_eq!(dollar(&a), "kubectl config get-contexts");
+            }
+            assert_eq!(a.contexts.as_ref().unwrap().names[2].shown, "dev");
+        }
+        let mut a = app();
+        let files = [("/c/old.yaml", gone), ("~/a.yaml", bad)];
+        open_contexts(&mut a, Ok(Default::default()), added_files(&files), "");
+        let names = &a.contexts.as_ref().unwrap().names;
+        assert_eq!(
+            (names[0].shown.as_str(), names[1].shown.as_str()),
+            ("/c/old.yaml", "~/a.yaml")
+        );
     }
 
     #[test]
@@ -1495,7 +1679,12 @@ mod tests {
         apply_mark_change(&mut a, Marks::default(), Some("full".into()));
         reset_for_context(&mut a, "prod".into());
         apply_marks(&mut a, Marks::default());
-        open_contexts(&mut a, Ok((vec!["dev".into()], Clashes::new())), "prod");
+        open_contexts(
+            &mut a,
+            Ok((vec!["dev".into()], Clashes::new())),
+            Default::default(),
+            "prod",
+        );
         assert_eq!(a.mark_error.as_deref(), Some("full"));
         apply_mark_change(&mut a, Marks::default(), None);
         assert!(a.mark_error.is_none());
@@ -1532,7 +1721,12 @@ mod tests {
             file: Some("/home/me/izmir/config".into()),
             name: "dev".into(),
         };
-        open_contexts(&mut a, Ok((vec!["dev".into()], Clashes::new())), &izmir);
+        open_contexts(
+            &mut a,
+            Ok((vec!["dev".into()], Clashes::new())),
+            Default::default(),
+            &izmir,
+        );
         assert_eq!(a.contexts.as_ref().unwrap().current, None);
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.switch_request, Some("dev".into()));

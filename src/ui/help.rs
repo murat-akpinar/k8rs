@@ -164,8 +164,10 @@ fn open_keys(app: &App) -> Help {
         let own = vec![("Esc", "back to the nodes")];
         over(vec![MOVE, HELP], "In a node's pods", own)
     } else if app.contexts.is_some() {
-        let mut own = vec![PICK];
-        own.extend(app.marks.unread.is_none().then_some(PROTECT));
+        let picks = !app.contexts.as_ref().is_some_and(|p| p.has_problem());
+        let protects = picks && app.marks.unread.is_none();
+        let mut own: Vec<_> = picks.then_some(PICK).into_iter().collect();
+        own.extend(protects.then_some(PROTECT));
         own.push(CLOSE_POPUP);
         over(vec![MOVE, HELP], "In a picker", own)
     } else if app.log.is_some() || app.picker.is_some() {

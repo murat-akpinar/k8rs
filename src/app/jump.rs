@@ -416,7 +416,12 @@ mod tests {
         ("yaml", |a| keys(a, "y")),
         ("context names", |a| keys(a, "x")),
         ("contexts", |a| {
-            open_contexts(a, Ok((vec!["dev".into()], Clashes::new())), "dev");
+            open_contexts(
+                a,
+                Ok((vec!["dev".into()], Clashes::new())),
+                Default::default(),
+                "dev",
+            );
         }),
         ("namespaces", |a| {
             a.picker = Some(Picker { at: 0, name: None })

@@ -5,8 +5,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph};
 
 use super::problems::wrap;
-use super::{fit_text, popup_block};
-use crate::app::{App, ContextName, ContextPicker};
+use super::undo::cells;
+use super::{fit_start, fit_text, popup_block};
+use crate::app::{App, ContextName, ContextPicker, shown_file};
+use crate::k8s::{ShellCommand, contexts_command};
+use crate::kubeconfigs::is_usable;
+use crate::theme::Theme;
 
 const WIDTH: u16 = 46;
 const WIDE_WIDTH: u16 = 72;
@@ -23,35 +27,58 @@ const MARK_JOIN: &str = " · ";
 const PROTECTED: &str = "protected";
 const CLASH: &str = "! name clash";
 
+const UNREAD: &str = "cannot be read";
+// What a path keeps at its end in a row that is too long.
+const PATH_MIN: usize = 16;
+
 const NO_KEY: &str = "";
 
 // What `p` does on the highlighted context; not offered while the marks cannot be read.
 fn mark_hint(app: &App, p: &ContextPicker) -> &'static str {
     match p.names.get(p.at) {
-        Some(_) if app.marks.unread.is_some() => NO_KEY,
+        Some(_) if app.marks.unread.is_some() || p.has_problem() => NO_KEY,
         Some(name) if app.marks.covers(&name.id) => "p unprotect",
         Some(_) => "p protect",
         None => NO_KEY,
     }
 }
 
+fn pick_hint(p: &ContextPicker) -> &'static str {
+    if p.has_problem() { NO_KEY } else { "⏎ pick" }
+}
+
+// The contexts of the highlighted row's file.
+pub fn command(p: &ContextPicker) -> ShellCommand {
+    let name = p.names.get(p.at);
+    let is_hidden = name.is_some_and(|n| n.is_hidden);
+    let file = name.and_then(|n| n.id.file.as_deref());
+    contexts_command(file.filter(|file| is_usable(file) && !is_hidden))
+}
+
 pub fn hints(app: &App, p: &ContextPicker) -> Vec<&'static str> {
-    let keys = ["j/k move", "⏎ pick", mark_hint(app, p), "esc close"];
+    let keys = ["j/k move", pick_hint(p), mark_hint(app, p), "esc close"];
     let keys = keys.into_iter().filter(|key| *key != NO_KEY);
     keys.chain(["? help", "q quit"]).collect()
 }
 
-// The words after a name: `current · protected · ! name clash`.
+fn path_of(name: &ContextName) -> Option<String> {
+    let file = name.id.file.as_deref();
+    file.filter(|_| name.problem.is_none()).map(shown_file)
+}
+
+// The words after a name and its path: `current · protected · ! name clash`.
 fn marks(app: &App, name: &ContextName, current: bool) -> Vec<Span<'static>> {
     let t = &app.theme;
+    let unread = name.problem.is_some();
     let words = [
+        (unread, UNREAD, t.error),
         (current, CURRENT, t.muted),
-        (app.marks.covers(&name.id), PROTECTED, t.error),
+        (!unread && app.marks.covers(&name.id), PROTECTED, t.error),
         (!name.warnings.is_empty(), CLASH, t.warn),
     ];
     let mut spans = Vec::new();
     for (_, word, style) in words.into_iter().filter(|(on, ..)| *on) {
-        let join = if spans.is_empty() {
+        let join = if spans.is_empty() && path_of(name).is_none() {
             MARK_GAP
         } else {
             MARK_JOIN
@@ -66,9 +93,28 @@ fn width_of(spans: &[Span]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
-fn item(name: &ContextName, marks: Vec<Span<'static>>, room: usize) -> ListItem<'static> {
-    let name = fit_text(&name.shown, room.saturating_sub(width_of(&marks)));
-    ListItem::new(Line::from_iter([Span::raw(name)].into_iter().chain(marks)))
+// The words stay whole. The path loses its start first, then the name: the clusters of one account
+// differ at the end. A file without contexts has only its path.
+fn item(
+    name: &ContextName,
+    marks: Vec<Span<'static>>,
+    room: usize,
+    t: &Theme,
+) -> ListItem<'static> {
+    let room = room.saturating_sub(width_of(&marks));
+    let (shown, path) = match path_of(name) {
+        Some(path) => {
+            let room = room.saturating_sub(MARK_GAP.len());
+            let left = room.saturating_sub(cells(&name.shown));
+            let path = fit_start(&path, left.max(PATH_MIN).min(room));
+            let shown = fit_start(&name.shown, room.saturating_sub(cells(&path)));
+            (shown, format!("{MARK_GAP}{path}"))
+        }
+        None if name.problem.is_some() => (fit_start(&name.shown, room), String::new()),
+        None => (fit_text(&name.shown, room), String::new()),
+    };
+    let start = [Span::raw(shown), Span::styled(path, t.muted)];
+    ListItem::new(Line::from_iter(start.into_iter().chain(marks)))
 }
 
 fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Line<'static>> {
@@ -80,15 +126,21 @@ fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Line<'static>
     lines.into_iter().enumerate().map(row).collect()
 }
 
-// Why the last key did nothing and what went wrong with the marks files first, then why the name is in doubt.
-fn notes(app: &App, name: &ContextName, room: usize) -> Vec<Line<'static>> {
+// Why the last key did nothing, what is wrong with the row's file, the marks files, the own
+// kubeconfig and the list of added files first, then why the name is in doubt.
+fn notes(app: &App, p: &ContextPicker, at: usize, room: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let note = app.contexts.iter().filter_map(|p| p.note.as_ref());
-    let failed = note.chain(&app.marks.unread).chain(&app.mark_error);
+    let name = p.names.get(at);
+    // Without any row it stands in the place of the list.
+    let own_error = p.error.as_ref().filter(|_| name.is_some());
+    let failed = p.note.iter().chain(name.and_then(|n| n.problem.as_ref()));
+    let failed = failed.chain(&app.marks.unread).chain(&app.mark_error);
+    let failed = failed.chain(own_error).chain(&p.list_error);
     let failed = failed.flat_map(|text| noted("×", text, t.error, room));
-    let clash = name.warnings.iter();
-    let clash = clash.flat_map(|text| noted("!", text, t.warn, room));
-    failed.chain(clash).collect()
+    let doubts = name.into_iter().flat_map(|n| &n.warnings);
+    let doubts = doubts.chain(&p.list_warning);
+    let doubts = doubts.flat_map(|text| noted("!", text, t.warn, room));
+    failed.chain(doubts).collect()
 }
 
 // The last line that fits says that more was cut.
@@ -112,7 +164,11 @@ fn popup_width(app: &App, p: &ContextPicker) -> u16 {
     let texts = p.note.is_some()
         || app.marks.unread.is_some()
         || app.mark_error.is_some()
-        || p.names.iter().any(|n| !n.warnings.is_empty());
+        || p.list_error.is_some()
+        || (p.error.is_some() && !p.names.is_empty())
+        || p.names
+            .iter()
+            .any(|n| !n.warnings.is_empty() || n.id.file.is_some());
     if texts || p.names.iter().enumerate().map(row).any(|w| w > room) {
         WIDE_WIDTH
     } else {
@@ -125,7 +181,7 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
     let width = popup_width(app, p).min(body.width);
     let room = usize::from(width).saturating_sub(FRAME_COLUMNS);
     // As high as the longest text, so the popup does not jump while moving.
-    let heights = p.names.iter().map(|n| notes(app, n, room).len());
+    let heights = (0..p.names.len().max(1)).map(|at| notes(app, p, at, room).len());
     let wanted = heights.max().filter(|&n| n > 0).map_or(0, |n| n + 1);
     let free = body.height.saturating_sub(FRAME_ROWS + LIST_MIN);
     let note_rows = u16::try_from(wanted).unwrap_or(u16::MAX).min(free);
@@ -136,21 +192,23 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
         .min(body.height);
     let area = body.centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, area);
-    let keys = ["⏎ pick", mark_hint(app, p), "esc"].into_iter();
+    let keys = [pick_hint(p), mark_hint(app, p), "esc"].into_iter();
     let keys: Vec<&str> = keys.filter(|key| *key != NO_KEY).collect();
     let keys = format!(" {} ", keys.join("  "));
     let block = popup_block("Context", &keys, t).padding(Padding::vertical(1));
-    if let Some(text) = &p.error {
-        let line = Line::styled(fit_text(text, room), t.error);
-        return frame.render_widget(Paragraph::new(line).block(block).style(t.popup), area);
-    }
     let [names, note] = Layout::vertical([Constraint::Fill(1), Constraint::Length(note_rows)])
         .areas(block.inner(area));
     frame.render_widget(block, area);
-    draw_names(frame, names, app, p, room);
-    let lines = p.names.get(p.at).map(|n| notes(app, n, room));
+    match &p.error {
+        Some(text) if p.names.is_empty() => {
+            let line = Line::styled(fit_text(text, room), t.error);
+            frame.render_widget(Paragraph::new(line).style(t.popup), names);
+        }
+        _ => draw_names(frame, names, app, p, room),
+    }
+    let lines = notes(app, p, p.at, room);
     let rows = usize::from(note_rows.saturating_sub(1));
-    let lines = cut_lines(lines.unwrap_or_default(), rows);
+    let lines = cut_lines(lines, rows);
     let text: Vec<Line> = [Line::default()].into_iter().chain(lines).collect();
     frame.render_widget(Paragraph::new(text).style(t.popup), note);
 }
@@ -158,7 +216,7 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
 fn draw_names(frame: &mut Frame, area: Rect, app: &App, p: &ContextPicker, room: usize) {
     let t = &app.theme;
     let items = p.names.iter().enumerate();
-    let items = items.map(|(i, n)| item(n, marks(app, n, p.current == Some(i)), room));
+    let items = items.map(|(i, n)| item(n, marks(app, n, p.current == Some(i)), room, t));
     let list = List::new(items)
         .style(t.popup)
         .highlight_symbol("▶ ")

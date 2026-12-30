@@ -4652,7 +4652,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
 - the certificate file: an added file may come from somebody else, and `/dev/zero` in it fills the memory
 - the block of a gone context: small, and an added file makes this block common
 
-- [ ] The context picker lists the contexts of the added files
+- [x] The context picker lists the contexts of the added files
   - Files: `src/kubeconfigs.rs` (new), `src/marks.rs`, `src/k8s.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/main.rs`, `docs/MAP.md`. The list is written by hand until the add box
   - Uses: `read_names` and `reason` (made `pub(crate)`), `user_dir`, `context_names`, `read_added`, `contexts_command`, `told_name`, `fit_start`, `hides_something`, `Marks::covers`
   - Produces, `src/kubeconfigs.rs`:
@@ -4674,6 +4674,15 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Acceptance (live, 80×24 and 120×36): with both paths in `$d/cfg/k8rs/kubeconfigs`, `x` shows three `kind-k8rs`; picking that of `b.yaml` gives a red header with `b.yaml` in it and the pods. The text that `C` copies there, pasted into a shell, prints the same pods. Analysis, Certificates shows the certificates of `b.yaml` once. With `mkfifo "$d/f"` in the list, `x` opens within 3 s
   - Acceptance (live): opening that context with `p`, then restarting `lab/web` there: `$d/state/k8rs/audit.log` has `--kubeconfig $d/b.yaml --context kind-k8rs`, and `kind-k8rs` of `a.yaml` is still protected
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - A name in the row of an added file that is too long loses its start, not its end. `docs/screens.md` said the end; two EKS clusters of one account then read the same (security review). The other way: keep the cut and write the whole name under the list
+    - When a line of the list starts with neither `/` nor `~/`, no line without contexts is shown, on the screen or in the `$` line: a kubeconfig or a key may have been written into the list, and a line of a key can start with `/`. A line that is only mistyped (`clusters/a.yaml`) is then not named either. The other way: show each line as it is
+    - `$KUBECONFIG` that is set but leads to no file keeps its `×` line beside added files (code review). The box asked for no error without `$KUBECONFIG` and `~/.kube/config`, which holds when the variable is not set. The other way: no line, and a mistyped path goes unnoticed
+    - `/c//a.yaml`, `/c/./a.yaml` and `/c/a.yaml` are one row (code review): the picker took them for equal and the exceptions from the protection did not. The other way: refuse such a line
+    - The `$` line on a line of the list that is no usable path is `kubectl config get-contexts`. The other way: an empty line
+    - `cannot be read` is in the colour of an error, and `Enter` and `p` are left out of the keys and the help on such a row. The box said only that they do nothing. The other way: leave them there
+    - A list problem and an own kubeconfig that is broken are both told when there is no context at all
+  - Also changed: `open_contexts` takes `impl Into<ContextId>` as before instead of `&ContextId`, so the older tests keep their text
 
 - [ ] k8rs starts with only added files
   - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/main.rs`
@@ -4692,6 +4701,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Uses: `write_names` (made `pub(crate)`), `start_marks_worker`, `marks_pending`, `ContextPicker.note`, `say`
   - Produces: `AddedFiles::remove(&self, path: &Path) -> Option<String>` (the text says why nothing was written; it starts from the whole file, as `MarksFile::change` does); `App.file_request: Option<FileRequest>` with `enum FileRequest { Forget(PathBuf) }`; `MarkJob::Forget(PathBuf)`; `Msg::FilesChanged(Marks, Option<String>)`, after which an open picker is read again and keeps its highlighted row, or the nearest one
   - `finish_marks` counts down only on `Msg::MarkChanged` today (`src/main.rs:2426`): it takes `Msg::FilesChanged` in the same way. Its text at the limit becomes `the last change to the protected contexts or the added files may not be saved`
+  - `read` gives one spelling of each path, so `remove` takes away every line that is the same `Path`, not only the same text
   - No question before it: the file is not touched. The status line is the one of `docs/screens.md`
   - Acceptance: failing tests first, through `handle_key`: `D` on a file, on a broken file and on a bad line asks for it; on a context of `$KUBECONFIG` nothing; on the file of the connected context the `×` line; under the help nothing
   - Acceptance: failing tests first: with a `Forget` on its way, `finish_marks` with a limit of 5 s returns in under 1 s once `FilesChanged` has come, and `marks_pending` is 0; an error in it is told; a list of 51 lines loses only the chosen one; the mode of the list stays
