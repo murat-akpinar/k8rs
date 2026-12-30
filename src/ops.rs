@@ -651,6 +651,8 @@ impl Outcome {
 
 pub struct Ops {
     context: ContextId,
+    // See `Cluster.off_current`.
+    off_current: bool,
     client: Client,
     shells: Client,
     audit: AuditLog,
@@ -710,6 +712,7 @@ impl Ops {
     pub fn new(context: ContextId, client: Client, audit: AuditLog) -> Self {
         Self {
             context,
+            off_current: false,
             shells: client.clone(),
             client,
             audit,
@@ -718,6 +721,13 @@ impl Ops {
 
     pub fn context(&self) -> &ContextId {
         &self.context
+    }
+
+    pub fn with_off_current(self, off_current: bool) -> Self {
+        Self {
+            off_current,
+            ..self
+        }
     }
 
     // `client` has to notice a connection that went silent, as `Cluster.shell_client` does.
@@ -1321,7 +1331,7 @@ impl Ops {
 
     // The flags stand before the verb and a column is cut at its end, so a long name is shortened
     // here: what was done must stay. The column of the context has the name itself.
-    fn told_command(&self, op: &Op) -> String {
+    pub fn told_command(&self, op: &Op) -> String {
         let told = escape_hidden(&self.context.name);
         let short = cut_text(&told);
         let name = match short == told {
@@ -1329,7 +1339,7 @@ impl Ops {
             false => short,
         };
         let file = self.context.file.clone();
-        let flags = ContextId { file, name }.flags();
+        let flags = ContextId { file, name }.flags(self.off_current);
         escape_hidden(op.kubectl().to_cluster(&flags).as_ref())
     }
 
@@ -2377,6 +2387,25 @@ pub mod tests {
                  --context {flag} rollout restart deployment web -n lab\t"
             );
             assert!(text.contains(&want), "{text}");
+        }
+        clean(&path);
+    }
+
+    #[test]
+    fn the_audit_line_names_a_context_that_is_not_the_current_one() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub(200, WEB);
+        let path = scratch("off-current");
+        let mut ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        ops.context = "a; b".into();
+        for (off_current, flags) in [(true, " --context 'a; b'"), (false, "")] {
+            ops = ops.with_off_current(off_current);
+            ops.cancel(&op()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let want = format!(
+                "\ta; b\tlab\tDeployment\tweb\tkubectl{flags} rollout restart deployment web -n lab\t"
+            );
+            assert!(text.lines().last().unwrap().contains(&want), "{text}");
         }
         clean(&path);
     }

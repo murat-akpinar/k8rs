@@ -1838,6 +1838,7 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
         Ok(cluster) => {
             app.server = cluster.server.clone();
             app.name_clash = cluster.name_clash;
+            app.off_current = cluster.off_current;
             // The name may have been typed before the clash was known.
             app.writes_on &= !cluster.name_clash;
             connect_ops(app, &cluster);
@@ -1990,6 +1991,7 @@ fn start(options: Options) -> Result<(), String> {
     let mut app = App::new(theme, cluster.context.clone(), cluster.server.clone());
     app.read_only = options.read_only;
     app.name_clash = cluster.name_clash;
+    app.off_current = cluster.off_current;
     app.marks = marks.read();
     connect_ops(&mut app, &cluster);
     let (tx, rx) = mpsc::channel();
@@ -3071,6 +3073,7 @@ mod tests {
             namespace: String::new(),
             certs: Vec::new(),
             name_clash: false,
+            off_current: false,
             login: None,
         };
         Session {
@@ -3114,6 +3117,7 @@ mod tests {
             namespace: String::new(),
             certs: Vec::new(),
             name_clash,
+            off_current: false,
             login: None,
         }
     }
@@ -3563,6 +3567,53 @@ mod tests {
         app.name_clash = true;
         on_connected(&mut app, &session, Ok(plain));
         assert!(!app.name_clash);
+    }
+
+    fn dollar(app: &App) -> String {
+        ui::command(app).to_string()
+    }
+
+    // As `connect` gives it.
+    fn cluster_of(session: &Session, name: &str, off_current: bool) -> Cluster {
+        Cluster {
+            context: name.into(),
+            off_current,
+            ..cluster(session, false)
+        }
+    }
+
+    #[test]
+    fn a_command_names_the_context_from_a_switch_until_it_is_known_to_be_the_current_one() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "kind".into(), String::new());
+        let restart = restart_web(1, Step::Cancel).op;
+        let audited = |app: &App| ops_for(app, Step::Cancel).unwrap().0.told_command(&restart);
+        assert_eq!(dollar(&app), "kubectl cluster-info");
+
+        leave_context(&mut app, &session, "a; b");
+        assert_eq!(dollar(&app), "kubectl --context 'a; b' cluster-info");
+        on_connected(&mut app, &session, Ok(cluster_of(&session, "a; b", true)));
+        assert_eq!(dollar(&app), "kubectl --context 'a; b' cluster-info");
+        let told = "kubectl --context 'a; b' rollout restart deployment web -n lab";
+        assert_eq!(audited(&app), told);
+
+        leave_context(&mut app, &session, "kind");
+        assert_eq!(dollar(&app), "kubectl --context kind cluster-info");
+        on_connected(&mut app, &session, Ok(cluster_of(&session, "kind", false)));
+        assert_eq!(dollar(&app), "kubectl cluster-info");
+        let told = "kubectl rollout restart deployment web -n lab";
+        assert_eq!(audited(&app), told);
+    }
+
+    #[test]
+    fn a_failed_connection_after_a_switch_names_the_context() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "kind".into(), String::new());
+        leave_context(&mut app, &session, "dev");
+        let failed = SetupError::Other(anyhow::anyhow!("refused"));
+        on_connected(&mut app, &session, Err(failed));
+        assert!(app.failure.is_some());
+        assert_eq!(dollar(&app), "kubectl --context dev cluster-info");
     }
 
     #[test]

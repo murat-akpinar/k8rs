@@ -63,13 +63,15 @@ impl ContextId {
         }
     }
 
-    // What takes a pasted command to this context. Raw, and the path absolute: a quoted `~` is not
-    // expanded.
-    pub fn flags(&self) -> ShellCommand {
-        let Some(file) = &self.file else {
+    // What takes a pasted command to this context; nothing for the current one of the user's own
+    // kubeconfig. Raw, and the path absolute: a quoted `~` is not expanded.
+    pub fn flags(&self, off_current: bool) -> ShellCommand {
+        let file = self.file.as_deref().map(file_flag);
+        if file.is_none() && !off_current {
             return ShellCommand::default();
-        };
-        file_flag(file).then(" --context").word(&self.name)
+        }
+        let flags = file.unwrap_or_default();
+        flags.then(" --context").word(&self.name)
     }
 }
 
@@ -249,7 +251,7 @@ mod tests {
             file: Some("/tmp/a b/it's $(x).yaml".into()),
             name: "a; rm b".into(),
         };
-        let script = format!(r#"printf '%s\n' {}"#, id.flags());
+        let script = format!(r#"printf '%s\n' {}"#, id.flags(false));
         let out = std::process::Command::new("sh")
             .args(["-c", &script])
             .output()
@@ -258,7 +260,12 @@ mod tests {
             String::from_utf8(out.stdout).unwrap(),
             "--kubeconfig\n/tmp/a b/it's $(x).yaml\n--context\na; rm b\n"
         );
-        assert_eq!(ContextId::from("a; rm b").flags(), "");
+        assert_eq!(id.flags(true), id.flags(false));
+        assert_eq!(ContextId::from("a; rm b").flags(false), "");
+        assert_eq!(
+            ContextId::from("a; rm b").flags(true),
+            " --context 'a; rm b'"
+        );
     }
 
     #[test]

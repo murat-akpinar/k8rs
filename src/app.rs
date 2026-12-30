@@ -230,6 +230,8 @@ pub struct App {
     pub raw_context: String,
     // The added file it is from, see `ContextId`.
     pub kubeconfig: Option<PathBuf>,
+    // It is not, or not known to be, the current one of the user's own kubeconfig: a command names it.
+    pub off_current: bool,
     // What the header names before the first load has answered.
     pub context: String,
     pub server: String,
@@ -1437,6 +1439,14 @@ mod tests {
         reset_for_context(&mut a, "admin".into());
         assert_eq!((a.kubeconfig.as_ref(), a.context.as_str()), (None, "admin"));
         assert_eq!(a.context_id(), "admin".into());
+    }
+
+    #[test]
+    fn a_context_that_was_switched_to_is_not_known_to_be_the_current_one() {
+        let mut a = guarded("dev");
+        assert!(!a.off_current);
+        reset_for_context(&mut a, "prod".into());
+        assert!(a.off_current);
     }
 
     #[test]

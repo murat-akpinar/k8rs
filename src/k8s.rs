@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use k8s_openapi::api::core::v1::{Namespace, Node, Pod};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::jiff::Timestamp;
@@ -115,6 +115,8 @@ pub struct Cluster {
     pub certs: Vec<KubeCert>,
     // Another kubeconfig file means something else by a name this context uses (decision 015).
     pub name_clash: bool,
+    // Not the current-context of the kubeconfig when it was read, so a command has to name it.
+    pub off_current: bool,
     // Of a user with a login program.
     pub login: Option<Arc<Gate>>,
 }
@@ -755,6 +757,20 @@ fn resolve_context(flag: Option<&str>, current: Option<String>) -> Result<String
         .ok_or_else(|| anyhow!("the kubeconfig has no current-context; pass --context <name>"))
 }
 
+// kubectl takes `--context ''` for none: the command in the audit log would go to another cluster.
+fn has_name(context: &str) -> Result<()> {
+    ensure!(
+        !context.is_empty(),
+        "this context has no name, so kubectl cannot be pointed at it; give it one in the kubeconfig"
+    );
+    Ok(())
+}
+
+// kubectl without `--context` would go to another cluster, or to none.
+fn is_off_current(kubeconfig: &Kubeconfig, context: &str) -> bool {
+    kubeconfig.current_context.as_deref() != Some(context)
+}
+
 // --- START FEATURE: context-names ---
 // Names only: nothing of a user, cluster or credential entry is ever read for display.
 // The names are raw: the one picked is the one `connect` matches, so it cannot be a cleaned copy.
@@ -821,6 +837,7 @@ struct Target {
     context: String,
     server: String,
     name_clash: bool,
+    off_current: bool,
 }
 
 async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
@@ -842,6 +859,7 @@ async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
                 .collect(),
         });
     }
+    has_name(&context)?;
     let options = KubeConfigOptions {
         context: Some(context.clone()),
         ..KubeConfigOptions::default()
@@ -849,6 +867,7 @@ async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
     let server = display_server(server_of(&kubeconfig, &context).unwrap_or_default())
         .ok_or_else(|| anyhow!(MISWRITTEN_SERVER))?;
     let proxy_has_fragment = has_fragment(proxy_addresses(&kubeconfig));
+    let off_current = is_off_current(&kubeconfig, &context);
     let config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .with_context(|| format!("could not load context '{}'", bounded(&context)))?;
@@ -858,6 +877,7 @@ async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
     Ok(Target {
         config,
         name_clash: clashes.contains_key(&context),
+        off_current,
         context,
         server,
     })
@@ -882,6 +902,7 @@ fn build_cluster(target: Target) -> Result<Cluster> {
         watch_client: client(watch_config)?,
         shell_client: client(shell_config)?,
         name_clash: target.name_clash,
+        off_current: target.off_current,
         context: target.context.into(),
         server: target.server,
         namespace,
@@ -1296,6 +1317,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_context_without_a_name_is_refused_because_no_command_can_name_it() {
+        assert!(has_name("dev").is_ok());
+        let refused = has_name("").expect_err("kubectl takes an empty --context for none");
+        assert_eq!(
+            refused.to_string(),
+            "this context has no name, so kubectl cannot be pointed at it; give it one in the kubeconfig"
+        );
+    }
+
+    #[test]
+    fn a_context_is_off_current_unless_the_kubeconfig_starts_with_it() {
+        let config = |current: &str| {
+            let yaml = format!("apiVersion: v1\nkind: Config\n{current}contexts: []\n");
+            Kubeconfig::from_yaml(&yaml).unwrap()
+        };
+        assert!(!is_off_current(&config("current-context: dev\n"), "dev"));
+        assert!(is_off_current(&config("current-context: dev\n"), "prod"));
+        assert!(is_off_current(
+            &config("current-context: dev\n"),
+            "de\u{200b}v"
+        ));
+        assert!(is_off_current(&config("current-context: ''\n"), "dev"));
+        assert!(is_off_current(&config(""), "dev"));
+    }
+
+    #[test]
     fn error_text_is_stripped_bounded_and_hides_auth_details() {
         let raw = anyhow!("<html>\x1b[2J{}</html>", "x".repeat(1000)).context("list pods");
         let text = error_text(&raw);
@@ -1508,6 +1555,7 @@ pub(crate) mod tests {
                 namespace: "lab".into(),
                 certs: Vec::new(),
                 name_clash: false,
+                off_current: false,
                 login: None,
             };
             load(&cluster).await.unwrap()

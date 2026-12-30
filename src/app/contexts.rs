@@ -49,18 +49,18 @@ pub fn place_name(id: &ContextId) -> String {
     }
 }
 
-// The command with what takes it to the open context, when that is one of an added file. A name that
-// could be read as another one goes into no command: the list of the file shows them all. Nor does
-// an empty one, which kubectl takes for none.
+// The command with what takes it to the open context, when kubectl alone would not go there. A name
+// that could be read as another one goes into no command: the list of the contexts shows them all.
+// Nor does an empty one, which kubectl takes for none.
 pub fn aim(app: &App, command: ShellCommand) -> ShellCommand {
-    match &app.kubeconfig {
-        Some(_) if command.as_ref().is_empty() => command,
-        Some(file) if app.raw_context.is_empty() || is_ambiguous(&app.raw_context) => {
-            contexts_command(Some(file))
-        }
-        Some(_) => command.to_cluster(&app.context_id().flags()),
-        None => command,
+    let flags = app.context_id().flags(app.off_current);
+    if flags.as_ref().is_empty() || command.as_ref().is_empty() {
+        return command;
     }
+    if app.raw_context.is_empty() || is_ambiguous(&app.raw_context) {
+        return contexts_command(app.kubeconfig.as_deref());
+    }
+    command.to_cluster(&flags)
 }
 
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
@@ -142,6 +142,8 @@ pub fn reset_for_context(app: &mut App, context: ContextId) {
         confirm_ids: app.confirm_ids,
         resources,
         reports,
+        // Until the connection says whether it is.
+        off_current: true,
         ..App::new(app.theme, context, String::new())
     };
 }

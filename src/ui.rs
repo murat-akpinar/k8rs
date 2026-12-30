@@ -8437,6 +8437,21 @@ mod tests {
     }
 
     #[test]
+    fn a_command_for_a_context_that_is_not_the_current_one_names_it() {
+        for (mut app, want) in commands_to_aim() {
+            app.off_current = true;
+            app.raw_context = "a; b".into();
+            assert_eq!(dollar(&app), want.replace('@', " --context 'a; b'"));
+            for name in ["", "de\u{200b}v"] {
+                app.raw_context = name.into();
+                assert_eq!(dollar(&app), "kubectl config get-contexts", "{name:?}");
+            }
+            app.off_current = false;
+            assert_eq!(dollar(&app), want.replace('@', ""), "the current one");
+        }
+    }
+
+    #[test]
     fn a_command_that_is_empty_stays_empty_and_the_picker_keeps_its_own() {
         let run = |run| {
             asking_for(Op::RunNow {
@@ -8448,6 +8463,9 @@ mod tests {
         };
         for name in ["dev", "de\u{200b}v"] {
             assert_eq!(dollar(&in_file(run(None), name)), "");
+            let mut off = run(None);
+            (off.raw_context, off.off_current) = (name.into(), true);
+            assert_eq!(dollar(&off), "");
             let mut app = in_file(connected(), name);
             crate::app::open_contexts(&mut app, Ok((vec!["dev".into()], Clashes::new())), "dev");
             assert_eq!(dollar(&app), "kubectl config get-contexts");

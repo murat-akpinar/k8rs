@@ -4502,7 +4502,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: the audit line of a write has the same flags; without a file no `$` line and no audit line changes
   - security-reviewer
 
-- [ ] A command names the context when it is not the current one of the kubeconfig
+- [x] A command names the context when it is not the current one of the kubeconfig
   - Why: after `x`, or a start with `--context`, the `$` line names no context, so a pasted command, a delete too, goes to the cluster of the current-context. Older than this phase; found while planning it. The command in the audit log has the same gap
   - Files: `src/k8s.rs`, `src/k8s/setup.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ops.rs`, `src/main.rs`, `docs/screens.md`, `docs/MAP.md`
   - Uses: `aim`, `to_cluster`, `is_ambiguous`, `contexts_command` of the box above
@@ -4513,6 +4513,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: failing tests first: a list, the Overview line and a delete after a switch have `--context` with the raw name, quoted where the shell needs it; on the current-context every line stays as it is, also after switching away and back; a failed connection to `dev` shows `kubectl --context dev cluster-info`; the audit line of a write has the same flag
   - Acceptance (live, 80×24 and 120×36): on a second context for the kind cluster that is not the current one, the text that `C` copies has `--context` and prints the same pods when pasted
   - security-reviewer
+  - Decided by recommendation, user to review: a context with an empty name is refused when connecting (`this context has no name, so kubectl cannot be pointed at it; give it one in the kubeconfig`). `kubectl --context ''` goes to the current-context, so the audit log would have named another cluster (security review, 2026-12-30). The other way was to connect and leave the command out of the audit line
 
 - [ ] The contexts of an added file are protected until each is opened by its name
   - Why: decision 026. A name mark taken off one `dev` would open every other `dev`, and a context that comes into the file later has no mark
@@ -4554,7 +4555,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - a certificate path in the file is resolved beside the file
     - the server in the file is changed between two calls of `read_target`: the second target has the new one
     - the certificates of such a target are those of its file, while the own kubeconfig has others (`tests/fixtures/cert.pem` on one side only)
-    - a context with an empty name in an added file is refused with a reason: kubectl takes `--context ''` for none, so the command in the audit log would go to the current-context of the file (security review of the box on the flags, 2026-12-30)
+    - a context with an empty name in an added file is refused by `has_name` too, as one of the own kubeconfig is: kubectl takes `--context ''` for none, so the command in the audit log would go to the current-context of the file (security review of the box on the flags, 2026-12-30)
     - a context that is gone from `/tmp/a b/c.yaml`: the message has `kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts`
   - Acceptance: a context without a file connects as before; the older tests of `setup.rs` keep their expectations
   - security-reviewer
