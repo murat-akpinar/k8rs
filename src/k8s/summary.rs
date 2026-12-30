@@ -650,7 +650,10 @@ fn rule_text(rule: &PolicyRule) -> String {
     let what = fact_text(&list(targets(rule)), "nothing");
     match rule.resource_names.as_deref().unwrap_or_default() {
         [] => format!("{verbs} on {what}"),
-        only => format!("{verbs} on {what} named {}", list(only.iter().cloned())),
+        only => format!(
+            "{verbs} on {what} named {}",
+            list(only.iter().map(|name| told_name(name)))
+        ),
     }
 }
 

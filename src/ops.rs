@@ -4677,11 +4677,34 @@ pub mod tests {
         told.join("\n")
     }
 
+    // The title of the box, the sentence and the facts of an object with one rule.
+    fn role_text<R: crate::k8s::KindRow>(name: &str, only: &str) -> String
+    where
+        R::Obj: DeserializeOwned,
+    {
+        let role = json!({"metadata": {"name": name}, "rules": [{"apiGroups": [""],
+            "resources": ["pods"], "resourceNames": [only], "verbs": ["get"]}]});
+        let row = crate::k8s::row_of::<R>(&k8s_openapi::serde_json::from_value(role).unwrap());
+        let now = Timestamp::UNIX_EPOCH;
+        let facts = row.summary.facts.iter().map(|f| f.value.text(now));
+        let told = [row.title(), row.summary.sentence.text(now)];
+        told.into_iter().chain(facts).collect::<Vec<_>>().join("\n")
+    }
+
+    fn binding_title<R: crate::k8s::KindRow>(name: &str) -> String
+    where
+        R::Obj: DeserializeOwned,
+    {
+        let binding = json!({"metadata": {"name": name, "namespace": "lab"},
+            "roleRef": {"kind": "ClusterRole", "name": "other"}});
+        crate::k8s::row_of::<R>(&k8s_openapi::serde_json::from_value(binding).unwrap()).title()
+    }
+
     // The names that the API server takes with nearly any character. A new one is a new row.
     #[test]
     fn no_sentence_tells_a_hidden_name_as_another() {
         use crate::drain::{Blocker, DrainReport, NodeDrain, budgets_text};
-        use crate::k8s::{ClusterRoleBindingRow, RoleBindingRow};
+        use crate::k8s::{ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow};
         type Field<'a> = (&'a str, &'a dyn Fn(&str) -> String);
         let pod = || PodRef {
             namespace: "lab".into(),
@@ -4767,6 +4790,20 @@ pub mod tests {
             }),
             ("group of a ClusterRoleBinding", &|n| {
                 binding_text::<ClusterRoleBindingRow>("Group", n)
+            }),
+            ("title of a Role", &|n| role_text::<RoleRow>(n, "other")),
+            ("title of a ClusterRole", &|n| {
+                role_text::<ClusterRoleRow>(n, "other")
+            }),
+            ("title of a RoleBinding", &binding_title::<RoleBindingRow>),
+            ("title of a ClusterRoleBinding", &|n| {
+                binding_title::<ClusterRoleBindingRow>(n)
+            }),
+            ("object in a rule of a Role", &|n| {
+                role_text::<RoleRow>("other", n)
+            }),
+            ("object in a rule of a ClusterRole", &|n| {
+                role_text::<ClusterRoleRow>("other", n)
             }),
         ];
         let wrong = |(_, tell): &&Field| {

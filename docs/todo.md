@@ -4111,10 +4111,16 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance (live): the binding on `kind-k8rs`, made for this and deleted by name, at 80×24 and 120×36
   - security-reviewer
 
-- [ ] A role with hidden characters is told as another one
+- [x] A role with hidden characters is told as another one
   - Why: `rule_text` (`src/k8s/summary.rs`) takes `resourceNames` only through `bounded`, so a rule for `good\u{200b}` reads `Allows get on pods named good`. The title of the box under the Resources table (`src/ui/resources.rs`) has the cleaned name of the row, so a role `good\u{200b}` reads `good` there, while the same box of a CSR writes it out. The API server takes U+200B in both (server dry-run on `kind-k8rs`, 2026-12-30). Found while doing the box above.
   - Uses: `told_name` (`src/audit.rs`), on the raw name and once only; the name column keeps the cleaned name
   - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for `resourceNames` and for the box title of a role and a binding; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] The verbs, groups, resources and URLs of a rule, and pull secrets, are told with what they hide
+  - Why: `rule_text`, `resource_text` and `url_text` (`src/k8s/summary.rs`) take them only through `bounded`, so a rule for `pods\u{200b}` reads `Allows get on pods.`, although it gives nothing on pods, and a verb `*\u{200b}` reads `*`. The same for `imagePullSecrets` in `service_account`: `Pull secrets: regcred` for `regcred\u{200b}`. The API server takes U+200B in all five (server dry-run on `kind-k8rs`, 2026-12-30). Found while doing the box above and by its code-review.
+  - Uses: `told_name` (`src/audit.rs`), on the raw text and once only; `*` alone stays in words, and each text is still built only when `list` asks for it
+  - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for a verb, a group, a resource, a URL and a pull secret; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] A manual run whose answer comes late or not at all names its Job

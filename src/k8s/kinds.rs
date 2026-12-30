@@ -24,6 +24,7 @@ use super::services::{PodSelector, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow};
 use super::summary::{Summary, being_deleted};
 use super::workloads::{DaemonSetRow, DeploymentRow, StatefulSetRow};
+use crate::audit::told_name;
 
 // How an object does, as docs/screens.md (Marks) words it; `None` is "nothing to judge".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct TableRow {
     pub name: String,
     // It was cleaned or cut, or holds what is not seen, so it could be read as another one's.
     pub name_changed: bool,
+    // For the title of the box, where the name written out differs from the cleaned one.
+    pub told: Option<String>,
     // What tells it from one made anew under the same name; a write needs it.
     pub uid: Option<String>,
     // Drawn after the name and never part of it: commands and selectors are built from `name`.
@@ -426,6 +429,7 @@ pub fn table_row<R: KindRow>(row: &R) -> TableRow {
         namespace: row.namespace().map(str::to_owned),
         name: row.name().to_owned(),
         name_changed: false,
+        told: None,
         uid: None,
         suffix: row.suffix(),
         mark: row.mark(),
@@ -447,7 +451,9 @@ pub fn row_of<R: KindRow>(obj: &R::Obj) -> TableRow {
     let mut row = table_row(&typed);
     row.summary = typed.summary(obj);
     row.pods = typed.pods(obj);
-    row.name_changed = is_ambiguous(obj.meta().name.as_deref().unwrap_or_default());
+    let own_name = obj.meta().name.as_deref().unwrap_or_default();
+    row.name_changed = is_ambiguous(own_name);
+    row.told = Some(told_name(own_name)).filter(|told| *told != row.name);
     row.uid.clone_from(&obj.meta().uid);
     row.labels = bounded_labels(obj.meta().labels.as_ref());
     mark_deleted(&mut row, obj.meta());
@@ -472,6 +478,15 @@ pub fn row_key(shown: String, name_changed: bool, uid: Option<&str>) -> String {
 }
 
 impl TableRow {
+    // Of the box under the table.
+    pub fn title(&self) -> String {
+        let name = self.told.as_ref().unwrap_or(&self.name);
+        match &self.namespace {
+            Some(namespace) => format!("{namespace}/{name}"),
+            None => name.clone(),
+        }
+    }
+
     pub fn key(&self) -> String {
         let namespace = self.namespace.as_deref().unwrap_or_default();
         let shown = format!("{namespace}/{}", self.name);

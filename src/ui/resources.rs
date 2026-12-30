@@ -610,12 +610,8 @@ pub(super) fn draw_note_row(
 // The box of the selected row: the mark and a sentence, then the facts when it is high enough.
 pub(super) fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &App) {
     let t = &app.theme;
-    let title = match &row.namespace {
-        Some(ns) => format!("{ns}/{}", row.name),
-        None => row.name.clone(),
-    };
     let room = usize::from(area.width).saturating_sub(TITLE_FRAME);
-    let block = titled_block(fit_text(&title, room), t);
+    let block = titled_block(fit_text(&row.title(), room), t);
     let inner = block.inner(area).inner(Margin::new(SIDE_GAP, 0));
     frame.render_widget(block, area);
     let (mark, summary) = match pods_behind(app, row) {

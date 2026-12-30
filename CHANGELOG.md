@@ -315,6 +315,7 @@
 - Name a budget in full when its name reads like the sentence
 - Name the budget in every sentence of a refused eviction
 - Write out hidden characters in the names of bindings and requests
+- Write out hidden characters in the names of roles and in their rules
 
 ### Maintenance
 

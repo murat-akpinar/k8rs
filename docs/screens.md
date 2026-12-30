@@ -2410,6 +2410,8 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 
 In the sentence and the facts of a binding, a character that is not seen in the name of an account, user, group or role is written out: `Users: helpdesk\u{200b}`. The ROLE column keeps the cleaned name.
 
+The same in the title of the box, `lab/good\u{200b}`, and for the objects a rule of a role is limited to: `Allows get on pods named good\u{200b}.` The NAME column keeps the cleaned name.
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.
