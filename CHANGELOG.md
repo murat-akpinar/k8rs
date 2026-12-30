@@ -200,6 +200,7 @@
 - Suspend and resume a CronJob
 - Run a CronJob now
 - Name the new keys in the help popup
+- Show the name of the connected context as a label beside the connection state
 
 ### Fixes
 

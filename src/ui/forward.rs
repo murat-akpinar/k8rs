@@ -314,15 +314,14 @@ mod tests {
     #[test]
     fn the_header_names_the_forwards_as_in_the_mockup() {
         let wide = header(120, vec![open("http", 8080)]);
-        let start =
-            " ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0";
+        let start = " ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0";
         assert!(
             wide.starts_with(&format!("{start}  ⇄ lab/http:8080 ")),
             "{wide}"
         );
-        assert!(wide.ends_with("● connected "));
+        assert!(wide.ends_with("   kind-k8rs   ● connected "));
         let narrow = header(80, vec![open("http", 8080)]);
-        let start = " ⬢ k8rs │ kind-k8rs · v1.37.0  ⇄ lab/http:8080 ";
+        let start = " ⬢ k8rs │ v1.37.0  ⇄ lab/http:8080 ";
         assert!(narrow.starts_with(start), "{narrow}");
     }
 
@@ -342,11 +341,8 @@ mod tests {
         );
         let long = vec![open(&"p".repeat(60), 1), open("b", 2)];
         let narrow = header(80, long);
-        assert!(
-            narrow.starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0  ⇄ 2 "),
-            "{narrow}"
-        );
-        assert!(narrow.ends_with("● connected "));
+        assert!(narrow.starts_with(" ⬢ k8rs │ v1.37.0  ⇄ 2 "), "{narrow}");
+        assert!(narrow.ends_with("   kind-k8rs   ● connected "));
     }
 
     #[test]

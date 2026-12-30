@@ -31,7 +31,7 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 
 | Row | Height | Content | Widget |
 |---|---|---|---|
-| header | 1 | `⬢ k8rs │` context, cluster URL, Kubernetes version · connection state on the right | `Line` of `Span`s |
+| header | 1 | `⬢ k8rs │` cluster URL, Kubernetes version · on the right the context as a label, the words about writes, the connection state | `Line` of `Span`s |
 | tabs | 1 | the tab bar (see Tab bar), selected tab highlighted | `Tabs` |
 | rule | 1 | `─` across | `Block` top border |
 | body | rest | the tab's blocks | `Block::bordered().border_type(Rounded)` + widget |
@@ -39,7 +39,8 @@ Every screen except "terminal too small" uses the same frame. Rows from top to b
 | `$` line | 1 | `$ <kubectl command>` for the current view · `kubectl parity` on the right | `Line` |
 | keys | 1 | key hints valid **in the current state** | `Line` |
 
-- At 80 columns the header drops the cluster URL and the `context` / `kubernetes` labels: `⬢ k8rs │ kind-k8rs · v1.37.0`. The Overview's Cluster block still shows the URL.
+- The name of the connected context is a label left of the connection state, drawn as the selected tab is (`accent` background), so the cluster in use is read at a glance. It is shown only there, and after a switch with `x` it names the new context at once, also while that loads or cannot be reached (user, 2026-12-30).
+- At 80 columns the header drops the cluster URL and the word `kubernetes`: `⬢ k8rs │ v1.37.0`. The Overview's Cluster block still shows the URL.
 - The cluster URL is shown without its user, password and query; the path stays, because Rancher and others tell clusters apart by it. When an `@` or `%40` is left after the user and password, or the scheme is not `http` or `https`, an unescaped password may have cut the address, so k8rs does not connect and says `the server address in the kubeconfig may contain a badly written password; write / ? # @ in it as %2F %3F %23 %40`, without the address (user, 2026-12-25).
 - When the scope is not "all namespaces", the header says so (`ns default`, `scope: ns shop`).
 - The `$` line is display text only and is never executed. It names a command that prints the same data as the view. `kubectl parity` is left out when the command needs the whole width.
@@ -235,7 +236,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 - Pods in the Unknown phase add a fifth row to the pods block; at 80 columns the top then takes one row from Needs attention.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
  [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ╭─ Cluster ──────────────────────────────────────────────╮  ╭─ Pods by phase · 32 total ─────────────────────────────╮
@@ -274,7 +275,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
  [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Cluster ───────────────────────────╮  ╭─ Pods · 32 ─────────────────────────╮
@@ -335,7 +336,7 @@ At 80 columns, Cluster and Pods sit side by side in narrower blocks. Certificate
 The table shows the `kubectl get nodes -o wide` columns, in the same order and with the same headers. Columns that don't fit are hidden from the right, and a `→` line names every hidden one and the width all of them need for the rows on screen. They are all in the detail popup. `Enter` opens the popup: conditions in plain words, capacity vs allocatable, address, taints, labels (all of them, cut with `…`), runtime and kernel. The key line lists only keys that work here: `n` is not one of them, and while the popup is open it shows `esc close`. `/` and `P` (the pods of the node) work here too; until the box "Name the new keys" only the top border names `/` (from 120 columns), and nothing names `P`.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -374,7 +375,7 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1/1 ready ──────────────────────────────────────────────────────────╮
@@ -413,7 +414,7 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
 While typing, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1 of 1 match · 1/1 ready ──────────────────────────────────────────────────────────────────────── / filter ─╮
@@ -454,7 +455,7 @@ While typing, 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1 of 1 match · 1/1 ready ───────────────────────────────────────────╮
@@ -483,7 +484,7 @@ The same at 80×24:
 No match, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 0 of 1 match · 1/1 ready ──────────────────────────────────────────────────────────────────────── / filter ─╮
@@ -524,7 +525,7 @@ No match, 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 0 of 1 match · 1/1 ready ───────────────────────────────────────────╮
@@ -555,7 +556,7 @@ The same at 80×24:
 Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, RESTARTS, AGE. In a single namespace the NAMESPACE column stays, so the layout does not shift. STATUS is coloured: ok for Running, warn for Pending, error for failing statuses, muted for Completed. Rows are sorted like kubectl: namespace, then name, until `b` sorts them (Sort).
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -594,7 +595,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
@@ -625,7 +626,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 "What it means" is the `why` sentence of the rules' finding for this pod (one per finding; a container's finding starts with its name), the same text the Problems tab and Overview use. The pod of a failed Job has no row of its own in Problems, but the popup still explains it. A pod no rule flags has no "What it means" section, only its status. The popup also suggests the next `kubectl` command to learn. The command is shown, never run.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -664,7 +665,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
@@ -695,7 +696,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 The filter prompt takes the last body row. It matches on name as the user types, and the title counts matches. The namespace picker is a centred `List` popup, with "all namespaces" first. Both look the same at 120 columns, only centred in the wider table.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 2 of 14 match ──────────────────────────────────────╮
@@ -722,7 +723,7 @@ The filter prompt takes the last body row. It matches on name as the user types,
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
@@ -762,7 +763,7 @@ The filter prompt takes the last body row. It matches on name as the user types,
 Pods, 120×36 (rows of empty space are drawn as one, here and below):
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 4 of 33 match ───────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -782,7 +783,7 @@ Pods, 120×36 (rows of empty space are drawn as one, here and below):
 Nodes, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Nodes · 1 of 1 match · 1/1 ready ───────────────────────────────────────────╮
@@ -800,7 +801,7 @@ Nodes, 80×24:
 No pod has the label, and a text without a key, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 0 of 33 match ──────────────────────────────────────╮
@@ -819,7 +820,7 @@ No pod has the label, and a text without a key, 80×24:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 0 of 33 match ──────────────────────────────────────╮
@@ -853,7 +854,7 @@ No pod has the label, and a text without a key, 80×24:
 By restarts, 120×36 (the rows below are left out here) and 80×24:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 33 · by restarts ────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -879,7 +880,7 @@ By restarts, 120×36 (the rows below are left out here) and 80×24:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 33 · by restarts ───────────────────────────────────╮
@@ -908,7 +909,7 @@ By restarts, 120×36 (the rows below are left out here) and 80×24:
 Newest first, the same two sizes:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 33 · newest first ───────────────────────────────────────────────── / filter · n namespace ─╮
@@ -934,7 +935,7 @@ Newest first, the same two sizes:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 33 · newest first ──────────────────────────────────╮
@@ -977,7 +978,7 @@ Newest first, the same two sizes:
 The pods of `lab/web`, captured on `kind-k8rs`, 80×24 and 120×36 (empty rows left out):
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+ ⬢ k8rs │ v1.37.0  ns lab                   kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────╮
@@ -993,7 +994,7 @@ The pods of `lab/web`, captured on `kind-k8rs`, 80×24 and 120×36 (empty rows l
 ```
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0  ns lab        read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0  ns lab               kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────────────────────── / filter · esc back ─╮
@@ -1011,7 +1012,7 @@ The pods of `lab/web`, captured on `kind-k8rs`, 80×24 and 120×36 (empty rows l
 The help over them, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+ ⬢ k8rs │ v1.37.0  ns lab                   kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · of Deployment lab/web · 2 ───────────────────────────────────────────╮
@@ -1057,7 +1058,7 @@ Without a pod the block says `No pod matches Deployment lab/web.` and `esc  go b
 Captured on `kind-k8rs`, 80×24 (empty rows and most pods left out):
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · on node k8rs-control-plane · all namespaces · 32 ────────────────────╮
@@ -1073,7 +1074,7 @@ Captured on `kind-k8rs`, 80×24 (empty rows and most pods left out):
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0  ns lab                   read-only   ● connected
+ ⬢ k8rs │ v1.37.0  ns lab                   kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · run as ServiceAccount lab/limited · 0 ───────────────────────────────╮
@@ -1116,7 +1117,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy` and `bad-volume`, `broken-job`, `demo/api` and `shop/worker`).
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
@@ -1155,7 +1156,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
@@ -1186,7 +1187,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 `Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. A Job finding has no Container or Where section: Status, What it means and the commands (`kubectl describe job <job> -n <ns>`, `kubectl logs job/<job> -n <ns>`). The sample is `lab/oom`. At 80 columns the "Where" line is dropped.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
@@ -1225,7 +1226,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
@@ -1265,7 +1266,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 Loading, 120×36 and 80×24:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                              ◌ loading
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                     kind-k8rs   ◌ loading
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -1304,7 +1305,7 @@ Loading, 120×36 and 80×24:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+ ⬢ k8rs │ v1.37.0                                         kind-k8rs   ◌ loading
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems ───────────────────────────────────────────────────────────────────╮
@@ -1333,7 +1334,7 @@ Loading, 120×36 and 80×24:
 Empty:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 0 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -1372,7 +1373,7 @@ Empty:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 0 ───────────────────────────────────────────────────────────────╮
@@ -1401,7 +1402,7 @@ Empty:
 Events denied (403):
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 · 11 errors · 2 warnings ─────────────────────────────────────────────────────────────────────────────╮
@@ -1440,7 +1441,7 @@ Events denied (403):
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods  [4 Problems]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Problems · 13 ──────────────────────────────────────────────────────────────╮
@@ -1492,7 +1493,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 Shown over Pods, which has the most keys of the screens that exist today:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ──────────────────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -1531,7 +1532,7 @@ Shown over Pods, which has the most keys of the screens that exist today:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces · 14 ─────────────────────────────────────────────────╮
@@ -1606,7 +1607,7 @@ Five reports about the whole cluster, one at a time, on a row of sub-tabs like t
 Drain safety, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -1647,7 +1648,7 @@ Drain safety, 120×36:
 Drain safety, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -1676,7 +1677,7 @@ Drain safety, 80×24:
 The pods of a node (`Enter`), 120×36. The selected row is a pod that a budget holds:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -1717,7 +1718,7 @@ The pods of a node (`Enter`), 120×36. The selected row is a pod that a budget h
 The pods of a node (`Enter`), 80×24. The selected row is a pod that a budget holds:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -1746,7 +1747,7 @@ The pods of a node (`Enter`), 80×24. The selected row is a pod that a budget ho
 Capacity, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Drain safety  ‹Capacity›  Waste   Versions   Certificates
@@ -1787,7 +1788,7 @@ Capacity, 120×36:
 Capacity, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety  ‹Capacity›  Waste   Versions   Certificates
@@ -1816,7 +1817,7 @@ Capacity, 80×24:
 Waste, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity  ‹Waste›  Versions   Certificates
@@ -1857,7 +1858,7 @@ Waste, 120×36:
 Waste, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity  ‹Waste›  Versions   Certificates
@@ -1886,7 +1887,7 @@ Waste, 80×24:
 Versions, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste  ‹Versions›  Certificates
@@ -1927,7 +1928,7 @@ Versions, 120×36:
 Versions, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste  ‹Versions›  Certificates
@@ -1956,7 +1957,7 @@ Versions, 80×24:
 Certificates, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste   Versions  ‹Certificates›
@@ -1997,7 +1998,7 @@ Certificates, 120×36:
 Certificates, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste   Versions  ‹Certificates›
@@ -2026,7 +2027,7 @@ Certificates, 80×24:
 Denied (403) on one list, 120×36. The report keeps what it can still say, and the other reports are untouched:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -2067,7 +2068,7 @@ Denied (403) on one list, 120×36. The report keeps what it can still say, and t
 Denied (403) on one list, 80×24. The report keeps what it can still say, and the other reports are untouched:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
  ‹Drain safety›  Capacity   Waste   Versions   Certificates
@@ -2096,7 +2097,7 @@ Denied (403) on one list, 80×24. The report keeps what it can still say, and th
 Certificates with both lists denied, 80×24. k8rs does not say "not installed" here, because a 403 hides whether it is:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity   Waste   Versions  ‹Certificates›
@@ -2125,7 +2126,7 @@ Certificates with both lists denied, 80×24. k8rs does not say "not installed" h
 Loading, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+ ⬢ k8rs │ v1.37.0                                         kind-k8rs   ◌ loading
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity  ‹Waste›  Versions   Certificates
@@ -2154,7 +2155,7 @@ Loading, 80×24:
 Empty, 80×24. Only Waste can be empty in a healthy cluster. While Services, claims, Ingresses or pods could not be read it says `Nothing found in what could be checked.` instead, without a `✓`, and under it only the lists that were read (`1 claim checked.`), or `Only evicted pods were looked for.`:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [5 Analysis]  6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Drain safety   Capacity  ‹Waste›  Versions   Certificates
@@ -2193,7 +2194,7 @@ The screen answers three questions: where am I (sub-tabs), is something wrong (m
 Services, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2234,7 +2235,7 @@ Services, 120×36:
 Deployments, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -2275,7 +2276,7 @@ Deployments, 120×36:
 Services, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2304,7 +2305,7 @@ Services, 80×24:
 Deployments, 80×24. The longest kind name gives way to its short one:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -2333,7 +2334,7 @@ Deployments, 80×24. The longest kind name gives way to its short one:
 An empty kind, 80×24. No row, so no summary:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2485,7 +2486,7 @@ At 120 columns the title's `/ filter · n namespace` is left out in a denied, no
 In-table state **loading**, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+ ⬢ k8rs │ v1.37.0                                         kind-k8rs   ◌ loading
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2518,7 +2519,7 @@ In-table state **loading**, 80×24:
 While typing, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Workloads   Network   Storage   Config   Access   Events
@@ -2542,7 +2543,7 @@ While typing, 80×24:
 While typing, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Workloads   Network   Storage   Config   Access   Events
@@ -2569,7 +2570,7 @@ While typing, 120×36:
 **No row has the label** (drawn 2026-12-29 in an unattended run, not yet seen by the user), 80×24. `=web` reads `Write a label as key=value.` in its place, and the `$` line then keeps `| grep`. For Events `-l` stands before `--sort-by`: `$ kubectl get events -A -l app=web --sort-by=.lastTimestamp`.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Workloads   Network   Storage   Config   Access   Events
@@ -2598,7 +2599,7 @@ While typing, 120×36:
 **Denied (403)**: the block names the verb and the resource; the rest of the app keeps working, so the header stays connected. 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2627,7 +2628,7 @@ While typing, 120×36:
 **Login expired (401)**, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                   × login expired
+ ⬢ k8rs │ v1.37.0                                   kind-k8rs   × login expired
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2656,7 +2657,7 @@ While typing, 120×36:
 **Not installed**, 80×24 (generic: the title names the kind, the body its API group):
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -2685,7 +2686,7 @@ While typing, 120×36:
 **Failed** (any other error), 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                           × error
+ ⬢ k8rs │ v1.37.0                                           kind-k8rs   × error
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -3072,7 +3073,7 @@ Describe of `lab/app-settings`:
 The popup (`Enter`), 80×24. Its lines break at the width, also inside a word:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
   Workloads   Network   Storage   Config   Access   Events
@@ -3151,7 +3152,7 @@ The pod template names each container and its image and sizes; env names and val
 Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 120×36. It replaces the body under the tab bar; `Esc` returns to the table with the same row selected:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Deployment · demo/web · describe ───────────────────────────────────────────────────────────────────────────────────╮
@@ -3192,7 +3193,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 80×24 (17 lines do not fit in 16 rows, so the scrollbar appears):
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Deployment · demo/web · describe ───────────────────────────────────────────╮
@@ -3226,7 +3227,7 @@ A centred `List` popup that shows names only, with the current one marked `curre
 Context picker (`x`) over Resources, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -3267,7 +3268,7 @@ Context picker (`x`) over Resources, 120×36:
 Context picker (`x`) over Resources, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
   Workloads  [Network]  Storage   Config   Access   Events
@@ -3435,7 +3436,7 @@ Opens on the pod's default container: the first regular container, or, while the
 Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is always there: the buffer holds up to 5000 lines. `p` and `c` are not offered: `chatty` has never restarted and has one container.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                    kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ───────────────────────────────────────────────────────────────── ● following ─╮
@@ -3476,7 +3477,7 @@ Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is a
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ───────────────────────── ● following ─╮
@@ -3505,7 +3506,7 @@ The same at 80×24:
 Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offered; `p` goes back to the current run:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                    kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · demo/api · container api · previous run ─────────────────────────────────────────────────────────── ○ ended ─╮
@@ -3546,7 +3547,7 @@ Previous run (`p` on `demo/api`, which has restarted), 120×36. `f` is not offer
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · demo/api · container api · previous run ─────────────────── ○ ended ─╮
@@ -3575,7 +3576,7 @@ The same at 80×24:
 Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 120×36. The log underneath is empty because the init container wrote nothing before it exited:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                    kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/init-crash · container init ─────────────────────────────────────────────────────────────────── ○ ended ─╮
@@ -3616,7 +3617,7 @@ Container picker (`c` on `lab/init-crash`, whose init container keeps failing), 
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/init-crash · container init ─────────────────────────── ○ ended ─╮
@@ -3649,7 +3650,7 @@ Each is shown at 80×24. In every one `Esc` closes the view. Any other failure t
 Loading: the first read is under way.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ─────────────────────────── ◌ reading ─╮
@@ -3678,7 +3679,7 @@ Loading: the first read is under way.
 Empty, container running: no line yet.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ───────────────────────── ● following ─╮
@@ -3707,7 +3708,7 @@ Empty, container running: no line yet.
 Container not started (here `lab/bad-image`, image cannot be pulled): there is nothing to read.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/bad-image · container c ───────────────────────── ○ not started ─╮
@@ -3736,7 +3737,7 @@ Container not started (here `lab/bad-image`, image cannot be pulled): there is n
 Denied (403): the verb and the resource are named, and the app keeps running.
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ──────────────────────────── × denied ─╮
@@ -3765,7 +3766,7 @@ Denied (403): the verb and the resource are named, and the app keeps running.
 Stream ended by a dropped connection, with the dropped-lines counter and `r resume`:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container chatty ───────────────────────────── ○ ended ─╮
@@ -3809,7 +3810,7 @@ Stream ended by a dropped connection, with the dropped-lines counter and `r resu
 While typing (`/ line 11187` on `lab/chatty`), 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container c ───────────────────────────────────────────────────────────────────────── ○ paused ─╮
@@ -3850,7 +3851,7 @@ While typing (`/ line 11187` on `lab/chatty`), 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container c ───────────────────────────────── ○ paused ─╮
@@ -3879,7 +3880,7 @@ The same at 80×24:
 Kept with `Enter`, then `n`, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container c ───────────────────────────────────────────────────────────────────────── ○ paused ─╮
@@ -3920,7 +3921,7 @@ Kept with `Enter`, then `n`, 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Logs · lab/chatty · container c ───────────────────────────────── ○ paused ─╮
@@ -3978,7 +3979,7 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
 Pod describe (`d` on `demo/api`), 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────────────────────────────────────────────╮
@@ -4019,7 +4020,7 @@ Pod describe (`d` on `demo/api`), 120×36:
 The same at 80×24, at the top:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
@@ -4048,7 +4049,7 @@ The same at 80×24, at the top:
 At 80×24 after `G`: the Events table with MESSAGE cut:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
@@ -4077,7 +4078,7 @@ At 80×24 after `G`: the Events table with MESSAGE cut:
 Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is no scrollbar:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview  [2 Nodes]  3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────────────────────────────────────────────╮
@@ -4118,7 +4119,7 @@ Node describe (`d` on `k8rs-control-plane`), 120×36. The text fits, so there is
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview  [2 Nodes]  3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Node · k8rs-control-plane · describe ───────────────────────────────────────╮
@@ -4147,7 +4148,7 @@ The same at 80×24:
 Search while typing (`/ back` on `lab/crash`), 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────────────────────────────────────────────╮
@@ -4188,7 +4189,7 @@ Search while typing (`/ back` on `lab/crash`), 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────╮
@@ -4217,7 +4218,7 @@ The same at 80×24:
 Kept with `Enter`, then `n`, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────────────────────────────────────────────╮
@@ -4258,7 +4259,7 @@ Kept with `Enter`, then `n`, 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · lab/crash · describe ─────────────────────────────────────────────────╮
@@ -4306,7 +4307,7 @@ The object as `kubectl get … -o yaml` prints it (without `managedFields`, as k
 YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is left out:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                    kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · YAML ────────────────────────────────────────────────────────────────────────────── values hidden ─╮
@@ -4347,7 +4348,7 @@ YAML (`y` on `demo/api`), 120×36, at the top. The last-applied annotation is le
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · YAML ────────────────────────────────────── values hidden ─╮
@@ -4376,7 +4377,7 @@ The same at 80×24:
 YAML scrolled to the env section of `kube-system/kindnet-447qh`, 120×36. The two plain values are hidden; the `valueFrom` ones are shown:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                             ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                    kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · kube-system/kindnet-447qh · YAML ───────────────────────────────────────────────────────────── values hidden ─╮
@@ -4417,7 +4418,7 @@ YAML scrolled to the env section of `kube-system/kindnet-447qh`, 120×36. The tw
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · kube-system/kindnet-447qh · YAML ───────────────────── values hidden ─╮
@@ -4446,7 +4447,7 @@ The same at 80×24:
 After `v`, at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · kube-system/kindnet-447qh · YAML ────────────────────── values shown ─╮
@@ -4475,7 +4476,7 @@ After `v`, at 80×24:
 A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the same with longer rows):
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                        ● connected
+ ⬢ k8rs │ v1.37.0                                        kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ ConfigMap · lab/long-cut · YAML ───────────────────────────── values shown ─╮
@@ -4504,7 +4505,7 @@ A ConfigMap with one 37 KiB line, after `v` and `G`, at 80×24 (120×36 is the s
 A search for a hidden value (`/ dummy` on `lab/app-settings`), while typing, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ ConfigMap · lab/app-settings · YAML ───────────────────────────────────────────────────────────────── values hidden ╮
@@ -4545,7 +4546,7 @@ A search for a hidden value (`/ dummy` on `lab/app-settings`), while typing, 120
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ ConfigMap · lab/app-settings · YAML ───────────────────────── values hidden ╮
@@ -4574,7 +4575,7 @@ The same at 80×24:
 The same search kept, after `v` and `n`, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ ConfigMap · lab/app-settings · YAML ────────────────────────────────────────────────────────────────── values shown ╮
@@ -4615,7 +4616,7 @@ The same search kept, after `v` and `n`, 120×36:
 The same at 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ ConfigMap · lab/app-settings · YAML ────────────────────────── values shown ╮
@@ -4703,7 +4704,7 @@ The verdict row:
 Restart (`t`) on a Deployment, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -4744,7 +4745,7 @@ Restart (`t`) on a Deployment, 120×36:
 Restart (`t`) on a Deployment, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -5355,7 +5356,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────────────────────────────────────────────── values hidden ─╮
@@ -5396,7 +5397,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 80×24. The view scrolls when the changes do not fit:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────── values hidden ─╮
@@ -5456,7 +5457,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 120×36, after a restart:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -5497,7 +5498,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 80×24, after a restart:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
  [Workloads]  Network   Storage   Config   Access   Events
@@ -5577,7 +5578,7 @@ The pod popup gets the owner and, under a rule, the keys that work on this pod. 
 A pod with an owner, 120×36:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · lab · 18 ─────────────────────────────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -5618,7 +5619,7 @@ A pod with an owner, 120×36:
 A pod without one, 80×24:
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ P╭─ Pod · lab/crash ────────────────────────────────────────────────────╮───╮
@@ -5689,7 +5690,7 @@ The write keys come after the read keys of the row, and what does not fit is dro
 Help over Pods in write mode, 120×36 and 80×24:
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · lab · 18 ─────────────────────────────────────────────────────────────────────────── / filter · n namespace ─╮
@@ -5728,7 +5729,7 @@ Help over Pods in write mode, 120×36 and 80×24:
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · lab╭─ Keys ─────────────────────────────────────────────╮────────────╮
@@ -5769,33 +5770,33 @@ Until k8rs is connected the lines are those of `--read-only`. Over a dialog the 
 
 ```text
 plain, --read-only, a forward:
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                            ● connected
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0                read-only   ● connected
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0  ⇄ lab/http:8080           ● connected
- ⬢ k8rs │ kind-k8rs · v1.37.0                                       ● connected
- ⬢ k8rs │ kind-k8rs · v1.37.0                           read-only   ● connected
- ⬢ k8rs │ kind-k8rs · v1.37.0  ⇄ lab/http:8080                      ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                       kind-k8rs   read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0  ⇄ lab/http:8080                  kind-k8rs   ● connected
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
+ ⬢ k8rs │ v1.37.0                           kind-k8rs   read-only   ● connected
+ ⬢ k8rs │ v1.37.0  ⇄ lab/http:8080                      kind-k8rs   ● connected
 a name clash, alone and with --read-only:
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0               name clash   ● connected
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:45481  kubernetes v1.37.0   name clash · read-only   ● connected
- ⬢ k8rs │ kind-k8rs · v1.37.0                          name clash   ● connected
- ⬢ k8rs │ kind-k8rs · v1.37.0              name clash · read-only   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                      kind-k8rs   name clash   ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0          kind-k8rs   name clash · read-only   ● connected
+ ⬢ k8rs │ v1.37.0                          kind-k8rs   name clash   ● connected
+ ⬢ k8rs │ v1.37.0              kind-k8rs   name clash · read-only   ● connected
 a protected context: writes off, writes on, under --read-only (the whole row is red):
- ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                      PROTECTED · writes off   ● connected
- ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                       PROTECTED · writes ON   ● connected
- ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                       PROTECTED · read-only   ● connected
- ⬢ k8rs │ prod-eu · v1.37.0                PROTECTED · writes off   ● connected
- ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · writes ON   ● connected
- ⬢ k8rs │ prod-eu · v1.37.0                 PROTECTED · read-only   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0                                             prod-eu   PROTECTED · writes off   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0                                              prod-eu   PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0                                              prod-eu   PROTECTED · read-only   ● connected
+ ⬢ k8rs │ v1.37.0                prod-eu   PROTECTED · writes off   ● connected
+ ⬢ k8rs │ v1.37.0                 prod-eu   PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ v1.37.0                 prod-eu   PROTECTED · read-only   ● connected
 a protected context with a name clash, alone and with --read-only (the whole row is red):
- ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                                      PROTECTED · name clash   ● connected
- ⬢ k8rs │ context prod-eu  kubernetes v1.37.0                          PROTECTED · name clash · read-only   ● connected
- ⬢ k8rs │ prod-eu · v1.37.0                PROTECTED · name clash   ● connected
- ⬢ k8rs │ prod-eu · v1.37.0    PROTECTED · name clash · read-only   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0                                             prod-eu   PROTECTED · name clash   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0                                 prod-eu   PROTECTED · name clash · read-only   ● connected
+ ⬢ k8rs │ v1.37.0                prod-eu   PROTECTED · name clash   ● connected
+ ⬢ k8rs │ v1.37.0    prod-eu   PROTECTED · name clash · read-only   ● connected
 ```
 
 - **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
-- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). If that is not enough either, the context name is cut further. The words about writes and the connection state always stay.
+- When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then the label stands one cell closer to what follows it, then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). If that is not enough either, the context name is cut further. The words about writes and the connection state always stay. In the red row of a protected context the label has the colours of the row.
 - **Forwards** are named `⇄ namespace/pod:local port`, two spaces apart, as many as fit, then `+2`.
 
 ### Protected contexts (production guard)
@@ -5873,7 +5874,7 @@ A context with a name clash never opens "Writes are off": typing its name would 
 Loading is not empty. The table header is drawn, the body says what is being fetched and how much has arrived so far, and the header says `◌ loading`. Overview and Nodes use the same layout, with their own word ("Loading nodes…").
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                              ◌ loading
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                     kind-k8rs   ◌ loading
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces ──────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -5912,7 +5913,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                         ◌ loading
+ ⬢ k8rs │ v1.37.0                                         kind-k8rs   ◌ loading
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · all namespaces ──────────────────────────────────────────────────────╮
@@ -5943,7 +5944,7 @@ Loading is not empty. The table header is drawn, the body says what is being fet
 This is shown only after the list has loaded with zero items. It says the answer is real and how to look elsewhere.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0  ns default                ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0  ns default                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · namespace default · 0 ───────────────────────────────────────────────────────────────────────────────────────╮
@@ -5982,7 +5983,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0  ns default                           ● connected
+ ⬢ k8rs │ v1.37.0  ns default                           kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pods · namespace default · 0 ───────────────────────────────────────────────╮
@@ -6013,7 +6014,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 A 403 on the cluster-wide list falls back to the kubeconfig context's namespace, then `default`. The header shows the scope in effect, and the block names the missing permission and how to check it. The app keeps running: one denied list disables one view, not the tool.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0  scope: ns shop            ● connected
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0  scope: ns shop                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────────────────────────────────────────────╮
@@ -6052,7 +6053,7 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0  scope: ns shop                       ● connected
+ ⬢ k8rs │ v1.37.0  scope: ns shop                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ You may not list pods in all namespaces ────────────────────────────────────╮
@@ -6091,7 +6092,7 @@ A kubeconfig user can be a program (`exec:`). At start it has the terminal, befo
 This is not a startup error. k8rs opens, shows this block in place of the tab body, and retries every 30 s (a fixed sentence, not a countdown: nothing redraws on a timer). `r` retries at once. The header has no Kubernetes version yet, because the server never answered. A 403 or 404 is not retried on its own; the block says "Press r to try again". If the connection drops later, the header turns to `◌ reconnecting` first, and the last data stays visible. An error with no block of its own (`Something went wrong talking to the cluster`) has its text wrapped in the block, not cut.
 
 ```text
- ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0                          × unreachable
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                 kind-k8rs   × unreachable
  [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -6129,7 +6130,7 @@ This is not a startup error. k8rs opens, shows this block in place of the tab bo
 ```
 
 ```text
- ⬢ k8rs │ kind-k8rs · v1.37.0                                     × unreachable
+ ⬢ k8rs │ v1.37.0                                     kind-k8rs   × unreachable
  [1 Overview]  2 Nodes   3 Pods   4 Problems
 ────────────────────────────────────────────────────────────────────────────────
 

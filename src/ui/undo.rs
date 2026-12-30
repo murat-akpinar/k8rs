@@ -38,7 +38,7 @@ pub fn fit_start(text: &str, room: usize) -> String {
     format!("…{}", &text[from..])
 }
 
-fn cells(text: &str) -> usize {
+pub(super) fn cells(text: &str) -> usize {
     let span = Span::raw(text);
     let parts = span.styled_graphemes(span.style);
     parts.map(|g| usize::from(g.symbol.cell_width())).sum()

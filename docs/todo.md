@@ -4238,13 +4238,14 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: the cause is named; the test fails for a quadratic function and not for a busy machine
   - Cause (2026-12-30): not the function, it takes the same time per part from 625 to 40 000 parts (2.3 µs on a fast core, 6.1 µs on a slow one, i5-1235U). On a busy machine the small size had its fastest run on a fast core and the large one only ran on slow cores: 4 × 2.6 is over the limit of 8. Now 625 is compared with 10 000, with a limit of 64 between 16 (linear) and 256 (quadratic). Under load: 170 of 170 passed, and `strip_control` made quadratic on purpose failed with 240 times.
 
-- [ ] The name of the connected context stands beside the connection state
+- [x] The name of the connected context stands beside the connection state
   - Why (user, 2026-12-30): with several clusters to pick from with `x`, the one in use should be read at a glance, as a label to the left of `● connected`. Today the name is only at the left end, as plain text among the address and the version (`header_name`, `src/ui.rs`).
   - Source: the context name of the kubeconfig, which the header already has (`app.overview.context`, else `app.context`); nothing new is read or stored
   - Proposed (main session, 2026-12-30): the name moves, it is not shown twice. 120 columns: `⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0      kind-k8rs   ● connected`; 80 columns: `⬢ k8rs │ v1.37.0      kind-k8rs   ● connected`. The label is set apart by an existing role of `src/theme.rs`, no new colour.
   - Order on the right: label, then the warnings (`name clash`, `Protected`, `read-only`), then the state. The state and the warnings are never cut; a name that is too long is cut with `…`, after the address has gone. A protected context keeps its red header row, and the label is readable in it.
   - After a switch with `x` the label names the new context at once, also while it says `◌ loading` or cannot be reached
   - Acceptance: a failing test first at 80 and 120 columns: a usual name, a name of 200 characters, a protected context, `name clash · read-only`, a chosen namespace, running port-forwards, a switch; the mockups of `docs/screens.md` are redrawn; `tui-snapshot` at both sizes
+  - Done 2026-12-30: as proposed. The label has the style of the selected tab (`tab_selected`) and is cut by cells, so a name of wide letters does not push the state off the row; in the red row of a protected context it has the colours of the row. Right after a switch the address is not known yet, so the word `cluster` is left out until it is.
 
 - [ ] The key of going back in a pod's popup shows the start of an image name that is too long
   - Why: read in the code while doing the box above, not tried live: `key_row` (`src/ui/undo.rs`) cuts the image with `fit_start` at 38 characters, so `u go back to revision 1 (…)` keeps the end, as the dialog did. The test `the_key_of_a_popup_names_the_version_and_the_image_when_it_is_known` expects the end.
@@ -4327,6 +4328,10 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Today: `x` switches between the contexts k8rs read from the kubeconfig, and `$KUBECONFIG` may list several files (`a:b`). A remote cluster already works when its API server is reachable from this PC.
   - Look at: adding a kubeconfig file from inside k8rs and remembering it (its path only, never its content). Two files that use the same name have their own box in Phase 6.
   - Credential handling: point 6 of the box above.
+
+- [ ] The pictures of both READMEs show the header as it is now
+  - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.
+  - Acceptance: taken again as `docs/MAP.md` says (`kind-k8rs`, 112×32, a new name for the animation); both READMEs link to them
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box; `architect` adds what this phase needs.

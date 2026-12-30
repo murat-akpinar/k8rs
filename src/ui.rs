@@ -34,11 +34,11 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, asked_forward, entry, has_unreadable, is_protected, login_notice,
-    login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete, offers_drain,
-    offers_forward, offers_pods_of, offers_restart, offers_run_now, offers_scale, offers_shell,
-    offers_suspend, offers_undo, pod_filter, pod_scope, q_quits, restart_owner, selected_subject,
-    shown_status, table_len, undo_offer, visible_nodes,
+    App, Subject, TABS, Tab, asked_forward, entry, hard_wrap, has_unreadable, is_protected,
+    login_notice, login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete,
+    offers_drain, offers_forward, offers_pods_of, offers_restart, offers_run_now, offers_scale,
+    offers_shell, offers_suspend, offers_undo, pod_filter, pod_scope, q_quits, restart_owner,
+    selected_subject, shown_status, table_len, undo_offer, visible_nodes,
 };
 use crate::audit::told_name;
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -61,6 +61,7 @@ use problems::draw_problems;
 pub use problems::wrap;
 use resources::draw_resources;
 use scale::draw_scale;
+use undo::cells;
 pub use undo::fit_start;
 use yaml::draw_yaml;
 
@@ -69,6 +70,8 @@ const MIN_HEIGHT: u16 = 24;
 const WIDE: u16 = 120;
 const HEADER_GAP: u16 = 2;
 const WORDS_GAP: &str = "   ";
+const LABEL_GAP: &str = "  ";
+const TIGHT_LABEL_GAP: &str = " ";
 const CONTEXT_MIN: usize = 12;
 const CONTEXT_LEAST: usize = 4;
 const NAMESPACE_MIN: usize = 4;
@@ -275,33 +278,6 @@ fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
     draw_pods(frame, table, app, now);
 }
 
-fn target_spans<'a>(
-    app: &'a App,
-    context: String,
-    parts: HeaderParts,
-    wide: bool,
-    t: &Theme,
-) -> Vec<Span<'a>> {
-    let (server, version) = match &app.overview {
-        Some(o) => (o.server.as_str(), Some(o.k8s_version.as_str())),
-        None => (app.server.as_str(), None),
-    };
-    let mut spans = vec![
-        Span::styled(if wide { " context " } else { " " }, t.muted),
-        Span::styled(context, t.text),
-    ];
-    if wide && parts.server {
-        spans.push(Span::styled("  cluster ", t.muted));
-        spans.push(Span::styled(server, t.text));
-    }
-    if let Some(version) = version.filter(|_| parts.version) {
-        let label = if wide { "  kubernetes " } else { " · " };
-        spans.push(Span::styled(label, t.muted));
-        spans.push(Span::styled(version, t.text));
-    }
-    spans
-}
-
 fn scope(app: &App) -> Option<&str> {
     let scoped = match app.tab {
         Tab::Resources => entry(app.resources.kind).namespaced,
@@ -313,107 +289,165 @@ fn scope(app: &App) -> Option<&str> {
     app.scope.as_deref().filter(|_| scoped)
 }
 
-fn scope_spans(app: &App, ns: String, t: &Theme) -> Vec<Span<'static>> {
-    let label = if app.fallback.is_some() {
-        "  scope: ns "
-    } else {
-        "  ns "
-    };
-    vec![Span::styled(label, t.muted), Span::styled(ns, t.text)]
-}
-
 #[derive(Clone, Copy)]
-struct HeaderParts {
+struct HeaderParts<'a> {
     server: bool,
     version: bool,
+    forwards: Option<&'a str>,
+    label_gap: &'static str,
 }
 
-// The cluster address goes first, then the names of the forwards, then their number stands alone
-// and the rest is cut.
-fn header_left<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
-    let texts = forward::header_texts(&app.forwards);
-    let Some((number, names)) = texts.split_last() else {
-        return header_name(app, wide, room, t);
+struct Header<'a> {
+    left: Line<'a>,
+    // The name of the context and the gap after it; empty when there is no name.
+    label: Vec<Span<'static>>,
+}
+
+impl Header<'_> {
+    fn width(&self) -> usize {
+        let label: usize = self.label.iter().map(Span::width).sum();
+        self.left.width() + usize::from(HEADER_GAP) + label
+    }
+}
+
+fn context_name(app: &App) -> &str {
+    let read = app.overview.as_ref().map(|o| o.context.as_str());
+    read.unwrap_or(&app.context)
+}
+
+fn context_label(name: &str, width: usize, gap: &'static str, t: &Theme) -> Vec<Span<'static>> {
+    if name.is_empty() {
+        return vec![];
+    }
+    let name = match cells(name) <= width {
+        true => name.to_owned(),
+        false => format!("{}…", hard_wrap(name, width - 1, width)[0]),
     };
-    let span = |text: &String| Span::styled(format!("  {text}"), t.accent);
-    let with = |text, server| {
-        let mut line = full_name(app, wide, server, t);
-        line.push_span(span(text));
-        line
-    };
-    let first = names.first().map(|all| with(all, true));
-    let shorter = names.iter().map(|text| with(text, false));
-    let fits = |line: &Line| line.width() <= room;
-    first
-        .into_iter()
-        .chain(shorter)
-        .find(fits)
-        .unwrap_or_else(|| {
-            let number = span(number);
-            let mut line = header_name(app, wide, room.saturating_sub(number.width()), t);
-            line.push_span(number);
-            line
-        })
+    let label = Span::styled(format!(" {name} "), t.tab_selected);
+    vec![label, Span::raw(gap)]
 }
 
-fn full_name<'a>(app: &'a App, wide: bool, server: bool, t: &Theme) -> Line<'a> {
-    let version = true;
-    let parts = HeaderParts { server, version };
-    name_line(app, wide, (usize::MAX, usize::MAX), parts, t)
-}
-
-fn name_line<'a>(
+fn header_left<'a>(
     app: &'a App,
     wide: bool,
-    (context_width, ns_width): (usize, usize),
-    parts: HeaderParts,
+    ns_width: usize,
+    parts: HeaderParts<'a>,
     t: &Theme,
 ) -> Line<'a> {
-    let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
+    let (server, version) = match &app.overview {
+        Some(o) => (o.server.as_str(), Some(o.k8s_version.as_str())),
+        None => (app.server.as_str(), None),
+    };
+    let server = (wide && parts.server && !server.is_empty()).then_some(server);
+    let version = version.filter(|_| parts.version);
+    let version_label = if wide { "kubernetes " } else { "" };
+    let ns = scope(app).map(|ns| Cow::from(fit_text(ns, ns_width)));
+    let ns_label = match app.fallback {
+        Some(_) => "scope: ns ",
+        None => "ns ",
+    };
+    let items = [
+        ("cluster ", server.map(Cow::from), t.text),
+        (version_label, version.map(Cow::from), t.text),
+        (ns_label, ns, t.text),
+        ("", parts.forwards.map(Cow::from), t.accent),
+    ];
     let mut spans = vec![
         Span::styled("⬢ k8rs", t.accent),
         Span::styled(" │", t.border),
     ];
-    let context = fit_text(context, context_width);
-    spans.extend(target_spans(app, context, parts, wide, t));
-    spans.extend(scope(app).map_or(vec![], |ns| scope_spans(app, fit_text(ns, ns_width), t)));
+    let mut gap = " ";
+    for (label, text, style) in items {
+        let Some(text) = text else { continue };
+        spans.push(Span::raw(gap));
+        spans.push(Span::styled(label, t.muted));
+        spans.push(Span::styled(text, style));
+        gap = "  ";
+    }
     Line::from(spans)
 }
 
-// The cluster address goes first, then the context name is cut, then the namespace; the version
+// The cluster address goes first, then the names of the forwards, then their number stands alone
+// and the rest is cut.
+fn header<'a>(
+    app: &'a App,
+    wide: bool,
+    room: usize,
+    forwards: &'a [String],
+    t: &Theme,
+) -> Header<'a> {
+    let Some((number, names)) = forwards.split_last() else {
+        return cut_header(app, wide, room, None, t);
+    };
+    let with = |text: &'a String, server| {
+        let parts = HeaderParts {
+            server,
+            version: true,
+            forwards: Some(text),
+            label_gap: LABEL_GAP,
+        };
+        Header {
+            left: header_left(app, wide, usize::MAX, parts, t),
+            label: context_label(context_name(app), usize::MAX, LABEL_GAP, t),
+        }
+    };
+    let first = names.first().map(|all| with(all, true));
+    let shorter = names.iter().map(|text| with(text, false));
+    first
+        .into_iter()
+        .chain(shorter)
+        .find(|header| header.width() <= room)
+        .unwrap_or_else(|| cut_header(app, wide, room, Some(number), t))
+}
+
+// The cluster address goes first, then a cell of the gap, then the context name is cut, then the namespace; the version
 // goes when nothing readable of the namespace would be left, then more of the context name.
-fn header_name<'a>(app: &'a App, wide: bool, room: usize, t: &Theme) -> Line<'a> {
-    let context = app.overview.as_ref().map_or(&app.context, |o| &o.context);
-    let ns = scope(app);
-    let line =
-        |context_width, ns_width, parts| name_line(app, wide, (context_width, ns_width), parts, t);
-    let parts = |server, version| HeaderParts { server, version };
-    let full = line(usize::MAX, usize::MAX, parts(true, true));
-    if full.width() <= room {
-        return full;
+fn cut_header<'a>(
+    app: &'a App,
+    wide: bool,
+    room: usize,
+    forwards: Option<&'a str>,
+    t: &Theme,
+) -> Header<'a> {
+    let context = context_name(app);
+    let build = |context_width, ns_width, parts: HeaderParts<'a>| Header {
+        left: header_left(app, wide, ns_width, parts, t),
+        label: context_label(context, context_width, parts.label_gap, t),
+    };
+    let parts = |server, version, label_gap| HeaderParts {
+        server,
+        version,
+        forwards,
+        label_gap,
+    };
+    for server in [true, false] {
+        let full = build(usize::MAX, usize::MAX, parts(server, true, LABEL_GAP));
+        if full.width() <= room {
+            return full;
+        }
     }
-    let len = context.chars().count();
-    let ns_len = ns.map_or(0, |ns| ns.chars().count());
+    let tight = |version| parts(false, version, TIGHT_LABEL_GAP);
+    let len = cells(context);
+    let ns_len = scope(app).map_or(0, |ns| ns.chars().count());
     let widths = |parts, least| {
-        let all = line(usize::MAX, usize::MAX, parts).width();
+        let all = build(usize::MAX, usize::MAX, parts).width();
         let over = all.saturating_sub(room);
         let kept = len.saturating_sub(over).max(len.min(least));
         (kept, ns_len.saturating_sub(over.saturating_sub(len - kept)))
     };
-    for (parts, least) in [
-        (parts(false, true), CONTEXT_MIN),
-        (parts(false, false), CONTEXT_MIN),
-    ] {
-        let (kept, ns_kept) = widths(parts, least);
-        let cut = line(kept, ns_kept, parts);
+    for parts in [tight(true), tight(false)] {
+        let (kept, ns_kept) = widths(parts, CONTEXT_MIN);
+        let cut = build(kept, ns_kept, parts);
         if ns_kept >= ns_len.min(NAMESPACE_MIN) && cut.width() <= room {
             return cut;
         }
     }
-    let shortest = line(CONTEXT_MIN, NAMESPACE_MIN, parts(false, false)).width();
-    let least = CONTEXT_MIN.saturating_sub(shortest.saturating_sub(room));
-    let (kept, ns_kept) = widths(parts(false, false), least.max(CONTEXT_LEAST));
-    line(kept, ns_kept, parts(false, false))
+    let shortest = build(CONTEXT_MIN, NAMESPACE_MIN, tight(false)).width();
+    let least = len
+        .min(CONTEXT_MIN)
+        .saturating_sub(shortest.saturating_sub(room));
+    let (kept, ns_kept) = widths(tight(false), least.max(CONTEXT_LEAST));
+    build(kept, ns_kept, tight(false))
 }
 
 // The words left of the connection state: what stands in the way of a write.
@@ -443,19 +477,25 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let words = write_words(app);
     let gap = if words.is_empty() { "" } else { WORDS_GAP };
     let words_style = if app.name_clash { t.warn } else { t.muted };
-    let right = Line::from(vec![
+    let state = [
         Span::styled(words, words_style),
         Span::raw(gap),
         Span::styled(label, style),
-    ]);
-    let [left, side] = Layout::horizontal([
+    ];
+    let taken: usize = state.iter().map(Span::width).sum();
+    let room = usize::from(area.width).saturating_sub(taken);
+    let wide = area.width + 2 >= WIDE;
+    let forwards = forward::header_texts(&app.forwards);
+    let Header { left, mut label } = header(app, wide, room, &forwards, t);
+    label.extend(state);
+    let right = Line::from(label);
+    let [start, side] = Layout::horizontal([
         Constraint::Fill(1),
         Constraint::Length(right.width() as u16),
     ])
     .spacing(HEADER_GAP)
     .areas(area);
-    let wide = area.width + 2 >= WIDE;
-    frame.render_widget(header_left(app, wide, left.width.into(), t), left);
+    frame.render_widget(left, start);
     frame.render_widget(right, side);
     if is_protected(app) {
         frame.buffer_mut().set_style(row, t.protected);
@@ -1271,13 +1311,80 @@ mod tests {
     #[test]
     fn header_shows_the_cluster_at_both_widths() {
         let wide = screen(120, 36, &connected());
-        assert!(wide[0].starts_with(
-            " ⬢ k8rs │ context kind-k8rs  cluster https://127.0.0.1:34263  kubernetes v1.37.0 "
-        ));
-        assert!(wide[0].ends_with("● connected "));
+        assert!(
+            wide[0].starts_with(" ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0 ")
+        );
+        assert!(wide[0].ends_with("   kind-k8rs   ● connected "));
         let narrow = screen(80, 24, &connected());
-        assert!(narrow[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0 "));
-        assert!(narrow[0].ends_with("● connected "));
+        assert!(narrow[0].starts_with(" ⬢ k8rs │ v1.37.0 "));
+        assert!(narrow[0].ends_with("   kind-k8rs   ● connected "));
+        for row in [&wide[0], &narrow[0]] {
+            assert_eq!(row.matches("kind-k8rs").count(), 1, "{row}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_the_context_is_a_label_in_the_style_of_the_selected_tab() {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let app = connected();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let marked = |x: &u16| {
+            let style = buffer[(*x, 0)].style();
+            style.fg == app.theme.tab_selected.fg
+                && style.add_modifier == app.theme.tab_selected.add_modifier
+        };
+        let label: String = (0..80)
+            .filter(marked)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect();
+        assert_eq!(label, " kind-k8rs ");
+    }
+
+    #[test]
+    fn a_switch_names_the_new_context_at_once_while_it_loads_and_when_it_fails() {
+        for (width, height) in [(120, 36), (80, 24)] {
+            let mut app = connected();
+            crate::app::reset_for_context(&mut app, "prod-eu".into());
+            app.loading = true;
+            let row = &screen(width, height, &app)[0];
+            assert!(row.ends_with("   prod-eu   ◌ loading "), "{row}");
+            assert!(!row.contains("kind-k8rs"), "{row}");
+            assert!(!row.contains("cluster"), "no address yet: {row}");
+            app.loading = false;
+            app.failure = Some(Failure {
+                kind: ApiFailure::Unreachable,
+                text: "x".into(),
+            });
+            let row = &screen(width, height, &app)[0];
+            assert!(row.ends_with("   prod-eu   × unreachable "), "{row}");
+        }
+    }
+
+    #[test]
+    fn a_long_name_of_wide_letters_never_pushes_the_state_off_the_row() {
+        let mut app = connected();
+        (app.name_clash, app.read_only) = (true, true);
+        for name in ["界".repeat(200), "x".repeat(200)] {
+            app.overview.as_mut().unwrap().context = name;
+            for (width, height) in [(120, 36), (80, 24)] {
+                let row = &screen(width, height, &app)[0];
+                assert!(row.contains('…'), "{row}");
+                assert!(
+                    row.ends_with("…  name clash · read-only   ● connected "),
+                    "{row}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_context_without_a_name_draws_no_label() {
+        let mut app = connected();
+        app.overview.as_mut().unwrap().context = String::new();
+        let row = &screen(80, 24, &app)[0];
+        let blank = " ".repeat(80 - 1 - 16 - 12);
+        assert_eq!(*row, format!(" ⬢ k8rs │ v1.37.0{blank}● connected "));
     }
 
     #[test]
@@ -1317,14 +1424,14 @@ mod tests {
         app.scope = Some("lab".into());
         app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
         let row = &screen(80, 24, &app)[0];
-        assert!(row.contains("│ prod-eu-wes"), "{row}");
-        assert!(row.contains("  ns lab "), "{row}");
+        assert!(row.contains("   prod-eu-west…  name clash"), "{row}");
+        assert!(row.contains("│ v1.37.0  ns lab "), "{row}");
         app.fallback = Some(crate::k8s::Fallback {
             namespace: "lab".into(),
             reason: "denied".into(),
         });
         let row = &screen(80, 24, &app)[0];
-        assert!(row.contains("  scope: ns lab "), "{row}");
+        assert!(row.contains("│ scope: ns lab "), "{row}");
         assert!(
             row.ends_with("  name clash · read-only   ● connected "),
             "{row}"
@@ -1389,17 +1496,36 @@ mod tests {
         (app.name_clash, app.read_only) = (true, true);
         app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
         let row = &screen(80, 24, &app)[0];
-        assert!(row.contains("│ prod-eu-west-1-pay…  PROTECTED ·"), "{row}");
+        assert!(row.contains("│   prod-eu-west-1-p…  PROTECTED ·"), "{row}");
         app.scope = Some("lab".into());
         let row = &screen(80, 24, &app)[0];
-        assert!(row.contains("…  ns lab  PROTECTED ·"), "{row}");
+        assert!(row.contains("│ ns lab   prod-eu-w…  PROTECTED ·"), "{row}");
         app.scope = Some("n".repeat(40));
         let row = &screen(80, 24, &app)[0];
-        assert!(row.contains("│ prod-eu-w…  ns nnn…  PROTECTED ·"), "{row}");
+        assert!(row.contains("│ ns nnn…   prod-eu-…  PROTECTED ·"), "{row}");
         assert!(
             row.ends_with("name clash · read-only   ● connected "),
             "{row}"
         );
+    }
+
+    #[test]
+    fn a_tight_header_marks_every_cut_of_the_namespace_also_beside_a_short_context() {
+        let mut app = protected();
+        (app.name_clash, app.read_only) = (true, true);
+        app.scope = Some("lab".into());
+        app.fallback = Some(crate::k8s::Fallback {
+            namespace: "lab".into(),
+            reason: "denied".into(),
+        });
+        for (name, left) in [
+            ("dev", "│ scope: ns lab   dev  PROTECTED ·"),
+            ("prod-eu", "│ scope: ns l…   pro…  PROTECTED ·"),
+        ] {
+            app.overview.as_mut().unwrap().context = name.into();
+            let row = &screen(80, 24, &app)[0];
+            assert!(row.contains(left), "{row}");
+        }
     }
 
     #[test]
@@ -1409,14 +1535,14 @@ mod tests {
         let o = app.overview.as_mut().unwrap();
         o.server = format!("https://{}.example.com:6443", "a".repeat(60));
         let row = &screen(120, 36, &app)[0];
-        assert!(row.starts_with(" ⬢ k8rs │ context kind-k8rs  kubernetes v1.37.0  "));
-        assert!(row.ends_with("  read-only   ● connected "));
+        assert!(row.starts_with(" ⬢ k8rs │ kubernetes v1.37.0  "));
+        assert!(row.ends_with("   kind-k8rs   read-only   ● connected "));
 
         app.overview.as_mut().unwrap().context = format!("arn-{}", "b".repeat(200));
         for (width, height) in [(120, 36), (80, 24)] {
             let row = &screen(width, height, &app)[0];
             assert!(
-                row.contains("bb…") && row.contains("v1.37.0  read-only   ● connected"),
+                row.contains("v1.37.0   arn-bb") && row.contains("bb…  read-only   ● connected"),
                 "{row}"
             );
         }
@@ -1431,13 +1557,13 @@ mod tests {
         o.context = "prod-eu".into();
         o.k8s_version = "v1.30.4-eks-a737599".into();
         let row = &screen(80, 24, &app)[0];
+        assert!(row.contains("│ v1.30.4-eks-a737599  ns nn"), "{row}");
         assert!(
-            row.contains("│ prod-eu · v1.30.4-eks-a737599  ns nn"),
+            row.contains("n…   prod-eu  read-only   ● connected "),
             "{row}"
         );
-        assert!(row.contains("n…  read-only   ● connected "), "{row}");
         app.overview.as_mut().unwrap().context = "prod-eu-west-1-payments".into();
-        assert!(screen(80, 24, &app)[0].contains("│ prod-eu-wes… · v1.30.4"));
+        assert!(screen(80, 24, &app)[0].contains("  ns nnnn…   prod-eu-wes…  read-only"));
     }
 
     #[test]
@@ -2866,7 +2992,7 @@ mod tests {
                 "✓ n0   v1.38.0 same     yes",
             ],
         );
-        for (width, header) in [(80, "kind-k8rs · v1.38.0"), (120, "kubernetes v1.38.0")] {
+        for (width, header) in [(80, "│ v1.38.0 "), (120, "kubernetes v1.38.0")] {
             assert!(screen(width, 36, &app)[0].contains(header));
         }
         press(&mut app, '1');
@@ -4263,7 +4389,7 @@ mod tests {
         app.picker = None;
         app.scope = Some("default".into());
         let rows = screen(80, 24, &app);
-        assert!(rows[0].starts_with(" ⬢ k8rs │ kind-k8rs · v1.37.0  ns default "));
+        assert!(rows[0].starts_with(" ⬢ k8rs │ v1.37.0  ns default "));
         assert!(rows[3].starts_with("╭─ Pods · namespace default · 0 ─"));
         assert!(rows[4].starts_with("│ NAMESPACE NAME "));
         let all = rows.join("\n");
@@ -7914,7 +8040,7 @@ mod tests {
         app.read_only = true;
         let narrow = screen(80, 24, &app);
         assert!(
-            narrow[0].contains("dev · v1.37.0  ns lab "),
+            narrow[0].contains("│ v1.37.0  ns lab ") && narrow[0].contains("   dev   read-only "),
             "{}",
             narrow[0]
         );
