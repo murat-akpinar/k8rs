@@ -4353,7 +4353,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - How: the log view keeps the `uid` of the pod it reads. The line is `the pod was deleted and made again · r resume` (user, 2026-12-30), also while all containers are read. A stream that broke still says that.
   - Acceptance: a failing test first; on `kind-k8rs`, a pod deleted and made again while its log is open: the new line, and `r` follows the new pod
 
-- [ ] One answer to which run of a container is on screen and how it ended
+- [x] One answer to which run of a container is on screen and how it ended
   - Why: four fixes of Phase 8 were one of these places disagreeing with another. `offers_previous`, `end_reason` (`src/app/logs.rs`), `empty_text` and `end_note` (`src/ui/logs.rs`) each work it out alone; `offers_previous` compares the run, `end_reason` the restart count. No open bug is known.
   - First a table test through the four as they are, green before any change. Rows: running, exited, in back-off, restarted since the read, pod made again; each with and without `p`. Columns: is `p` offered, the closing line, the empty text. A cell that looks wrong is asked about, not pinned.
   - Then one pure function in `src/app/logs.rs` that says whether the run shown has passed and its exit code, used by the four for a view of one container. A view of all containers (`all_ended`, `source_note`) is not touched.

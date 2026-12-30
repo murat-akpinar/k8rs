@@ -91,7 +91,8 @@ use login::login_again;
 pub use login::{login_notice, login_text, lose_login};
 pub use logs::{
     EndReason, LogEvent, LogRequest, LogState, LogView, SourceState, apply_log, can_reread,
-    end_reason, has_run_by, log_rows, offers_previous, offers_window, pod_object, stale_failure,
+    end_reason, has_run_by, log_rows, offers_previous, offers_window, pod_object, shown_run,
+    stale_failure,
 };
 use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};

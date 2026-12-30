@@ -386,20 +386,59 @@ fn merge_around(buffer: &mut LogBuffer, lines: LogBuffer, top: usize) -> (usize,
     (first, now_below.map_or(added, |now| now - was_below))
 }
 
-// The previous run exists only for a container that has restarted. In back-off the server gives the
-// last run with and without `--previous`, and once another run began the one on screen is the
-// previous one; both may have happened after this read began. A deleted pod has none to give. The
-// way back stays, also for a pod made again or deleted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RunStage {
+    // The last one of its container, running or finished.
+    Last,
+    // Its container waits to start again. The server then gives this run with and without
+    // `--previous`.
+    BackOff,
+    // Another run began after this read.
+    Passed,
+}
+
+// The run that a read of one container shows, as the pod is now.
+pub struct ShownRun {
+    pub stage: RunStage,
+    // How it ended, once the read is over.
+    pub exit: Option<i32>,
+}
+
+pub fn shown_run(app: &App, view: &LogView) -> ShownRun {
+    let read = view.target();
+    let pod = pod_object(app, &view.namespace, &view.pod);
+    let now = pod.and_then(|pod| log_targets(pod).into_iter().find(|t| t.name == read.name));
+    let waits = |t: &LogTarget| t.state == RunState::Waiting;
+    let has_new_id = |t: &LogTarget| t.run.is_some() && t.run != read.run;
+    let is_other = |t: &LogTarget| has_new_id(t) || t.restarts > read.restarts;
+    let stage = if now.as_ref().is_some_and(is_other) {
+        RunStage::Passed
+    } else if waits(read) || now.as_ref().is_some_and(waits) {
+        RunStage::BackOff
+    } else {
+        RunStage::Last
+    };
+    let exit = if view.previous {
+        read.last_exit
+    } else if view.live {
+        let same = now.filter(|_| view.ended && stage != RunStage::Passed);
+        same.and_then(|t| t.stopped_with())
+    } else {
+        read.stopped_with()
+    };
+    ShownRun { stage, exit }
+}
+
+// The previous run exists only for a container that has restarted, and only the last run has one
+// that the server still gives. A deleted pod has none to give. The way back stays, also for a pod
+// made again or deleted.
 pub fn offers_previous(app: &App, view: &LogView) -> bool {
-    let target = view.target();
-    let passed = |now: &LogTarget| {
-        now.name == target.name && (now.state == RunState::Waiting || now.run != target.run)
+    let has_previous = || {
+        view.target().restarts > 0
+            && pod_object(app, &view.namespace, &view.pod).is_some()
+            && shown_run(app, view).stage == RunStage::Last
     };
-    let is_still_there = || {
-        pod_object(app, &view.namespace, &view.pod)
-            .is_some_and(|pod| !log_targets(pod).iter().any(passed))
-    };
-    !view.all && (view.previous || (target.restarts > 0 && !passed(target) && is_still_there()))
+    !view.all && (view.previous || has_previous())
 }
 
 // Another window is another read. A log that never was or a deleted pod has none to give, and a
@@ -430,14 +469,10 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
     if view.all {
         return Some(all_ended(view, &log_targets(pod)));
     }
-    let name = &view.target().name;
-    let now = log_targets(pod).into_iter().find(|t| &t.name == name);
-    Some(match now {
-        Some(t) if t.restarts > view.target().restarts => EndReason::Restarted,
-        Some(t) => t
-            .stopped_with()
-            .map_or(EndReason::Dropped, EndReason::Exited),
-        None => EndReason::Dropped,
+    let run = shown_run(app, view);
+    Some(match run.stage {
+        RunStage::Passed => EndReason::Restarted,
+        _ => run.exit.map_or(EndReason::Dropped, EndReason::Exited),
     })
 }
 

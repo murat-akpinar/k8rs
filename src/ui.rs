@@ -6097,6 +6097,127 @@ mod tests {
         );
     }
 
+    // The container, its run, restarts and last exit code, and the pod's uid.
+    type Status = (&'static str, &'static str, i32, i32, &'static str);
+
+    fn set_status(app: &mut App, (container, run, restarts, last, uid): Status) {
+        set_run(app, container, run, restarts);
+        last_run_exited(app, last);
+        app.pod_objs[0].metadata.uid = Some(uid.into());
+    }
+
+    // Whether `p` is offered, the closing line of a log with a line, the text of one without.
+    fn run_on_screen(first: Status, now: Status, typed: &str) -> (bool, String, String) {
+        let read = |lines: &[&str]| {
+            let mut app = on_logs(&[], 24);
+            set_status(&mut app, first);
+            keys(&mut app, typed);
+            let spec = app.log_request.take().unwrap().spec;
+            assert_eq!(spec.previous, typed == "lp");
+            if spec.follow && first == now {
+                feed(&mut app, crate::app::LogEvent::Open);
+            } else {
+                answer(&mut app, lines);
+            }
+            set_status(&mut app, now);
+            app
+        };
+        let (full, empty) = (read(&["x"]), read(&[]));
+        let offers = |app: &App| {
+            let text = all_text(app);
+            text.contains("p previous run") || text.contains("p current run")
+        };
+        assert_eq!(offers(&full), offers(&empty));
+        let rows = screen(80, 24, &empty);
+        let texts = rows[4..20].iter().map(|r| r.trim_matches(['│', ' ']));
+        let texts = texts.filter(|r| !r.is_empty() && !r.starts_with("── "));
+        (
+            offers(&full),
+            closing(&full).0,
+            Vec::from_iter(texts).join(" "),
+        )
+    }
+
+    #[test]
+    fn the_run_on_screen_and_its_end_are_told_the_same_everywhere() {
+        let running = ("web run", "a", 1, 255, "u");
+        let exited = ("web 3", "a", 1, 255, "u");
+        let back_off = ("web wait", "a", 1, 3, "u");
+        let restarted = ("web run", "b", 2, 3, "u");
+        let restarted_and_exited = ("web 7", "b", 2, 3, "u");
+        let restarted_in_back_off = ("web wait", "b", 2, 7, "u");
+        let made_again = ("web run", "c", 0, 0, "v");
+        let made_again_and_exited = ("web 7", "c", 0, 0, "v");
+        let ended = |why: &str| format!("── stream ended: {why} · r resume ──");
+        let code_3 = ended("the container exited with code 3");
+        let another = ended("the container restarted");
+        let new_pod = ended("the pod was deleted and made again");
+        let nothing_yet = "web has not printed anything yet.";
+        let nothing = "web has printed nothing in its last run (exit code 3).";
+        let nothing_and_p = format!("{nothing} p shows the run before it.");
+        let table = [
+            // A followed one that has ended shows its closing line also without a line.
+            (running, running, true, "", nothing_yet),
+            (running, exited, true, &*code_3, ""),
+            (running, back_off, false, &code_3, ""),
+            (running, restarted, false, &another, ""),
+            (running, restarted_and_exited, false, &another, ""),
+            (running, restarted_in_back_off, false, &another, ""),
+            (running, made_again, false, &new_pod, ""),
+            (running, made_again_and_exited, false, &new_pod, ""),
+            (exited, exited, true, "", &nothing_and_p),
+            (exited, back_off, false, "", nothing),
+            (exited, restarted, false, "", nothing),
+            (exited, restarted_and_exited, false, "", nothing),
+            (exited, made_again, false, "", nothing),
+            (exited, made_again_and_exited, false, "", nothing),
+            (back_off, back_off, false, "", nothing),
+            (back_off, restarted, false, "", nothing),
+            (back_off, restarted_and_exited, false, "", nothing),
+            (back_off, restarted_in_back_off, false, "", nothing),
+            (back_off, made_again, false, "", nothing),
+        ];
+        let before = "── end of the previous run: the container exited with code 255 ──";
+        let nothing_before = "web printed nothing in its previous run.";
+        for (first, now, offered, line, text) in table {
+            let told = run_on_screen(first, now, "l");
+            let wanted = (offered, line.to_owned(), text.to_owned());
+            assert_eq!(told, wanted, "{first:?}, then {now:?}");
+            // In back-off `p` does not open the run before it.
+            if first != back_off {
+                let told = run_on_screen(first, now, "lp");
+                let wanted = (true, before.to_owned(), nothing_before.to_owned());
+                assert_eq!(told, wanted, "{first:?}, then {now:?}, with p");
+            }
+        }
+    }
+
+    #[test]
+    fn a_container_that_waits_without_the_id_of_its_run_has_not_restarted() {
+        let mut app = on_logs(&[], 24);
+        set_status(&mut app, ("web run", "a", 1, 255, "u"));
+        press(&mut app, 'l');
+        answer(&mut app, &["x"]);
+        set_status(&mut app, ("web wait", "a", 1, 3, "u"));
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[0].container_id = None;
+        let exited = "── stream ended: the container exited with code 3 · r resume ──";
+        assert_eq!(closing(&app).0, exited);
+        assert!(!all_text(&app).contains("p previous run"));
+    }
+
+    #[test]
+    fn an_empty_log_that_is_still_followed_is_not_said_to_be_over_before_its_stream_ends() {
+        let mut app = on_logs(&[], 24);
+        set_status(&mut app, ("web run", "a", 1, 255, "u"));
+        press(&mut app, 'l');
+        feed(&mut app, crate::app::LogEvent::Open);
+        set_status(&mut app, ("web 3", "a", 1, 255, "u"));
+        let text = all_text(&app);
+        assert!(text.contains("web has not printed anything yet."), "{text}");
+        assert!(!text.contains("exit code"), "{text}");
+    }
+
     fn made_again(app: &mut App, containers: &[&str]) {
         set_pod(app, containers);
         app.pod_objs[0].metadata.uid = Some("another".into());

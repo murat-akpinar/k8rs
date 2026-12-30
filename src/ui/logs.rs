@@ -11,7 +11,7 @@ use super::{
 };
 use crate::app::{
     App, EndReason, LogState, LogView, SourceState, can_reread, end_reason, has_run_by, log_rows,
-    offers_previous, offers_window, pod_object,
+    offers_previous, offers_window, pod_object, shown_run,
 };
 use crate::k8s::{
     ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, log_targets,
@@ -209,8 +209,7 @@ fn frame_block<'a>(
 }
 
 fn empty_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
-    let target = view.target();
-    let name = &target.name;
+    let name = &view.target().name;
     let line = |text: String, main| (text, main);
     let window = view.window.label();
     if view.all {
@@ -232,7 +231,7 @@ fn empty_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
         let text = format!("{name} has printed nothing in the last {label}.");
         return vec![line(text, true)];
     }
-    let Some(code) = target.stopped_with() else {
+    let Some(code) = shown_run(app, view).exit else {
         return vec![line(format!("{name} has not printed anything yet."), true)];
     };
     let mut lines = vec![line(
@@ -356,7 +355,7 @@ fn source_note(app: &App, view: &LogView) -> Option<String> {
 
 fn end_note(app: &App, view: &LogView, width: usize) -> Option<String> {
     if view.previous && !view.broke {
-        let code = view.target().last_exit;
+        let code = shown_run(app, view).exit;
         let code = code.map_or(String::new(), |c| format!(" with code {c}"));
         return Some(format!(
             "── end of the previous run: the container exited{code} ──"

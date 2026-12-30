@@ -380,6 +380,7 @@
 - Decide in one place what leaving a context does to each write
 - Connect to a pod in one way that reads its uid afterwards
 - Split the functions over 50 lines
+- Tell the run a log shows and its end in one place
 
 ### Tests
 
