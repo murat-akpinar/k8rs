@@ -78,6 +78,7 @@
 - Plan phase 9
 - Decide how added kubeconfig files work
 - Draw the screens of several kubeconfigs
+- Put the added files first in Phase 9
 
 ### Features
 

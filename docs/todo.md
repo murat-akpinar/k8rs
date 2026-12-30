@@ -4639,38 +4639,18 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - Resources and Analysis, opened over the block or while the refused load still ran, read nothing until `r` (security and code review; seen in tests: 18 runs, 26 after 2.4 s with a tab opened during the load). The other way: read as after any other failed load, which runs the program again and again
     - A kind of its own, `LoginRefused`. The other way: `NoClient`, which has another title and says `× error` in the header
 
-- [ ] A refused login does not make the open watches run the login program without an end
-  - Why: once k8rs is connected, a 401 of a watch is `LoginExpired`, which goes on (`step`, `src/k8s/watch.rs`), and kube runs the program for each new request when its login is over. Tried live with a server that begins to refuse (2026-12-31): 144 runs in 36 s, about 4 in a second, on Overview and on Resources; each may open a browser. The header says `◌ reconnecting`. A list on Resources is also asked for again every 30 s (`apply_kind`, `src/app/resources.rs`). Found while building the box above; older than it
-  - Uses: `Failure::with_login_program`, `take_msg`, `lose_login`, `close_login` (`src/main.rs`, `src/app/login.rs`)
-  - Produces: a 401 of a watch, a list of Resources, a report, a view or a log in a context with a login program ends in the notice of a lost login and waits for `r`; without a login program everything stays as today
-  - Acceptance: a failing test first: a program with a login that is over and a server that begins to answer 401 give the notice, and its runs do not grow; `r` starts the watches again; a refused token of the kubeconfig is still tried again; `docs/screens.md` says so, also in the table of the kind states
-  - security-reviewer
-
-- [ ] `r` after a refused login asks the login program for a new one
-  - Why: the block says to log in again and press `r`, but kube keeps a login until it is over, so `r` sends the refused one again. Tried live with a login that is good until 2099 (2026-12-31): 9 runs at start, still 9 after `r`, 5 more requests. A login without an `expirationTimestamp` is never asked for again (`kube-client-5.3.0/src/client/auth/mod.rs`, read, not tried). Today only another context or a new start helps
-  - Uses: `begin_attempt`, `Attempt::Connect` (`src/main.rs`), `ApiFailure::LoginRefused`
-  - Produces: `r` after `LoginRefused` connects anew, so the program runs
-  - Acceptance: a failing test first: a program that gives a refused login and then a good one is connected after one `r`; a refused token that was changed in the kubeconfig is read again after `r` or the box says why not; `docs/screens.md` says so
-  - security-reviewer
-
-- [ ] An API server that cannot be reached, or answers something else than a 401, does not make a login program run every 30 s
+- [x] An API server that cannot be reached, or answers something else than a 401, does not make a login program run every 30 s
   - Why: kube asks for the login before it opens the connection, so with a login that is over each try of the first load runs the program, also when nothing listens at the address. Tried live (2026-12-31): 10 runs at start, 11 after 38 s, with `Retrying every 30 s` on the screen. A program without a cache may open a browser each time, for example while a VPN is off. The same holds for every `ApiFailure::Other` of the load: a 5xx, a 429, an answer that is not JSON, and a 401 of a proxy whose JSON body has no `code`, for which kube drops the HTTP status (`handle_api_errors`, `kube-client-5.3.0/src/client/mod.rs`; security review, read, not tried). A tab opened over such a block also starts reads of its own. Older than the boxes above
   - Produces: a decision first: either no retry on its own in a context with a login program, or a retry that does not run the program; `docs/screens.md` says today that an unreachable server is retried forever
   - Acceptance: a failing test first: the runs of the program do not grow while the server is away; without a login program it is tried every 30 s as today; `docs/screens.md` says so
   - security-reviewer
+  - Dropped 2026-12-31 (main session, the user had left order and scope to it): kube has no retry that does not ask for the login, so the only fix is to stop the retry for every context with a login program. EKS and GKE contexts all have one; they would no longer come back by themselves after a VPN or network gap at the start, which happens more often than a program without a cache whose login is over. One run in 30 s is not the 4 in a second of the box about the watches, and no secret is shown. No code change.
 
-- [ ] A certificate file that a kubeconfig names cannot hold up a connection
-  - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else
-  - Uses: `answer_within`, `ADDED_FILE_MAX_BYTES` (`src/k8s/setup.rs`)
-  - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing keeps the sentence of `broken_credential` (`src/k8s.rs`)
-  - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the field, never the path or the content (the path can be a key that was written in the wrong field, see the box above); `docs/screens.md` has the sentence
-  - security-reviewer
-
-- [ ] The block for a context that is gone keeps its lines
-  - Why: `docs/screens.md` ("A context that is gone from an added file") draws the message on four lines. `connect_failure` (`src/main.rs`) sends it through `error_text`, which drops the line breaks, so it reads `Contexts there: kind-k8rs  Check yourself:  kubectl config get-contexts` in one run (seen live at 120×36 and 80×24 with a context of the own kubeconfig, 2026-12-30). The text is also cut at 400 characters, so with many contexts the command at its end is lost
-  - Produces: the lines reach `src/ui/failure.rs` as lines, each cleaned on its own; `Check yourself` is there whatever the number of contexts
-  - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line
-  - Acceptance (live, 80×24 and 120×36): the context is deleted from the file while the picker is open, then picked
+Order of the open boxes (main session, 2026-12-31): the added files first, because they are what this phase is for; then the older problems that reviews found; then the pictures and the closure. In the boxes moved behind the feature, "the box above" is one of the finished login boxes. Why each older problem stays:
+- the watches: about 4 runs in a second, each may open a browser
+- `r` after a refused login: the screen names a way out that does not work
+- the certificate file: an added file may come from somebody else, and `/dev/zero` in it fills the memory
+- the block of a gone context: small, and an added file makes this block common
 
 - [ ] The context picker lists the contexts of the added files
   - Files: `src/kubeconfigs.rs` (new), `src/marks.rs`, `src/k8s.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/main.rs`, `docs/MAP.md`. The list is written by hand until the add box
@@ -4749,6 +4729,33 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: a failing test first: modes 644, 640 and 604 give the line, 600 and 400 do not; it is no `name clash`, and writes can be turned on there
   - Acceptance (live, 80×24 and 120×36): `chmod 644 "$d/a.yaml"`: the line shows, and is gone after `chmod 600` and `x` again
   - security-reviewer
+
+- [ ] A refused login does not make the open watches run the login program without an end
+  - Why: once k8rs is connected, a 401 of a watch is `LoginExpired`, which goes on (`step`, `src/k8s/watch.rs`), and kube runs the program for each new request when its login is over. Tried live with a server that begins to refuse (2026-12-31): 144 runs in 36 s, about 4 in a second, on Overview and on Resources; each may open a browser. The header says `◌ reconnecting`. A list on Resources is also asked for again every 30 s (`apply_kind`, `src/app/resources.rs`). Found while building the box above; older than it
+  - Uses: `Failure::with_login_program`, `take_msg`, `lose_login`, `close_login` (`src/main.rs`, `src/app/login.rs`)
+  - Produces: a 401 of a watch, a list of Resources, a report, a view or a log in a context with a login program ends in the notice of a lost login and waits for `r`; without a login program everything stays as today
+  - Acceptance: a failing test first: a program with a login that is over and a server that begins to answer 401 give the notice, and its runs do not grow; `r` starts the watches again; a refused token of the kubeconfig is still tried again; `docs/screens.md` says so, also in the table of the kind states
+  - security-reviewer
+
+- [ ] `r` after a refused login asks the login program for a new one
+  - Why: the block says to log in again and press `r`, but kube keeps a login until it is over, so `r` sends the refused one again. Tried live with a login that is good until 2099 (2026-12-31): 9 runs at start, still 9 after `r`, 5 more requests. A login without an `expirationTimestamp` is never asked for again (`kube-client-5.3.0/src/client/auth/mod.rs`, read, not tried). Today only another context or a new start helps
+  - Uses: `begin_attempt`, `Attempt::Connect` (`src/main.rs`), `ApiFailure::LoginRefused`
+  - Produces: `r` after `LoginRefused` connects anew, so the program runs
+  - Acceptance: a failing test first: a program that gives a refused login and then a good one is connected after one `r`; a refused token that was changed in the kubeconfig is read again after `r` or the box says why not; `docs/screens.md` says so
+  - security-reviewer
+
+- [ ] A certificate file that a kubeconfig names cannot hold up a connection
+  - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else
+  - Uses: `answer_within`, `ADDED_FILE_MAX_BYTES` (`src/k8s/setup.rs`)
+  - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing keeps the sentence of `broken_credential` (`src/k8s.rs`)
+  - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the field, never the path or the content (the path can be a key that was written in the wrong field, see the box above); `docs/screens.md` has the sentence
+  - security-reviewer
+
+- [ ] The block for a context that is gone keeps its lines
+  - Why: `docs/screens.md` ("A context that is gone from an added file") draws the message on four lines. `connect_failure` (`src/main.rs`) sends it through `error_text`, which drops the line breaks, so it reads `Contexts there: kind-k8rs  Check yourself:  kubectl config get-contexts` in one run (seen live at 120×36 and 80×24 with a context of the own kubeconfig, 2026-12-30). The text is also cut at 400 characters, so with many contexts the command at its end is lost
+  - Produces: the lines reach `src/ui/failure.rs` as lines, each cleaned on its own; `Check yourself` is there whatever the number of contexts
+  - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line
+  - Acceptance (live, 80×24 and 120×36): the context is deleted from the file while the picker is open, then picked
 
 - [ ] The pictures of both READMEs show the header as it is now
   - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.
