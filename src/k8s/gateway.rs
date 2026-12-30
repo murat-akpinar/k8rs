@@ -9,6 +9,7 @@ use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
 use super::{bounded, bounded_message, cut_text, is_ambiguous};
+use crate::audit::told_name;
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -269,7 +270,7 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
         let section = key.section.map(|s| format!(" · listener {s}"));
         let port = key.port.map(|p| format!(" · port {p}"));
         Parent {
-            name: bounded(&format!("{} {}/{}", key.kind, key.namespace, key.name)),
+            name: told_name(&format!("{} {}/{}", key.kind, key.namespace, key.name)),
             part: section.unwrap_or_default() + &port.unwrap_or_default(),
             answer: answer(&conditions),
             conditions,
@@ -446,7 +447,7 @@ fn class_cells(data: &Value) -> (Vec<String>, Facts) {
         ("Controller", controller.clone()),
         (
             "Parameters",
-            parameters(data).unwrap_or_else(|| "none".into()),
+            parameters(data).map_or_else(|| "none".into(), |p| told_name(&p)),
         ),
         (
             "Description",
@@ -464,16 +465,19 @@ fn status_cell(data: &Value, kind: &str) -> String {
 }
 
 fn gateway_cells(data: &Value) -> (Vec<String>, Facts) {
-    let class = cut_text(text_at(data, "/spec/gatewayClassName").unwrap_or_default());
+    let class = text_at(data, "/spec/gatewayClassName").unwrap_or_default();
     let address = cut_text(&addresses(data).join(","));
     let listeners = items(data, "/spec/listeners").iter().map(listener_text);
     let shown = if address.is_empty() { "none" } else { &address };
     let facts = vec![
-        ("Class", class.clone()),
+        ("Class", told_name(class)),
         ("Address", shown.to_owned()),
         ("Listeners", list_or(listeners, "none")),
     ];
-    (vec![class, address, status_cell(data, "Programmed")], facts)
+    (
+        vec![cut_text(class), address, status_cell(data, "Programmed")],
+        facts,
+    )
 }
 
 fn route_cells(obj: &DynamicObject, parents: &[Parent]) -> (Vec<String>, Facts) {
@@ -485,7 +489,7 @@ fn route_cells(obj: &DynamicObject, parents: &[Parent]) -> (Vec<String>, Facts) 
     let rules = items(data, "/spec/rules").iter();
     let targets = rules.flat_map(|r| items(r, "/backendRefs"));
     let targets = targets.filter(|t| target_weight(t) > 0);
-    let targets = distinct(targets.map(|t| target_text(t, namespace)));
+    let targets = distinct(targets.map(|t| told_name(&target_text(t, namespace))));
     let names = distinct(parents.iter().map(|p| p.name.clone()));
     let facts = vec![
         ("Hostnames", list_or(hostnames(data), "any")),

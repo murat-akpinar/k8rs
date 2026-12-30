@@ -4,9 +4,10 @@ use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
 use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, PersistentVolumeClaim, PodTemplateSpec, Service, ServiceAccount,
+    ConfigMap, Event, PersistentVolume, PersistentVolumeClaim, PodTemplateSpec, Service,
+    ServiceAccount,
 };
-use k8s_openapi::api::networking::v1::{Ingress, NetworkPolicy};
+use k8s_openapi::api::networking::v1::{Ingress, IngressClass, NetworkPolicy};
 use k8s_openapi::api::rbac::v1::{PolicyRule, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
@@ -15,11 +16,11 @@ use k8s_openapi::jiff::Timestamp;
 use super::config_maps::{bytes_text, key_sizes};
 use super::events::EventListRow;
 use super::hpas::HpaRow;
-use super::ingresses::{IngressClassRow, IngressRow};
+use super::ingresses::{IngressClassRow, IngressRow, raw_parameters};
 use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
-use super::services::{MAX_SELECTOR_LABELS, PENDING, ServicePods, ServiceRow};
-use super::storage::{PvRow, PvcRow, StorageClassRow, storage};
+use super::services::{MAX_SELECTOR_LABELS, NONE, PENDING, ServicePods, ServiceRow};
+use super::storage::{PvRow, PvcRow, StorageClassRow, raw_class, storage};
 use super::{bounded, cut_text};
 use crate::audit::told_name;
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
@@ -290,6 +291,8 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
             && c.reason.as_deref() == Some("ScalingDisabled")
     });
     let pods = if now == 1 { "pod" } else { "pods" };
+    let target = &obj.spec.scale_target_ref;
+    let target = format!("{}/{}", target.kind, target.name);
     let text = match (hpa_findings(obj).pop(), row.mark()) {
         (Some(finding), _) => finding.why,
         (None, Mark::Ok) => format!("Scaling works: {now} {pods} now, between {min} and {max}."),
@@ -299,7 +302,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
     Summary {
         sentence: sentence(&text),
         facts: vec![
-            fact("Target", &row.reference),
+            fact("Target", &told_name(&target)),
             fact("Metrics", &row.targets),
             fact("Pods", &format!("{now} now · {min} to {max}")),
         ],
@@ -400,6 +403,7 @@ pub(super) fn ingress(obj: &Ingress, row: &IngressRow) -> Summary {
         .chain(paths)
         .map(backend_text)
         .filter(|text| seen.insert(text.clone()))
+        .map(|text| told_name(&text))
         .collect();
     let tls = spec.and_then(|s| s.tls.as_deref()).unwrap_or_default();
     let secrets: Vec<&str> = tls
@@ -427,13 +431,15 @@ pub(super) fn ingress(obj: &Ingress, row: &IngressRow) -> Summary {
     }
 }
 
-pub(super) fn ingress_class(row: &IngressClassRow) -> Summary {
+pub(super) fn ingress_class(obj: &IngressClass, row: &IngressClassRow) -> Summary {
+    let parameters = obj.spec.as_ref().and_then(|s| s.parameters.as_ref());
+    let parameters = parameters.map(|p| told_name(&raw_parameters(p)));
     let text = format!("Ingresses of this class are handled by {}.", row.controller);
     Summary {
         sentence: sentence(&text),
         facts: vec![
             fact("Controller", &row.controller),
-            fact("Parameters", &row.parameters),
+            fact("Parameters", parameters.as_deref().unwrap_or(NONE)),
             fact("Default", yes_no(row.default)),
         ],
     }
@@ -483,7 +489,13 @@ pub(super) fn claim(obj: &PersistentVolumeClaim, row: &PvcRow) -> Summary {
         Mark::Error => "Its disk is gone.",
         Mark::None => "It has no state yet.",
     };
-    let requests = obj.spec.as_ref().and_then(|s| s.resources.as_ref());
+    let spec = obj.spec.as_ref();
+    let class = raw_class(
+        &obj.metadata,
+        spec.and_then(|s| s.storage_class_name.as_ref()),
+    );
+    let volume = spec.and_then(|s| s.volume_name.as_deref());
+    let requests = spec.and_then(|s| s.resources.as_ref());
     let wanted = storage(requests.and_then(|r| r.requests.as_ref()));
     let given = obj.status.as_ref().and_then(|s| s.capacity.as_ref());
     let size = given.map_or_else(|| format!("{wanted} asked for"), |c| storage(Some(c)));
@@ -493,8 +505,8 @@ pub(super) fn claim(obj: &PersistentVolumeClaim, row: &PvcRow) -> Summary {
         facts: vec![
             fact("Size", &size),
             fact("Access", &or_none(&row.access_modes)),
-            fact("Class", &fact_text(&row.storage_class, NOT_SET)),
-            fact("Volume", &or_none(&row.volume)),
+            fact("Class", &fact_text(&told_name(class), NOT_SET)),
+            fact("Volume", &or_none(&told_name(volume.unwrap_or_default()))),
         ],
     }
 }
@@ -503,9 +515,19 @@ fn fact_text(text: &str, missing: &str) -> String {
     if text.is_empty() { missing } else { text }.to_owned()
 }
 
-pub(super) fn volume(row: &PvRow) -> Summary {
+pub(super) fn volume(obj: &PersistentVolume, row: &PvRow) -> Summary {
+    let spec = obj.spec.as_ref();
+    let class = raw_class(
+        &obj.metadata,
+        spec.and_then(|s| s.storage_class_name.as_ref()),
+    );
+    let claim = spec.and_then(|s| s.claim_ref.as_ref());
+    let claim = claim.map_or_else(String::new, |c| {
+        let part = |s: &Option<String>| s.clone().unwrap_or_default();
+        told_name(&format!("{}/{}", part(&c.namespace), part(&c.name)))
+    });
     let text = match row.status.as_str() {
-        "Bound" => format!("Used by {}.", row.claim),
+        "Bound" => format!("Used by {claim}."),
         "Available" => "Free: no claim uses it.".into(),
         "Released" => "Its claim was deleted; the disk is not reused by itself.".into(),
         "Failed" => "Cleaning it up failed.".into(),
@@ -517,7 +539,7 @@ pub(super) fn volume(row: &PvRow) -> Summary {
         facts: vec![
             fact("Size", &row.capacity),
             fact("Access", &row.access_modes),
-            fact("Class", &fact_text(&row.storage_class, NOT_SET)),
+            fact("Class", &fact_text(&told_name(class), NOT_SET)),
             released(&row.reclaim_policy),
         ],
     }
@@ -741,11 +763,14 @@ pub(super) fn role_binding(subjects: &[Subject], role: &RoleRef, reach: &str) ->
     }
 }
 
-pub(super) fn event(row: &EventListRow, count: i32, from: &str) -> Summary {
+pub(super) fn event(obj: &Event, row: &EventListRow, count: i32, from: &str) -> Summary {
+    let involved = &obj.involved_object;
+    let kind = involved.kind.as_deref().unwrap_or_default().to_lowercase();
+    let name = involved.name.as_deref().unwrap_or_default();
     Summary {
         sentence: sentence(&row.message),
         facts: vec![
-            fact("Object", &row.object),
+            fact("Object", &told_name(&format!("{kind}/{name}"))),
             fact("Reason", &row.reason),
             fact("Count", &count.to_string()),
             fact("Source", from),
@@ -1604,6 +1629,15 @@ mod tests {
             wrong.is_empty(),
             "(text, whole fits, cut is marked): {wrong:#?}"
         );
+    }
+
+    // Lower case like the cell, so it has no row in `no_sentence_tells_a_hidden_name_as_another`.
+    #[test]
+    fn the_kind_of_an_event_object_is_told_with_what_it_hides() {
+        let event = json!({"metadata": {}, "involvedObject": {"kind": "Pod\u{200b}", "name": "a"}});
+        let row = row_of::<EventListRow>(&from_value(event).unwrap());
+        assert_eq!(row.summary.facts[0].value.text, r"pod\u{200b}/a");
+        assert_eq!(row.cells[3], "pod/a", "the cell keeps the cleaned name");
     }
 
     #[test]

@@ -178,8 +178,8 @@ impl KindRow for EventListRow {
             Mark::None
         }
     }
-    fn summary(&self, _: &Self::Obj) -> Summary {
-        summary::event(self, self.count, &self.from)
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::event(obj, self, self.count, &self.from)
     }
 }
 // --- END FEATURE: event-list-row ---

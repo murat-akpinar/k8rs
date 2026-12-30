@@ -4693,6 +4693,46 @@ pub mod tests {
         told.into_iter().chain(facts).collect::<Vec<_>>().join("\n")
     }
 
+    fn summary_text(summary: &crate::k8s::Summary) -> String {
+        let now = Timestamp::UNIX_EPOCH;
+        let facts = summary.facts.iter().map(|f| f.value.text(now));
+        let told = [summary.sentence.text(now)].into_iter().chain(facts);
+        told.collect::<Vec<_>>().join("\n")
+    }
+
+    // The sentence and the facts of an object with this `spec`; a claim or volume is bound.
+    fn spec_text<R: crate::k8s::KindRow>(spec: Value) -> String
+    where
+        R::Obj: DeserializeOwned,
+    {
+        let object = json!({"metadata": {"name": "a"}, "spec": spec, "status": {"phase": "Bound"}});
+        let object = k8s_openapi::serde_json::from_value(object).unwrap();
+        summary_text(&crate::k8s::row_of::<R>(&object).summary)
+    }
+
+    // The same for a claim or a volume that names its class in the old annotation.
+    fn old_class_text<R: crate::k8s::KindRow>(class: &str) -> String
+    where
+        R::Obj: DeserializeOwned,
+    {
+        let old = json!({"volume.beta.kubernetes.io/storage-class": class});
+        let object = json!({"metadata": {"name": "a", "annotations": old}});
+        let object = k8s_openapi::serde_json::from_value(object).unwrap();
+        summary_text(&crate::k8s::row_of::<R>(&object).summary)
+    }
+
+    fn gateway_text(kind: crate::k8s::GatewayKind, spec: Value) -> String {
+        let object = json!({"metadata": {"name": "a", "namespace": "lab"}, "spec": spec});
+        let object = k8s_openapi::serde_json::from_value(object).unwrap();
+        summary_text(&crate::k8s::gateway_row(kind, &object).summary)
+    }
+
+    fn event_text(object: &str) -> String {
+        let event = json!({"metadata": {}, "involvedObject": {"kind": "Pod", "name": object}});
+        let event = k8s_openapi::serde_json::from_value(event).unwrap();
+        summary_text(&crate::k8s::row_of::<crate::k8s::EventListRow>(&event).summary)
+    }
+
     fn pull_secret_text(name: &str) -> String {
         let account = json!({"metadata": {"name": "a"}, "imagePullSecrets": [{"name": name}]});
         let account = k8s_openapi::serde_json::from_value(account).unwrap();
@@ -4716,6 +4756,7 @@ pub mod tests {
     fn no_sentence_tells_a_hidden_name_as_another() {
         use crate::drain::{Blocker, DrainReport, NodeDrain, budgets_text};
         use crate::k8s::{ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow};
+        use crate::k8s::{GatewayKind, HpaRow, IngressClassRow, IngressRow, PvRow, PvcRow};
         type Field<'a> = (&'a str, &'a dyn Fn(&str) -> String);
         let pod = || PodRef {
             namespace: "lab".into(),
@@ -4831,6 +4872,60 @@ pub mod tests {
                 role_text::<ClusterRoleRow>("other", "nonResourceURLs", n)
             }),
             ("pull secret of a ServiceAccount", &pull_secret_text),
+            ("kind of the target of an HPA", &|n| {
+                spec_text::<HpaRow>(json!({"maxReplicas": 2,
+                    "scaleTargetRef": {"kind": n, "name": "other"}}))
+            }),
+            ("target of an HPA", &|n| {
+                spec_text::<HpaRow>(json!({"maxReplicas": 2,
+                    "scaleTargetRef": {"kind": "Deployment", "name": n}}))
+            }),
+            ("volume of a claim", &|n| {
+                spec_text::<PvcRow>(json!({"volumeName": n}))
+            }),
+            ("old class of a claim", &old_class_text::<PvcRow>),
+            ("claim of a volume", &|n| {
+                spec_text::<PvRow>(json!({"claimRef": {"namespace": "lab", "name": n}}))
+            }),
+            ("namespace of the claim of a volume", &|n| {
+                spec_text::<PvRow>(json!({"claimRef": {"namespace": n, "name": "other"}}))
+            }),
+            ("old class of a volume", &old_class_text::<PvRow>),
+            ("kind of the backend of an Ingress", &|n| {
+                spec_text::<IngressRow>(json!({"defaultBackend":
+                    {"resource": {"kind": n, "name": "other"}}}))
+            }),
+            ("backend of an Ingress", &|n| {
+                spec_text::<IngressRow>(json!({"defaultBackend":
+                    {"resource": {"kind": "Bucket", "name": n}}}))
+            }),
+            ("kind of the parameters of an IngressClass", &|n| {
+                spec_text::<IngressClassRow>(json!({"parameters": {"kind": n, "name": "other"}}))
+            }),
+            ("parameters of an IngressClass", &|n| {
+                spec_text::<IngressClassRow>(json!({"parameters": {"kind": "Params", "name": n}}))
+            }),
+            ("parameters of a GatewayClass", &|n| {
+                gateway_text(
+                    GatewayKind::Class,
+                    json!({"parametersRef":
+                    {"group": "e.com", "kind": "Params", "name": n}}),
+                )
+            }),
+            ("class of a Gateway", &|n| {
+                gateway_text(GatewayKind::Gateway, json!({"gatewayClassName": n}))
+            }),
+            ("Gateway of a route", &|n| {
+                gateway_text(GatewayKind::Route, json!({"parentRefs": [{"name": n}]}))
+            }),
+            ("target of a route", &|n| {
+                gateway_text(
+                    GatewayKind::Route,
+                    json!({"rules":
+                    [{"backendRefs": [{"name": n, "port": 80}]}]}),
+                )
+            }),
+            ("object of an event", &event_text),
         ];
         let wrong = |(_, tell): &&Field| {
             let (plain, hidden, typed) =

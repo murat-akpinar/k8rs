@@ -2414,6 +2414,8 @@ The same in the title of the box, `lab/good\u{200b}`, and for the objects a rule
 
 The same for the verbs, groups, resources and addresses of a rule, `Allows get on pods\u{200b}.`, and for the pull secrets of a ServiceAccount, `Pull secrets: regcred\u{200b}`. Only a `*` alone is put in words: `*\u{200b}` allows nothing more than its own name, so it reads `*\u{200b}`. A long list of pull secrets ends in `…`, as the other lists do.
 
+The same for every other object that a sentence or a fact names and whose name the API does not check: the target of an HPA (`Target: Deployment/web\u{200b}`), the volume of a claim, the claim of a volume, the class of either when it stands in the old annotation, a backend of an Ingress that is not a Service, the parameters of an IngressClass or GatewayClass, the class of a Gateway, the Gateways and targets of a route, and the object of an event. The columns keep the cleaned names. **Added 2026-12-30, user to review.**
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.

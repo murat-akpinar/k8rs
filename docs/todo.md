@@ -4142,16 +4142,35 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: such a sentence and such a fact end in `…`; a text of 400 characters or fewer stays as it is
   - security-reviewer
 
-- [ ] The target of an HPA and the volume of a claim are told with what they hide
+- [x] The target of an HPA and the volume of a claim are told with what they hide
   - Why: the fact `Target` of an HPA (`src/k8s/hpas.rs`) and `Volume` of a PersistentVolumeClaim (`src/k8s/summary.rs`) take the name only through `bounded`, so an HPA for `web\u{200b}` reads `Deployment/web`. The API server takes U+200B in both; it refuses it in `serviceName` of a StatefulSet (server dry-run on `kind-k8rs`, 2026-12-30). Found by the code-review of the box about rules and pull secrets.
   - Uses: `told_name` (`src/audit.rs`), on the raw name and once only; table cells keep the cleaned name
   - First list the other references to an object that reach a sentence or a fact only through `bounded`, and try each with a server dry-run; those the API server takes belong to this box
   - Acceptance: a failing test first: a row in `no_sentence_tells_a_hidden_name_as_another` for each; `docs/screens.md` says it
   - security-reviewer
+  - Found by the dry-runs of 2026-12-30 on `kind-k8rs`, U+200B taken: kind and name of an HPA target, `volumeName`, the old class annotation of a claim and a volume, `claimRef`, kind and name of an Ingress `resource` backend and of IngressClass parameters, name of GatewayClass parameters, `gatewayClassName`, name in `parentRefs` and `backendRefs`, kind and name of the object of an event. Refused: `storageClassName`, `ingressClassName`, Service backend, TLS Secret, `externalName`, provisioner, controllers, finalizers, `nodeName`, listener names.
+
+- [ ] An HPA of a hidden name is not taken for the HPA of another workload
+  - Why: `slim_hpa` (`src/k8s/hpas.rs`) cleans the target with `bounded` and `looks_after` (`src/scale.rs`) compares that text, so an HPA for `web\u{200b}` makes the scale dialog of the Deployment `web` say `The HPA … also sets this number`. Read in the code; not tried live.
+  - Acceptance: a failing test first, through `slim_hpa`: no warning for such an HPA, the warning for a real one stays; a huge target is still not held whole
+  - security-reviewer
+
+- [ ] An image is told with what it hides
+  - Why: `images` (`src/k8s/summary.rs`), the container rows and `waiting_diagnosis` (`src/rules.rs`) take the image only through `cut_text` or `bounded`, so `nginx\u{200b}` reads `nginx`, also in `the image name nginx is not valid`. The API server takes U+200B in it (server dry-run on `kind-k8rs`, 2026-12-30). An image is no object, so it was left out of the box above.
+  - Uses: `told_name` (`src/audit.rs`), on the raw text and once only
+  - Acceptance: a failing test first: a row in `no_sentence_tells_a_hidden_name_as_another` for the fact and for the Problems sentence; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] The describe views tell a name with what it hides
+  - Why: `row` (`src/describe.rs`) takes every value through `bounded`, so `d` on an HPA for `web\u{200b}` reads `Reference  Deployment/web`, while the box under the table writes it out. The same for the volume of a claim, the backends, parameters and targets; only the Gateways of a route are written out there. Read in the code.
+  - Uses: `told_name` (`src/audit.rs`), on the raw name and once only
+  - Acceptance: a failing test first for each name that the shared test already has and a describe view shows; `docs/screens.md` says it
+  - security-reviewer
 
 - [ ] A rule cannot imitate the words for a wildcard
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
   - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
+  - Also the lists `Sends to` and `Attached to` (`ingress` in `src/k8s/summary.rs`, `route_cells` in `src/k8s/gateway.rs`): an Ingress with the one backend `Bucket/a, web:80` reads as one that also sends to the Service `web`. Found by the code-review of the box above. The API server takes such a name in an Ingress `resource` backend and in `backendRefs` and `parentRefs` of a route (server dry-run on `kind-k8rs`, 2026-12-30).
   - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
   - security-reviewer
 

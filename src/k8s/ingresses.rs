@@ -113,14 +113,9 @@ impl KindRow for IngressRow {
 }
 // --- END FEATURE: ingress-row ---
 
-fn parameters(p: &IngressClassParametersReference) -> String {
+pub(super) fn raw_parameters(p: &IngressClassParametersReference) -> String {
     let group = p.api_group.as_ref().map(|g| format!(".{g}"));
-    cut_text(&format!(
-        "{}{}/{}",
-        p.kind,
-        group.unwrap_or_default(),
-        p.name
-    ))
+    format!("{}{}/{}", p.kind, group.unwrap_or_default(), p.name)
 }
 
 // --- START FEATURE: ingress-class-row ---
@@ -143,7 +138,7 @@ impl KindRow for IngressClassRow {
             id: identity(&obj.metadata),
             default: annotation(&obj.metadata, DEFAULT_CLASS).is_some_and(|v| v == "true"),
             controller: text(spec.and_then(|s| s.controller.as_ref())),
-            parameters: reference.map_or_else(|| NONE.into(), parameters),
+            parameters: reference.map_or_else(|| NONE.into(), |p| cut_text(&raw_parameters(p))),
         }
     }
     fn name(&self) -> &str {
@@ -161,8 +156,8 @@ impl KindRow for IngressClassRow {
     fn suffix(&self) -> &'static str {
         if self.default { DEFAULT_MARK } else { "" }
     }
-    fn summary(&self, _: &Self::Obj) -> Summary {
-        summary::ingress_class(self)
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::ingress_class(obj, self)
     }
 }
 // --- END FEATURE: ingress-class-row ---

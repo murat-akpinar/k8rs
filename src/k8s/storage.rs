@@ -72,8 +72,15 @@ fn phase_mark(status: &str) -> Mark {
     }
 }
 
+// The API checks the name in the spec, but not the one in the old annotation.
+pub(super) fn raw_class<'a>(meta: &'a ObjectMeta, spec: Option<&'a String>) -> &'a str {
+    annotation(meta, BETA_CLASS)
+        .or(spec)
+        .map_or("", String::as_str)
+}
+
 fn storage_class(meta: &ObjectMeta, spec: Option<&String>) -> String {
-    text(annotation(meta, BETA_CLASS).or(spec))
+    cut_text(raw_class(meta, spec))
 }
 
 // --- START FEATURE: pvc-row ---
@@ -227,8 +234,8 @@ impl KindRow for PvRow {
     fn mark(&self) -> Mark {
         phase_mark(&self.status)
     }
-    fn summary(&self, _: &Self::Obj) -> Summary {
-        summary::volume(self)
+    fn summary(&self, obj: &Self::Obj) -> Summary {
+        summary::volume(obj, self)
     }
 }
 // --- END FEATURE: pv-row ---
