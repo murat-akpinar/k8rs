@@ -3419,7 +3419,7 @@ Over Pods, 120×36:
 - **A row that is too long:** the words at its end stay whole. The path loses its start first, down to 16 cells; then the name loses its start too, because the clusters of one cloud account differ at the end (`…:cluster/dev`). The `$` line has the whole path (**name cut at its start instead of its end 2026-12-31 in an unattended run, user to review**).
 - **The `$` line** follows the highlighted row: on a row without a file it is `kubectl config get-contexts`.
 - **`p`** works as in "Protected contexts", for this name in this file only.
-- **`D`** asks nothing, because the file is not touched. The row is gone and the status line says `✓ Forgot ~/clusters/izmir.yaml. The file is still there.`
+- **`D`** asks nothing, because the file is not touched. The row is gone and the status line says `✓ Forgot ~/clusters/izmir.yaml. The file is still there.` For a file that cannot be read it is `✓ Forgot ~/clusters/old.yaml.`, because it may be gone, and for a line that is not shown `✓ Took the line off the list.` The last such line stays while others are hidden because of it, or the list has more lines than are read: `× Because of this line, others that may hold a secret are not shown. Take those off first, or edit the list by hand.` The highlight stays on its row, or goes to the next one that is left. Until the list is written, `D` does nothing more, and `Enter` nothing on a row of that file (**this and the texts after the first added 2026-12-31 in an unattended run, user to review**).
 - **`A`** is not offered while the list of added files cannot be read.
 - `$KUBECONFIG` that cannot be read is a `×` line under the list; the added files are listed all the same. So is one that is set and leads to no file. Without the variable and without `~/.kube/config` there is no such line.
 
@@ -3503,7 +3503,7 @@ A file that other users can read:
 ```
 
 - `! Only the first 50 files of ~/.config/k8rs/kubeconfigs are read.`
-- After `D`, when the list cannot be written: `× ~/.config/k8rs/kubeconfigs could not be written (permission denied), so nothing changed.`
+- After `D`, when the list cannot be written: `× ~/.config/k8rs/kubeconfigs could not be written (permission denied), so nothing changed.` When it can no longer be read, it says `could not be read` instead.
 
 **Adding a file (`A`)**, 120×36:
 

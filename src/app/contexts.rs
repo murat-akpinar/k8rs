@@ -1,16 +1,23 @@
+use std::path::PathBuf;
+
 use ratatui::crossterm::event::KeyCode;
 
+use super::confirm::say;
 use super::describe::resume_describe;
-use super::guard::mark_key;
+use super::guard::{apply_marks, mark_key};
 use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
 use crate::k8s::{
-    AddedContexts, Clashes, ContextId, ShellCommand, bounded, contexts_command, is_ambiguous,
+    AddedContexts, Clashes, ContextId, Mark, ShellCommand, bounded, contexts_command, is_ambiguous,
 };
 use crate::kubeconfigs::{is_suspect, shown_file, told_file};
+use crate::marks::Marks;
 
+const FILE_IN_USE: &str =
+    "k8rs is connected through this file. Pick a context of another file first.";
+const HIDES_OTHERS: &str = "Because of this line, others that may hold a secret are not shown. Take those off first, or edit the list by hand.";
 const UNPRINTABLE: &str = "(unprintable name)";
 const HIDDEN: &str = "A line of the list";
 const HIDDEN_WHY: &str =
@@ -42,6 +49,19 @@ pub struct ContextPicker {
     pub list_warning: Option<String>,
     // Why the last key did nothing; the next key takes it away.
     pub note: Option<String>,
+}
+
+// Set by a key; the event loop has the list of added files written and clears it.
+#[derive(Debug, PartialEq)]
+pub enum FileRequest {
+    Forget(PathBuf),
+}
+
+// A file on its way off the list of added files.
+pub struct Forgetting {
+    pub file: PathBuf,
+    // What to say once it is off.
+    pub told: String,
 }
 
 impl ContextPicker {
@@ -114,7 +134,23 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
     vec![row(String::new(), shown, Some(problem))]
 }
 
-// The picker opens on the current context, so `x` then `Enter` changes nothing.
+// The row that was highlighted, another one of its file, or the nearest one that is still there:
+// first those under it.
+fn kept_row(before: &ContextPicker, names: &[ContextName]) -> Option<usize> {
+    let (above, below) = before.names.split_at_checked(before.at)?;
+    let same = |old: &ContextName| names.iter().position(|n| n.id == old.id);
+    let of_its_file = |old: &ContextName| {
+        let file = old.id.file.as_ref()?;
+        names.iter().position(|n| n.id.file.as_ref() == Some(file))
+    };
+    let at = below.first()?;
+    let mut nearest = below.iter().chain(above.iter().rev());
+    let kept = same(at).or_else(|| of_its_file(at));
+    kept.or_else(|| nearest.find_map(same))
+}
+
+// The picker opens on the current context, so `x` then `Enter` changes nothing. An open one that is
+// read again stays where it is.
 pub fn open_contexts(
     app: &mut App,
     read: OwnContexts,
@@ -143,7 +179,9 @@ pub fn open_contexts(
     let current = current.into();
     let is_current = |n: &ContextName| n.problem.is_none() && n.id == current;
     let current = names.iter().position(is_current);
-    let at = current.unwrap_or(0);
+    let before = app.contexts.take();
+    let kept = before.as_ref().and_then(|p| kept_row(p, &names));
+    let at = kept.or(current).unwrap_or(0);
     app.contexts_loading = false;
     app.contexts = Some(ContextPicker {
         names,
@@ -152,8 +190,13 @@ pub fn open_contexts(
         error,
         list_error,
         list_warning,
-        note: None,
+        note: before.and_then(|p| p.note),
     });
+}
+
+fn is_leaving(forgetting: Option<&Forgetting>, p: &ContextPicker) -> bool {
+    let file = p.names.get(p.at).and_then(|n| n.id.file.as_ref());
+    forgetting.is_some_and(|f| file == Some(&f.file))
 }
 
 pub fn contexts_key(app: &mut App, code: KeyCode) {
@@ -168,6 +211,8 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('G') => p.at = len.saturating_sub(1),
         KeyCode::Char('p') | KeyCode::Enter if p.has_problem() => {}
         KeyCode::Char('p') => mark_key(app),
+        KeyCode::Char('D') => forget_key(app),
+        KeyCode::Enter if is_leaving(app.forgetting.as_ref(), p) => {}
         KeyCode::Enter => {
             let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));
             app.switch_request = chosen.map(|n| n.id.clone());
@@ -177,9 +222,73 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
     }
 }
 
+// Asks nothing: only the line of the list goes, the file stays as it is.
+fn forget_key(app: &mut App) {
+    let Some(p) = app.contexts.as_mut().filter(|_| app.forgetting.is_none()) else {
+        return;
+    };
+    let Some(name) = p.names.get(p.at) else {
+        return;
+    };
+    let Some(file) = name.id.file.clone() else {
+        return;
+    };
+    let refused = match () {
+        () if app.kubeconfig.as_ref() == Some(&file) => Some(FILE_IN_USE),
+        () if hides_others(p, &file) => Some(HIDES_OTHERS),
+        () => None,
+    };
+    if let Some(why) = refused {
+        p.note = Some(why.to_owned());
+        return;
+    }
+    // Of a file that could not be read, nobody knows whether it is there.
+    let told = match name.problem {
+        _ if name.is_hidden => "Took the line off the list.".to_owned(),
+        Some(_) => format!("Forgot {}.", name.shown),
+        None => format!("Forgot {}. The file is still there.", told_file(&file)),
+    };
+    app.file_request = Some(FileRequest::Forget(file.clone()));
+    app.forgetting = Some(Forgetting { file, told });
+}
+
+// Without this line the next read would no longer take the others for a possible secret, and show
+// them; of a list that was cut they may stand past its end.
+fn hides_others(p: &ContextPicker, file: &PathBuf) -> bool {
+    let others = || p.names.iter().filter(|n| n.id.file.as_ref() != Some(file));
+    let still_suspect = is_suspect(others().filter_map(|n| n.id.file.as_ref()));
+    is_suspect([file].into_iter())
+        && !still_suspect
+        && (p.list_warning.is_some() || others().any(|n| n.is_hidden))
+}
+
+// The highlight goes to the next row that is left, or to the last one.
+fn drop_rows(p: &mut ContextPicker, file: &PathBuf) {
+    let is_left = |n: &ContextName| n.id.file.as_ref() != Some(file);
+    let place = |at: usize| p.names.iter().take(at).filter(|n| is_left(n)).count();
+    (p.at, p.current) = (place(p.at), p.current.map(place));
+    p.names.retain(is_left);
+    p.at = p.at.min(p.names.len().saturating_sub(1));
+}
+
+// The answer to a `FileRequest`. The picker may be closed by now, so the reason of a failure waits
+// for the next one. The rows go at once: to read the contexts again may take long.
+pub fn apply_files_change(app: &mut App, marks: Marks, error: Option<String>) {
+    apply_marks(app, marks);
+    let done = app.forgetting.take().filter(|_| error.is_none());
+    app.file_error = error;
+    let Some(Forgetting { file, told }) = done else {
+        return;
+    };
+    if let Some(p) = app.contexts.as_mut() {
+        drop_rows(p, &file);
+    }
+    say(app, Mark::Ok, &told);
+}
+
 // --- START FEATURE: context-reset ---
 // Nothing of the old context may show under the new name: the state is rebuilt from `Default`.
-// Kept: the marks and why the last one was not written, the theme, the clock and window size, the open tab, a quit already asked for, and every counter that tells a
+// Kept: the marks and why the last one was not written, a file being taken off the list, the theme, the clock and window size, the open tab, a quit already asked for, and every counter that tells a
 // stale answer from a current one (log, describe, YAML, owner, write, kind-watch and report ids only ever grow).
 // Not kept: `timer_pending`. A retry timer already sleeping carries the old epoch and is dropped
 // on arrival, so the flag would stay set with no timer behind it.
@@ -195,6 +304,8 @@ pub fn reset_for_context(app: &mut App, context: ContextId) {
         read_only: app.read_only,
         marks: std::mem::take(&mut app.marks),
         mark_error: app.mark_error.take(),
+        forgetting: app.forgetting.take(),
+        file_error: app.file_error.take(),
         now: app.now,
         width: app.width,
         height: app.height,

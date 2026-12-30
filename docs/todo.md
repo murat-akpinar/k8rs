@@ -4706,7 +4706,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - An own kubeconfig from a pipe (`KUBECONFIG=<(…)`) is never looked into first, because it can be read only once: with added files too, `connect` reads it and says what is wrong. The other way: read it twice, and it no longer starts
     - A list of more than 50 lines, none of them usable, gets a second line that says so. The other way: leave it out, and the 51st file is missed without a word
 
-- [ ] `D` in the context picker forgets an added file
+- [x] `D` in the context picker forgets an added file
   - Files: `src/kubeconfigs.rs`, `src/marks.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `write_names` (made `pub(crate)`), `start_marks_worker`, `marks_pending`, `ContextPicker.note`, `say`
   - Produces: `AddedFiles::remove(&self, path: &Path) -> Option<String>` (the text says why nothing was written; it starts from the whole file, as `MarksFile::change` does); `App.file_request: Option<FileRequest>` with `enum FileRequest { Forget(PathBuf) }`; `MarkJob::Forget(PathBuf)`; `Msg::FilesChanged(Marks, Option<String>)`, after which an open picker is read again and keeps its highlighted row, or the nearest one
@@ -4716,6 +4716,16 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Acceptance: failing tests first, through `handle_key`: `D` on a file, on a broken file and on a bad line asks for it; on a context of `$KUBECONFIG` nothing; on the file of the connected context the `×` line; under the help nothing
   - Acceptance: failing tests first: with a `Forget` on its way, `finish_marks` with a limit of 5 s returns in under 1 s once `FilesChanged` has come, and `marks_pending` is 0; an error in it is told; a list of 51 lines loses only the chosen one; the mode of the list stays
   - Acceptance (live, 80×24 and 120×36): after `D` the row is gone, also after a new start, and the file still exists
+  - Decided by recommendation (unattended run), user to review:
+    - For a file that cannot be read the status line is only `✓ Forgot <path>.`: `The file is still there.` would be false for a missing one, and to look again could hang on a dead mount. The other way: say it always
+    - For a line that is not shown, because it may hold a secret, it is `✓ Took the line off the list.` The other way: name the line, and the secret is on the screen
+    - The last line that is no path stays while other lines are hidden because of it, or the list is longer than 50: without it they would be shown, in the picker and at the next start (security review and code review). The line under the list says to take those off first. The other way: take it off, and a part of a key can come on the screen
+    - While the list is being written, a second `D` does nothing. The other way: queue it, and a key that is held down takes off several files before the first answer is seen. A key that is held for longer still takes off one after the other, as no question was wanted
+    - After `D` the highlight goes to the next row under it, else to the one above. The other way: back to the connected context
+    - `D` is refused for every context of the connected file, also while its connection fails, because `r` tries that file again. The other way: allow it when nothing is connected
+    - `D remove file` stands in the border and the key line only on a row of an added file, as `docs/screens.md` has it. Three older tests of such rows expect it now (`a_context_of_an_added_file_has_the_path_after_its_name`, `a_file_without_contexts_says_why_and_offers_only_what_works`, `p_on_a_name_that_is_marked_itself_says_so_under_the_list_until_the_next_key`); before, the keys ended after `p unprotect`
+    - `Enter` does nothing on a row of the file that is being taken off (code review). The other way: connect through a file that is no longer listed
+  - Also: `write_names` stays private, `NamesFile::write` calls it; a list that has not got the file is not written at all; a read of the contexts that began before a change is dropped when it ends after it
 
 - [ ] `A` in the context picker adds a kubeconfig file
   - Files: `src/app/add_file.rs` (new), `src/ui/add_file.rs` (new), `src/app.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/k8s/setup.rs`, `src/kubeconfigs.rs`, `src/marks.rs`, `src/main.rs`, `docs/MAP.md`

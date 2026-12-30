@@ -212,6 +212,7 @@
 - Connect to a context of an added kubeconfig through that file alone
 - List the contexts of added kubeconfig files in the picker
 - Start with an added kubeconfig file when there is no own one
+- Take an added kubeconfig file off the list with D
 
 ### Fixes
 

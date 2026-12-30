@@ -56,8 +56,8 @@ pub use confirm::{
 };
 use contexts::contexts_key;
 pub use contexts::{
-    ContextName, ContextPicker, Listed, OwnContexts, aim, open_contexts, place_name, renew_view,
-    reset_for_context, resume_view,
+    ContextName, ContextPicker, FileRequest, Forgetting, Listed, OwnContexts, aim,
+    apply_files_change, open_contexts, place_name, renew_view, reset_for_context, resume_view,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};
@@ -224,6 +224,11 @@ pub struct App {
     pub name_prompt: Option<NamePrompt>,
     // Set by a key; the event loop has the marks file written and clears it.
     pub mark_request: Option<MarkRequest>,
+    pub file_request: Option<FileRequest>,
+    // Until the list is written `D` does nothing.
+    pub forgetting: Option<Forgetting>,
+    // Why the list of added files was not written the last time.
+    pub file_error: Option<String>,
     // Set by the event loop before every draw; AGE and certificate days count from it.
     pub now: Timestamp,
     // The context's own name; `context` is its copy for the screen.
@@ -1466,6 +1471,214 @@ mod tests {
         }
     }
 
+    fn will_say(a: &App) -> Option<&str> {
+        a.forgetting.as_ref().map(|f| f.told.as_str())
+    }
+
+    fn forgets(path: &str) -> Option<FileRequest> {
+        Some(FileRequest::Forget(path.into()))
+    }
+
+    #[test]
+    fn d_asks_to_forget_the_file_of_the_row_whatever_is_wrong_with_it() {
+        for (at, path, told) in [
+            (1, "/c/a.yaml", "Forgot /c/a.yaml. The file is still there."),
+            (2, "/c/a.yaml", "Forgot /c/a.yaml. The file is still there."),
+            (4, "/c/old.yaml", "Forgot /c/old.yaml."),
+        ] {
+            let mut a = with_files();
+            a.contexts.as_mut().unwrap().at = at;
+            press(&mut a, KeyCode::Char('D'));
+            assert_eq!(a.file_request.take(), forgets(path), "{at}");
+            assert_eq!(will_say(&a), Some(told));
+            assert!(
+                a.contexts.is_some() && a.status.is_none(),
+                "not said before it is done"
+            );
+            press(&mut a, KeyCode::Char('D'));
+            assert_eq!(a.file_request, None, "the first one is on its way");
+        }
+    }
+
+    // Made up, as in `a_line_that_is_no_path_is_not_shown_because_it_may_hold_a_secret`.
+    #[test]
+    fn d_on_a_line_that_may_hold_a_secret_takes_it_off_without_naming_it() {
+        let mut a = app();
+        let bad = Err("is not a path that k8rs can use");
+        let files = added_files(&[("MadeUpToken", bad), ("/c/a.yaml", Ok(&["dev"]))]);
+        open_contexts(&mut a, Ok(Default::default()), files, "");
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request, forgets("MadeUpToken"));
+        assert_eq!(will_say(&a), Some("Took the line off the list."));
+    }
+
+    // Without the line that gives the list away, the next read would show the others.
+    #[test]
+    fn d_keeps_the_last_line_that_is_no_path_while_others_are_hidden_because_of_it() {
+        let bad = Err("is not a path that k8rs can use");
+        let gone = Err("is not there");
+        let picker = |files: &[(&str, Result<&[&str], &str>)], problem: Option<&str>| {
+            let mut a = app();
+            let listed = (added_files(files).0, problem.map(str::to_owned));
+            open_contexts(&mut a, Ok(Default::default()), listed, "");
+            a
+        };
+        let good = ("/c/a.yaml", Ok(&["dev"][..]));
+        let files = [("/MadeUpKey", gone), ("MadeUpKey", bad), good];
+        let refused = |a: &mut App| {
+            a.contexts.as_mut().unwrap().at = 1;
+            press(a, KeyCode::Char('D'));
+            let note = a.contexts.as_ref().unwrap().note.clone();
+            (a.file_request.is_none() && a.forgetting.is_none(), note)
+        };
+        let why = "Because of this line, others that may hold a secret are not shown. Take those off first, or edit the list by hand.";
+        assert_eq!(refused(&mut picker(&files, None)), (true, Some(why.into())));
+        // More lines than the picker has rows for.
+        let long = [good, ("MadeUpKey", bad)];
+        assert_eq!(
+            refused(&mut picker(&long, Some("too long"))),
+            (true, Some(why.into()))
+        );
+        // A second one keeps the others hidden, and so the first may go.
+        let two = [("/MadeUpKey", gone), ("MadeUpKey", bad), ("MadeUpEnd", bad)];
+        assert_eq!(refused(&mut picker(&two, None)), (false, None));
+        let mut a = picker(&files, None);
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request, forgets("/MadeUpKey"));
+    }
+
+    #[test]
+    fn enter_never_connects_through_a_file_that_is_being_forgotten() {
+        let mut a = with_files();
+        a.contexts.as_mut().unwrap().at = 1;
+        press(&mut a, KeyCode::Char('D'));
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.switch_request.is_none() && a.contexts.is_some());
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request, Some("dev".into()));
+    }
+
+    // The contexts may take long to be read again.
+    #[test]
+    fn the_rows_of_a_forgotten_file_go_at_once_and_only_when_it_is_off_the_list() {
+        for (row, left) in [
+            (1, of_file("/c/b.yaml", "dev")),
+            (4, of_file("/c/b.yaml", "dev")),
+        ] {
+            let mut a = with_files();
+            a.contexts.as_mut().unwrap().at = row;
+            press(&mut a, KeyCode::Char('D'));
+            let before = rows(&a).len();
+            apply_files_change(&mut a, Marks::default(), None);
+            assert!(rows(&a).len() < before);
+            let p = a.contexts.as_ref().unwrap();
+            assert_eq!(p.names[p.at].id, left, "{row}");
+            let current = &p.names[p.current.unwrap()].id;
+            assert_eq!(current, &of_file("/c/b.yaml", "dev"));
+        }
+        let mut a = with_files();
+        a.contexts.as_mut().unwrap().at = 1;
+        press(&mut a, KeyCode::Char('D'));
+        apply_files_change(&mut a, Marks::default(), Some("full".into()));
+        assert_eq!(rows(&a).len(), 5);
+    }
+
+    #[test]
+    fn a_failed_mark_and_a_failed_list_are_told_until_their_own_next_change() {
+        let mut a = with_files();
+        apply_mark_change(&mut a, Marks::default(), Some("mark".into()));
+        apply_files_change(&mut a, Marks::default(), None);
+        assert_eq!(a.mark_error.as_deref(), Some("mark"));
+        apply_files_change(&mut a, Marks::default(), Some("list".into()));
+        apply_mark_change(&mut a, Marks::default(), None);
+        assert_eq!(
+            (a.mark_error.as_deref(), a.file_error.as_deref()),
+            (None, Some("list"))
+        );
+        apply_files_change(&mut a, Marks::default(), None);
+        assert_eq!(a.file_error, None);
+    }
+
+    // The next `D` asks nothing, so it must not stand on another file.
+    #[test]
+    fn a_file_that_answers_in_the_second_read_keeps_the_highlight() {
+        let mut a = with_files();
+        press(&mut a, KeyCode::Char('G'));
+        let files = added_files(&[("/c/b.yaml", Ok(&["dev"])), ("/c/old.yaml", Ok(&["prod"]))]);
+        let own = Ok((vec!["dev".into()], Clashes::new()));
+        open_contexts(&mut a, own, files, of_file("/c/b.yaml", "dev"));
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!(p.names[p.at].id, of_file("/c/old.yaml", "prod"));
+    }
+
+    #[test]
+    fn d_does_nothing_on_an_own_context_under_the_help_and_without_a_row() {
+        let mut a = with_files();
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Char('D'));
+        assert!(a.file_request.is_none() && a.forgetting.is_none());
+        let mut a = with_files();
+        a.contexts.as_mut().unwrap().at = 1;
+        press(&mut a, KeyCode::Char('?'));
+        press(&mut a, KeyCode::Char('D'));
+        assert!(a.file_request.is_none() && a.forgetting.is_none());
+        let mut a = with_contexts(&[], "");
+        press(&mut a, KeyCode::Char('D'));
+        assert!(a.file_request.is_none() && a.forgetting.is_none());
+    }
+
+    #[test]
+    fn d_on_the_file_of_the_connected_context_only_says_why_until_the_next_key() {
+        let mut a = with_files();
+        a.kubeconfig = Some("/c/a.yaml".into());
+        // Also on another context of that file, and not on another file.
+        for at in [1, 2] {
+            a.contexts.as_mut().unwrap().at = at;
+            press(&mut a, KeyCode::Char('D'));
+            assert!(a.file_request.is_none() && a.forgetting.is_none());
+            let note = a.contexts.as_ref().unwrap().note.as_deref();
+            let why = "k8rs is connected through this file. Pick a context of another file first.";
+            assert_eq!(note, Some(why));
+        }
+        press(&mut a, KeyCode::Char('j'));
+        assert_eq!(a.contexts.as_ref().unwrap().note, None);
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request, forgets("/c/b.yaml"));
+    }
+
+    #[test]
+    fn a_picker_that_is_read_again_keeps_its_row_or_the_nearest_one() {
+        let own = || Ok((vec!["dev".into()], Clashes::new()));
+        let again = |a: &mut App, files: &[(&str, Result<&[&str], &str>)]| {
+            open_contexts(a, own(), added_files(files), of_file("/c/b.yaml", "dev"));
+            let p = a.contexts.as_ref().unwrap();
+            let id = &p.names[p.at].id;
+            (id.file.clone(), id.name.clone())
+        };
+        let at = |file: &str, name: &str| (Some(PathBuf::from(file)), name.to_owned());
+        let a_file = ("/c/a.yaml", Ok(&["dev", "prod"][..]));
+        let b_file = ("/c/b.yaml", Ok(&["dev"][..]));
+        let old = ("/c/old.yaml", Err("is not there"));
+        for (row, files, expected) in [
+            (2, &[a_file, b_file][..], at("/c/a.yaml", "prod")),
+            (1, &[b_file, old], at("/c/b.yaml", "dev")),
+            (4, &[a_file, b_file], at("/c/b.yaml", "dev")),
+            (4, &[a_file], at("/c/a.yaml", "prod")),
+            (3, &[], (None, "dev".to_owned())),
+        ] {
+            let mut a = with_files();
+            let p = a.contexts.as_mut().unwrap();
+            (p.at, p.note) = (row, Some("why".into()));
+            assert_eq!(again(&mut a, files), expected, "{row}");
+            let note = a.contexts.as_ref().unwrap().note.as_deref();
+            assert_eq!(note, Some("why"), "only a key takes it away");
+        }
+    }
+
     // `kubectl` takes an empty name for none, so the session can only have failed there.
     #[test]
     fn a_file_without_contexts_is_never_the_current_row() {
@@ -1738,7 +1951,14 @@ mod tests {
         a.read_only = true;
         a.name_clash = true;
         a.marks = Marks::of(&["prod"]);
+        a.forgetting = Some(Forgetting {
+            file: "/c/a.yaml".into(),
+            told: "Forgot".into(),
+        });
+        a.file_error = Some("full".into());
         reset_for_context(&mut a, "dead".into());
+        assert!(a.forgetting.is_some(), "the list is still being written");
+        assert!(a.file_error.is_some(), "the next picker tells it");
         assert!(a.read_only && !a.name_clash && a.marks.covers("prod"));
         assert_eq!((a.context.as_str(), a.server.as_str()), ("dead", ""));
         assert!(a.nodes.is_empty() && a.pods.is_empty() && a.pod_objs.is_empty());

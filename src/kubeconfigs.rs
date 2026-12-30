@@ -76,6 +76,28 @@ impl AddedFiles {
             problem,
         }
     }
+
+    // Starts from the whole file, not from what was read earlier or is shown of it. The text says why
+    // nothing was written.
+    // ponytail: no lock, as in `MarksFile::change`.
+    pub fn remove(&self, path: &Path) -> Option<String> {
+        let failed = |what, err| {
+            let (shown, why) = (&self.list.shown, reason(&err));
+            format!("{shown} could not be {what} ({why}), so nothing changed.")
+        };
+        let mut lines = match self.list.names() {
+            Ok(lines) => lines,
+            Err(err) => return Some(failed("read", err)),
+        };
+        let before = lines.len();
+        // `Path` takes every spelling of `read` for the same.
+        lines.retain(|line| Path::new(line) != path);
+        if lines.len() == before {
+            return None;
+        }
+        let written = self.list.write(&lines);
+        written.err().map(|err| failed("written", err))
+    }
 }
 
 // Whether a path may be read, and stand in a command: it means the same file wherever it is used, and
@@ -206,6 +228,72 @@ mod tests {
         let text = added.problem.unwrap();
         assert!(text.starts_with("Only the first 50 files of "), "{text}");
         assert!(text.ends_with("/k8rs/kubeconfigs are read."), "{text}");
+    }
+
+    // Also what is past the first 50, and what is no path.
+    #[test]
+    fn a_file_is_taken_off_the_whole_list_and_the_mode_stays() {
+        let dir = Scratch::new("remove");
+        let mut lines: Vec<String> = (0..50).map(|i| format!("/c/{i:02}.yaml")).collect();
+        lines.push("not a path".to_owned());
+        fs::write(dir.list(), lines.join("\n")).unwrap();
+        fs::set_permissions(dir.list(), fs::Permissions::from_mode(0o640)).unwrap();
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        assert_eq!(files.remove(Path::new("/c/07.yaml")), None);
+        lines.remove(7);
+        let left = fs::read_to_string(dir.list()).unwrap();
+        assert_eq!(left.lines().collect::<Vec<_>>(), lines);
+        let mode = fs::metadata(dir.list()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+        assert_eq!(files.remove(Path::new("not a path")), None);
+        assert_eq!(files.read().files.len(), 49);
+    }
+
+    #[test]
+    fn every_spelling_of_the_path_goes_and_no_other_path() {
+        let dir = Scratch::new("remove-spellings");
+        let list = "/c//a.yaml\n/c/./a.yaml\n/c/a.yaml\r\n/c/a.yaml/\n/c/a.yaml.old\n/c/a\n/c/x/../a.yaml\n";
+        fs::write(dir.list(), list).unwrap();
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        assert_eq!(files.remove(Path::new("/c/a.yaml")), None);
+        let left = fs::read_to_string(dir.list()).unwrap();
+        assert_eq!(left, "/c/a\n/c/a.yaml.old\n/c/x/../a.yaml\n");
+    }
+
+    #[test]
+    fn a_list_that_has_not_got_the_file_is_not_written() {
+        let dir = Scratch::new("remove-none");
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        assert_eq!(files.remove(Path::new("/c/a.yaml")), None);
+        assert!(!dir.list().exists());
+        fs::write(dir.list(), "/c/b.yaml\r\n").unwrap();
+        assert_eq!(files.remove(Path::new("/c/a.yaml")), None);
+        assert_eq!(fs::read(dir.list()).unwrap(), b"/c/b.yaml\r\n");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_changed_says_why_and_stays() {
+        let dir = Scratch::new("remove-closed");
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        let path = Path::new("/c/a.yaml");
+        fs::write(dir.list(), b"/c/a.yaml\n\xff\n").unwrap();
+        let text = files.remove(path).expect("not text");
+        assert!(
+            text.contains("/k8rs/kubeconfigs could not be read ("),
+            "{text}"
+        );
+        assert!(text.ends_with("), so nothing changed."), "{text}");
+        assert_eq!(fs::read(dir.list()).unwrap(), b"/c/a.yaml\n\xff\n");
+
+        fs::write(dir.list(), "/c/a.yaml\n").unwrap();
+        let folder = dir.0.join("k8rs");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let text = files.remove(path);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let text = text.expect("a closed directory");
+        let end = "/k8rs/kubeconfigs could not be written (permission denied), so nothing changed.";
+        assert!(text.ends_with(end), "{text}");
+        assert_eq!(fs::read_to_string(dir.list()).unwrap(), "/c/a.yaml\n");
     }
 
     // Without it, a line of a key that starts with `/` would read as a missing file.

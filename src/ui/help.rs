@@ -63,6 +63,7 @@ const HELP: (&str, &str) = ("? · q", "help · quit");
 const DETAIL: (&str, &str) = ("Enter", "open detail");
 const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
 const PROTECT: (&str, &str) = ("p", "protect / unprotect");
+const FORGET: (&str, &str) = ("D", "take the file off the list");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
 const CLEAR_OR_CLOSE_VIEW: (&str, &str) = ("Esc", "clear search / close view");
@@ -163,11 +164,13 @@ fn open_keys(app: &App) -> Help {
     } else if app.drain.open.is_some() {
         let own = vec![("Esc", "back to the nodes")];
         over(vec![MOVE, HELP], "In a node's pods", own)
-    } else if app.contexts.is_some() {
-        let picks = !app.contexts.as_ref().is_some_and(|p| p.has_problem());
+    } else if let Some(p) = &app.contexts {
+        let picks = !p.has_problem();
+        let is_added = p.names.get(p.at).is_some_and(|n| n.id.file.is_some());
         let protects = picks && app.marks.unread.is_none();
         let mut own: Vec<_> = picks.then_some(PICK).into_iter().collect();
         own.extend(protects.then_some(PROTECT));
+        own.extend(is_added.then_some(FORGET));
         own.push(CLOSE_POPUP);
         over(vec![MOVE, HELP], "In a picker", own)
     } else if app.log.is_some() || app.picker.is_some() {

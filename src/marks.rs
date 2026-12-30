@@ -103,6 +103,10 @@ impl NamesFile {
         self.located().and_then(read_names)
     }
 
+    pub(crate) fn write(&self, names: &BTreeSet<String>) -> io::Result<()> {
+        write_names(self.located()?, names)
+    }
+
     fn read(&self) -> Result<BTreeSet<String>, String> {
         self.names().map_err(|err| {
             format!(
@@ -180,7 +184,7 @@ impl MarksFile {
             } else {
                 lines.remove(&line);
             }
-            write_names(file.located()?, lines)
+            file.write(lines)
         });
         match written {
             Ok(()) => (after, None),

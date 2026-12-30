@@ -4591,6 +4591,11 @@ mod tests {
         );
         assert!(all.contains("so nothing changed."), "{all}");
         app.mark_error = None;
+        app.file_error = Some("the list could not be written".into());
+        let all = screen(80, 24, &app).join("\n");
+        let line = "│  × the list could not be written                                     │";
+        assert!(all.contains(line), "{all}");
+        app.file_error = None;
         app.marks.unread = Some("could not be read".into());
         let all = screen(80, 24, &app).join("\n");
         assert!(all.contains("▶ dev   current · protected "), "{all}");
@@ -4625,7 +4630,10 @@ mod tests {
             ] {
                 assert!(all.contains(line), "{all}");
             }
-            assert!(all.contains(" ⏎ pick  p unprotect  esc ─╯"), "{all}");
+            assert!(
+                all.contains(" ⏎ pick  p unprotect  D remove file  esc ─╯"),
+                "{all}"
+            );
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('j')));
             let all = screen(width, height, &app).join("\n");
             assert!(!all.contains("by its name"), "{all}");
@@ -4668,10 +4676,16 @@ mod tests {
                 "│  kubernetes-admin@kubernetes   /m/clusters/ankara.yaml · protected   │",
                 "│▶ kubernetes-admin@kubernetes   /m/clusters/izmir.yaml · protected    │",
                 "│  /m/clusters/old.yaml   cannot be read                               │",
-                " ⏎ pick  p unprotect  esc ─╯",
+                " ⏎ pick  p unprotect  D remove file  esc ─╯",
             ] {
                 assert!(all.contains(row), "{row}\n{all}");
             }
+            let keys = rows[rows.len() - 1].split_whitespace().collect::<Vec<_>>();
+            assert!(
+                keys.join(" ")
+                    .contains("p unprotect D remove file esc close"),
+                "{all}"
+            );
             assert!(!all.contains("is not there"), "{all}");
             let dollar = " $ kubectl --kubeconfig /m/clusters/izmir.yaml config get-contexts";
             assert!(rows[rows.len() - 2].starts_with(dollar), "{all}");
@@ -4693,7 +4707,7 @@ mod tests {
                 all.contains("│  × /m/clusters/old.yaml is not there. "),
                 "{all}"
             );
-            assert!(all.contains("── esc ─╯"), "{all}");
+            assert!(all.contains("── D remove file  esc ─╯"), "{all}");
             let last = rows[rows.len() - 1].trim_end();
             assert!(
                 !last.contains("pick") && !last.contains("protect"),
@@ -4706,6 +4720,32 @@ mod tests {
             !all.contains("pick the highlighted") && !all.contains("unprotect"),
             "{all}"
         );
+        let row = "D                 take the file off the list";
+        assert!(all.contains(row), "{all}");
+        app.contexts.as_mut().unwrap().at = 0;
+        assert!(!screen(80, 24, &app).join("\n").contains(row));
+        app.help = false;
+        assert!(!screen(80, 24, &app).join("\n").contains("remove file"));
+    }
+
+    // The text of docs/screens.md.
+    #[test]
+    fn d_on_the_file_of_the_connected_context_says_why_under_the_list() {
+        use crate::app::handle_key;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = with_files(None);
+        app.kubeconfig = Some("/m/clusters/izmir.yaml".into());
+        app.contexts.as_mut().unwrap().at = 2;
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('D')));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let all = screen(width, height, &app).join("\n");
+            for line in [
+                "│  × k8rs is connected through this file. Pick a context of another    │",
+                "│    file first.                                                       │",
+            ] {
+                assert!(all.contains(line), "{all}");
+            }
+        }
     }
 
     #[test]

@@ -42,7 +42,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::io::Write;
 use std::panic::PanicHookInfo;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -85,18 +85,18 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::app::{
     App, DescribeEvent, DescribeRequest, Follow, KindRequest, LogEvent, LogRequest, Object,
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
-    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_followed, apply_hpas,
-    apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
-    apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
-    apply_version, apply_yaml, cancel_confirm, connect_ops, copy_told, forward_failed,
-    forward_over, handle_key, handle_paste, open_contexts, ops_for, place_name, refresh_follow,
-    refresh_forwards, refresh_owner, refresh_problems, refresh_reports, renew_view,
-    reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, say,
-    shell_over, wake_in, wants_retry, wants_version_retry, writes_off,
+    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_files_change,
+    apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure, apply_loaded,
+    apply_log, apply_mark_change, apply_marks, apply_nodes, apply_op, apply_owner, apply_pods,
+    apply_reports, apply_standing, apply_version, apply_yaml, cancel_confirm, connect_ops,
+    copy_told, forward_failed, forward_over, handle_key, handle_paste, open_contexts, ops_for,
+    place_name, refresh_follow, refresh_forwards, refresh_owner, refresh_problems, refresh_reports,
+    renew_view, reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status,
+    say, shell_over, wake_in, wants_retry, wants_version_retry, writes_off,
 };
 use crate::app::{
-    EditRequest, EditStart, Listed, MarkRequest, OwnContexts, edit_over, edit_refused, give_back,
-    lose_login, take_again, takes_draft,
+    EditRequest, EditStart, FileRequest, Listed, MarkRequest, OwnContexts, edit_over, edit_refused,
+    give_back, lose_login, take_again, takes_draft,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::edit::{Draft, Ended, edit_file, edited};
@@ -194,7 +194,9 @@ const ROW_PAGE: u32 = 50;
 const CONFIG_MAP_PAGE: u32 = 20;
 // Updates a watcher may queue before the event loop catches up.
 const WATCH_BUFFER: usize = 64;
-// How long leaving waits for a mark that is still being written.
+const CHANGE_UNSAVED: &str =
+    "the last change to the protected contexts or the added files may not be saved";
+// How long leaving waits for a mark, or the list of added files, that is still being written.
 const MARKS_EXIT_LIMIT: Duration = Duration::from_secs(2);
 // The same for the audit line of a cancel, and for the answer to a write that was sent.
 const OP_EXIT_LIMIT: Duration = Duration::from_secs(2);
@@ -267,6 +269,7 @@ enum Msg {
     Marks(Marks),
     // The same after a change, and why it was not written.
     MarkChanged(Marks, Option<String>),
+    FilesChanged(Marks, Option<String>),
     Contexts(OwnContexts, Listed),
 }
 
@@ -294,6 +297,8 @@ struct Session {
     marks: mpsc::Sender<MarkJob>,
     // Changes sent to the marks worker and not answered yet; leaving waits for them.
     marks_pending: Cell<usize>,
+    // The latest read of the contexts; an older one that ends later is dropped.
+    contexts_read: Arc<AtomicU64>,
     log_task: RefCell<Option<LogTask>>,
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
@@ -1971,6 +1976,7 @@ fn new_session(
         relist: watch::channel(()).0,
         marks,
         marks_pending: Cell::new(0),
+        contexts_read: Arc::default(),
         log_task: RefCell::new(None),
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
@@ -2014,7 +2020,7 @@ fn start(options: Options) -> Result<(), String> {
     app.marks = marks.read();
     connect_ops(&mut app, &cluster);
     let (tx, rx) = mpsc::channel();
-    let marks_jobs = start_marks_worker(marks, tx.clone());
+    let marks_jobs = start_marks_worker(marks, added, tx.clone());
     let session = new_session(runtime, cluster, tx, marks_jobs);
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
@@ -2402,10 +2408,15 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     handle_key(app, key);
     if std::mem::take(&mut app.contexts_request) {
         let _ = session.marks.send(MarkJob::Read);
-        read_contexts(session.tx.clone(), read_all_contexts);
+        read_contexts(session, read_all_contexts);
     }
     if let Some(request) = app.mark_request.take()
         && session.marks.send(MarkJob::Change(request)).is_ok()
+    {
+        session.marks_pending.update(|n| n + 1);
+    }
+    if let Some(FileRequest::Forget(path)) = app.file_request.take()
+        && session.marks.send(MarkJob::Forget(path)).is_ok()
     {
         session.marks_pending.update(|n| n + 1);
     }
@@ -2414,11 +2425,16 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
 enum MarkJob {
     Read,
     Change(MarkRequest),
+    Forget(PathBuf),
 }
 
 // Off the loop for the same reason as `read_contexts`, and one job after the other: an older read
 // can never undo a mark set since.
-fn start_marks_worker(file: MarksFile, tx: mpsc::Sender<Msg>) -> mpsc::Sender<MarkJob> {
+fn start_marks_worker(
+    file: MarksFile,
+    added: AddedFiles,
+    tx: mpsc::Sender<Msg>,
+) -> mpsc::Sender<MarkJob> {
     let (jobs, queue) = mpsc::channel();
     thread::spawn(move || {
         for job in queue {
@@ -2427,6 +2443,10 @@ fn start_marks_worker(file: MarksFile, tx: mpsc::Sender<Msg>) -> mpsc::Sender<Ma
                 MarkJob::Change(request) => {
                     let (marks, error) = file.change(&request.context, request.protect);
                     Msg::MarkChanged(marks, error)
+                }
+                MarkJob::Forget(path) => {
+                    let error = added.remove(&path);
+                    Msg::FilesChanged(file.read(), error)
                 }
             };
             if tx.send(answer).is_err() {
@@ -2444,13 +2464,13 @@ fn finish_marks(session: &Session, rx: &mpsc::Receiver<Msg>, limit: Duration) ->
     let mut failed = None;
     while session.marks_pending.get() > 0 {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(Msg::MarkChanged(marks, error)) => {
+            Ok(Msg::MarkChanged(marks, error) | Msg::FilesChanged(marks, error)) => {
                 session.marks_pending.update(|n| n - 1);
                 failed = error.or(marks.unread).or(failed);
             }
             Ok(_) => {}
             Err(_) => {
-                return Some("the last change to a protected context may not be saved".into());
+                return Some(CHANGE_UNSAVED.into());
             }
         }
     }
@@ -2478,13 +2498,14 @@ fn own_contexts(read: Result<(Vec<String>, Clashes), SetupError>, is_enough: boo
 }
 
 // The kubeconfig may sit on a stalled mount: the read must never hold the loop, or `q` is dead.
-fn read_contexts(
-    tx: mpsc::Sender<Msg>,
-    read: impl FnOnce() -> (OwnContexts, Listed) + Send + 'static,
-) {
+fn read_contexts(session: &Session, read: impl FnOnce() -> (OwnContexts, Listed) + Send + 'static) {
+    let (tx, latest) = (session.tx.clone(), session.contexts_read.clone());
+    let id = latest.fetch_add(1, Ordering::SeqCst) + 1;
     thread::spawn(move || {
         let (own, added) = read();
-        let _ = tx.send(Msg::Contexts(own, added));
+        if latest.load(Ordering::SeqCst) == id {
+            let _ = tx.send(Msg::Contexts(own, added));
+        }
     });
 }
 
@@ -2640,6 +2661,20 @@ fn on_mark_changed(app: &mut App, session: &Session, marks: Marks, error: Option
     apply_mark_change(app, marks, error);
 }
 
+fn on_files_changed(
+    app: &mut App,
+    session: &Session,
+    marks: Marks,
+    error: Option<String>,
+    read: impl FnOnce() -> (OwnContexts, Listed) + Send + 'static,
+) {
+    session.marks_pending.update(|n| n.saturating_sub(1));
+    apply_files_change(app, marks, error);
+    if app.contexts.is_some() || app.contexts_loading {
+        read_contexts(session, read);
+    }
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
@@ -2680,11 +2715,14 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             on_shell_over(app, session, id, (mark, &text), lost);
         }
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
-        Msg::Contexts(own, added) if app.contexts_loading => {
+        Msg::Contexts(own, added) if app.contexts_loading || app.contexts.is_some() => {
             open_contexts(app, own, added, &*session.target.borrow());
         }
         Msg::Marks(marks) => apply_marks(app, marks),
         Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
+        Msg::FilesChanged(marks, error) => {
+            on_files_changed(app, session, marks, error, read_all_contexts);
+        }
         Msg::Retry(_) | Msg::Contexts(..) | Msg::Shell => {}
     }
     false
@@ -3127,6 +3165,7 @@ mod tests {
             relist: watch::channel(()).0,
             marks: mpsc::channel().0,
             marks_pending: Cell::new(0),
+            contexts_read: Arc::default(),
             log_task: RefCell::new(None),
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
@@ -3555,7 +3594,9 @@ mod tests {
         assert!(pending.contexts_loading);
         let (tx, rx) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();
-        read_contexts(tx, move || {
+        let mut asking = session();
+        asking.tx = tx;
+        read_contexts(&asking, move || {
             gate.recv().ok();
             let own = Ok((vec!["a".into()], Clashes::new()));
             (own, Default::default())
@@ -3699,7 +3740,7 @@ mod tests {
         let file = MarksFile::new(dir.to_str(), None);
         let (tx, rx) = mpsc::channel();
         let mut session = session();
-        session.marks = start_marks_worker(file.clone(), tx);
+        session.marks = start_marks_worker(file.clone(), AddedFiles::new(None, None), tx);
         let mut app = App::new(theme(Flavour::Mocha, true), "prod".into(), String::new());
         app.contexts_loading = true;
         let names = Ok((vec!["prod".into()], Clashes::new()));
@@ -3757,7 +3798,8 @@ mod tests {
         for (xdg, saved) in [(dir.to_str(), true), (None, false)] {
             let (tx, rx) = mpsc::channel();
             let mut session = session();
-            session.marks = start_marks_worker(MarksFile::new(xdg, None), tx);
+            session.marks =
+                start_marks_worker(MarksFile::new(xdg, None), AddedFiles::new(xdg, None), tx);
             mark(&mut app, &session);
             // Without a directory the file is unreadable.
             assert_eq!(finish_marks(&session, &rx, long).is_none(), saved);
@@ -3781,6 +3823,175 @@ mod tests {
             .send(Msg::MarkChanged(Marks::default(), Some("full".into())))
             .unwrap();
         assert_eq!(finish_marks(&session, &rx, long).as_deref(), Some("full"));
+    }
+
+    // With `/c/a.yaml` and `/c/b.yaml` in the list, and the picker on the first.
+    struct Forgetting {
+        dir: PathBuf,
+        app: App,
+        session: Session,
+        rx: mpsc::Receiver<Msg>,
+    }
+
+    impl Forgetting {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("k8rs-forget-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("k8rs")).unwrap();
+            std::fs::write(dir.join("k8rs/kubeconfigs"), "/c/a.yaml\n/c/b.yaml\n").unwrap();
+            let (tx, rx) = mpsc::channel();
+            let mut session = session();
+            let xdg = dir.to_str();
+            let (marks, added) = (MarksFile::new(xdg, None), AddedFiles::new(xdg, None));
+            session.marks = start_marks_worker(marks, added, tx.clone());
+            session.tx = tx;
+            let mut app = App::new(theme(Flavour::Mocha, true), "own".into(), String::new());
+            open_contexts(
+                &mut app,
+                Ok(Default::default()),
+                listed(&["/c/a.yaml", "/c/b.yaml"]),
+                "",
+            );
+            Self {
+                dir,
+                app,
+                session,
+                rx,
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) {
+            apply_key(&mut self.app, &self.session, KeyEvent::from(code));
+        }
+
+        fn answer(&self) -> Msg {
+            self.rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        }
+
+        fn list(&self) -> String {
+            std::fs::read_to_string(self.dir.join("k8rs/kubeconfigs")).unwrap()
+        }
+
+        fn rows(&self) -> Vec<String> {
+            let names = self.app.contexts.iter().flat_map(|p| &p.names);
+            let file = |n: &crate::app::ContextName| n.id.file.clone();
+            let files = names.filter_map(file);
+            files.map(|f| f.display().to_string()).collect()
+        }
+    }
+
+    impl Drop for Forgetting {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn listed(files: &[&str]) -> Listed {
+        let file = |path: &&str| crate::k8s::AddedContexts {
+            path: path.into(),
+            names: Ok(vec!["dev".into()]),
+        };
+        (files.iter().map(file).collect(), None)
+    }
+
+    #[test]
+    fn d_takes_the_file_off_the_list_and_the_open_picker_is_read_again() {
+        let mut f = Forgetting::new("again");
+        f.press(KeyCode::Char('D'));
+        assert_eq!(f.session.marks_pending.get(), 1);
+        let Msg::FilesChanged(marks, error) = f.answer() else {
+            panic!("no FilesChanged");
+        };
+        assert_eq!((f.list().as_str(), &error), ("/c/b.yaml\n", &None));
+        let read = || (Ok(Default::default()), listed(&["/c/b.yaml"]));
+        on_files_changed(&mut f.app, &f.session, marks, error, read);
+        assert_eq!(f.session.marks_pending.get(), 0);
+        assert!(f.app.forgetting.is_none(), "`D` works again");
+        let status = f.app.status.as_ref().expect("a status line");
+        let told = "Forgot /c/a.yaml. The file is still there.";
+        assert_eq!((status.mark, status.text.as_str()), (Some(Mark::Ok), told));
+        let contexts = f.answer();
+        apply_msg(&mut f.app, &f.session, contexts);
+        assert_eq!(f.rows(), ["/c/b.yaml"]);
+    }
+
+    #[test]
+    fn a_list_that_could_not_be_written_is_told_in_the_picker_and_not_as_done() {
+        let mut f = Forgetting::new("failed");
+        f.press(KeyCode::Char('D'));
+        let _ = f.answer();
+        let error = Some("full".to_owned());
+        let read = || (Ok(Default::default()), listed(&["/c/a.yaml", "/c/b.yaml"]));
+        on_files_changed(&mut f.app, &f.session, Marks::default(), error, read);
+        assert_eq!(f.app.file_error.as_deref(), Some("full"));
+        assert!(f.app.status.is_none() && f.app.forgetting.is_none());
+    }
+
+    #[test]
+    fn a_closed_picker_is_not_read_again_and_stays_closed() {
+        let mut f = Forgetting::new("closed");
+        f.press(KeyCode::Char('D'));
+        f.press(KeyCode::Esc);
+        let _ = f.answer();
+        let read = || panic!("read");
+        on_files_changed(&mut f.app, &f.session, Marks::default(), None, read);
+        assert!(f.app.status.is_some() && f.app.contexts.is_none());
+        assert!(f.rx.recv_timeout(Duration::from_millis(100)).is_err());
+        // The answer comes after `Esc`.
+        let late = Msg::Contexts(Ok(Default::default()), listed(&["/c/b.yaml"]));
+        apply_msg(&mut f.app, &f.session, late);
+        assert!(f.app.contexts.is_none());
+    }
+
+    // `x` began to read the list before the file was taken off it.
+    #[test]
+    fn an_older_read_of_the_contexts_never_brings_the_file_back() {
+        let mut f = Forgetting::new("older");
+        let (release, gate) = mpsc::channel::<()>();
+        f.app.contexts = None;
+        f.app.contexts_loading = true;
+        read_contexts(&f.session, move || {
+            let _ = gate.recv();
+            (Ok(Default::default()), listed(&["/c/a.yaml", "/c/b.yaml"]))
+        });
+        let read = || (Ok(Default::default()), listed(&["/c/b.yaml"]));
+        on_files_changed(&mut f.app, &f.session, Marks::default(), None, read);
+        let first =
+            f.rx.recv_timeout(Duration::from_secs(1))
+                .expect("the newer read");
+        apply_msg(&mut f.app, &f.session, first);
+        assert_eq!(f.rows(), ["/c/b.yaml"]);
+        release.send(()).unwrap();
+        if let Ok(older) = f.rx.recv_timeout(Duration::from_millis(200)) {
+            apply_msg(&mut f.app, &f.session, older);
+        }
+        assert_eq!(f.rows(), ["/c/b.yaml"]);
+    }
+
+    #[test]
+    fn leaving_waits_for_a_file_being_forgotten_and_no_longer() {
+        let limit = Duration::from_secs(5);
+        let mut f = Forgetting::new("leave");
+        f.press(KeyCode::Char('D'));
+        let start = Instant::now();
+        assert_eq!(finish_marks(&f.session, &f.rx, limit), None);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(f.session.marks_pending.get(), 0);
+        assert_eq!(f.list(), "/c/b.yaml\n");
+
+        let mut f = Forgetting::new("leave-failed");
+        std::fs::write(f.dir.join("k8rs/kubeconfigs"), b"\xff").unwrap();
+        f.press(KeyCode::Char('D'));
+        let told = finish_marks(&f.session, &f.rx, limit).expect("the reason");
+        assert!(told.ends_with("), so nothing changed."), "{told}");
+        assert_eq!(f.session.marks_pending.get(), 0);
+
+        f.session.marks_pending.set(1);
+        let told = finish_marks(&f.session, &f.rx, Duration::from_millis(20));
+        let expected =
+            "the last change to the protected contexts or the added files may not be saved";
+        assert_eq!(told.as_deref(), Some(expected));
     }
 
     // From `printf %s 'kubectl get pods -A' | base64`.

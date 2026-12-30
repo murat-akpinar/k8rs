@@ -47,6 +47,12 @@ fn pick_hint(p: &ContextPicker) -> &'static str {
     if p.has_problem() { NO_KEY } else { "⏎ pick" }
 }
 
+fn forget_hint(p: &ContextPicker) -> &'static str {
+    let name = p.names.get(p.at);
+    let is_added = name.is_some_and(|n| n.id.file.is_some());
+    if is_added { "D remove file" } else { NO_KEY }
+}
+
 // The contexts of the highlighted row's file.
 pub fn command(p: &ContextPicker) -> ShellCommand {
     let name = p.names.get(p.at);
@@ -56,8 +62,9 @@ pub fn command(p: &ContextPicker) -> ShellCommand {
 }
 
 pub fn hints(app: &App, p: &ContextPicker) -> Vec<&'static str> {
-    let keys = ["j/k move", pick_hint(p), mark_hint(app, p), "esc close"];
-    let keys = keys.into_iter().filter(|key| *key != NO_KEY);
+    let own = [pick_hint(p), mark_hint(app, p), forget_hint(p)];
+    let keys = ["j/k move"].into_iter().chain(own).chain(["esc close"]);
+    let keys = keys.filter(|key| *key != NO_KEY);
     keys.chain(["? help", "q quit"]).collect()
 }
 
@@ -135,6 +142,7 @@ fn notes(app: &App, p: &ContextPicker, at: usize, room: usize) -> Vec<Line<'stat
     let own_error = p.error.as_ref().filter(|_| name.is_some());
     let failed = p.note.iter().chain(name.and_then(|n| n.problem.as_ref()));
     let failed = failed.chain(&app.marks.unread).chain(&app.mark_error);
+    let failed = failed.chain(&app.file_error);
     let failed = failed.chain(own_error).chain(&p.list_error);
     let failed = failed.flat_map(|text| noted("×", text, t.error, room));
     let doubts = name.into_iter().flat_map(|n| &n.warnings);
@@ -164,6 +172,7 @@ fn popup_width(app: &App, p: &ContextPicker) -> u16 {
     let texts = p.note.is_some()
         || app.marks.unread.is_some()
         || app.mark_error.is_some()
+        || app.file_error.is_some()
         || p.list_error.is_some()
         || (p.error.is_some() && !p.names.is_empty())
         || p.names
@@ -192,7 +201,7 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
         .min(body.height);
     let area = body.centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, area);
-    let keys = [pick_hint(p), mark_hint(app, p), "esc"].into_iter();
+    let keys = [pick_hint(p), mark_hint(app, p), forget_hint(p), "esc"].into_iter();
     let keys: Vec<&str> = keys.filter(|key| *key != NO_KEY).collect();
     let keys = format!(" {} ", keys.join("  "));
     let block = popup_block("Context", &keys, t).padding(Padding::vertical(1));
