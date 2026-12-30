@@ -4339,13 +4339,14 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first for each; on `kind-k8rs`, a container in back-off that starts again: `r` reads the new run
   - Taken (Claude, 2026-12-30; the user left it to Claude): as proposed. `r` also for a log that had not started, whose text then says `web has started.`; not in the previous run, where `p` leads to the current one
 
-- [ ] clippy holds functions to 50 lines
+- [x] clippy holds functions to 50 lines
   - Why: functions over the limit were found and split by hand in several phases
   - How: `clippy.toml`: `too-many-lines-threshold = 50`; `Cargo.toml`, `[lints.clippy]`: `too_many_lines = "warn"`; `src/main.rs`: `#![cfg_attr(test, allow(clippy::too_many_lines))]` with one line saying why. The build without tests still checks every other function.
   - Measured 2026-12-30 with the pinned clippy: 29 functions over it, all tests, most of them tables of cases; none in the product code
   - Confirm how the lint counts (blank lines, comments, the signature) and write that count into `.claude/rules/security.md`, Code quality
   - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` exits 0 with no product code changed; a function of 51 code lines put into `src/` for a moment makes it fail, the same as a `#[test]` does not
   - No red test: config only
+  - How it counts (clippy 0.1.101, its source and probes): the lines between the braces, without blank lines, lines with only a comment, and the signature. In an `async fn` the two brace lines count too, so 48 fit. Files in `tests/` are checked as well; none is over it.
 
 - [ ] One answer to which run of a container is on screen and how it ended
   - Why: four fixes of Phase 8 were one of these places disagreeing with another. `offers_previous`, `end_reason` (`src/app/logs.rs`), `empty_text` and `end_note` (`src/ui/logs.rs`) each work it out alone; `offers_previous` compares the run, `end_reason` the restart count. No open bug is known.

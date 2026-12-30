@@ -1,3 +1,6 @@
+// Tests are often long tables of cases; the build without tests still checks every other function.
+#![cfg_attr(test, allow(clippy::too_many_lines))]
+
 mod app;
 mod approve;
 mod audit;

@@ -1,3 +1,5 @@
+too-many-lines-threshold = 50
+
 # Cluster writes live only in src/ops.rs (decision 014). A kube update means going through these lists again.
 disallowed-methods = [
     "kube_client::api::Api::create",
