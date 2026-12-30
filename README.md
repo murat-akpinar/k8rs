@@ -205,7 +205,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 5: Analysis reports
 - [x] Phase 6: Write operations, shell and port-forward
 - [x] Phase 7: Find and move around (search, sort, label filter)
-- [ ] Phase 8: Log time window, copy, CronJob actions
+- [x] Phase 8: Log time window, copy, CronJob actions
 - [ ] Phase 9: Several kubeconfigs at once
 
 The details are in [docs/todo.md](docs/todo.md).

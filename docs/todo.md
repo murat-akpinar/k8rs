@@ -4057,7 +4057,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Acceptance: a failing test first that holds the time linear; what is shown stays the same
   - What showed it (2026-12-30, debug build): a name and a number of pods 4 times as large took 153 ms and then 2.36 s before the change; the test passes after it, and no other test changed. Not tried live.
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, plus:
     - `grep -rln "disallowed_methods" src` prints only `src/ops.rs`; `grep -rnE "Method::(POST|PUT|PATCH|DELETE)" src | grep -v "^src/ops.rs"` prints nothing
     - the dependency diff has only crossterm with `osc52` and its base64 (decision 024):
@@ -4089,8 +4089,8 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - names with hidden characters, six fixes and the box above: a type for a raw name whose only way to the screen writes such characters out, so that `bounded` cannot be used on it
     - the end and the previous run of a container, four fixes: one function that says which run is on screen and how it ended, used by `p`, the closing line and the empty text
     - functions over 50 lines, split in earlier phases too: clippy's `too_many_lines` with `too-many-lines-threshold = 50`
-  - Checked again on 9b03b31, 2026-12-30, after those boxes: tests (1754 + 4 + 34), clippy, format, build and `cargo deny check` exit 0; the greps as above; no new dependency; no function over 50 lines. `security-reviewer` over the changes: PASS. `code-review`: one finding, the box above. Coverage was not measured again, and the screens were not drawn again: the only new text is the budget name.
-  - Still open: the roadmap tick in both READMEs and the closing commit
+  - Checked again on 9b03b31, 2026-12-30, after those boxes: tests (1754 + 4 + 34), clippy, format, build and `cargo deny check` exit 0; the greps as above; no new dependency; no function over 50 lines. `security-reviewer` over the changes: PASS. `code-review`: one finding, the box above. The screens were not drawn again: the only new text is the budget name.
+  - On fae6999, 2026-12-30: line coverage 98.24%, every test passed in that run, `cargo deny check` exit 0. The roadmap lines are ticked. Closed after the user was asked (2026-12-30); the three proposals above are still for the user to decide.
   - Commit title: `chore: close phase 8`; no tag and no release
 
 ## Phase 9: Several kubeconfigs

@@ -208,7 +208,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 - [x] Faz 5: Analysis raporları
 - [x] Faz 6: Yazma işlemleri, kabuk ve port yönlendirme
 - [x] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
-- [ ] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
+- [x] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [ ] Faz 9: Aynı anda birden fazla kubeconfig
 
 Ayrıntılar [docs/todo.md](docs/todo.md) dosyasında.
