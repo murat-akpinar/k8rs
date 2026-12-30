@@ -4201,10 +4201,16 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Also, from the security review of the box above (read in the code, not tried): two images that differ only after the cut at 400 characters show the same text on both sides of `→`
   - Acceptance: a failing test first, through the dialog at 80 columns; `docs/screens.md` says it
 
-- [ ] A describe row says so when it cut a name that stands after other text
+- [x] A describe row says so when it cut a name that stands after other text
   - Why: from the security review of the box above, read in the code and not tried: `told_name` cuts at 400 characters with `…`, but the rows that put text before the name (`container_rows` in `src/describe.rs`, `template_section` and `rule_lines` in `src/describe/workloads.rs`) are cut again by `row` → `bounded`, which adds no mark. An image name near 400 characters can lose its `…` and read as whole, and in the row of a pod the resources after it are gone.
   - First: a failing test that shows it; if it cannot be shown, the box is closed with that
   - Acceptance: the row ends in `…` whenever anything was cut; `docs/screens.md` says it
+  - Done 2026-12-30: the claim held (`a_row_cut_after_other_text_says_that_it_was_cut` failed for the row of a pod, the pod template and a rule of an Ingress). `row` (`src/describe.rs`) now cuts with `cut_text`, so a row that `row` itself cuts ends in `…`, not only these three. A value cut before `row` sees it (`pairs`, `external_ip_text`) still has no mark; the box below has it.
+
+- [ ] Cleaning a text twice gives the same as cleaning it once
+  - Why: from the security review of the box above, read in the code and not tried: `strip_control` (`src/k8s.rs`) does not always give the same result a second time. In `가` U+200D U+11A8 U+200D `a` the first pass drops the first joiner and the Hangul parts merge; only a second pass drops the other. `bounded` cleaned twice and `cut_text` once, so the two disagree on such a text (`각a` and `각` U+200D `a`). No name is told wrongly by it (`told_name` writes the joiner out), but two helpers that should clean alike do not.
+  - First: a failing test, `strip_control(strip_control(x)) == strip_control(x)` for that text; if it does not fail, the box is closed with that
+  - Acceptance: the test passes; `bounded` and `cut_text` give the same for every text that is not cut
 
 - [ ] A rule cannot imitate the words for a wildcard
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
@@ -4219,6 +4225,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
 - [ ] Every value of a describe view and every cell but the name is cut with a mark
   - Why: `row` and `pairs` (`src/describe.rs`) and some table cells (TIMEZONE, the cells of a Service, REFERENCE of an HPA) cut at 400 characters with `bounded`, without `…`. The describe view can be scrolled, so there a cut value reads as the whole one. Found by the security review of the box about sentences and facts, read in the code.
   - Uses: `cut_text` (`src/k8s.rs`); names that a key or a command is made of stay with `bounded`
+  - `row` is done (box "A describe row says so when it cut a name that stands after other text"). Left: `pairs`, whose text is cut before `row` sees it (`Labels`, the selector of a Service, the node selector of a DaemonSet), `External IP` of a Service (`external_ip_text`, `src/k8s/services.rs`), where a cut inside an address reads as another address, the rows made without `row` (the title, the name of a condition in `cond`, the cells of an event), and the table cells
   - Acceptance: a failing test first: such a value and such a cell end in `…`; a text of 400 characters or fewer stays as it is
   - security-reviewer
 

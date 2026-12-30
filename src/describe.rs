@@ -88,7 +88,7 @@ pub struct EventRow {
 }
 
 fn row(key: &str, value: &str) -> Row {
-    (key.to_owned(), bounded(value))
+    (key.to_owned(), cut_text(value))
 }
 
 fn pairs(map: &BTreeMap<String, String>) -> String {

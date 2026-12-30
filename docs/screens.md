@@ -3123,6 +3123,7 @@ What each describe shows, after the name, namespace, created time and labels (**
 - † The `✓` conditions a pod lists side by side go on the same way; a `✓` is never parted from its name.
 - † What follows the `?` of an address in a condition, and a command it repeats, is always `…`, as in the Events table.
 - Past 400 characters the text ends in `…`; `y` shows the whole.
+- A row is cut at 400 characters as a whole and then ends in `…`, also when a name stands after other text in it: `Container   c   <image>`, `c   <image>   requests …` of a pod, where the cut can take the resources, and a rule of an Ingress. A row of 400 characters or fewer stays as it is. `Labels`, a selector written as pairs and `External IP` of a Service are still cut at 400 characters without the mark (box "Every value of a describe view and every cell but the name is cut with a mark"). **Added 2026-12-30, user to review.**
 - Every other row (`Labels`, `Annotation`, …) and the Events table are still cut with `…`.
 
 An HTTPRoute at 80 columns (made-up sample):

@@ -1321,3 +1321,43 @@ fn the_metrics_of_an_hpa_say_when_they_were_cut_before_a_hidden_character() {
     assert!(told.ends_with('…'), "{told}");
     assert_eq!(told.chars().count(), 400);
 }
+
+#[test]
+fn a_row_cut_after_other_text_says_that_it_was_cut() {
+    let pod_of = |image: String| {
+        let mut pod = fixture("web");
+        pod.spec.as_mut().unwrap().containers[0].image = Some(image);
+        describe_pod(&pod, &[], now())
+    };
+    let template_of = |image: String| {
+        let mut obj = workload("Deployment", json!({}), json!({}));
+        obj["spec"]["template"]["spec"]["containers"][0]["image"] = json!(image);
+        describe_deployment(&from_value(obj).unwrap(), &[], now())
+    };
+    let ingress: Ingress = from_value(json!({"metadata": {"name": "i"}, "spec": {"rules": [
+        {"host": "h", "http": {"paths": [{"path": "/", "pathType": "Prefix", "backend":
+            {"resource": {"kind": "Bucket", "name": "a".repeat(450)}}}]}}]}}))
+    .unwrap();
+    let cut = [
+        ("pod, cut image", pod_of("a".repeat(450)), "Containers"),
+        ("pod, whole image", pod_of("a".repeat(395)), "Containers"),
+        ("template", template_of("a".repeat(450)), "Pod template"),
+        (
+            "ingress rule",
+            describe_ingress(&ingress, &[], now()),
+            "Rules",
+        ),
+    ];
+    let unmarked: Vec<&str> = cut
+        .iter()
+        .filter(|(_, view, section)| {
+            let told = &rows(view, section)[0].1;
+            !(told.ends_with('…') && told.chars().count() == 400)
+        })
+        .map(|(what, ..)| *what)
+        .collect();
+    assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
+    let whole = template_of("a".repeat(380));
+    let whole = &rows(&whole, "Pod template")[0].1;
+    assert_eq!(whole, &format!("  Container   web   {}", "a".repeat(380)));
+}
