@@ -357,6 +357,7 @@
 - Offer p and r in the log view as the pod is now
 - Say that the pod was made again when its log ends
 - Show nothing of a key when a certificate or the kubeconfig is broken
+- Show nothing of a kubeconfig that was put into $KUBECONFIG itself
 
 ### Maintenance
 

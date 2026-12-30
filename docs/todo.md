@@ -4587,11 +4587,18 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - The panic of kube is caught and gives the sentence for broken YAML, without the path of the file; `kubectl config view`, which it names, does say the path. The other way: a sentence of its own for text that is not UTF-8 or UTF-16
     - At start, the line `k8rs: panicked at …; its text is not shown, it may hold a secret` still stands above the sentence, and with k8rs open it is told at the end, as for an added file. The other way: silence the hook for this read, which would also hide the place of a new bug in the parser
 
-- [ ] A kubeconfig that was put into `$KUBECONFIG` itself is not printed
+- [x] A kubeconfig that was put into `$KUBECONFIG` itself is not printed
   - Why: with the content in `$KUBECONFIG` instead of a path (`KUBECONFIG="$(cat config)"`, or a CI secret), the value is split at `:` and `looked_in` (`src/k8s/setup.rs`) lists every piece as `… (missing)`, the token and the key too: on stderr without a limit, in a running k8rs up to 400 characters. Found by the security review of the box above (2026-12-30), read in the code, not tried
   - Produces: a value that cannot be a list of paths (a line break in it, or a piece longer than a path can be) gives a fixed sentence without the value; each path that is shown has a limit
   - Acceptance: a failing test first: such a value gives the sentence and nothing of it; a missing path is told as before; `docs/screens.md` has the sentence
   - security-reviewer
+  - Found while building it: `context "…" is not in …` listed the missing pieces too, when `$KUBECONFIG` was a path that exists plus such a text. It now names only the files that are there. Both leaks were seen with the built binary before the fix (2026-12-30)
+  - Decided by recommendation (unattended run), user to review:
+    - The sentence is `$KUBECONFIG, which is not the path of a file (not shown, it may hold a secret)`, after `Looked in:`. The other way: a message of its own with the advice to give the path; the lines below it already say what k8rs needs
+    - One such piece hides the whole value, a real missing path beside it too. The other way: hide only that piece, but its neighbours are pieces of the same kubeconfig
+    - A kubeconfig on one line has no line break, so a piece that starts with a blank (YAML) or ends in a quote (JSON) counts too. A real missing path like that is then not named. The other way: only the two signs the box names, and `KUBECONFIG="$(echo $C)"` still shows the token
+    - A value with a file that exists still connects, as with kubectl, whatever else is in it. The other way: refuse it
+    - A path is shown up to 200 characters, its beginning. Base64 of a kubeconfig can look like a path; when it has a `/` often enough, its first 200 characters are still shown, about 150 bytes of the file, where a kubeconfig written by kubectl has the cluster and not yet the user. The other way: show no missing path at all, which hides the usual typing error. A bare token is no kubeconfig and cannot be told from the name of a file, so it is shown as before (code review)
 
 - [ ] A panic while the client is built ends the connecting with a reason
   - Why: a `token` with a line break at its end makes tower-http panic (`token is not valid header`). At start k8rs then ends with 101 and no reason; in a running k8rs the text of the `JoinError` goes to the screen, and it repeats the text of the panic, which `panic_text` (`src/main.rs`) never shows for a library. No secret is known to be in one. Found by the security review of the box above (2026-12-30), read in the code, not tried

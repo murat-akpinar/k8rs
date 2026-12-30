@@ -896,8 +896,10 @@ struct Target {
 }
 
 fn unknown_context(read: &ReadConfig, name: String, file: Option<PathBuf>) -> SetupError {
-    let paths = read.paths.iter();
-    let shown = paths.map(|p| setup::tilde(p, read.home.as_deref()));
+    // A missing one of `$KUBECONFIG` may be a piece of a kubeconfig, see `is_no_path`.
+    let is_shown = |p: &&PathBuf| file.is_some() || p.exists();
+    let paths = read.paths.iter().filter(is_shown);
+    let shown = paths.map(|p| setup::shown_path(p, read.home.as_deref()));
     let names = context_names(&read.kubeconfig);
     SetupError::UnknownContext {
         name,
@@ -1439,6 +1441,35 @@ pub(crate) mod tests {
 
     fn found(target: Result<Target, SetupError>) -> Target {
         target.unwrap_or_else(|err| panic!("{}", err.message()))
+    }
+
+    #[test]
+    fn an_unknown_context_names_only_the_files_that_were_read() {
+        let file = AddedFile::new("beside-text", &admin_config("https://a:6443", ""));
+        let read = ReadConfig {
+            kubeconfig: Kubeconfig::default(),
+            clashes: Clashes::new(),
+            paths: vec![file.0.clone(), " MadeUpToken".into(), file.0.clone()],
+            home: file.0.parent().map(Into::into),
+        };
+        let text = unknown_context(&read, "prod".into(), None).message();
+        let name = file.0.file_name().unwrap().to_str().unwrap();
+        let expected = format!("context \"prod\" is not in ~/{name}:~/{name}\n");
+        assert!(text.starts_with(&expected), "{text}");
+    }
+
+    #[test]
+    fn an_added_file_that_goes_after_the_read_is_still_named() {
+        let read = ReadConfig {
+            kubeconfig: Kubeconfig::default(),
+            clashes: Clashes::new(),
+            paths: vec!["/nonexistent/c.yaml".into()],
+            home: None,
+        };
+        let file = Some("/nonexistent/c.yaml".into());
+        let text = unknown_context(&read, "prod".into(), file).message();
+        let expected = "context \"prod\" is not in /nonexistent/c.yaml\n";
+        assert!(text.starts_with(expected), "{text}");
     }
 
     #[test]

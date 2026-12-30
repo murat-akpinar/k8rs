@@ -6534,6 +6534,18 @@ k8rs: no kubeconfig found
   Check yourself:              kubectl config current-context
 ```
 
+A kubeconfig that was put into `$KUBECONFIG` itself, instead of its path, is not repeated, because its token and key would be in the message. That is taken from a line break, a blank after a colon, a quote before one, or a name that is too long for a file:
+
+```text
+$ KUBECONFIG="$(cat config)" k8rs
+k8rs: no kubeconfig found
+
+  Looked in: $KUBECONFIG, which is not the path of a file (not shown, it may hold a secret)
+  k8rs needs a kubeconfig to know which cluster to read.
+```
+
+A path is shown up to 200 characters, then `…`. `context "prod" is not in …` names only the files of `$KUBECONFIG` that are there.
+
 A context that is gone from an added file is not a startup error: the block `Something went wrong talking to the cluster` says it in place of the tab body.
 
 ```text

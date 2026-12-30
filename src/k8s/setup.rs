@@ -12,6 +12,7 @@ use kube::config::{Kubeconfig, KubeconfigError};
 use super::clashes::{Clashes, KubeFile, name_clashes};
 use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, strip_control};
 use crate::marks::reason;
+use crate::ui::fit_text;
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
 pub enum SetupError {
@@ -218,10 +219,36 @@ pub fn tilde(path: &Path, home: Option<&Path>) -> String {
     strip_control(&shown.display().to_string())
 }
 
+const SHOWN_PATH_CHARS: usize = 200;
+
+pub fn shown_path(path: &Path, home: Option<&Path>) -> String {
+    fit_text(&tilde(path, home), SHOWN_PATH_CHARS)
+}
+
+// What Linux takes, in bytes.
+const MAX_PATH: usize = 4095;
+const MAX_FILE_NAME: usize = 255;
+
+// A kubeconfig put into `$KUBECONFIG` itself is split at its colons, and its token would be shown as
+// a missing file. In YAML a blank follows a colon, in JSON a quote stands before it.
+fn is_no_path(path: &Path) -> bool {
+    let text = path.as_os_str().as_encoded_bytes();
+    let is_long = |name: &OsStr| name.len() > MAX_FILE_NAME;
+    text.iter().any(|b| matches!(b, b'\n' | b'\r'))
+        || text.first().is_some_and(u8::is_ascii_whitespace)
+        || matches!(text.last(), Some(b'"' | b'\''))
+        || text.len() > MAX_PATH
+        || path.iter().any(is_long)
+}
+
 pub fn looked_in(env: Option<&OsStr>, paths: &[PathBuf], home: Option<&Path>) -> String {
+    if paths.iter().any(|p| is_no_path(p)) {
+        return "$KUBECONFIG, which is not the path of a file (not shown, it may hold a secret)"
+            .into();
+    }
     let state = |p: &PathBuf| {
         let found = if p.exists() { "found" } else { "missing" };
-        format!("{} ({found})", tilde(p, home))
+        format!("{} ({found})", shown_path(p, home))
     };
     let list = paths.iter().map(state).collect::<Vec<_>>().join(", ");
     match env {
@@ -353,6 +380,47 @@ mod tests {
         assert_eq!(
             looked_in(None, &default, Some(home)),
             "$KUBECONFIG (not set), ~/.kube/config (missing)"
+        );
+    }
+
+    // Made up, one per way a kubeconfig gets into the variable.
+    #[test]
+    fn a_kubeconfig_in_the_variable_itself_is_not_told() {
+        let one_line = "apiVersion: v1 users: [{name: u, user: {token: MadeUpToken}}]";
+        let json = r#"{"users":[{"name":"u","user":{"token":"MadeUpToken"}}]}"#;
+        let quoted = "{'users':[{'name':'u','user':{'token':'MadeUpToken'}}]}";
+        let name = format!("/MadeUp{}", "x".repeat(255));
+        let path = "/MadeUp".repeat(600);
+        for value in [
+            "users:\n- name: u\n  user:\n    token: MadeUpToken\n",
+            "MadeUpToken\r",
+            one_line,
+            json,
+            quoted,
+            &format!("/nonexistent:{one_line}"),
+            &name,
+            &path,
+        ] {
+            let env = Some(OsStr::new(value));
+            assert_eq!(
+                looked_in(env, &kubeconfig_paths(env, None), None),
+                "$KUBECONFIG, which is not the path of a file \
+                 (not shown, it may hold a secret)",
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_path_is_told_up_to_a_limit() {
+        let value = format!("/a b/{}/c:/d", "x".repeat(250));
+        let env = Some(OsStr::new(&value));
+        assert_eq!(
+            looked_in(env, &kubeconfig_paths(env, None), None),
+            format!(
+                "$KUBECONFIG = /a b/{}… (missing), /d (missing)",
+                "x".repeat(194)
+            )
         );
     }
 
