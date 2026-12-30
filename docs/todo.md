@@ -4085,25 +4085,64 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
     - a start missed 35 s before the resume: with `startingDeadlineSeconds: 300` a Job started at once, with 15 none did, so the `◷` sentence holds
     - `lab/tick` is suspended, and the objects made for this are deleted by name
     - tests for each way back: `t_shows_the_time_of_each_line_and_hides_it_without_another_read`, `s_goes_through_the_time_windows_and_each_is_a_new_read`, `the_window_stays_over_p_c_and_r_and_ends_with_the_view`, `the_container_list_marks_all_and_goes_back_to_one`, `a_context_switch_ends_the_view_of_all_containers_and_its_streams`
-  - For the user to decide (recurring kinds, CLAUDE.md, End of phase):
+  - Recurring kinds (CLAUDE.md, End of phase); the user left the decision to Claude on 2026-12-30, and the first three boxes of Phase 9 say what was taken:
     - names with hidden characters, six fixes and the box above: a type for a raw name whose only way to the screen writes such characters out, so that `bounded` cannot be used on it
     - the end and the previous run of a container, four fixes: one function that says which run is on screen and how it ended, used by `p`, the closing line and the empty text
     - functions over 50 lines, split in earlier phases too: clippy's `too_many_lines` with `too-many-lines-threshold = 50`
   - Checked again on 9b03b31, 2026-12-30, after those boxes: tests (1754 + 4 + 34), clippy, format, build and `cargo deny check` exit 0; the greps as above; no new dependency; no function over 50 lines. `security-reviewer` over the changes: PASS. `code-review`: one finding, the box above. The screens were not drawn again: the only new text is the budget name.
-  - On fae6999, 2026-12-30: line coverage 98.24%, every test passed in that run, `cargo deny check` exit 0. The roadmap lines are ticked. Closed after the user was asked (2026-12-30); the three proposals above are still for the user to decide.
+  - On fae6999, 2026-12-30: line coverage 98.24%, every test passed in that run, `cargo deny check` exit 0. The roadmap lines are ticked. Closed after the user was asked (2026-12-30); the three proposals above became the first three boxes of Phase 9.
+  - The entries "user to review" of this phase: on 2026-12-30 the user left the decision to Claude, and a second reading (another model) changed none of them. The user has not read them one by one.
   - Commit title: `chore: close phase 8`; no tag and no release
 
 ## Phase 9: Several kubeconfigs
 
+The first three boxes come from the recurring kinds of the Phase 8 closure (decided by Claude on 2026-12-30, the user had left it to Claude).
+
+- [ ] A binding names another account as the one that gets a role
+  - Why: `role_binding` (`src/k8s/summary.rs`) and `role_text` (`src/k8s/access.rs`) take the names of subjects and roles only through `bounded`, so the user `helpdesk\u{200b}` reads `helpdesk gets what ClusterRole … allows` and `Users: helpdesk`. Read in the code. The API server takes U+200B in a User subject and in the name of a roleRef (server dry-run on `kind-k8rs`, 2026-12-30).
+  - Uses: `name_on_screen` (`src/audit.rs`), on the raw name and once only
+  - Produces: `src/audit.rs`: `told_name(raw: &str) -> String`, which is `bounded(&name_on_screen(raw))`; `budgets_of` (`src/drain.rs`) and `slim_csr` (`src/k8s/reports.rs`) use it. `docs/MAP.md`, Shared helpers: the names that the API does not check (CSR, PDB, RBAC objects, subjects, roleRef, `spec.username`) reach a sentence or a fact only through it.
+  - Mechanism, instead of a type for raw names: `bounded` has about 159 call sites, most of them for names that the API checks, and table cells keep the cleaned name on purpose. One table test, `no_sentence_tells_a_hidden_name_as_another`: for each such field the text for `good\u{200b}` differs from the text for `good`. A new field is a new row.
+  - Acceptance: a failing test first for the sentence and for the facts `Role`, `Service accounts`, `Users` and `Groups` of both binding kinds; `CORP\jane` and a name with nothing hidden stay as they are; no older expectation changes (if one must, stop and ask)
+  - Acceptance: the table test has rows for the budget (Drain safety, refused eviction), the sender (dialog) and the requester (report), green before the change
+  - Acceptance (live): the binding on `kind-k8rs`, made for this and deleted by name, at 80×24 and 120×36
+  - security-reviewer
+
+- [ ] clippy holds functions to 50 lines
+  - Why: functions over the limit were found and split by hand in several phases
+  - How: `clippy.toml`: `too-many-lines-threshold = 50`; `Cargo.toml`, `[lints.clippy]`: `too_many_lines = "warn"`; `src/main.rs`: `#![cfg_attr(test, allow(clippy::too_many_lines))]` with one line saying why. The build without tests still checks every other function.
+  - Measured 2026-12-30 with the pinned clippy: 29 functions over it, all tests, most of them tables of cases; none in the product code
+  - Confirm how the lint counts (blank lines, comments, the signature) and write that count into `.claude/rules/security.md`, Code quality
+  - Acceptance: `cargo clippy --locked --all-targets -- -D warnings` exits 0 with no product code changed; a function of 51 code lines put into `src/` for a moment makes it fail, the same as a `#[test]` does not
+  - No red test: config only
+
+- [ ] One answer to which run of a container is on screen and how it ended
+  - Why: four fixes of Phase 8 were one of these places disagreeing with another. `offers_previous`, `end_reason` (`src/app/logs.rs`), `empty_text` and `end_note` (`src/ui/logs.rs`) each work it out alone; `offers_previous` compares the run, `end_reason` the restart count. No open bug is known.
+  - First a table test through the four as they are, green before any change. Rows: running, exited, in back-off, restarted since the read, pod made again; each with and without `p`. Columns: is `p` offered, the closing line, the empty text. A cell that looks wrong is asked about, not pinned.
+  - Then one pure function in `src/app/logs.rs` that says whether the run shown has passed and its exit code, used by the four for a view of one container. A view of all containers (`all_ended`, `source_note`) is not touched.
+  - Acceptance: no behaviour change; the table test and every existing test stay green with their expectations unchanged; none of the four works out the run or the exit code itself
+
 - [ ] Plan this phase
   - The boxes below are notes, not ready to build. `architect` → `plan-reviewer` turn them into boxes with `Uses:`, `Produces:` and acceptance criteria, and the user approves the plan before any code.
-  - Ask the user first: the decision on credential handling.
+  - Decided by Claude on 2026-12-30 (the user had left it to Claude), to be shown with the plan and written as decision 026 before any code. Points 5 and 7 cost the user a key press more; ask about those two if in doubt.
+    1. An added file stands alone, as with `kubectl --kubeconfig <file>`. `$KUBECONFIG` keeps its merge and the clash rule of decision 015.
+    2. The same context name in two files is not a clash: a context is its file and its raw name, and the picker shows the file.
+    3. The `$` line and the command in the audit log carry `--kubeconfig <path>` for a context of an added file, so a pasted command reaches the same cluster. No new audit column.
+    4. A mark on a context stays by name only: a mark on `prod` protects every `prod`. It protects too much, never too little.
+    5. The contexts of an added file start protected, until the user takes the mark away.
+    6. Credentials: only the path is remembered. The content is never copied, cached or logged, and is read again on every connect; no new credential source. A file that others can read gets a warning, not a refusal.
+    7. An added file can name a login program (decision 020). Adding it shows the program, without its arguments and environment, and asks once.
+    8. The paths stand in a `kubeconfigs` file beside `marked-contexts`: private mode, bounded, one path in each line. A missing or broken file is a row that says so and never blocks the start.
+    9. Files are added and removed with keys in the context picker. No `--kubeconfig` flag for now.
+    10. One connected cluster at a time, switched with `x`. Several side by side is out of scope; `docs/PROJECT.md` says so.
+    11. The report on kubeconfig certificates reads the file of the connected context only.
+  - To confirm for the plan: how kube 5.3.0 resolves relative paths inside a kubeconfig that is read alone
   - Acceptance (manual): the user approved the boxes of this phase
 
 - [ ] Several kubeconfigs at once, as in Lens: manage remote clusters from your own PC (user, 2026-12-25)
   - Today: `x` switches between the contexts k8rs read from the kubeconfig, and `$KUBECONFIG` may list several files (`a:b`). A remote cluster already works when its API server is reachable from this PC.
   - Look at: adding a kubeconfig file from inside k8rs and remembering it (its path only, never its content). Two files that use the same name have their own box in Phase 6.
-  - Credential handling: needs a decision first.
+  - Credential handling: point 6 of the box above.
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box; `architect` adds what this phase needs.

@@ -69,6 +69,7 @@
 - Plan phase 8
 - Approve the help table for the unattended run
 - Plan the boxes from the phase 8 closure checks
+- Plan the first boxes of phase 9
 
 ### Features
 
