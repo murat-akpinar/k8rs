@@ -341,6 +341,7 @@
 - Put a name in quotes when it could be read as a wildcard or a list
 - Put the other names of a binding, a role, a route and an Ingress in quotes when they mislead
 - Put the kind and the name of a parameter, a target, a claim and an event object in quotes when they mislead
+- Keep a long value in the popup of an event from reading as its next line
 
 ### Maintenance
 

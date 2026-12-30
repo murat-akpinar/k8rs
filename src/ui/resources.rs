@@ -47,6 +47,8 @@ const UNKNOWN: &str = "<unknown>";
 const TOP_GAP: u16 = 2;
 const SIDE_GAP: u16 = 2;
 const POPUP_WIDTH: u16 = 100;
+// The label of a field in the popup of an event, with the space after it.
+const FIELD_WIDTH: usize = 11;
 // `kind/name` of an event's object; a longer one is cut with `…` so it does not push columns out.
 const OBJECT_CAP: usize = 30;
 // A free-text column: sized as its header, then given whatever room is left.
@@ -523,6 +525,15 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     }
 }
 
+// A value goes on under itself: at the edge its next row could read as the next field.
+fn field_rows(line: &str, width: usize) -> Vec<String> {
+    let rest = width.saturating_sub(FIELD_WIDTH);
+    let parts = hard_wrap(line, width, rest).into_iter().enumerate();
+    parts
+        .map(|(i, part)| format!("{:1$}{part}", "", if i > 0 { FIELD_WIDTH } else { 0 }))
+        .collect()
+}
+
 // The popup of an Events row: its columns by name, then `detail` (count, source, whole message).
 // Drawn over the sub-tabs too, so a long message has room at 80×24.
 fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
@@ -533,23 +544,27 @@ fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
     if let Some(told) = row.summary.facts.iter().find(|f| f.label == "Object") {
         cells[4] = told.value.text(app.now);
     }
-    let lines: Vec<String> = heads
-        .iter()
-        .zip(&cells)
-        .map(|(head, cell)| format!("{head:<10} {cell}"))
-        .collect();
+    let fields = heads.iter().zip(&cells);
+    let fields = fields.map(|(head, cell)| format!("{head:<10} {cell}"));
+    let detail = row.detail.as_deref().unwrap_or_default();
+    let (more, message) = detail.split_once("\n\n").unwrap_or((detail, ""));
     let width = body.width.saturating_sub(2 * SIDE_GAP).min(POPUP_WIDTH);
     let text_width = usize::from(width.saturating_sub(2)).max(1);
-    let rows = lines
-        .iter()
-        .map(String::as_str)
-        .chain(row.detail.iter().flat_map(|d| d.lines()))
-        .flat_map(|l| hard_wrap(l, text_width, text_width));
-    let mut rows: Vec<&str> = rows.collect();
+    let mut rows: Vec<String> = fields
+        .chain(more.lines().map(str::to_owned))
+        .flat_map(|l| field_rows(&l, text_width))
+        .collect();
+    rows.push(String::new());
+    let message = message.lines();
+    rows.extend(message.flat_map(|l| {
+        hard_wrap(l, text_width, text_width)
+            .into_iter()
+            .map(str::to_owned)
+    }));
     let room = usize::from(body.height.saturating_sub(2));
     if rows.len() > room {
         rows.truncate(room.saturating_sub(1));
-        rows.push("…");
+        rows.push("…".to_owned());
     }
     let height = u16::try_from(rows.len() + 2).unwrap_or(u16::MAX);
     let area = Rect {
@@ -1088,6 +1103,31 @@ mod tests {
         let lines = screen(80, 24, &a);
         let told = r#"Object     "pod.a.io"/web\u{200b}"#;
         assert!(contains(&lines, told), "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_long_value_in_the_event_popup_goes_on_under_its_value_and_the_message_at_the_edge() {
+        // The popup is 74 columns wide inside, 11 of them the label of the first row.
+        let forged = format!("Pulled{}Object     pod/other", " ".repeat(57));
+        let event = k8s_openapi::serde_json::json!({"metadata": {"name": "e"},
+            "involvedObject": {"kind": "Pod", "name": "web"},
+            "reason": forged, "source": {"component": forged},
+            "message": format!("{}tail\nsecond", "m".repeat(74))});
+        let event = k8s_openapi::serde_json::from_value(event).unwrap();
+        let mut a = loaded(vec![crate::k8s::row_of::<crate::k8s::EventListRow>(&event)]);
+        a.resources.kind = KindId::Event;
+        a.detail = true;
+        let lines = screen(80, 24, &a);
+        let shown = lines.join("\n");
+        assert_eq!(shown.matches("│Object     pod/").count(), 1, "{shown}");
+        assert!(shown.contains("│Object     pod/web "), "{shown}");
+        let goes_on = "│           Object     pod/other ";
+        assert_eq!(shown.matches(goes_on).count(), 2, "{shown}");
+        assert!(shown.contains(&format!("│{}│", "m".repeat(74))), "{shown}");
+        assert!(
+            shown.contains("│tail ") && shown.contains("│second "),
+            "{shown}"
+        );
     }
 
     #[test]

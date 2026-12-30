@@ -3076,7 +3076,7 @@ Describe of `lab/app-settings`:
 - **`Enter`** opens a popup with the whole message, control characters stripped and cut at 4096 bytes with `…`, plus namespace, last seen, type, reason, object, count and source (`reportingComponent`, else `source.component`). It may cover the sub-tab rows, so a long message has room at 80×24. `Esc` closes it.
 - Denied (403): the shared block under In-table states (`You may not list events in all namespaces`), as the other kinds.
 
-The popup (`Enter`), 80×24. Its lines break at the width, also inside a word:
+The popup (`Enter`), 80×24. Its lines break at the width, also inside a word. A long value above the message goes on under itself, 11 columns in, so its next line never reads as another field; the message keeps the full width (**added 2026-12-30, user to review**):
 
 ```text
  ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected

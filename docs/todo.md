@@ -4298,11 +4298,18 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Done: server dry-run on `kind-k8rs`, 2026-12-30. Taken: the parameters of an IngressClass, the target of an HPA, the claim of a volume, the object of an event. A GatewayClass with such a kind is refused, but one whose parameters are named `x/y, z` is taken, so its name is quoted too. The popup of an event took its object from the table cell and now has the text of the box (both found by the code-review). The table columns stay as kubectl prints them.
   - security-reviewer
 
-- [ ] A long value in the popup of an event never reads as the next line of it
+- [x] A long value in the popup of an event never reads as the next line of it
   - Why: from the security review of the box above, read in the code and not tried: `draw_event_popup` (`src/ui/resources.rs`) wraps its lines without an indent, so a `Reason` padded with spaces can start a screen line with `Object     pod/other`
   - First: a server dry-run of an event with such a reason; if it is refused, the box is closed with that
   - Uses: `hard_wrap`, which takes a second width; the row `Metrics` of an HPA goes on two columns deeper in this way (`metric_lines`, `src/describe/workloads.rs`)
   - Acceptance: a failing test first; the message keeps the full width; `docs/screens.md` says it
+  - Done: server dry-run on `kind-k8rs`, 2026-12-30: such a reason and such a source are both taken, so every field above the message, `From` too, goes on under its value.
+
+- [ ] A line of the message in the popup of an event never reads as a field
+  - Why: from the code-review of the box above, read in the code and not tried: `whole_message` keeps line breaks and the message starts at the edge where the labels do, so `ok\nObject     pod/other` shows a second `Object`; only the blank row tells them apart
+  - Proposed, ask before the code: a row `Message` in place of the blank row, or a rule across the popup; both keep the full width
+  - Acceptance: a failing test first; the mockup in `docs/screens.md`; `tui-snapshot` at 80×24
+  - security-reviewer
 
 - [ ] Every value of a describe view and every cell but the name is cut with a mark
   - Why: `row` and `pairs` (`src/describe.rs`) and some table cells (TIMEZONE, the cells of a Service, REFERENCE of an HPA) cut at 400 characters with `bounded`, without `…`. The describe view can be scrolled, so there a cut value reads as the whole one. Found by the security review of the box about sentences and facts, read in the code.
