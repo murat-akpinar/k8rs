@@ -4332,11 +4332,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first for a write with an answer, one without, and a write of the open context
   - Taken (user, 2026-12-30): every line has it, also a lost cancel (counted for each context) and a shell that may be left; not `the audit log may have no line for the end of a forward`, which names no object; the refused line of a forward names its pod and has it (from the code-review). The name of the context is whole there: cut as in the status line, two EKS or GKE names that differ only at the start looked the same (both reviews)
 
-- [ ] Log view: `p` and `r` fit the pod as it is now
+- [x] Log view: `p` and `r` fit the pod as it is now
   - Why (second reading, read in the code): `offers_previous` (`src/app/logs.rs`) still offers `p` when the pod is gone, though `S` and `r` are not offered then. And a view opened on a container in back-off or ended is not followed, so when the container starts again `can_reread` stays false: `p` goes away "until the log is read again" (user, 2026-12-29), but no `r` is there to read it.
   - Proposed, ask before the code: no `p` for a deleted pod, except the way back from a previous run; `r` is offered in a view of one container when the pod has another run than the one on screen
   - Before the box "One answer to which run", which must not change behaviour
   - Acceptance: a failing test first for each; on `kind-k8rs`, a container in back-off that starts again: `r` reads the new run
+  - Taken (Claude, 2026-12-30; the user left it to Claude): as proposed. `r` also for a log that had not started, whose text then says `web has started.`; not in the previous run, where `p` leads to the current one
 
 - [ ] clippy holds functions to 50 lines
   - Why: functions over the limit were found and split by hand in several phases

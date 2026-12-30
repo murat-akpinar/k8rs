@@ -5875,6 +5875,121 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_run_of_a_deleted_pod_is_not_offered_but_the_way_back_is() {
+        let open = |typed: &str| {
+            let mut app = on_logs(&[], 24);
+            set_run(&mut app, "web 3", "a", 1);
+            keys(&mut app, typed);
+            app.log_request = None;
+            answer(&mut app, &[]);
+            app
+        };
+        let mut app = open("l");
+        assert!(all_text(&app).contains("p previous run"));
+        app.pod_objs.clear();
+        let text = all_text(&app);
+        assert!(!text.contains("p previous run"), "{text}");
+        assert!(!text.contains("p shows the run"), "{text}");
+        press(&mut app, 'p');
+        assert!(app.log_request.is_none(), "p read again");
+        press(&mut app, '?');
+        let help = all_text(&app);
+        assert!(!help.contains("previous run on / off"), "{help}");
+
+        let mut app = open("lp");
+        app.pod_objs.clear();
+        assert!(all_text(&app).contains("p current run"));
+        press(&mut app, 'p');
+        assert!(!app.log_request.take().unwrap().spec.previous);
+    }
+
+    #[test]
+    fn a_log_that_is_not_followed_is_read_again_once_the_container_has_another_run() {
+        // In back-off, ended, and a pod made again.
+        for (opened, restarts) in [("web wait", 2), ("web 3", 2), ("web 3", 0)] {
+            let case = format!("{opened}, then {restarts} restarts");
+            let mut app = on_logs(&[], 24);
+            set_run(&mut app, opened, "a", 1);
+            press(&mut app, 'l');
+            app.log_request = None;
+            answer(&mut app, &["old"]);
+            assert!(!all_text(&app).contains("r resume"), "{case}: same run");
+            press(&mut app, 'r');
+            assert!(app.log_request.is_none(), "{case}: same run read again");
+            set_run(&mut app, "web run", "b", restarts);
+            let text = all_text(&app);
+            assert!(text.contains("r resume"), "{case}: {text}");
+            press(&mut app, '?');
+            let help = all_text(&app);
+            assert!(help.contains("resume the log"), "{case}: {help}");
+            press(&mut app, '?');
+            press(&mut app, 'r');
+            let spec = app.log_request.take().unwrap().spec;
+            assert_eq!((spec.run.as_deref(), spec.follow), (Some("b"), true));
+            feed(&mut app, crate::app::LogEvent::Open);
+            assert!(!all_text(&app).contains("r resume"), "{case}: read");
+        }
+    }
+
+    #[test]
+    fn another_run_is_not_offered_where_it_cannot_be_read_or_p_leads_to_it() {
+        let open = |typed: &str| {
+            let mut app = on_logs(&[], 24);
+            set_run(&mut app, "web 3", "a", 1);
+            keys(&mut app, typed);
+            app.log_request = None;
+            app
+        };
+        let mut app = open("lp");
+        answer(&mut app, &["old"]);
+        set_run(&mut app, "web run", "b", 2);
+        assert!(!all_text(&app).contains("r resume"), "previous run");
+
+        let mut app = open("l");
+        let (kind, text) = (ApiFailure::Denied, "no".into());
+        feed(
+            &mut app,
+            crate::app::LogEvent::Refused(Failure { kind, text }),
+        );
+        set_run(&mut app, "web run", "b", 2);
+        assert!(!all_text(&app).contains("r resume"), "denied");
+
+        let mut app = open("l");
+        answer(&mut app, &["old"]);
+        set_run(&mut app, "web wait", "b", 0);
+        let status = app.pod_objs[0].status.as_mut().unwrap();
+        status.container_statuses.as_mut().unwrap()[0].container_id = None;
+        assert!(!all_text(&app).contains("r resume"), "not started yet");
+    }
+
+    #[test]
+    fn a_container_that_has_started_meanwhile_is_not_said_to_wait_and_r_reads_it() {
+        let mut app = on_logs(&[], 24);
+        set_pod(&mut app, &["web wait"]);
+        press(&mut app, 'l');
+        assert!(!all_text(&app).contains("r resume"));
+        set_run(&mut app, "web run", "a", 0);
+        let text = all_text(&app);
+        assert!(text.contains("  web has started.  "), "{text}");
+        assert!(text.contains("  r reads the log.  "), "{text}");
+        assert!(!text.contains("has not started"), "{text}");
+        press(&mut app, 'r');
+        assert!(app.log_request.take().unwrap().spec.follow);
+
+        let mut app = on_pod(&["web wait", "sidecar wait"], 24);
+        pick_all(&mut app);
+        set_pod(&mut app, &["web run", "sidecar wait"]);
+        let text = all_text(&app);
+        assert!(
+            text.contains("  A container of two has started.  "),
+            "{text}"
+        );
+        assert!(!text.contains("has started yet"), "{text}");
+        press(&mut app, 'r');
+        assert_eq!(asked_all(&mut app), [("web".to_owned(), true, 1000)]);
+    }
+
+    #[test]
     fn a_read_of_one_container_takes_its_run_also_from_a_pod_made_again_with_more_of_them() {
         let mut app = on_logs(&[], 24);
         set_run(&mut app, "web run", "a", 1);

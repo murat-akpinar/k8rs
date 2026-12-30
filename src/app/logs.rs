@@ -380,18 +380,18 @@ fn merge_around(buffer: &mut LogBuffer, lines: LogBuffer, top: usize) -> (usize,
 
 // The previous run exists only for a container that has restarted. In back-off the server gives the
 // last run with and without `--previous`, and once another run began the one on screen is the
-// previous one; both may have happened after this read began. The way back stays, also for a pod
-// made again.
+// previous one; both may have happened after this read began. A deleted pod has none to give. The
+// way back stays, also for a pod made again or deleted.
 pub fn offers_previous(app: &App, view: &LogView) -> bool {
     let target = view.target();
     let passed = |now: &LogTarget| {
         now.name == target.name && (now.state == RunState::Waiting || now.run != target.run)
     };
-    let passed_now = || {
+    let is_still_there = || {
         pod_object(app, &view.namespace, &view.pod)
-            .is_some_and(|pod| log_targets(pod).iter().any(passed))
+            .is_some_and(|pod| !log_targets(pod).iter().any(passed))
     };
-    !view.all && (view.previous || (target.restarts > 0 && !passed(target) && !passed_now()))
+    !view.all && (view.previous || (target.restarts > 0 && !passed(target) && is_still_there()))
 }
 
 // Another window is another read. A log that never was or a deleted pod has none to give, and a
@@ -461,13 +461,29 @@ fn all_ended(view: &LogView, now: &[LogTarget]) -> EndReason {
     }
 }
 
-// Whether `r` reads again: after a failure or an end that another read may get past.
+// Whether the container has another run by now than the one a read that is not followed gave. From
+// a previous run `p` leads to it.
+fn has_newer_run(app: &App, view: &LogView) -> bool {
+    let target = view.target();
+    let is_newer = |now: &LogTarget| {
+        now.name == target.name && now.has_run() && now.run.is_some() && now.run != target.run
+    };
+    let is_over = matches!(view.state, LogState::Ready(_) | LogState::NotStarted);
+    is_over
+        && !view.live
+        && !view.previous
+        && pod_object(app, &view.namespace, &view.pod)
+            .is_some_and(|pod| log_targets(pod).iter().any(is_newer))
+}
+
+// Whether `r` reads again: after a failure or an end that another read may get past, and for a run
+// that began since.
 pub fn can_reread(app: &App, view: &LogView) -> bool {
     if view.can_retry() {
         return true;
     }
     if !view.all {
-        return end_reason(app, view).is_some_and(|r| r.can_resume());
+        return end_reason(app, view).map_or_else(|| has_newer_run(app, view), |r| r.can_resume());
     }
     let pod = pod_object(app, &view.namespace, &view.pod);
     let Some(now) = pod.map(log_targets) else {

@@ -245,7 +245,14 @@ fn empty_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
     lines
 }
 
-fn not_started_text(view: &LogView) -> Vec<(String, bool)> {
+fn not_started_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
+    if can_reread(app, view) {
+        let started = match view.all {
+            true => format!("A container of {} has started.", view.pod),
+            false => format!("{} has started.", view.target().name),
+        };
+        return vec![(started, true), ("r reads the log.".into(), false)];
+    }
     let why = match &view.target().reason {
         _ if view.all => format!(
             "None of the {} containers of {} has started yet.",
@@ -425,7 +432,7 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
     };
     let message = match &view.state {
         LogState::Reading => Some(vec![(reading_text(view), false)]),
-        LogState::NotStarted => Some(not_started_text(view)),
+        LogState::NotStarted => Some(not_started_text(app, view)),
         LogState::Failed(failure) => Some(failure_text(view, failure)),
         LogState::Ready(b)
             if b.lines().is_empty() && (view.previous && !view.broke || !view.has_note()) =>
