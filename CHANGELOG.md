@@ -359,6 +359,7 @@
 - Show nothing of a key when a certificate or the kubeconfig is broken
 - Show nothing of a kubeconfig that was put into $KUBECONFIG itself
 - End the connecting with a reason when a token cannot be sent
+- Run a login program whose answer cannot be used only when asked again
 
 ### Maintenance
 

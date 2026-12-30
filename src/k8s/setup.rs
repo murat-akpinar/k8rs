@@ -26,6 +26,8 @@ pub enum SetupError {
         // The added file it was looked for in, see `ContextId`.
         file: Option<PathBuf>,
     },
+    // The client could not be built, and a login program ran for it.
+    AfterLogin(anyhow::Error),
     Other(anyhow::Error),
 }
 
@@ -284,7 +286,7 @@ impl SetupError {
                     contexts_command(file.as_deref())
                 )
             }
-            Self::Other(err) => super::error_text(err),
+            Self::AfterLogin(err) | Self::Other(err) => super::error_text(err),
         }
     }
 }

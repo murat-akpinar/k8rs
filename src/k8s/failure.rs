@@ -12,8 +12,8 @@ pub enum ApiFailure {
     LoginExpired,
     // The login program of the kubeconfig gave no login.
     LoginNeeded,
-    // The client could not be built, most likely because of the token.
-    BadToken,
+    // The client could not be built, after a login program ran or most likely because of the token.
+    NoClient,
     Denied,
     NotFound,
     Unreachable,
@@ -28,7 +28,7 @@ impl ApiFailure {
     pub fn retries_on_its_own(&self) -> bool {
         !matches!(
             self,
-            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::BadToken
+            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::NoClient
         )
     }
 }
@@ -110,7 +110,7 @@ pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loade
         ApiFailure::LoginExpired | ApiFailure::LoginNeeded => Loaded::LoginExpired,
         ApiFailure::Unreachable
         | ApiFailure::Unreadable
-        | ApiFailure::BadToken
+        | ApiFailure::NoClient
         | ApiFailure::Other(_) => Loaded::Failed(failure.text.clone()),
     }
 }
@@ -139,11 +139,20 @@ impl Failure {
         kube.is_some_and(|e| classify(e) != ApiFailure::Unreachable)
     }
 
+    // Of a client that was built after a login program ran: a new try would run it again.
+    pub fn after_login(err: &anyhow::Error) -> Self {
+        let mut failure = Self::from_error(err);
+        if failure.kind.retries_on_its_own() {
+            failure.kind = ApiFailure::NoClient;
+        }
+        failure
+    }
+
     pub fn from_error(err: &anyhow::Error) -> Self {
         let Some(kube) = err.chain().find_map(|e| e.downcast_ref::<kube::Error>()) else {
             let text = error_text(err);
             let kind = if err.is::<ClientPanic>() {
-                ApiFailure::BadToken
+                ApiFailure::NoClient
             } else {
                 ApiFailure::Other(text.clone())
             };
@@ -287,6 +296,26 @@ mod tests {
             "pods",
         );
         assert_eq!(of, Loaded::LoginExpired);
+    }
+
+    // kube runs the program several times for one client, so an earlier run may have opened a browser.
+    #[test]
+    fn no_failure_after_a_login_program_ran_is_tried_again_by_itself() {
+        let start = || AuthError::AuthExecStart(IoError::other("token=secret"));
+        for (err, text) in [
+            (anyhow::anyhow!("no luck"), "no luck"),
+            (
+                kube::Error::Auth(start()).into(),
+                "authentication with the kubeconfig's credentials failed",
+            ),
+        ] {
+            let failure = Failure::after_login(&err);
+            assert!(!failure.kind.retries_on_its_own(), "{failure:?}");
+            assert_eq!(failure.text, text);
+        }
+        let needed = kube::Error::Auth(AuthError::ExecPluginFailed).into();
+        let failure = Failure::after_login(&needed);
+        assert_eq!(failure.kind, ApiFailure::LoginNeeded);
     }
 
     #[test]

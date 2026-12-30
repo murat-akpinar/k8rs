@@ -6574,6 +6574,8 @@ A token that cannot be sent, for example with a line break at its end, from the 
 could not build the API client; the token of this user may have a line break or another character that a token cannot have
 ```
 
+The same holds for every other reason why k8rs cannot build its client once a login program (`exec:`) ran, for example a client certificate or key from it that is broken, or an `as:` of that user that cannot be sent. The sentence is that of the broken part, under it `Press r to try again`. The same broken certificate without a login program is tried again every 30 s, because its file may be mended meanwhile.
+
 When a task of k8rs itself panics, the text of the panic is never on the screen, only `k8rs failed during this step`; the place of the panic is told when k8rs is left.
 
 ### Terminal too small

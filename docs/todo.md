@@ -4614,10 +4614,22 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - The text for any other task that panicked, such as a log read, is `k8rs failed during this step`, set in `error_text` for all of them. The other way: a sentence per place, for something that is a bug of k8rs each time
     - At start, the line `k8rs: panicked at …; its text is not shown, it may hold a secret` still stands above the sentence, and with k8rs open it is told at the end, as for a broken kubeconfig (box above). The other way: silence the hook here, which would hide the place of a new bug
 
-- [ ] A login program whose answer cannot be used is not run again by itself
+- [x] A login program whose answer cannot be used is not run again by itself
   - Why: a login program that gives a broken client certificate or key, or a user with an `as:` that cannot be sent, makes the building of the client fail as `ApiFailure::Other`, which is tried again every 30 s; each try runs the program, which may open a browser. A bad token is already told apart (`BadToken`, box above). Found by the security review of the box above (2026-12-30), read in the code, not tried; older than that box
   - Produces: when there is a login program and `build_cluster` fails (`reconnect`, `src/k8s.rs`), the kind of the failure is one that does not retry on its own; the text stays the one of today
   - Acceptance: a failing test first: a program that prints a broken certificate and key gives `Press r to try again`, and its runs do not grow; a broken certificate file without a login program is still tried every 30 s; `docs/screens.md` says so
+  - security-reviewer
+  - Tried live with a made-up kubeconfig, at 120×36 and 80×24 (2026-12-31): 2 runs of the program after the switch, still 2 after 38 s, 4 after `r`; the same with an `as:` that cannot be sent. One try is 2 runs, because kube asks the program for the token and for the certificate apart
+  - Decided by recommendation (unattended run), user to review:
+    - Every failure of building the client counts once a login program ran, also one that is not about the login, such as a proxy that is not supported. The other way: only a broken certificate, key and `as:`, which leaves the next unknown reason to open a browser every 30 s
+    - When the program ran and could then not be started again, which kube takes for a login that is over, the block says `authentication with the kubeconfig's credentials failed` and `Press r to try again` instead of `Your login has expired`. The other way: keep that title and its retry every 30 s (code review and security review; not seen live)
+    - `BadToken` is now called `NoClient`, because it covers more than a token. The other way: a second kind with the same behaviour
+    - The program of an old `auth-provider: gcp` with a `cmd-path` is not covered, as in decision 020; `docs/screens.md` says `exec:` (security review)
+
+- [ ] A login program whose fresh login is refused is not run again by itself
+  - Why: a token with an `expirationTimestamp` that is past or less than a minute away (short-lived tokens, a clock that is ahead) makes kube run the program inside the requests. When the server answers 401, the first load fails as `LoginExpired`, which is tried again every 30 s, so a program that keeps no login of its own may open a browser each time. Found by the security review of the box above (2026-12-31), read in the code, not tried; older than that box
+  - Produces: a 401 of a load (`on_loaded`, `src/main.rs`) in a context with a login program (`Cluster.login`) does not retry on its own; without one it is tried every 30 s as today
+  - Acceptance: a failing test first: a program with an expired token and a server that answers 401 give `Press r to try again`, and its runs do not grow; a token of the kubeconfig that is refused is still tried every 30 s; `docs/screens.md` says so, also in its table of states
   - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection

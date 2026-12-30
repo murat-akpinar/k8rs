@@ -541,15 +541,20 @@ fn a_kubeconfig_that_kube_panics_on_ends_a_connection_with_the_reason() {
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
 
-// The user of `context` gets a token that kube panics on.
-fn break_token(login: &Login, context: &str) {
+// The user of `context` becomes `user`, without a login program.
+fn give_broken_user(login: &Login, context: &str, user: &str) {
     let file = login.dir.join("config");
     let text = std::fs::read_to_string(&file).expect("the kubeconfig");
-    let user = format!("user: {context}}}");
-    assert!(text.contains(&user), "{text}");
-    let text = text.replace(&user, "user: broken}");
-    let broken = "  - name: broken\n    user: {token: \"made-up-bad\\n\"}\n";
-    std::fs::write(&file, text + broken).expect("the kubeconfig");
+    let named = format!("user: {context}}}");
+    assert!(text.contains(&named), "{text}");
+    let text = text.replace(&named, "user: broken}");
+    let broken = format!("  - name: broken\n    user: {user}\n");
+    std::fs::write(&file, text + &broken).expect("the kubeconfig");
+}
+
+// kube panics on this token.
+fn break_token(login: &Login, context: &str) {
+    give_broken_user(login, context, r#"{token: "made-up-bad\n"}"#);
 }
 
 // As much of the sentence as stands on one line of the screen.
@@ -603,6 +608,62 @@ fn a_login_program_with_a_token_that_kube_panics_on_is_not_run_again_by_itself()
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
     let left: Vec<_> = std::fs::read_dir(&login.dir).unwrap().collect();
     assert_eq!(left.len(), 5, "a file is left behind: {left:?}");
+}
+
+// As much of each sentence as stands on one line of the screen.
+const BAD_CERTIFICATE: &str = "the client certificate or the client key is not";
+const NOT_BUILT: &str = "could not build the API client:";
+
+// Each try may open a browser. `told` is the reason on the screen.
+fn is_not_run_again(login: &Login, told: &str) {
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    let seen = screen.until(told) + &screen.until("to try again");
+    assert!(seen.ends_with("Press r to try again"), "{seen:?}");
+    assert!(!seen.contains("made-up"), "{seen:?}");
+    let runs = login.runs("second");
+    assert!(!runs.is_empty(), "the program did not run");
+    screen.press("r");
+    screen.until("to try again");
+    assert_eq!(login.runs("second").len(), 2 * runs.len(), "r runs it once");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
+}
+
+#[test]
+fn a_login_program_with_a_broken_certificate_is_not_run_again_by_itself() {
+    let certificate = r#""clientCertificateData":"made-up","clientKeyData":"-----BEGIN PRIVATE KEY----- made-up""#;
+    let answer = TOKEN.replace(r#""token":"made-up""#, certificate);
+    let login = Login::new("certificate-program", TOKEN, &answer);
+    is_not_run_again(&login, BAD_CERTIFICATE);
+}
+
+#[test]
+fn a_login_program_beside_a_name_that_cannot_be_sent_is_not_run_again_by_itself() {
+    let login = Login::new("as-program", TOKEN, TOKEN);
+    let file = login.dir.join("config");
+    let text = std::fs::read_to_string(&file).expect("the kubeconfig");
+    let user = "- name: second\n    user:\n";
+    assert!(text.contains(user), "{text}");
+    let text = text.replace(user, &format!("{user}      as: \"made-up\\n\"\n"));
+    std::fs::write(&file, text).expect("the kubeconfig");
+    is_not_run_again(&login, NOT_BUILT);
+}
+
+#[test]
+fn a_broken_certificate_without_a_login_program_is_tried_again_by_itself() {
+    let login = Login::new("certificate-file", TOKEN, TOKEN);
+    // "-----BEGIN PRIVATE KEY----- made-up" in base64.
+    let user = r#"{client-certificate-data: '', client-key-data: LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tIG1hZGUtdXA=}"#;
+    give_broken_user(&login, "second", user);
+    let mut screen = login.open(&[]);
+    screen.until("credentials");
+    switch(&mut screen);
+    screen.until(BAD_CERTIFICATE);
+    screen.until("Retrying every 30 s");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
 
 #[test]

@@ -1029,7 +1029,11 @@ pub async fn reconnect(context: &ContextId, waits: impl FnOnce()) -> Result<Clus
         waits();
     }
     let built = tokio::task::spawn_blocking(move || build_cluster(target)).await;
-    let mut cluster = built.context("could not build the API client")??;
+    let built = built.context("could not build the API client").flatten();
+    let mut cluster = built.map_err(|err| match gate {
+        Some(_) => SetupError::AfterLogin(err),
+        None => SetupError::Other(err),
+    })?;
     cluster.login = gate.map(Arc::new);
     Ok(cluster)
 }

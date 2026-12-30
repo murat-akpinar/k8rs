@@ -1828,6 +1828,7 @@ fn picker_error(err: &SetupError) -> String {
 
 fn connect_failure(err: SetupError) -> Failure {
     match err {
+        SetupError::AfterLogin(err) => Failure::after_login(&err),
         SetupError::Other(err) => Failure::from_error(&err),
         other => Failure::from_error(&anyhow::anyhow!(other.message())),
     }
