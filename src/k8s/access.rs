@@ -113,12 +113,7 @@ impl KindRow for RoleBindingRow {
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
         let subjects = obj.subjects.as_deref().unwrap_or_default();
-        summary::role_binding(
-            subjects,
-            &obj.role_ref,
-            &self.role,
-            "in this namespace only",
-        )
+        summary::role_binding(subjects, &obj.role_ref, "in this namespace only")
     }
 }
 // --- END FEATURE: role-binding-row ---
@@ -187,7 +182,7 @@ impl KindRow for ClusterRoleBindingRow {
     }
     fn summary(&self, obj: &Self::Obj) -> Summary {
         let subjects = obj.subjects.as_deref().unwrap_or_default();
-        summary::role_binding(subjects, &obj.role_ref, &self.role, "in the whole cluster")
+        summary::role_binding(subjects, &obj.role_ref, "in the whole cluster")
     }
 }
 // --- END FEATURE: cluster-role-binding-row ---
@@ -277,7 +272,8 @@ mod tests {
             row_of::<RoleRow>(&from_value(role).unwrap()),
             row_of::<RoleBindingRow>(&from_value(binding).unwrap()),
         ] {
-            let all = format!("{row:?}");
+            // `{:?}` doubles the backslash of a name that is written out; a raw escape has one.
+            let all = format!("{row:?}").replace(r"\\u{1b}", "");
             assert!(
                 !all.contains("\\u{1b}") && all.len() < 5000,
                 "{}",

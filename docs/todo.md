@@ -4098,7 +4098,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 
 The first three boxes come from the recurring kinds of the Phase 8 closure (decided by Claude on 2026-12-30, the user had left it to Claude). A second reading of the whole Phase 8 code by another model (2026-12-30, asked for by the user) found no important bug; its minor findings are the CSR lines of the first box and the two boxes after it.
 
-- [ ] A binding names another account as the one that gets a role
+- [x] A binding names another account as the one that gets a role
   - Why: `role_binding` (`src/k8s/summary.rs`) and `role_text` (`src/k8s/access.rs`) take the names of subjects and roles only through `bounded`, so the user `helpdesk\u{200b}` reads `helpdesk gets what ClusterRole … allows` and `Users: helpdesk`. Read in the code. The API server takes U+200B in a User subject and in the name of a roleRef (server dry-run on `kind-k8rs`, 2026-12-30).
   - Uses: `name_on_screen` (`src/audit.rs`), on the raw name and once only
   - Produces: `src/audit.rs`: `told_name(raw: &str) -> String`, which is `bounded(&name_on_screen(raw))`; `budgets_of` (`src/drain.rs`) and `slim_csr` (`src/k8s/reports.rs`) use it. `docs/MAP.md`, Shared helpers: the names that the API does not check (CSR, PDB, RBAC objects, subjects, roleRef, `spec.username`) reach a sentence or a fact only through it.
@@ -4109,6 +4109,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - And `Confirm::name_matches` (`src/app/confirm.rs`) compares the typed text with the raw name, so a CSR `good\u{200b}` can never be approved: the dialog shows `good`, and typing it does nothing. Decided (user, 2026-12-30): the dialog shows the written-out name and that text is what the user types. The write still goes to the raw name.
   - Acceptance: rows in the table test for these CSR texts; a failing test first for the typed name of `good\u{200b}`; `good` alone does not confirm it; an ordinary name is typed as before
   - Acceptance (live): the binding on `kind-k8rs`, made for this and deleted by name, at 80×24 and 120×36
+  - security-reviewer
+
+- [ ] A role with hidden characters is told as another one
+  - Why: `rule_text` (`src/k8s/summary.rs`) takes `resourceNames` only through `bounded`, so a rule for `good\u{200b}` reads `Allows get on pods named good`. The title of the box under the Resources table (`src/ui/resources.rs`) has the cleaned name of the row, so a role `good\u{200b}` reads `good` there, while the same box of a CSR writes it out. The API server takes U+200B in both (server dry-run on `kind-k8rs`, 2026-12-30). Found while doing the box above.
+  - Uses: `told_name` (`src/audit.rs`), on the raw name and once only; the name column keeps the cleaned name
+  - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for `resourceNames` and for the box title of a role and a binding; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] A manual run whose answer comes late or not at all names its Job

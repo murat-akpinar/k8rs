@@ -13,6 +13,7 @@ use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
 };
 use crate::approve::{NAME_ROOM, NAME_ROWS};
+use crate::audit::told_name;
 use crate::evict::End;
 use crate::k8s::{Mark, bounded};
 use crate::ops::{ObjectRef, Op, Target};
@@ -187,7 +188,7 @@ fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'stati
 fn whole_name(object: &ObjectRef) -> String {
     match object.namespace {
         Some(namespace) => bounded(&format!("{namespace}/{}", object.name)),
-        None => bounded(object.name),
+        None => told_name(object.name),
     }
 }
 
@@ -1357,6 +1358,28 @@ pub(super) mod tests {
         let c = a.confirm.as_mut().unwrap();
         (c.stage, c.needs_name) = (Stage::Asking, false);
         assert_eq!(screen(80, 24, &a)[23].trim_end(), "  esc cancel");
+    }
+
+    #[test]
+    fn the_dialog_of_an_approval_writes_out_what_the_name_of_the_request_hides() {
+        let title = |name: &str| {
+            let rows = screen(80, 24, &approving(name, "jane", "none"));
+            rows.into_iter().find(|r| r.contains("╭─ Approve")).unwrap()
+        };
+        for (name, told) in [
+            ("good", "good"),
+            ("good\u{200b}", r"good\u{200b}"),
+            (r"good\u{200b}", r"good\\u{200b}"),
+            (r"CORP\jane", r"CORP\jane"),
+        ] {
+            let row = title(name);
+            assert!(row.contains(&format!("CSR · {told} ─")), "{name:?}: {row}");
+        }
+        // Too long for the title, it has rows of its own.
+        let long = format!("{}\u{200b}", "n".repeat(70));
+        let rows = screen(80, 24, &approving(&long, "jane", "none"));
+        let told = format!("{}{}", "n".repeat(70), r"\u{200b}");
+        assert_eq!(text_of("Object", &rows), told);
     }
 
     #[test]

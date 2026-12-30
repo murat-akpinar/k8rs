@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{cut_line, hides_something};
+use crate::k8s::{bounded, cut_line, hides_something};
 use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: audit-log ---
@@ -72,6 +72,11 @@ pub fn name_on_screen(name: &str) -> String {
         true => escape_hidden(&name.replace('\\', r"\\")),
         false => name.to_owned(),
     }
+}
+
+// For a sentence or a fact: every name that the API server takes with nearly any character.
+pub fn told_name(raw: &str) -> String {
+    bounded(&name_on_screen(raw))
 }
 
 pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {

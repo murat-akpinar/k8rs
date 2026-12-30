@@ -19,7 +19,7 @@ use kube::api::ApiResource;
 use kube::core::DynamicObject;
 use kube::{Api, Client, Resource};
 
-use crate::audit::name_on_screen;
+use crate::audit::told_name;
 
 use super::failure::Loaded;
 use super::gateway::{items, text_at};
@@ -277,7 +277,7 @@ pub fn slim_csr(csr: &CertificateSigningRequest) -> CertificateSigningRequest {
             ..name_only(&csr.metadata)
         },
         spec: CertificateSigningRequestSpec {
-            username: username.map(|name| bounded(&name_on_screen(name))),
+            username: username.map(told_name),
             signer_name: bounded(&csr.spec.signer_name),
             ..CertificateSigningRequestSpec::default()
         },

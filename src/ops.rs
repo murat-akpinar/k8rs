@@ -29,7 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::approve::{Approval, approval};
-use crate::audit::{AuditEntry, AuditLog, escape_hidden, name_on_screen};
+use crate::audit::{AuditEntry, AuditLog, escape_hidden, name_on_screen, told_name};
 use crate::changes::{Changes, first_pod, settings, told};
 use crate::cronjob::{JobRun, creating, job_body, running_now, suspending};
 use crate::delete;
@@ -274,7 +274,7 @@ impl<'a> ObjectRef<'a> {
 }
 
 pub fn node_label(name: &str) -> String {
-    fit_text(&bounded(name), LABEL_MAX)
+    fit_text(&told_name(name), LABEL_MAX)
 }
 
 impl Target {
@@ -4638,5 +4638,152 @@ pub mod tests {
             (drain().what(), evict().what()),
             ("drain".into(), "eviction".into())
         );
+    }
+
+    fn request(name: &str, sender: &str, conditions: Value) -> CertificateSigningRequest {
+        let mut csr: CertificateSigningRequest =
+            k8s_openapi::serde_json::from_str(waiting("u-1", conditions)).unwrap();
+        csr.metadata.name = Some(name.into());
+        csr.spec.username = Some(sender.into());
+        csr
+    }
+
+    fn report_row(csr: &CertificateSigningRequest) -> crate::cert_report::CertRow {
+        let csr = crate::k8s::slim_csr(csr);
+        crate::cert_report::cert_rows(&[csr], &[], &[], Timestamp::UNIX_EPOCH).remove(0)
+    }
+
+    // The sentence and the facts of a binding, where one of its names is `name`.
+    fn binding_text<R: crate::k8s::KindRow>(part: &str, name: &str) -> String
+    where
+        R::Obj: DeserializeOwned,
+    {
+        let of = |wanted: &str| if part == wanted { name } else { "other" };
+        let subject = match part {
+            "User" | "Group" => json!({"kind": part, "name": name}),
+            _ => json!({"kind": "ServiceAccount", "name": of("account"),
+                "namespace": of("namespace")}),
+        };
+        let binding = json!({"metadata": {"name": "b"}, "subjects": [subject],
+            "roleRef": {"kind": "ClusterRole", "name": of("role")}});
+        let binding = k8s_openapi::serde_json::from_value(binding).unwrap();
+        let summary = crate::k8s::row_of::<R>(&binding).summary;
+        let now = Timestamp::UNIX_EPOCH;
+        let facts = summary.facts.iter().map(|f| f.value.text(now));
+        let told: Vec<String> = [summary.sentence.text(now)]
+            .into_iter()
+            .chain(facts)
+            .collect();
+        told.join("\n")
+    }
+
+    // The names that the API server takes with nearly any character. A new one is a new row.
+    #[test]
+    fn no_sentence_tells_a_hidden_name_as_another() {
+        use crate::drain::{Blocker, DrainReport, NodeDrain, budgets_text};
+        use crate::k8s::{ClusterRoleBindingRow, RoleBindingRow};
+        type Field<'a> = (&'a str, &'a dyn Fn(&str) -> String);
+        let pod = || PodRef {
+            namespace: "lab".into(),
+            name: "a".into(),
+            uid: "u".into(),
+        };
+        let report_budget = |name: &str| {
+            budgets_text(&NodeDrain {
+                name: "n1".into(),
+                blocked: 1,
+                nowhere_to_go: false,
+                report: DrainReport {
+                    blockers: vec![Blocker::Pdb {
+                        namespace: "lab".into(),
+                        name: name.into(),
+                        pods: vec![pod()],
+                    }],
+                    evicted: vec![pod()],
+                    ..DrainReport::default()
+                },
+            })
+        };
+        let refused_budget = |name: &str| {
+            let cause =
+                format!("The disruption budget {name} needs 2 healthy pods and has 1 currently");
+            outcome(&evict(), Err(held(&cause))).message
+        };
+        let sender = |name: &str| {
+            let csr = request("c", name, json!([]));
+            crate::approve::approval(&csr).unwrap().1.requester
+        };
+        let requester = |name: &str| {
+            let summary = report_row(&request("c", name, json!([]))).summary(Timestamp::UNIX_EPOCH);
+            summary.sentence.text(Timestamp::UNIX_EPOCH)
+        };
+        let title = |name: &str| report_row(&request(name, "s", json!([]))).title();
+        let decided = |name: &str| {
+            let denied = json!([{"type": "Denied", "status": "True"}]);
+            crate::approve::approval(&request(name, "s", denied)).unwrap_err()
+        };
+        let approved = |name: &str| {
+            let approve = Op::ApproveCsr {
+                name: name.into(),
+                uid: "u-1".into(),
+                approval: None,
+            };
+            approve.accepted()
+        };
+        let fields: Vec<Field> = vec![
+            ("budget of Drain safety", &report_budget),
+            ("budget of a refused eviction", &refused_budget),
+            ("sender in the dialog", &sender),
+            ("requester in the report", &requester),
+            ("request in the report", &title),
+            ("request that does not wait", &decided),
+            ("request that was approved", &approved),
+            ("role of a RoleBinding", &|n| {
+                binding_text::<RoleBindingRow>("role", n)
+            }),
+            ("account of a RoleBinding", &|n| {
+                binding_text::<RoleBindingRow>("account", n)
+            }),
+            ("namespace of a RoleBinding", &|n| {
+                binding_text::<RoleBindingRow>("namespace", n)
+            }),
+            ("user of a RoleBinding", &|n| {
+                binding_text::<RoleBindingRow>("User", n)
+            }),
+            ("group of a RoleBinding", &|n| {
+                binding_text::<RoleBindingRow>("Group", n)
+            }),
+            ("role of a ClusterRoleBinding", &|n| {
+                binding_text::<ClusterRoleBindingRow>("role", n)
+            }),
+            ("account of a ClusterRoleBinding", &|n| {
+                binding_text::<ClusterRoleBindingRow>("account", n)
+            }),
+            ("namespace of a ClusterRoleBinding", &|n| {
+                binding_text::<ClusterRoleBindingRow>("namespace", n)
+            }),
+            ("user of a ClusterRoleBinding", &|n| {
+                binding_text::<ClusterRoleBindingRow>("User", n)
+            }),
+            ("group of a ClusterRoleBinding", &|n| {
+                binding_text::<ClusterRoleBindingRow>("Group", n)
+            }),
+        ];
+        let wrong = |(_, tell): &&Field| {
+            let (plain, hidden, typed) =
+                (tell("good"), tell("good\u{200b}"), tell(r"good\u{200b}"));
+            let once = plain.replace("good", r"good\u{200b}");
+            let shown = |name: &str| tell(name).contains(name);
+            hidden != once
+                || typed != plain.replace("good", r"good\\u{200b}")
+                || !shown(r"CORP\jane")
+                || !shown("Jörg")
+        };
+        let wrong: Vec<&str> = fields
+            .iter()
+            .filter(wrong)
+            .map(|(field, _)| *field)
+            .collect();
+        assert!(wrong.is_empty(), "told as another name: {wrong:#?}");
     }
 }

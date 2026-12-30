@@ -4,7 +4,7 @@ use k8s_openapi::api::core::v1::{Node, Pod};
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
-use crate::audit::name_on_screen;
+use crate::audit::told_name;
 use crate::k8s::{
     MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
     plain,
@@ -291,7 +291,7 @@ fn budgets_of(report: &DrainReport) -> HashMap<&PodRef, Held> {
     for blocker in &report.blockers {
         // Outside the loop over the pods: a name can be very long, and this runs on every draw.
         let budget = match blocker {
-            Blocker::Pdb { name, .. } => Some((name, bounded(&name_on_screen(name)))),
+            Blocker::Pdb { name, .. } => Some((name, told_name(name))),
             Blocker::NoController(_) | Blocker::EmptyDir(_) => None,
         };
         for pod in blocker.pods() {

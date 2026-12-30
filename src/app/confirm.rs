@@ -12,6 +12,7 @@ use super::owner::read_of;
 use super::reports::waiting_request;
 use super::scale::open_scale;
 use super::{App, Tab, kind_state, pod_object, pods_known, visible_nodes, visible_rows};
+use crate::audit::name_on_screen;
 use crate::delete::warnings;
 use crate::drain::takes_pods;
 use crate::evict::{Drained, Plan, Progress};
@@ -71,7 +72,8 @@ impl Confirm {
     }
 
     pub fn name_matches(&self) -> bool {
-        self.typed == self.op.object().name
+        // Not `told_name`: its cut could take away what is hidden.
+        self.typed == name_on_screen(self.op.object().name)
     }
 
     pub fn has_input(&self) -> bool {
@@ -861,6 +863,7 @@ mod tests {
         Tab, apply_kind, apply_owner, apply_pods, handle_key, refresh_owner, reset_for_context,
     };
     use crate::cronjob::JobRun;
+    use crate::k8s::MAX_ERROR_CHARS;
     use crate::k8s::{CronJobRow, DeploymentRow, KindUpdate, row_of};
     use crate::marks::Marks;
     use crate::owner::Standing;
@@ -1850,6 +1853,36 @@ mod tests {
         press(&mut a, KeyCode::Enter);
         assert_eq!(steps(&mut a), [Step::Send]);
         assert!(!a.quit && !a.help);
+    }
+
+    #[test]
+    fn a_request_is_approved_by_typing_its_name_as_the_dialog_shows_it() {
+        let long = format!("{}\u{200b}", "n".repeat(MAX_ERROR_CHARS));
+        for (name, typed, sends) in [
+            ("good", "good", true),
+            ("good\u{200b}", r"good\u{200b}", true),
+            ("good\u{200b}", "good", false),
+            ("good\u{200b}", "good\u{200b}", false),
+            ("good ", r"good\u{20}", true),
+            (r"good\u{200b}", r"good\\u{200b}", true),
+            (r"good\u{200b}", r"good\u{200b}", false),
+            (r"CORP\jane", r"CORP\jane", true),
+            // What is hidden stands behind the part that can be shown.
+            (&long, &long[..MAX_ERROR_CHARS], false),
+        ] {
+            let mut a = deleting();
+            let op = Op::ApproveCsr {
+                name: name.into(),
+                uid: "u-1".into(),
+                approval: None,
+            };
+            a.confirm.as_mut().unwrap().op = op.clone();
+            type_text(&mut a, typed);
+            press(&mut a, KeyCode::Enter);
+            let sent: Vec<Op> = a.op_requests.drain(..).map(|r| r.op).collect();
+            let want = if sends { vec![op] } else { vec![] };
+            assert_eq!(sent, want, "{name:?} by {typed:?}");
+        }
     }
 
     #[test]

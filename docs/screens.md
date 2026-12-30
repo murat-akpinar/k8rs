@@ -2408,6 +2408,8 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | ClusterRoleBindings | `·` lab/limited gets what ClusterRole limited allows, in the whole cluster. · `·` group system:authenticated and 1 more get what ClusterRole system:public-info-viewer allows, in the whole cluster. · `·` Gives nothing to anyone: it names no account, user or group. | as RoleBindings |
 | Events | `◷` Warning · `·` Normal, each with the message as the sentence | Object, Reason, Count, Source |
 
+In the sentence and the facts of a binding, a character that is not seen in the name of an account, user, group or role is written out: `Users: helpdesk\u{200b}`. The ROLE column keeps the cleaned name.
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.
@@ -5276,6 +5278,8 @@ A context switch, a new login and quitting close every forward without a word, a
 ### Approve a CSR (`a`)
 
 The `$` line is `kubectl certificate approve <name>`, or `kubectl get csr` when the name has hidden characters or is too long to show, because it would read as the approval of another request (user, 2026-12-29). The same for a character that stays but is not noticed: a blank letter, a joiner or an accent of its own, a space other than U+0020, or a space at an end. **Added 2026-12-30 in an unattended run, user to review.**
+
+Such a character in the name of the request itself is written out in the title, in every sentence and in the box under the table: `Approve · CSR · good\u{200b}`. That text is what the user types to approve it; `good` alone does nothing (user, 2026-12-30). The table keeps the cleaned name. A request whose real name is the typed text `good\u{200b}` is shown as `good\\u{200b}`, and its `$` line is `kubectl get csr` too: its own name would read as that of the other request.
 
 In the Certificates report, on a pending request. **Changed 2026-12-29 in an unattended run, user to review:** the first drawing named the user who sent the request as the one the certificate is for. It is for the user and the groups in the request itself, which the sender chose. **The row `Asks for` was added 2026-12-29 in an unattended run, user to review.**
 

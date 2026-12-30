@@ -21,6 +21,7 @@ use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
 use super::services::{MAX_SELECTOR_LABELS, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, storage};
+use crate::audit::told_name;
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
 use crate::ui::{fit_text, format_age};
@@ -682,13 +683,13 @@ pub(super) fn role(rules: &[PolicyRule]) -> Summary {
 
 fn account_text(subject: &Subject) -> String {
     match subject.namespace.as_deref() {
-        Some(namespace) => format!("{namespace}/{}", subject.name),
-        None => subject.name.clone(),
+        Some(namespace) => format!("{}/{}", told_name(namespace), told_name(&subject.name)),
+        None => told_name(&subject.name),
     }
 }
 
 fn subject_text(subject: &Subject) -> String {
-    let name = &subject.name;
+    let name = told_name(&subject.name);
     match subject.kind.as_str() {
         "ServiceAccount" => account_text(subject),
         "User" => format!("user {name}"),
@@ -697,14 +698,10 @@ fn subject_text(subject: &Subject) -> String {
     }
 }
 
-pub(super) fn role_binding(
-    subjects: &[Subject],
-    given: &RoleRef,
-    role: &str,
-    reach: &str,
-) -> Summary {
+pub(super) fn role_binding(subjects: &[Subject], role: &RoleRef, reach: &str) -> Summary {
     let short = |text: &str| fit_text(&bounded(text), LIST_MAX);
-    let given = short(&format!("{} {}", given.kind, given.name));
+    let role_name = told_name(&role.name);
+    let given = short(&format!("{} {role_name}", role.kind));
     let gives = format!("what {given} allows, {reach}.");
     let text = match subjects {
         [] => "Gives nothing to anyone: it names no account, user or group.".into(),
@@ -721,11 +718,11 @@ pub(super) fn role_binding(
         let of_kind = subjects.iter().filter(|s| s.kind == kind).map(text);
         fact(label, &fact_text(&list(of_kind), "none"))
     };
-    let name = |s: &Subject| s.name.clone();
+    let name = |s: &Subject| told_name(&s.name);
     Summary {
         sentence: sentence(&text),
         facts: vec![
-            fact("Role", role),
+            fact("Role", &format!("{}/{role_name}", role.kind)),
             named("Service accounts", "ServiceAccount", account_text),
             named("Users", "User", name),
             named("Groups", "Group", name),

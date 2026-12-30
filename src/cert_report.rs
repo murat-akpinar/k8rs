@@ -2,11 +2,11 @@ use k8s_openapi::api::certificates::v1::CertificateSigningRequest;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::DynamicObject;
 
+use crate::audit::told_name;
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
 use crate::k8s::{
-    Mark, ShellCommand, Summary, bounded, is_ambiguous, items, named_command, plain, row_key,
-    text_at,
+    Mark, ShellCommand, Summary, bounded, items, named_command, plain, row_key, text_at,
 };
 use crate::ui::format_age;
 
@@ -26,6 +26,8 @@ pub enum CsrState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CsrRow {
     pub name: String,
+    // For the title of the box; the table has the cleaned name.
+    told: String,
     // As `TableRow.name_changed`: it could be the name of another request.
     pub name_changed: bool,
     pub uid: Option<String>,
@@ -94,9 +96,11 @@ pub fn csr_state(csr: &CertificateSigningRequest) -> (CsrState, String) {
 fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
     let (state, condition) = csr_state(csr);
     let own_name = csr.metadata.name.as_deref().unwrap_or_default();
+    let told = told_name(own_name);
     CsrRow {
-        name_changed: is_ambiguous(own_name),
+        name_changed: told != own_name,
         name: bounded(own_name),
+        told,
         uid: csr.metadata.uid.clone(),
         requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
         signer: bounded(&csr.spec.signer_name),
@@ -282,7 +286,10 @@ impl CertRow {
     }
 
     pub fn title(&self) -> String {
-        format!("{} · {}", self.source(), self.name())
+        match self {
+            CertRow::Csr(csr) => format!("{} · {}", self.source(), csr.told),
+            _ => format!("{} · {}", self.source(), self.name()),
+        }
     }
 
     pub fn key(&self) -> String {
@@ -508,6 +515,8 @@ mod tests {
             ("good", "kubectl describe csr good".to_owned()),
             ("good\u{200b}", "kubectl get csr".into()),
             ("good\u{1b}", "kubectl get csr".into()),
+            // Typed out by hand: it reads as the hidden one does on the screen.
+            (r"good\u{200b}", "kubectl get csr".into()),
             ("good\u{3164}", "kubectl get csr".into()),
             ("good\u{a0}", "kubectl get csr".into()),
             ("good ", "kubectl get csr".into()),
