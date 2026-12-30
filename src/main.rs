@@ -112,8 +112,8 @@ use crate::k8s::{
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
     connect, gateway_api, gateway_row, list_added, list_contexts, load, reconnect, row_of,
     scoped_api, slim, slim_certificate, slim_csr, slim_event, slim_event_saying_cut, slim_hpa,
-    slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service, stream_logs,
-    watch_kind, watch_with_relist,
+    slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service,
+    start_context, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::kubeconfigs::{Added, AddedFiles};
 use crate::marks::{Marks, MarksFile};
@@ -1993,13 +1993,16 @@ fn start(options: Options) -> Result<(), String> {
     }
     let runtime =
         Runtime::new().map_err(|err| format!("could not start the async runtime: {err}"))?;
-    let asked = options.context.as_deref().map(ContextId::from);
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    let added = AddedFiles::new(xdg.as_deref(), home.as_deref());
+    let asked = runtime
+        .block_on(start_context(options.context.as_deref(), &added))
+        .map_err(|err| err.message())?;
     let cluster = runtime
         .block_on(connect(asked.as_ref()))
         .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
-    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
-    let home = std::env::var("HOME").ok();
     let saved = saved_theme_path(xdg.as_deref(), home.as_deref());
     let marks = MarksFile::new(xdg.as_deref(), home.as_deref());
     let flavour = choose_flavour(options.flavour, saved.as_deref());
@@ -3578,7 +3581,10 @@ mod tests {
     fn without_an_own_kubeconfig_added_files_are_enough() {
         let missing = || {
             let looked_in = String::new();
-            Err(SetupError::NoKubeconfig { looked_in })
+            Err(SetupError::NoKubeconfig {
+                looked_in,
+                added: Vec::new(),
+            })
         };
         assert_eq!(own_contexts(missing(), true), Ok(Default::default()));
         let none = Err("no kubeconfig found".to_owned());
@@ -3943,6 +3949,7 @@ mod tests {
         assert!(!has_ops(&app));
         let failed = SetupError::NoKubeconfig {
             looked_in: String::new(),
+            added: Vec::new(),
         };
         on_connected(&mut app, &session, Err(failed));
         assert!(!has_ops(&app));
@@ -6248,6 +6255,7 @@ mod tests {
             old,
             Box::new(Err(SetupError::NoKubeconfig {
                 looked_in: String::new(),
+                added: Vec::new(),
             })),
         );
         apply_msg(&mut app, &session, failed);
@@ -6256,6 +6264,7 @@ mod tests {
             old + 1,
             Box::new(Err(SetupError::NoKubeconfig {
                 looked_in: String::new(),
+                added: Vec::new(),
             })),
         );
         apply_msg(&mut app, &session, failed);
@@ -6380,6 +6389,7 @@ mod tests {
             old + 1,
             Box::new(Err(SetupError::NoKubeconfig {
                 looked_in: String::new(),
+                added: Vec::new(),
             })),
         );
         apply_msg(&mut app, &session, failed);
@@ -6460,6 +6470,7 @@ mod tests {
     fn the_picker_error_is_one_line() {
         let none = SetupError::NoKubeconfig {
             looked_in: "~/.kube/config (missing)".into(),
+            added: Vec::new(),
         };
         assert!(none.message().contains('\n'));
         assert_eq!(picker_error(&none), "no kubeconfig found");
@@ -6524,6 +6535,7 @@ mod tests {
     fn a_failed_connection_reads_as_a_failure_without_the_kubeconfig_text() {
         let none = SetupError::NoKubeconfig {
             looked_in: "~/.kube/config (missing)".into(),
+            added: Vec::new(),
         };
         let failure = connect_failure(none);
         assert!(failure.text.starts_with("no kubeconfig found"));

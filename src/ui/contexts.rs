@@ -7,9 +7,9 @@ use ratatui::widgets::{Clear, HighlightSpacing, List, ListItem, ListState, Paddi
 use super::problems::wrap;
 use super::undo::cells;
 use super::{fit_start, fit_text, popup_block};
-use crate::app::{App, ContextName, ContextPicker, shown_file};
+use crate::app::{App, ContextName, ContextPicker};
 use crate::k8s::{ShellCommand, contexts_command};
-use crate::kubeconfigs::is_usable;
+use crate::kubeconfigs::{is_usable, shown_file};
 use crate::theme::Theme;
 
 const WIDTH: u16 = 46;

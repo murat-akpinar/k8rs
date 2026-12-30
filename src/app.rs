@@ -57,7 +57,7 @@ pub use confirm::{
 use contexts::contexts_key;
 pub use contexts::{
     ContextName, ContextPicker, Listed, OwnContexts, aim, open_contexts, place_name, renew_view,
-    reset_for_context, resume_view, shown_file,
+    reset_for_context, resume_view,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};

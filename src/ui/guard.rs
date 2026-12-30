@@ -6,7 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::problems::wrap;
 use super::undo::fit_start;
 use super::{fit_text, height, popup_block};
-use crate::app::{App, Ask, NamePrompt, hard_wrap, shown_file};
+use crate::app::{App, Ask, NamePrompt, hard_wrap};
+use crate::kubeconfigs::shown_file;
 use crate::theme::Theme;
 
 pub(super) const WIDTH: u16 = 72;

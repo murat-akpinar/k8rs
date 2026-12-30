@@ -18,6 +18,8 @@ use crate::ui::fit_text;
 pub enum SetupError {
     NoKubeconfig {
         looked_in: String,
+        // Lines that say why no added file can stand in, see `start_context`.
+        added: Vec<String>,
     },
     UnknownContext {
         name: String,
@@ -233,7 +235,7 @@ const MAX_FILE_NAME: usize = 255;
 
 // A kubeconfig put into `$KUBECONFIG` itself is split at its colons, and its token would be shown as
 // a missing file. In YAML a blank follows a colon, in JSON a quote stands before it.
-fn is_no_path(path: &Path) -> bool {
+pub fn is_no_path(path: &Path) -> bool {
     let text = path.as_os_str().as_encoded_bytes();
     let is_long = |name: &OsStr| name.len() > MAX_FILE_NAME;
     text.iter().any(|b| matches!(b, b'\n' | b'\r'))
@@ -243,13 +245,18 @@ fn is_no_path(path: &Path) -> bool {
         || path.iter().any(is_long)
 }
 
+// Asked only when none of the files has a context.
 pub fn looked_in(env: Option<&OsStr>, paths: &[PathBuf], home: Option<&Path>) -> String {
     if paths.iter().any(|p| is_no_path(p)) {
         return "$KUBECONFIG, which is not the path of a file (not shown, it may hold a secret)"
             .into();
     }
     let state = |p: &PathBuf| {
-        let found = if p.exists() { "found" } else { "missing" };
+        let found = if p.exists() {
+            "has no contexts"
+        } else {
+            "missing"
+        };
         format!("{} ({found})", shown_path(p, home))
     };
     let list = paths.iter().map(state).collect::<Vec<_>>().join(", ");
@@ -262,11 +269,15 @@ pub fn looked_in(env: Option<&OsStr>, paths: &[PathBuf], home: Option<&Path>) ->
 impl SetupError {
     pub fn message(&self) -> String {
         match self {
-            Self::NoKubeconfig { looked_in } => format!(
-                "no kubeconfig found\n\n  Looked in: {looked_in}\n  \
+            Self::NoKubeconfig { looked_in, added } => format!(
+                "no kubeconfig found\n\n  Looked in: {looked_in}\n  {}\
                  k8rs needs a kubeconfig to know which cluster to read.\n\n  \
                  For the local test cluster:  kind create cluster --name k8rs\n  \
-                 Check yourself:              kubectl config current-context"
+                 Check yourself:              kubectl config current-context",
+                added
+                    .iter()
+                    .map(|line| format!("{line}\n  "))
+                    .collect::<String>()
             ),
             Self::UnknownContext {
                 name,
@@ -430,6 +441,7 @@ mod tests {
     fn messages_name_what_is_missing_and_how_to_check() {
         let none = SetupError::NoKubeconfig {
             looked_in: "$KUBECONFIG (not set), ~/.kube/config (missing)".into(),
+            added: Vec::new(),
         };
         let text = none.message();
         assert!(text.starts_with("no kubeconfig found\n\n  Looked in: $KUBECONFIG (not set)"));

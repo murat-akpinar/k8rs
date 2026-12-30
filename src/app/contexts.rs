@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use ratatui::crossterm::event::KeyCode;
 
 use super::describe::resume_describe;
@@ -8,11 +6,10 @@ use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
-use crate::audit::told_name;
 use crate::k8s::{
-    AddedContexts, Clashes, ContextId, ShellCommand, bounded, contexts_command, hides_something,
-    is_ambiguous, path_end, tilde,
+    AddedContexts, Clashes, ContextId, ShellCommand, bounded, contexts_command, is_ambiguous,
 };
+use crate::kubeconfigs::{is_suspect, shown_file, told_file};
 
 const UNPRINTABLE: &str = "(unprintable name)";
 const HIDDEN: &str = "A line of the list";
@@ -70,10 +67,6 @@ pub fn place_name(id: &ContextId) -> String {
     }
 }
 
-pub fn shown_file(file: &Path) -> String {
-    path_end(&tilde(file, std::env::home_dir().as_deref()))
-}
-
 // The command with what takes it to the open context, when kubectl alone would not go there. A name
 // that could be read as another one goes into no command: the list of the contexts shows them all.
 // Nor does an empty one, which kubectl takes for none.
@@ -121,22 +114,6 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
     vec![row(String::new(), shown, Some(problem))]
 }
 
-// A kubeconfig or a key was perhaps written into the list. A line of a key can start with `/` too, so
-// then no line that leads to no contexts is shown.
-fn is_suspect(files: &[AddedContexts]) -> bool {
-    let is_path = |path: &Path| path.is_absolute() || path.starts_with("~");
-    !files.iter().all(|file| is_path(&file.path))
-}
-
-// What hides something is written out.
-fn told_file(file: &Path) -> String {
-    let raw = file.display().to_string();
-    match hides_something(&raw) {
-        true => path_end(&told_name(&raw)),
-        false => shown_file(file),
-    }
-}
-
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
 pub fn open_contexts(
     app: &mut App,
@@ -160,7 +137,7 @@ pub fn open_contexts(
         true => (list_problem, None),
         false => (None, list_problem),
     };
-    let is_suspect = is_suspect(&files);
+    let is_suspect = is_suspect(files.iter().map(|file| &file.path));
     let added = files.into_iter().flat_map(|file| rows_of(file, is_suspect));
     let names: Vec<ContextName> = own.chain(added).collect();
     let current = current.into();

@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::k8s::hides_something;
+use crate::audit::told_name;
+use crate::k8s::{hides_something, path_end, tilde};
 use crate::marks::{NamesFile, reason};
 use crate::theme::user_dir;
 
@@ -13,6 +14,9 @@ const MAX_FILES: usize = 50;
 const MAX_PATH_CHARS: usize = 400;
 // Follows the path in a sentence, as the reasons of `read_added` do.
 const UNUSABLE: &str = "is not a path that k8rs can use";
+
+// Ends the problem of a list that could not be read; of no use where nothing is listed.
+pub const NONE_LISTED: &str = ", so no added file is listed.";
 
 #[derive(Debug, PartialEq)]
 pub struct AddedFile {
@@ -46,8 +50,7 @@ impl AddedFiles {
             Ok(lines) => lines,
             Err(err) => {
                 let why = reason(&err);
-                let text =
-                    format!("{shown} could not be read ({why}), so no added file is listed.");
+                let text = format!("{shown} could not be read ({why}){NONE_LISTED}");
                 return Added {
                     files: Vec::new(),
                     problem: Some(text),
@@ -60,8 +63,11 @@ impl AddedFiles {
         let is_long = lines.len() > MAX_FILES;
         let problem =
             is_long.then(|| format!("Only the first {MAX_FILES} files of {shown} are read."));
-        let files = lines.into_iter().take(MAX_FILES);
-        let files = files.map(|path| AddedFile {
+        let mut lines = lines.into_iter();
+        let mut files: Vec<PathBuf> = lines.by_ref().take(MAX_FILES).collect();
+        // One more for `is_suspect`, which must not miss it; it is no path, so it is never read.
+        files.extend(lines.find(|path| is_no_path(path)));
+        let files = files.into_iter().map(|path| AddedFile {
             problem: (!is_usable(&path)).then(|| UNUSABLE.to_owned()),
             path,
         });
@@ -77,6 +83,29 @@ impl AddedFiles {
 pub fn is_usable(path: &Path) -> bool {
     let fits = |text: &str| text.chars().count() <= MAX_PATH_CHARS && !hides_something(text);
     path.is_absolute() && path.to_str().is_some_and(fits)
+}
+
+// A kubeconfig or a key was perhaps written into the list. A line of a key can start with `/` too, so
+// then no line that leads to no contexts is shown.
+pub fn is_suspect<'a>(mut paths: impl Iterator<Item = &'a PathBuf>) -> bool {
+    paths.any(|path| is_no_path(path))
+}
+
+fn is_no_path(path: &Path) -> bool {
+    !path.is_absolute() && !path.starts_with("~")
+}
+
+pub fn shown_file(file: &Path) -> String {
+    path_end(&tilde(file, std::env::home_dir().as_deref()))
+}
+
+// What hides something is written out.
+pub fn told_file(file: &Path) -> String {
+    let raw = file.display().to_string();
+    match hides_something(&raw) {
+        true => path_end(&told_name(&raw)),
+        false => shown_file(file),
+    }
 }
 // --- END FEATURE: added-files ---
 
@@ -177,6 +206,19 @@ mod tests {
         let text = added.problem.unwrap();
         assert!(text.starts_with("Only the first 50 files of "), "{text}");
         assert!(text.ends_with("/k8rs/kubeconfigs are read."), "{text}");
+    }
+
+    // Without it, a line of a key that starts with `/` would read as a missing file.
+    #[test]
+    fn a_long_list_keeps_a_line_that_shows_it_may_hold_a_secret() {
+        let dir = Scratch::new("long-key");
+        let lines = (0..50).map(|i| format!("/c/{i:02}.yaml\n"));
+        let list = lines.collect::<String>() + "/MadeUpKeyLine\nMadeUpKeyLine\nMadeUpKeyEnd\n";
+        let added = dir.read(list.as_bytes());
+        assert!(is_suspect(added.files.iter().map(|f| &f.path)));
+        assert_eq!(added.files.len(), 51);
+        assert!(added.files[50].problem.is_some());
+        assert!(added.problem.is_some());
     }
 
     #[test]

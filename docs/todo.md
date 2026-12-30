@@ -4684,7 +4684,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - A list problem and an own kubeconfig that is broken are both told when there is no context at all
   - Also changed: `open_contexts` takes `impl Into<ContextId>` as before instead of `&ContextId`, so the older tests keep their text
 
-- [ ] k8rs starts with only added files
+- [x] k8rs starts with only added files
   - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/main.rs`
   - Uses: `AddedFiles::read`, `read_added`, `ContextId`, `connect(Option<&ContextId>)`
   - Produces, `src/k8s.rs`: `start_context(flag: Option<&str>, added: &AddedFiles) -> Result<Option<ContextId>, SetupError>`; `start` gives its answer to `connect`:
@@ -4695,6 +4695,16 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Acceptance: failing tests first: the own kubeconfig wins; the first file is broken and the second starts; an own kubeconfig without contexts counts as none; no usable file gives the message with every added file and its reason; a list that cannot be read gives its own line in the message; `--context dev` with `dev` only in an added file is refused as today
   - Acceptance (live): `KUBECONFIG=/nonexistent` with a missing file and `b.yaml` in the list opens on `b.yaml`, protected; with an empty list it still ends with exit code 1 and today's text
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - An own kubeconfig without contexts reads `(has no contexts)` in `Looked in:`. The other way: `(found)`, under a title that says no kubeconfig was found
+    - A file whose current-context is missing, or is not in it, is passed over with that as its reason. The other way: start with its first context, which nobody chose
+    - When the list may hold a secret, no line of it is named, as in the picker. The other way: name each line as it is
+    - The files are read side by side, so a dead mount costs 2 s at most, also when an earlier file is usable. The other way: one after the other, 2 s for each dead one before the usable one
+    - A file that no client can be made from (its cluster or a certificate file is missing) is passed over too (code review). The box asked only for a current-context that is in it, but decision 026 says that a broken file never blocks the start. A login that kube cannot use (`auth-provider: azure`, an `exec` without a command) counts too. No login program runs for this check, so one whose program fails still ends the start. The other way: end with the error of that file
+    - An own kubeconfig that cannot be reached (no permission on its directory, a link to a drive that is not mounted), or a kubeconfig in `$KUBECONFIG` itself, is not taken for a missing one, and no added file starts (code review). The other way: start the added file, and another cluster opens without a word. `KUBECONFIG=/dev/null` counts as one without contexts
+    - Of a list of more than 50 lines, the first cut line that is no path stays as a row of its own, so the picker and the message still know that the list may hold a secret (security review). It is never read. The other way: a line of a key that starts with `/` is shown as a missing file
+    - An own kubeconfig from a pipe (`KUBECONFIG=<(…)`) is never looked into first, because it can be read only once: with added files too, `connect` reads it and says what is wrong. The other way: read it twice, and it no longer starts
+    - A list of more than 50 lines, none of them usable, gets a second line that says so. The other way: leave it out, and the 51st file is missed without a word
 
 - [ ] `D` in the context picker forgets an added file
   - Files: `src/kubeconfigs.rs`, `src/marks.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/main.rs`, `docs/MAP.md`
@@ -4756,6 +4766,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection
   - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else
+  - Also at the start with only added files: `check_client` (`src/k8s.rs`) makes a client from each file before one is chosen, so such a file holds up the start and the next one is never tried (code review, 2026-12-31). Acceptance there: a FIFO as `client-certificate` of the first added file, and the second one starts
   - Uses: `answer_within`, `ADDED_FILE_MAX_BYTES` (`src/k8s/setup.rs`)
   - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing keeps the sentence of `broken_credential` (`src/k8s.rs`)
   - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the field, never the path or the content (the path can be a key that was written in the wrong field, see the box above); `docs/screens.md` has the sentence

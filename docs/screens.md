@@ -6537,6 +6537,13 @@ k8rs: no kubeconfig found
   Check yourself:              kubectl config current-context
 ```
 
+**Added 2026-12-31 in an unattended run, user to review:**
+- The other reasons: `has no contexts`, `has no current-context`, `has a current-context that is not in it`, those of a file in the context picker, and what `connect` says when no client can be made from the file: `could not load context 'dev': …`. The next file is then tried.
+- An own kubeconfig that is there but has no contexts counts as none, and reads `$KUBECONFIG = /x (has no contexts)`. Without any added file its error is the one of a kubeconfig without a current-context.
+- When the list may hold a secret (a line starts with neither `/` nor `~/`), no file is named: `Added files: a line of the list (not shown, it may hold a secret)`.
+- Of a list that is too long a line of its own follows: `Only the first 50 files of ~/.config/k8rs/kubeconfigs are read.`
+- An own kubeconfig that is broken or cannot be reached (no permission, a link to a drive that is not mounted), or that stands in `$KUBECONFIG` itself, is told as before; no added file starts in its place.
+
 A kubeconfig that was put into `$KUBECONFIG` itself, instead of its path, is not repeated, because its token and key would be in the message. That is taken from a line break, a blank after a colon, a quote before one, or a name that is too long for a file:
 
 ```text

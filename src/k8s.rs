@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fmt::{self, Debug, Display, Formatter};
+use std::os::unix::fs::FileTypeExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::{DeserializeOwned, IgnoredAny};
 use k8s_openapi::serde_json::Deserializer;
 use kube::api::ListParams;
-use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::config::{AuthProviderConfig, KubeConfigOptions, Kubeconfig};
 use kube::core::{NamespaceResourceScope, Selector, SelectorExt};
 use kube::{Api, Client, Config, Resource};
 use ratatui::buffer::CellWidth;
@@ -22,9 +24,9 @@ use ratatui::text::Span;
 use tokio::task::JoinError;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
-use crate::kubeconfigs::AddedFile;
+use crate::kubeconfigs::{Added, AddedFile, AddedFiles, NONE_LISTED, is_suspect, told_file};
 use crate::login::{self, Gate};
-use crate::marks::reason;
+use crate::marks::{is_behind_broken_link, reason};
 use crate::rules::{Severity, pod_findings};
 
 mod access;
@@ -844,6 +846,8 @@ pub struct AddedContexts {
     pub names: Result<Vec<String>, String>,
 }
 
+const NO_CONTEXTS: &str = "has no contexts";
+
 pub fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
     list_files(files, setup::read_added)
 }
@@ -852,23 +856,34 @@ fn list_files(
     files: &[AddedFile],
     read: impl Fn(&Path) -> Result<Kubeconfig, String> + Sync,
 ) -> Vec<AddedContexts> {
-    let names = |file: &AddedFile| {
-        let problem = file.problem.clone().map_or(Ok(()), Err);
-        let names = context_names(&problem.and_then(|()| read(&file.path))?);
+    let names = |path: &Path| {
+        let names = context_names(&read(path)?);
         let is_empty = names.is_empty();
-        (!is_empty).then_some(names).ok_or("has no contexts".into())
+        (!is_empty).then_some(names).ok_or(NO_CONTEXTS.into())
     };
-    let names = &names;
+    let listed = read_each(files, names).into_iter();
+    let listed = listed.map(|(path, names)| AddedContexts { path, names });
+    listed.collect()
+}
+
+// What `read` gives for each file, or why there is nothing.
+fn read_each<T: Send>(
+    files: &[AddedFile],
+    read: impl Fn(&Path) -> Result<T, String> + Sync,
+) -> Vec<(PathBuf, Result<T, String>)> {
+    let answer = |file: &AddedFile| match &file.problem {
+        Some(problem) => Err(problem.clone()),
+        None => read(&file.path),
+    };
+    let answer = &answer;
     // Side by side: the wait is that of the slowest file, not of all together.
     thread::scope(|scope| {
-        let start = |file| thread::Builder::new().spawn_scoped(scope, move || names(file));
+        let start = |file| thread::Builder::new().spawn_scoped(scope, move || answer(file));
         let started: Vec<_> = files.iter().map(start).collect();
         let answers = started.into_iter().zip(files).map(|(thread, file)| {
             let answer = thread.ok().and_then(|thread| thread.join().ok());
-            AddedContexts {
-                path: file.path.clone(),
-                names: answer.unwrap_or_else(|| Err("could not be read".into())),
-            }
+            let answer = answer.unwrap_or_else(|| Err("could not be read".into()));
+            (file.path.clone(), answer)
         });
         answers.collect()
     })
@@ -881,14 +896,41 @@ struct ReadConfig {
     home: Option<PathBuf>,
 }
 
-fn read_config() -> Result<ReadConfig, SetupError> {
-    let env = std::env::var_os("KUBECONFIG");
-    let home = std::env::home_dir();
-    let paths = setup::kubeconfig_paths(env.as_deref(), home.as_deref());
-    if !paths.iter().any(|p| p.exists()) {
-        let looked_in = setup::looked_in(env.as_deref(), &paths, home.as_deref());
-        return Err(SetupError::NoKubeconfig { looked_in });
+// The user's own kubeconfig: where it is looked for.
+struct OwnFiles {
+    env: Option<OsString>,
+    home: Option<PathBuf>,
+}
+
+impl OwnFiles {
+    fn from_env() -> Self {
+        Self {
+            env: std::env::var_os("KUBECONFIG"),
+            home: std::env::home_dir(),
+        }
     }
+
+    fn paths(&self) -> Vec<PathBuf> {
+        setup::kubeconfig_paths(self.env.as_deref(), self.home.as_deref())
+    }
+
+    fn missing(&self, added: Vec<String>) -> SetupError {
+        let home = self.home.as_deref();
+        let looked_in = setup::looked_in(self.env.as_deref(), &self.paths(), home);
+        SetupError::NoKubeconfig { looked_in, added }
+    }
+}
+
+fn read_config() -> Result<ReadConfig, SetupError> {
+    read_own(&OwnFiles::from_env())
+}
+
+fn read_own(own: &OwnFiles) -> Result<ReadConfig, SetupError> {
+    let paths = own.paths();
+    if !paths.iter().any(|p| p.exists()) {
+        return Err(own.missing(Vec::new()));
+    }
+    let home = own.home.clone();
     let (kubeconfig, clashes) = setup::read_kubeconfig(&paths, home.as_deref())?;
     Ok(ReadConfig {
         kubeconfig,
@@ -896,6 +938,100 @@ fn read_config() -> Result<ReadConfig, SetupError> {
         paths,
         home,
     })
+}
+
+// The context to start with; `None` is the current one of the user's own kubeconfig, which `connect`
+// finds. An added file starts only without an own context (decision 026).
+pub async fn start_context(
+    flag: Option<&str>,
+    added: &AddedFiles,
+) -> Result<Option<ContextId>, SetupError> {
+    if let Some(name) = flag {
+        return Ok(Some(name.into()));
+    }
+    first_context(&OwnFiles::from_env(), &added.read()).await
+}
+
+// A pipe (`KUBECONFIG=<(…)`) can be read only once. One that cannot be reached is not a missing one:
+// another cluster would open without a word. Nor is a kubeconfig in the variable itself.
+fn is_for_connect(path: &Path) -> bool {
+    match path.metadata() {
+        Ok(meta) => meta.file_type().is_fifo(),
+        Err(_) => {
+            path.try_exists().is_err() || is_behind_broken_link(path) || setup::is_no_path(path)
+        }
+    }
+}
+
+async fn first_context(own: &OwnFiles, added: &Added) -> Result<Option<ContextId>, SetupError> {
+    if *added == Added::default() || own.paths().iter().any(|p| is_for_connect(p)) {
+        return Ok(None);
+    }
+    match read_own(own) {
+        Ok(read) if !read.kubeconfig.contexts.is_empty() => return Ok(None),
+        Ok(_) | Err(SetupError::NoKubeconfig { .. }) => {}
+        Err(err) => return Err(err),
+    }
+    let mut refused = Vec::new();
+    for (path, name) in read_each(&added.files, |path| start_name(&setup::read_added(path)?)) {
+        let reason = match name {
+            Ok(name) => {
+                let file = Some(path.clone());
+                let id = ContextId { file, name };
+                match check_client(&id).await {
+                    Ok(()) => return Ok(Some(id)),
+                    Err(err) => err.message(),
+                }
+            }
+            Err(reason) => reason,
+        };
+        refused.push((path, reason));
+    }
+    Err(own.missing(told_added(&refused, added.problem.as_deref())))
+}
+
+// Whether a client can be made from it. No login program runs: that of the chosen file does, once, in
+// `connect`.
+async fn check_client(id: &ContextId) -> Result<(), SetupError> {
+    let mut target = read_target(Some(id)).await?;
+    // The rest of a login is checked: one that kube cannot use starts no program.
+    let user = &mut target.config.auth_info;
+    user.exec = user.exec.take().filter(|exec| exec.command.is_none());
+    let runs = |p: &AuthProviderConfig| p.name == "gcp" && p.config.contains_key("cmd-path");
+    user.auth_provider = user.auth_provider.take().filter(|p| !runs(p));
+    build_cluster(target)?;
+    Ok(())
+}
+
+// The reason follows the path of the file, as those of `read_added` do.
+fn start_name(config: &Kubeconfig) -> Result<String, String> {
+    if config.contexts.is_empty() {
+        return Err(NO_CONTEXTS.into());
+    }
+    let current = config.current_context.as_ref();
+    let name = current.filter(|name| !name.is_empty());
+    let name = name.ok_or("has no current-context")?;
+    let is_there = config.contexts.iter().any(|c| c.name == *name);
+    let missing = "has a current-context that is not in it";
+    is_there.then(|| name.clone()).ok_or(missing.into())
+}
+
+// The lines of the message about the added files, which all are of no use here.
+fn told_added(refused: &[(PathBuf, String)], problem: Option<&str>) -> Vec<String> {
+    let is_suspect = is_suspect(refused.iter().map(|(path, _)| path));
+    let mut files: Vec<String> = refused
+        .iter()
+        .map(|(path, reason)| match is_suspect {
+            true => "a line of the list (not shown, it may hold a secret)".to_owned(),
+            false => format!("{} ({reason})", told_file(path)),
+        })
+        .collect();
+    files.dedup();
+    let unread = problem.and_then(|text| text.strip_suffix(NONE_LISTED));
+    files.extend(unread.map(str::to_owned));
+    let files = format!("Added files: {}", files.join(", "));
+    let cut = problem.filter(|_| unread.is_none()).map(str::to_owned);
+    [files].into_iter().chain(cut).collect()
 }
 
 // No merge, so no name in it can clash with one of another file.
@@ -1595,6 +1731,241 @@ pub(crate) mod tests {
             Ok(vec!["a".to_owned(), "b".to_owned()]),
         ];
         assert_eq!(names, expected);
+    }
+
+    fn own(paths: &[&Path]) -> OwnFiles {
+        OwnFiles {
+            env: Some(std::env::join_paths(paths).unwrap()),
+            home: None,
+        }
+    }
+
+    fn choose(own: &OwnFiles, added: &Added) -> Result<Option<ContextId>, SetupError> {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(first_context(own, added))
+    }
+
+    fn started(own: OwnFiles, files: Vec<kubeconfigs::AddedFile>) -> Option<ContextId> {
+        let added = Added {
+            files,
+            problem: None,
+        };
+        choose(&own, &added).unwrap_or_else(|err| panic!("{}", err.message()))
+    }
+
+    const NO_FILE: &str = "/nonexistent/k8rs";
+
+    #[test]
+    fn the_own_kubeconfig_starts_when_it_has_a_context() {
+        let text = admin_config("https://a:6443", "");
+        let file = AddedFile::new("start-added", &text);
+        let mine = AddedFile::new("start-own", &text);
+        assert_eq!(started(own(&[&mine.0]), vec![line(&file.0)]), None);
+        // `connect` says that it names no context to start with.
+        let mine = AddedFile::new(
+            "start-own-no-current",
+            &text.replace("current-context", "x"),
+        );
+        assert_eq!(started(own(&[&mine.0]), vec![line(&file.0)]), None);
+        let broken = AddedFile::new("start-own-broken", "users: s3cretvalue12345\n");
+        let added = Added {
+            files: vec![line(&file.0)],
+            problem: None,
+        };
+        let refused = choose(&own(&[&broken.0]), &added).err();
+        let text = refused.expect("a broken one is not none").message();
+        assert!(text.contains("not valid YAML"), "{text}");
+    }
+
+    #[test]
+    fn without_an_own_context_the_first_added_file_that_can_be_used_starts() {
+        let text = admin_config("https://a:6443", "");
+        let broken = AddedFile::new("start-1", "users: s3cretvalue12345\n");
+        let gone = AddedFile::new("start-2", &text.replace("- name: admin", "- name: dev"));
+        let good = AddedFile::new("start-3", &text);
+        let last = AddedFile::new("start-4", &text);
+        let empty = AddedFile::new("start-own-empty", "contexts: []\ncurrent-context: ''\n");
+        for mine in [Path::new(NO_FILE), &empty.0] {
+            let files = [&broken, &gone, &good, &last].map(|f| line(&f.0));
+            let expected = ContextId {
+                file: Some(good.0.clone()),
+                name: "admin".into(),
+            };
+            assert_eq!(started(own(&[mine]), files.into()), Some(expected));
+        }
+    }
+
+    #[test]
+    fn a_null_device_is_an_own_kubeconfig_without_contexts() {
+        let good = AddedFile::new("start-null", &admin_config("https://a:6443", ""));
+        let started = started(own(&[Path::new("/dev/null")]), vec![line(&good.0)]);
+        assert_eq!(started.and_then(|id| id.file), Some(good.0.clone()));
+    }
+
+    // Another cluster would open without a word.
+    #[test]
+    fn an_own_kubeconfig_that_cannot_be_reached_is_not_replaced() {
+        let text = admin_config("https://a:6443", "");
+        let good = AddedFile::new("start-reach", &text);
+        // A file in the place of a directory: an error also for root. A drive that is not mounted.
+        let link = good.0.with_file_name("link");
+        std::os::unix::fs::symlink("/nonexistent/usb", &link).unwrap();
+        for mine in [good.0.join("config"), link.clone(), link.join("config")] {
+            let started = started(own(&[&mine]), vec![line(&good.0)]);
+            assert_eq!(started, None, "{}", mine.display());
+        }
+    }
+
+    // `connect` says that it is not the path of a file.
+    #[test]
+    fn a_kubeconfig_in_the_variable_itself_is_not_replaced() {
+        let good = AddedFile::new("start-inline", &admin_config("https://a:6443", ""));
+        let own = OwnFiles {
+            env: Some("users:\n- name: u\n  user:\n    token: MadeUpToken\n".into()),
+            home: None,
+        };
+        assert_eq!(started(own, vec![line(&good.0)]), None);
+    }
+
+    #[test]
+    fn an_added_file_that_no_client_can_be_made_from_does_not_stop_the_next() {
+        let text = admin_config("https://a:6443", "");
+        let good = AddedFile::new("start-usable", &text);
+        let ran = good.0.with_file_name("ran");
+        let user = |entry: &str| text.replace("user: {}", &format!("user: {{{entry}}}"));
+        let cert = "client-certificate: /nonexistent/c, client-key: /nonexistent/k";
+        let bad = [
+            text.replace("- name: k\n", "- name: other\n"),
+            user(cert),
+            user("auth-provider: {name: azure, config: {}}"),
+            user("exec: {apiVersion: client.authentication.k8s.io/v1, interactiveMode: Never}"),
+            user(&format!(
+                "{cert}, exec: {{apiVersion: client.authentication.k8s.io/v1, command: touch, \
+                 args: ['{}'], interactiveMode: Never}}",
+                ran.display()
+            )),
+        ];
+        for text in bad {
+            assert!(text.contains("name: admin"), "{text}");
+            let bad = AddedFile::new("start-unusable", &text);
+            let files = || vec![line(&bad.0), line(&good.0)];
+            let id = started(own(&[Path::new(NO_FILE)]), files());
+            assert_eq!(id.and_then(|id| id.file), Some(good.0.clone()), "{text}");
+            let added = Added {
+                files: vec![line(&bad.0)],
+                problem: None,
+            };
+            let told = refused(Path::new(NO_FILE), &added);
+            let named = format!("Added files: {} (could not ", bad.0.display());
+            let others = ["(the file of ", "(authentication with "];
+            let others = others.map(|why| format!("Added files: {} {why}", bad.0.display()));
+            let is_named = told.contains(&named) || others.iter().any(|o| told.contains(o));
+            assert!(is_named, "{told}");
+        }
+        assert!(!ran.exists(), "a login program ran for a choice");
+    }
+
+    fn refused(mine: &Path, added: &Added) -> String {
+        choose(&own(&[mine]), added)
+            .expect_err("nothing to start with")
+            .message()
+    }
+
+    #[test]
+    fn when_no_added_file_can_be_used_each_is_named_with_its_reason() {
+        let text = admin_config("https://a:6443", "");
+        let file = |name: &str, text: &str| AddedFile::new(name, text);
+        let made = [
+            (
+                file("why-1", "users: s3cretvalue12345\n"),
+                "is not valid YAML",
+            ),
+            (file("why-2", "contexts: []\n"), "has no contexts"),
+            (
+                file(
+                    "why-3",
+                    &text.replace("current-context: admin", "current-context: ''"),
+                ),
+                "has no current-context",
+            ),
+            (
+                file("why-4", &text.replace("- name: admin", "- name: dev")),
+                "has a current-context that is not in it",
+            ),
+        ];
+        let mut files = vec![line("/nonexistent/c.yaml")];
+        files.extend(made.iter().map(|(f, _)| line(&f.0)));
+        files.push(kubeconfigs::AddedFile {
+            problem: Some("is not a path that k8rs can use".into()),
+            ..line("/c/a\x1b[2J.yaml")
+        });
+        let added = Added {
+            files,
+            problem: None,
+        };
+        let told = refused(Path::new(NO_FILE), &added);
+        let mut why = vec!["/nonexistent/c.yaml (is not there)".to_owned()];
+        why.extend(
+            made.iter()
+                .map(|(f, why)| format!("{} ({why})", f.0.display())),
+        );
+        why.push(r"/c/a\u{1b}[2J.yaml (is not a path that k8rs can use)".into());
+        let expected = format!(
+            "no kubeconfig found\n\n  Looked in: $KUBECONFIG = {NO_FILE} (missing)\n  \
+             Added files: {}\n  k8rs needs a kubeconfig to know which cluster to read.\n",
+            why.join(", ")
+        );
+        assert!(told.starts_with(&expected), "{told}\n---\n{expected}");
+    }
+
+    #[test]
+    fn an_own_kubeconfig_without_contexts_is_not_told_as_found() {
+        let empty = AddedFile::new("start-own-none", "contexts: []\n");
+        let added = Added {
+            files: vec![line("/nonexistent/c.yaml")],
+            problem: None,
+        };
+        let told = refused(&empty.0, &added);
+        let looked = format!("$KUBECONFIG = {} (has no contexts)\n", empty.0.display());
+        assert!(told.contains(&looked), "{told}");
+    }
+
+    // A key was pasted into the list: also its lines that start with `/` are not told.
+    #[test]
+    fn a_line_of_the_list_that_may_be_a_secret_is_not_told() {
+        let added = Added {
+            files: ["/MadeUpKeyLine", "MadeUpKeyLine"].map(line).into(),
+            problem: None,
+        };
+        let told = refused(Path::new(NO_FILE), &added);
+        let expected = "\n  Added files: a line of the list (not shown, it may hold a secret)\n";
+        assert!(told.contains(expected), "{told}");
+        assert!(!told.contains("MadeUp"), "{told}");
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_or_is_too_long_has_its_own_words() {
+        let list = "~/.config/k8rs/kubeconfigs";
+        let why = "could not be read (permission denied)";
+        let closed = Added {
+            files: Vec::new(),
+            problem: Some(format!("{list} {why}, so no added file is listed.")),
+        };
+        let told = refused(Path::new(NO_FILE), &closed);
+        assert!(
+            told.contains(&format!("\n  Added files: {list} {why}\n")),
+            "{told}"
+        );
+        let long = Added {
+            files: vec![line("/nonexistent/c.yaml")],
+            problem: Some(format!("Only the first 50 files of {list} are read.")),
+        };
+        let told = refused(Path::new(NO_FILE), &long);
+        let expected = format!(
+            "\n  Added files: /nonexistent/c.yaml (is not there)\n  \
+             Only the first 50 files of {list} are read.\n"
+        );
+        assert!(told.contains(&expected), "{told}");
     }
 
     #[test]

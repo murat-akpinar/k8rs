@@ -200,14 +200,15 @@ fn storable(context: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn is_broken(path: &Path) -> bool {
-    path.is_symlink() && !path.exists()
+// A link whose target is gone, a mount that is not up, is not a missing file.
+pub fn is_behind_broken_link(path: &Path) -> bool {
+    let is_broken = |path: &Path| path.is_symlink() && !path.exists();
+    path.ancestors().any(is_broken)
 }
 
 fn read_names(path: &Path) -> io::Result<BTreeSet<String>> {
     let meta = match fs::metadata(path) {
-        // A link whose target is gone, a mount that is not up, is not "no marks".
-        Err(err) if err.kind() == io::ErrorKind::NotFound && !path.ancestors().any(is_broken) => {
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !is_behind_broken_link(path) => {
             return Ok(BTreeSet::new());
         }
         meta => meta?,
