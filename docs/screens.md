@@ -2412,6 +2412,8 @@ In the sentence and the facts of a binding, a character that is not seen in the 
 
 The same in the title of the box, `lab/good\u{200b}`, and for the objects a rule of a role is limited to: `Allows get on pods named good\u{200b}.` The NAME column keeps the cleaned name.
 
+The same for the verbs, groups, resources and addresses of a rule, `Allows get on pods\u{200b}.`, and for the pull secrets of a ServiceAccount, `Pull secrets: regcred\u{200b}`. Only a `*` alone is put in words: `*\u{200b}` allows nothing more than its own name, so it reads `*\u{200b}`. A long list of pull secrets ends in `…`, as the other lists do.
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.

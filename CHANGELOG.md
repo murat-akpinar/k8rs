@@ -316,6 +316,7 @@
 - Name the budget in every sentence of a refused eviction
 - Write out hidden characters in the names of bindings and requests
 - Write out hidden characters in the names of roles and in their rules
+- Write out hidden characters in the rules of roles and in pull secrets
 
 ### Maintenance
 

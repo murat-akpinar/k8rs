@@ -4117,10 +4117,29 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for `resourceNames` and for the box title of a role and a binding; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] The verbs, groups, resources and URLs of a rule, and pull secrets, are told with what they hide
+- [x] The verbs, groups, resources and URLs of a rule, and pull secrets, are told with what they hide
   - Why: `rule_text`, `resource_text` and `url_text` (`src/k8s/summary.rs`) take them only through `bounded`, so a rule for `pods\u{200b}` reads `Allows get on pods.`, although it gives nothing on pods, and a verb `*\u{200b}` reads `*`. The same for `imagePullSecrets` in `service_account`: `Pull secrets: regcred` for `regcred\u{200b}`. The API server takes U+200B in all five (server dry-run on `kind-k8rs`, 2026-12-30). Found while doing the box above and by its code-review.
   - Uses: `told_name` (`src/audit.rs`), on the raw text and once only; `*` alone stays in words, and each text is still built only when `list` asks for it
   - Acceptance: a failing test first: rows in `no_sentence_tells_a_hidden_name_as_another` for a verb, a group, a resource, a URL and a pull secret; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] The Role fact of a binding is cut with a mark
+  - Why: `role_binding` (`src/k8s/summary.rs`) gives the fact `Role` the told name without `short` or `list`, so `fact` cuts it at 400 characters without `…`: a role of 388 `x` and `\u{200b}` ends as if nothing were hidden. Seen only where the value has 400 columns; the sentence above it has the mark. Found by the security review of the box above, read in the code.
+  - Uses: `short` in `role_binding`
+  - Acceptance: a failing test first: the fact of such a role ends in `…`; an ordinary role stays as it is
+  - security-reviewer
+
+- [ ] The target of an HPA and the volume of a claim are told with what they hide
+  - Why: the fact `Target` of an HPA (`src/k8s/hpas.rs`) and `Volume` of a PersistentVolumeClaim (`src/k8s/summary.rs`) take the name only through `bounded`, so an HPA for `web\u{200b}` reads `Deployment/web`. The API server takes U+200B in both; it refuses it in `serviceName` of a StatefulSet (server dry-run on `kind-k8rs`, 2026-12-30). Found by the code-review of the box about rules and pull secrets.
+  - Uses: `told_name` (`src/audit.rs`), on the raw name and once only; table cells keep the cleaned name
+  - First list the other references to an object that reach a sentence or a fact only through `bounded`, and try each with a server dry-run; those the API server takes belong to this box
+  - Acceptance: a failing test first: a row in `no_sentence_tells_a_hidden_name_as_another` for each; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] A rule cannot imitate the words for a wildcard
+  - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
+  - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
+  - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] A manual run whose answer comes late or not at all names its Job

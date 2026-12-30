@@ -314,6 +314,9 @@ mod tests {
             assert!(!text.contains('\x1b') && text.chars().count() < 1000);
         }
         let summary = format!("{:?}", row.summary);
-        assert!(!summary.contains("\\u{1b}") && summary.len() < 3000);
+        // The name says `\u{1b}` in letters, which `Debug` prints with two backslashes; a real escape
+        // has one.
+        let raw = summary.replace(r"\\u{1b}", "");
+        assert!(!raw.contains(r"\u{1b}") && summary.len() < 3000);
     }
 }

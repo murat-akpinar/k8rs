@@ -204,6 +204,10 @@ fn is_blank(c: char) -> bool {
 // Can be in a text without being noticed. More than `strip_control` drops: a letter without a cell
 // of its own, such as an accent or a joiner, is spelling on the screen.
 pub fn unseen(c: char) -> bool {
+    // Nearly every character of a name, and measuring its cell is slow.
+    if c == ' ' || c.is_ascii_graphic() {
+        return false;
+    }
     let no_cell = || c.encode_utf8(&mut [0; 4]).cell_width() == 0;
     (c.is_whitespace() && c != ' ') || is_blank(c) || no_cell()
 }

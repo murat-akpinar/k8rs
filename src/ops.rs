@@ -4677,18 +4677,29 @@ pub mod tests {
         told.join("\n")
     }
 
-    // The title of the box, the sentence and the facts of an object with one rule.
-    fn role_text<R: crate::k8s::KindRow>(name: &str, only: &str) -> String
+    // The title of the box, the sentence and the facts of an object with one rule, whose `field` is
+    // `value`.
+    fn role_text<R: crate::k8s::KindRow>(name: &str, field: &str, value: &str) -> String
     where
         R::Obj: DeserializeOwned,
     {
-        let role = json!({"metadata": {"name": name}, "rules": [{"apiGroups": [""],
-            "resources": ["pods"], "resourceNames": [only], "verbs": ["get"]}]});
+        let mut rule = json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]});
+        rule[field] = json!([value]);
+        let role = json!({"metadata": {"name": name}, "rules": [rule]});
         let row = crate::k8s::row_of::<R>(&k8s_openapi::serde_json::from_value(role).unwrap());
         let now = Timestamp::UNIX_EPOCH;
         let facts = row.summary.facts.iter().map(|f| f.value.text(now));
         let told = [row.title(), row.summary.sentence.text(now)];
         told.into_iter().chain(facts).collect::<Vec<_>>().join("\n")
+    }
+
+    fn pull_secret_text(name: &str) -> String {
+        let account = json!({"metadata": {"name": "a"}, "imagePullSecrets": [{"name": name}]});
+        let account = k8s_openapi::serde_json::from_value(account).unwrap();
+        let summary = crate::k8s::row_of::<crate::k8s::ServiceAccountRow>(&account).summary;
+        let facts = summary.facts.iter();
+        let told: Vec<String> = facts.map(|f| f.value.text(Timestamp::UNIX_EPOCH)).collect();
+        told.join("\n")
     }
 
     fn binding_title<R: crate::k8s::KindRow>(name: &str) -> String
@@ -4791,20 +4802,35 @@ pub mod tests {
             ("group of a ClusterRoleBinding", &|n| {
                 binding_text::<ClusterRoleBindingRow>("Group", n)
             }),
-            ("title of a Role", &|n| role_text::<RoleRow>(n, "other")),
+            ("title of a Role", &|n| {
+                role_text::<RoleRow>(n, "verbs", "get")
+            }),
             ("title of a ClusterRole", &|n| {
-                role_text::<ClusterRoleRow>(n, "other")
+                role_text::<ClusterRoleRow>(n, "verbs", "get")
             }),
             ("title of a RoleBinding", &binding_title::<RoleBindingRow>),
             ("title of a ClusterRoleBinding", &|n| {
                 binding_title::<ClusterRoleBindingRow>(n)
             }),
             ("object in a rule of a Role", &|n| {
-                role_text::<RoleRow>("other", n)
+                role_text::<RoleRow>("other", "resourceNames", n)
             }),
             ("object in a rule of a ClusterRole", &|n| {
-                role_text::<ClusterRoleRow>("other", n)
+                role_text::<ClusterRoleRow>("other", "resourceNames", n)
             }),
+            ("verb of a rule", &|n| {
+                role_text::<RoleRow>("other", "verbs", n)
+            }),
+            ("group of a rule", &|n| {
+                role_text::<RoleRow>("other", "apiGroups", n)
+            }),
+            ("resource of a rule", &|n| {
+                role_text::<RoleRow>("other", "resources", n)
+            }),
+            ("URL of a rule", &|n| {
+                role_text::<ClusterRoleRow>("other", "nonResourceURLs", n)
+            }),
+            ("pull secret of a ServiceAccount", &pull_secret_text),
         ];
         let wrong = |(_, tell): &&Field| {
             let (plain, hidden, typed) =

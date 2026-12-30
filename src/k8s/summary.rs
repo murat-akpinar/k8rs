@@ -567,7 +567,7 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
         "Pods that run as it get no API token, unless the pod asks for one."
     };
     let pull = obj.image_pull_secrets.iter().flatten();
-    let pull: Vec<String> = pull.map(|s| bounded(&s.name)).collect();
+    let pull = list(pull.map(|s| told_name(&s.name)));
     let secrets = match obj.secrets.as_ref().map_or(0, Vec::len) {
         0 => "none".into(),
         n => n.to_string(),
@@ -575,7 +575,7 @@ pub(super) fn service_account(obj: &ServiceAccount) -> Summary {
     Summary {
         sentence: sentence(text),
         facts: vec![
-            fact("Pull secrets", &fact_text(&pull.join(", "), "none")),
+            fact("Pull secrets", &fact_text(&pull, "none")),
             fact("Secrets", &secrets),
         ],
     }
@@ -620,19 +620,27 @@ fn resource_text(group: &str, resource: &str) -> String {
     }
 }
 
+// Distinct as told, too: long names can be cut to the same text.
+fn told_distinct(items: Option<&Vec<String>>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let told = distinct(items).into_iter().map(told_name);
+    told.filter(|name| seen.insert(name.clone())).collect()
+}
+
 // Groups and resources are made distinct first: repeated ones would multiply without end.
-// Each text is built only when asked for: `list` stops early, and one name can be very long.
+// Each text is built only when asked for: `list` stops early, and one name can be very long. That is
+// also why a name is told once here and not for every pair.
 fn resources(rule: &PolicyRule) -> impl Iterator<Item = String> {
-    let groups = distinct(rule.api_groups.as_ref());
-    let names = distinct(rule.resources.as_ref());
+    let groups = told_distinct(rule.api_groups.as_ref());
+    let names = told_distinct(rule.resources.as_ref());
     let pairs = 0..names.len() * groups.len();
-    pairs.map(move |i| resource_text(groups[i % groups.len()], names[i / groups.len()]))
+    pairs.map(move |i| resource_text(&groups[i % groups.len()], &names[i / groups.len()]))
 }
 
 fn url_text(url: &str) -> String {
     match url {
         "*" => "every URL".into(),
-        url => url.into(),
+        url => told_name(url),
     }
 }
 
@@ -645,7 +653,7 @@ fn rule_text(rule: &PolicyRule) -> String {
     let verbs = if rule.verbs.iter().any(|v| v == "*") {
         "every action".into()
     } else {
-        list(rule.verbs.iter().cloned())
+        list(rule.verbs.iter().map(|verb| told_name(verb)))
     };
     let what = fact_text(&list(targets(rule)), "nothing");
     match rule.resource_names.as_deref().unwrap_or_default() {
@@ -1271,6 +1279,20 @@ mod tests {
     }
 
     #[test]
+    fn a_star_with_a_hidden_character_is_no_wildcard() {
+        let of = |rule: Value| says::<ClusterRoleRow>(json!({"rules": [rule]}));
+        let star = "*\u{200b}";
+        assert_eq!(
+            of(rule(&[star], &["*", star, "pods/log\u{200b}"], &[star])),
+            r"Allows *\u{200b} on every resource in *\u{200b}, *\u{200b}.*\u{200b}, pods.*\u{200b}/log\u{200b}."
+        );
+        assert_eq!(
+            of(json!({"nonResourceURLs": [star], "verbs": ["get"]})),
+            r"Allows get on *\u{200b}."
+        );
+    }
+
+    #[test]
     fn a_cluster_role_names_the_urls_it_allows() {
         let of = |rules: Value| lines::<ClusterRoleRow>(json!({"rules": rules}));
         let urls = |urls: &[&str], verb: &str| json!({"nonResourceURLs": urls, "verbs": [verb]});
@@ -1403,6 +1425,24 @@ mod tests {
         assert!(blank.starts_with("Allows get on pods named"), "{blank}");
         let one = list(["x".repeat(5_000)].into_iter());
         assert!(one.chars().count() == LIST_MAX && one.ends_with('…'));
+    }
+
+    #[test]
+    fn names_that_are_cut_to_the_same_text_do_not_multiply() {
+        let many: Vec<String> = (0..50).map(|i| "x".repeat(400) + &i.to_string()).collect();
+        let rule = PolicyRule {
+            api_groups: Some(many.clone()),
+            resources: Some(many),
+            ..PolicyRule::default()
+        };
+        assert_eq!(resources(&rule).count(), 1);
+    }
+
+    #[test]
+    fn a_cut_list_of_pull_secrets_never_ends_in_a_name_without_what_it_hides() {
+        let secrets = json!([{"name": "x".repeat(391)}, {"name": "regcred\u{200b}"}]);
+        let told = lines::<ServiceAccountRow>(json!({"imagePullSecrets": secrets}));
+        assert!(told[1].ends_with('…'), "{}", told[1]);
     }
 
     #[test]
