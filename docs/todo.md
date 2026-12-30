@@ -4466,7 +4466,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: the user approved the drawings; the Keys table and the letters list name `A` and `D`
   - No red test: docs only
 
-- [ ] A context is known by its file and its name
+- [x] A context is known by its file and its name
   - Why: two files may hold the same context name (decision 026), and today everything is keyed by the raw name
   - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/ops.rs`, `src/shell.rs`, `src/forward.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/app/guard.rs`, `src/ui/confirm.rs`, `src/ui/forward.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `shown_name` (`src/app/contexts.rs`), `bounded`, `tilde`, `path_end`, `fit_start` (`src/ui/undo.rs`)

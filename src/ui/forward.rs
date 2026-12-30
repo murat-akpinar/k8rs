@@ -3,9 +3,9 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use super::confirm::{draw_dialog, marked_text, object_rows, sentence};
-use super::fit_text;
 use super::guard::{CURSOR, TEXT_ROOM, labelled_at};
-use crate::app::{App, Confirm, Field, OpenForward, PortInput, Stage, shown_name};
+use super::undo::fit_place;
+use crate::app::{App, Confirm, Field, OpenForward, PortInput, Stage};
 use crate::k8s::Mark;
 use crate::ops::Op;
 use crate::theme::Theme;
@@ -66,7 +66,7 @@ pub(super) fn lines(
         lines.extend(labelled_at(LABEL, "Then open", &[&address], t));
         lines.push(Line::default());
     }
-    let context = fit_text(&shown_name(&app.raw_context), TEXT_ROOM - LABEL);
+    let context = fit_place(&app.context_id(), TEXT_ROOM - LABEL);
     lines.extend(labelled_at(LABEL, "Context", &[&context], t));
     lines.push(Line::default());
     if c.is_running() {
@@ -273,7 +273,7 @@ mod tests {
             "Pod port    80 ",
             "8080▏",
             "Then open",
-            "Context     cc",
+            "Context     …cc",
             "esc cancel ─╯",
         ] {
             assert!(all.contains(part), "{part}: {all}");

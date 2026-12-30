@@ -27,6 +27,50 @@ impl From<anyhow::Error> for SetupError {
     }
 }
 
+// A context is its file and its raw name (decision 026). Without a file it is one of `$KUBECONFIG`
+// or `~/.kube/config`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContextId {
+    pub file: Option<PathBuf>,
+    pub name: String,
+}
+
+impl From<String> for ContextId {
+    fn from(name: String) -> Self {
+        Self { file: None, name }
+    }
+}
+
+impl From<&str> for ContextId {
+    fn from(name: &str) -> Self {
+        name.to_owned().into()
+    }
+}
+
+impl From<&ContextId> for ContextId {
+    fn from(id: &ContextId) -> Self {
+        id.clone()
+    }
+}
+
+impl ContextId {
+    // For the header: the file first, because the end is what a narrow screen cuts.
+    pub fn label(&self) -> String {
+        let name = bounded(&self.name);
+        match &self.file {
+            Some(file) => format!("{} · {name}", with_directory(file)),
+            None => name,
+        }
+    }
+}
+
+// `clusters/izmir.yaml`: many files are called `config`, and only the directory tells them apart.
+fn with_directory(file: &Path) -> String {
+    let directory = file.parent().and_then(Path::file_name);
+    let parts: PathBuf = directory.into_iter().chain(file.file_name()).collect();
+    bounded(&parts.display().to_string())
+}
+
 // --- START FEATURE: setup-errors ---
 // Same lookup as kubectl: every $KUBECONFIG entry, else ~/.kube/config. Only file existence is
 // checked here; the kubeconfig itself is read by kube.
@@ -160,6 +204,24 @@ mod tests {
             "~/.kube/config"
         );
         assert_eq!(tilde(Path::new("/etc/k\x1b[2Jc"), home), "/etc/k[2Jc");
+    }
+
+    #[test]
+    fn one_name_in_two_files_is_two_contexts_with_two_labels() {
+        let of = |file: &str, name: &str| ContextId {
+            file: Some(file.into()),
+            name: name.into(),
+        };
+        let ankara = of("/home/me/ankara/config", "admin");
+        let izmir = of("/home/me/izmir/config", "admin");
+        assert_ne!(ankara, izmir);
+        assert_ne!(ankara, "admin".into());
+        assert_eq!(ankara.label(), "ankara/config · admin");
+        assert_eq!(izmir.label(), "izmir/config · admin");
+        assert_eq!(of("/config", "admin").label(), "config · admin");
+        let hidden = of("/a\x1b[2J/b\nc", "d\x1bev");
+        assert_eq!(hidden.label(), "a[2J/bc · dev");
+        assert_eq!(ContextId::from("d\x1bev").label(), "dev");
     }
 
     #[test]

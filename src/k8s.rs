@@ -88,8 +88,8 @@ pub use reports::{
     certificate_api, slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
-pub use setup::SetupError;
 pub(crate) use setup::tilde;
+pub use setup::{ContextId, SetupError};
 pub(crate) use storage::raw_class;
 pub use storage::{BETA_CLASS, PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
@@ -109,7 +109,7 @@ pub struct Cluster {
     pub client: Client,
     pub watch_client: Client,
     pub shell_client: Client,
-    pub context: String,
+    pub context: ContextId,
     pub server: String,
     pub namespace: String,
     pub certs: Vec<KubeCert>,
@@ -882,7 +882,7 @@ fn build_cluster(target: Target) -> Result<Cluster> {
         watch_client: client(watch_config)?,
         shell_client: client(shell_config)?,
         name_clash: target.name_clash,
-        context: target.context,
+        context: target.context.into(),
         server: target.server,
         namespace,
         certs,
@@ -1024,7 +1024,7 @@ async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     });
     let (k8s_version, created) = fetched?;
     Ok(Overview {
-        context: bounded(&cluster.context),
+        context: cluster.context.label(),
         server: strip_control(&cluster.server),
         k8s_version,
         counts: Counts::default(),

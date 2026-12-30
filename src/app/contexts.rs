@@ -6,14 +6,14 @@ use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
-use crate::k8s::{Clashes, bounded};
+use crate::k8s::{Clashes, ContextId, bounded, path_end, tilde};
 
 const UNPRINTABLE: &str = "(unprintable name)";
 
-// `raw` is what `connect` matches; `shown` is the only copy that is ever drawn or compared with
+// `id` is what `connect` matches; `shown` is the only copy that is ever drawn or compared with
 // `App.context`.
 pub struct ContextName {
-    pub raw: String,
+    pub id: ContextId,
     pub shown: String,
     // Why it may not be the context the user means (decision 015).
     pub warnings: Vec<String>,
@@ -23,7 +23,7 @@ pub struct ContextName {
 pub struct ContextPicker {
     pub names: Vec<ContextName>,
     pub at: usize,
-    // The row of the context the session is on (matched by raw name); `⏎` on it changes nothing.
+    // The row of the context the session is on (matched by its id); `⏎` on it changes nothing.
     pub current: Option<usize>,
     pub error: Option<String>,
 }
@@ -35,8 +35,24 @@ pub fn shown_name(raw: &str) -> String {
         .unwrap_or_else(|| UNPRINTABLE.to_owned())
 }
 
+// The same with the file, where two contexts have to be told apart by more than the name.
+pub fn place_name(id: &ContextId) -> String {
+    let name = shown_name(&id.name);
+    match &id.file {
+        Some(file) => {
+            let home = std::env::home_dir();
+            format!("{name} · {}", path_end(&tilde(file, home.as_deref())))
+        }
+        None => name,
+    }
+}
+
 // The picker opens on the current context, so `x` then `Enter` changes nothing.
-pub fn open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>, current: &str) {
+pub fn open_contexts(
+    app: &mut App,
+    read: Result<(Vec<String>, Clashes), String>,
+    current: impl Into<ContextId>,
+) {
     let ((names, clashes), error) = match read {
         Ok(read) => (read, None),
         Err(text) => (Default::default(), Some(text)),
@@ -46,10 +62,11 @@ pub fn open_contexts(app: &mut App, read: Result<(Vec<String>, Clashes), String>
         .map(|raw| ContextName {
             shown: shown_name(&raw),
             warnings: clashes.get(&raw).cloned().unwrap_or_default(),
-            raw,
+            id: raw.into(),
         })
         .collect();
-    let current = names.iter().position(|n| n.raw == current);
+    let current = current.into();
+    let current = names.iter().position(|n| n.id == current);
     let at = current.unwrap_or(0);
     app.contexts_loading = false;
     app.contexts = Some(ContextPicker {
@@ -73,7 +90,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('p') => mark_key(app),
         KeyCode::Enter => {
             let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));
-            app.switch_request = chosen.map(|n| n.raw.clone());
+            app.switch_request = chosen.map(|n| n.id.clone());
             app.contexts = None;
         }
         _ => {}
@@ -87,7 +104,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
 // Not kept: `timer_pending`. A retry timer already sleeping carries the old epoch and is dropped
 // on arrival, so the flag would stay set with no timer behind it.
 // Every later box that adds a store or a watch adds it to the reset test.
-pub fn reset_for_context(app: &mut App, raw_context: String) {
+pub fn reset_for_context(app: &mut App, context: ContextId) {
     let resources = Resources {
         id: app.resources.id + 1,
         ..Resources::default()
@@ -109,7 +126,7 @@ pub fn reset_for_context(app: &mut App, raw_context: String) {
         confirm_ids: app.confirm_ids,
         resources,
         reports,
-        ..App::new(app.theme, raw_context, String::new())
+        ..App::new(app.theme, context, String::new())
     };
 }
 // --- END FEATURE: context-reset ---

@@ -10,7 +10,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::sleep;
 
-use crate::k8s::{Mark, bounded_message};
+use crate::k8s::{ContextId, Mark, bounded_message};
 use crate::ops::{Op, Ops, no_line};
 
 const BUFFER: usize = 16 * 1024;
@@ -103,7 +103,7 @@ impl Forward {
     }
 
     // As the kubeconfig names it, not cleaned.
-    pub fn context(&self) -> &str {
+    pub fn context(&self) -> &ContextId {
         self.ops.context()
     }
 

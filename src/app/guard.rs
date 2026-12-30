@@ -124,7 +124,7 @@ pub fn give_ops_at(app: &mut App, runtime: &tokio::runtime::Runtime, url: &str, 
         created: None,
         certs: vec![],
     });
-    app.ops = Some(Arc::new(Ops::new(String::new(), client, audit)));
+    app.ops = Some(Arc::new(Ops::new(Default::default(), client, audit)));
 }
 
 #[cfg(test)]
@@ -180,17 +180,17 @@ pub fn mark_key(app: &mut App) {
     if app.marks.unread.is_some() {
         return;
     }
-    if app.marks.covers(&name.raw) {
+    if app.marks.covers(&name.id.name) {
         app.name_prompt = Some(NamePrompt {
             ask: Ask::RemoveMark,
-            raw: name.raw.clone(),
+            raw: name.id.name.clone(),
             shown: name.shown.clone(),
             name_clash: !name.warnings.is_empty(),
             typed: String::new(),
         });
     } else {
         app.mark_request = Some(MarkRequest {
-            context: name.raw.clone(),
+            context: name.id.name.clone(),
             protect: true,
         });
     }

@@ -4,7 +4,8 @@ use ratatui::text::{Line, Span};
 use super::fit_text;
 use super::guard::{LABEL, TEXT_ROOM, labelled};
 use super::problems::wrap;
-use crate::app::hard_wrap;
+use crate::app::{hard_wrap, place_name};
+use crate::k8s::ContextId;
 use crate::owner::Before;
 use crate::theme::Theme;
 use crate::undo::{GoBack, Image};
@@ -36,6 +37,20 @@ pub fn fit_start(text: &str, room: usize) -> String {
         from -= part.len();
     }
     format!("…{}", &text[from..])
+}
+
+// `place_name` in one row. Name and path each keep their end: one file holds several contexts, and one
+// name is in several files.
+pub fn fit_place(id: &ContextId, room: usize) -> String {
+    const JOIN: &str = " · ";
+    let place = place_name(id);
+    let Some((name, path)) = id.file.as_ref().and_then(|_| place.rsplit_once(JOIN)) else {
+        return fit_start(&place, room);
+    };
+    let room = room.saturating_sub(cells(JOIN));
+    let path = fit_start(path, room - cells(name).min(room / 3));
+    let name = fit_start(name, room - cells(&path));
+    format!("{name}{JOIN}{path}")
 }
 
 pub(super) fn cells(text: &str) -> usize {

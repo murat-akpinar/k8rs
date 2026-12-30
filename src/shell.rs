@@ -14,7 +14,7 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
-use crate::k8s::{Mark, bounded, bounded_message};
+use crate::k8s::{ContextId, Mark, bounded, bounded_message};
 use crate::ops::{Op, Ops, no_line};
 
 const BUFFER: usize = 8 * 1024;
@@ -148,7 +148,7 @@ impl Shell {
     }
 
     // As the kubeconfig names it, not cleaned.
-    pub fn context(&self) -> &str {
+    pub fn context(&self) -> &ContextId {
         self.ops.context()
     }
 

@@ -735,7 +735,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     fn app() -> App {
-        App::new(theme(Flavour::Mocha, true), String::new(), String::new())
+        App::new(theme(Flavour::Mocha, true), "".into(), String::new())
     }
 
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {

@@ -88,10 +88,10 @@ use crate::app::{
     apply_jobs, apply_kind, apply_load_failure, apply_loaded, apply_log, apply_mark_change,
     apply_marks, apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing,
     apply_version, apply_yaml, cancel_confirm, connect_ops, copy_told, forward_failed,
-    forward_over, handle_key, handle_paste, open_contexts, ops_for, refresh_follow,
+    forward_over, handle_key, handle_paste, open_contexts, ops_for, place_name, refresh_follow,
     refresh_forwards, refresh_owner, refresh_problems, refresh_reports, renew_view,
     reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status, say,
-    shell_over, shown_name, wake_in, wants_retry, wants_version_retry, writes_off,
+    shell_over, wake_in, wants_retry, wants_version_retry, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, MarkRequest, edit_over, edit_refused, give_back, lose_login,
@@ -105,7 +105,7 @@ use crate::forward::{End as ForwardEnd, Forward};
 use crate::k8s::{API_TIMEOUT, Mark, bounded, message_text, read_version_again};
 use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
-    CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
+    ContextId, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
     IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, LogSpec,
     NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
     ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
@@ -269,9 +269,9 @@ enum Msg {
 }
 
 struct Session {
-    // The raw name of the context being connected to or connected: what a retry connects to.
+    // The context being connected to or connected: what a retry connects to.
     // `App.context` is the cleaned copy for the screen and cannot be matched by `connect`.
-    target: RefCell<String>,
+    target: RefCell<ContextId>,
     runtime: Runtime,
     cluster: RefCell<Arc<Cluster>>,
     // Grows with every context switch; see `Msg`.
@@ -317,8 +317,7 @@ struct Session {
 
 struct ForwardTask {
     id: u64,
-    // As the kubeconfig names it.
-    context: String,
+    context: ContextId,
     stop: watch::Sender<Option<ForwardEnd>>,
     // Gives what to say on leaving: only that the audit log took no line.
     handle: JoinHandle<Option<String>>,
@@ -330,8 +329,8 @@ type ForwardTasks = Mutex<Vec<ForwardTask>>;
 struct OpTask {
     id: u64,
     step: Step,
-    // With the context it is for, as `App.raw_context` names it.
-    asked: (Op, String),
+    // With the context it is for.
+    asked: (Op, ContextId),
     handle: JoinHandle<Option<String>>,
     // Closes when this step is over; the next one waits for it.
     over: Option<oneshot::Receiver<()>>,
@@ -819,7 +818,7 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     };
     let (cluster, left) = (session.cluster(), session.left_dialog.clone());
     let before = turn_after(session, step);
-    let (tx, asked) = (session.tx.clone(), (op.clone(), app.raw_context.clone()));
+    let (tx, asked) = (session.tx.clone(), (op.clone(), app.context_id()));
     let (halt, halted) = watch::channel(Halt::Go);
     let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
@@ -936,7 +935,7 @@ fn serve_forward(
     id: u64,
     (tasks, left, tx): (&ForwardTasks, &AtomicU64, &mpsc::Sender<Msg>),
 ) -> Option<watch::Sender<Option<ForwardEnd>>> {
-    let context = forward.context().to_owned();
+    let context = forward.context().clone();
     // Held until the forward is in the list, so leaving the context or k8rs meanwhile misses none.
     let mut tasks = lock(tasks);
     let opened = OpAnswer::Sent(Ok(ops::Outcome::done()));
@@ -1209,16 +1208,16 @@ fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
 // end.
 fn say_late(app: &mut App, task: &OpTask) {
     if let Some(Some((mark, text))) = &task.answered {
-        let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
+        let context = ui::fit_place(&task.asked.1, LATE_CONTEXT_MAX);
         say(app, *mark, &format!("In {context}: {text}"));
     }
 }
 
 // What goes before a line about a write on leaving k8rs: nothing when its context is still open.
 // The name is whole, because two clusters may differ only at its start.
-fn place_of(session: &Session, id: u64, raw_context: &str) -> String {
+fn place_of(session: &Session, id: u64, context: &ContextId) -> String {
     if is_left(session, id) {
-        format!("In {}: ", shown_name(raw_context))
+        format!("In {}: ", place_name(context))
     } else {
         String::new()
     }
@@ -1729,12 +1728,13 @@ fn stop_watchers(session: &Session) {
 // --- START FEATURE: switch-context ---
 // Order matters: the epoch moves first so nothing of the old context is applied after the reset,
 // then every watch stops, then the state is cleared, and only then does the new connection start.
-fn switch_context(app: &mut App, session: &Session, name: String) {
-    leave_context(app, session, &name);
-    begin_connect(session, name);
+fn switch_context(app: &mut App, session: &Session, context: ContextId) {
+    leave_context(app, session, &context);
+    begin_connect(session, context);
 }
 
-fn leave_context(app: &mut App, session: &Session, name: &str) {
+fn leave_context(app: &mut App, session: &Session, next: impl Into<ContextId>) {
+    let next = next.into();
     // The reset drops the requests and the `Ops` that would log a cancel.
     cancel_confirm(app);
     start_ops(app, session);
@@ -1754,8 +1754,8 @@ fn leave_context(app: &mut App, session: &Session, name: &str) {
     stop_reports(session);
     stop_version(session);
     stop_watchers(session);
-    *session.target.borrow_mut() = name.to_owned();
-    reset_for_context(app, name.to_owned());
+    *session.target.borrow_mut() = next.clone();
+    reset_for_context(app, next);
     let tasks = session.op_tasks.borrow();
     tasks.iter().for_each(|task| say_late(app, task));
 }
@@ -1766,14 +1766,14 @@ fn stop_connect(session: &Session) {
     }
 }
 
-fn begin_connect(session: &Session, context: String) {
+fn begin_connect(session: &Session, context: ContextId) {
     stop_connect(session);
     let (tx, epoch) = (session.tx.clone(), session.epoch.get());
     let handle = session.runtime.spawn(async move {
         let waits = || {
             let _ = tx.send(Msg::LoginWait(epoch));
         };
-        let result = reconnect(&context, waits).await;
+        let result = reconnect(&context.name, waits).await;
         let _ = tx.send(Msg::Connected(epoch, Box::new(result)));
     });
     *session.connect_task.borrow_mut() = Some(handle);
@@ -1794,7 +1794,7 @@ fn attempt(connected: bool) -> Attempt {
     }
 }
 
-fn retry_target(session: &Session) -> String {
+fn retry_target(session: &Session) -> ContextId {
     session.target.borrow().clone()
 }
 
@@ -2643,7 +2643,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         }
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
         Msg::Contexts(read) if app.contexts_loading => {
-            open_contexts(app, read, &session.target.borrow());
+            open_contexts(app, read, &*session.target.borrow());
         }
         Msg::Marks(marks) => apply_marks(app, marks),
         Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
@@ -2703,8 +2703,8 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     refresh_follow(app);
     refresh_forwards(app);
     refresh_reports(app);
-    if let Some(name) = app.switch_request.take() {
-        switch_context(app, session, name);
+    if let Some(context) = app.switch_request.take() {
+        switch_context(app, session, context);
     }
     end_left_shells(session);
     if wants_retry(app, false) {
@@ -3066,7 +3066,7 @@ mod tests {
             client: client.clone(),
             shell_client: client.clone(),
             watch_client: client,
-            context: String::new(),
+            context: ContextId::default(),
             server: String::new(),
             namespace: String::new(),
             certs: Vec::new(),
@@ -3074,7 +3074,7 @@ mod tests {
             login: None,
         };
         Session {
-            target: RefCell::new(String::new()),
+            target: RefCell::default(),
             runtime,
             cluster: RefCell::new(Arc::new(cluster)),
             epoch: Cell::new(0),
@@ -3109,7 +3109,7 @@ mod tests {
             client: client.clone(),
             shell_client: client.clone(),
             watch_client: client,
-            context: String::new(),
+            context: ContextId::default(),
             server: String::new(),
             namespace: String::new(),
             certs: Vec::new(),
@@ -3180,7 +3180,7 @@ mod tests {
         let mut to = cluster(&session, false);
         (to.client, to.watch_client) = (client.clone(), client);
         session.cluster.replace(Arc::new(to));
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         let pod = k8s::pod_of(containers);
         app.tab = app::Tab::Pods;
         app.pods = vec![k8s::PodRow::from(&pod)];
@@ -3506,7 +3506,7 @@ mod tests {
 
     #[test]
     fn a_stuck_kubeconfig_read_leaves_q_and_ctrl_c_working() {
-        let mut pending = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut pending = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         handle_key(
             &mut pending,
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
@@ -3523,7 +3523,7 @@ mod tests {
             key(KeyCode::Char('q'), KeyModifiers::NONE),
             key(KeyCode::Char('c'), KeyModifiers::CONTROL),
         ] {
-            let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+            let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
             app.contexts_loading = true;
             apply_msg(&mut app, &session(), msg);
             assert!(app.quit);
@@ -3553,7 +3553,7 @@ mod tests {
 
     #[test]
     fn a_name_clash_follows_the_connected_context_and_leaving_it_clears_it() {
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         let session = session();
         let (clashing, plain) = (cluster(&session, true), cluster(&session, false));
         on_connected(&mut app, &session, Ok(clashing));
@@ -3623,7 +3623,7 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
             );
         };
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         let dir = std::env::temp_dir().join(format!("k8rs-leave-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let long = Duration::from_secs(5);
@@ -3854,7 +3854,7 @@ mod tests {
 
     #[test]
     fn stop_ends_the_event_loop() {
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         assert!(!app.quit);
         apply_msg(&mut app, &session(), Msg::Stop);
         assert!(app.quit);
@@ -3931,7 +3931,7 @@ mod tests {
     #[test]
     fn the_kind_watch_runs_only_while_the_resources_tab_is_open() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         app.resources.id = 1;
         let handle = session.runtime.spawn(std::future::pending::<()>());
         *session.kind_task.borrow_mut() = Some((1, handle));
@@ -3946,7 +3946,7 @@ mod tests {
     #[test]
     fn the_report_watches_run_only_while_the_analysis_tab_is_open() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         apply_msg(
             &mut app,
             &session,
@@ -3990,7 +3990,7 @@ mod tests {
     #[test]
     fn a_pod_describe_also_watches_policies_and_esc_stops_every_watch() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         let pod: Pod =
             k8s_openapi::serde_json::from_str(include_str!("../tests/fixtures/pods/web.json"))
                 .unwrap();
@@ -4044,7 +4044,7 @@ mod tests {
         let real = session.runtime.block_on(connect(Some(&context)));
         *session.cluster.borrow_mut() =
             Arc::new(real.unwrap_or_else(|e| panic!("{}", e.message())));
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         apply_msg(
             &mut app,
             &session,
@@ -4911,7 +4911,8 @@ mod tests {
     #[test]
     fn a_long_context_name_leaves_room_for_the_answer_and_brings_no_control_character() {
         let (session, mut app) = restarting();
-        session.op_tasks.borrow_mut()[0].asked.1 = format!("{}\u{1b}[31m/prod", "b".repeat(200));
+        session.op_tasks.borrow_mut()[0].asked.1 =
+            format!("{}\u{1b}[31m/prod", "b".repeat(200)).into();
         leave_context(&mut app, &session, "other");
         let refused = Msg::Op(1, Box::new(answer(false, "Not done.")));
         apply_msg(&mut app, &session, refused);
@@ -4922,6 +4923,69 @@ mod tests {
         let end = "/prod: the restart of lab/web: Not done.";
         assert!(text.ends_with(end), "{text}");
         assert!(text.chars().count() < 70, "{text}");
+    }
+
+    fn of_file(file: &str, name: &str) -> ContextId {
+        ContextId {
+            file: Some(file.into()),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_write_and_a_retry_keep_the_file_of_their_context() {
+        let (session, mut app) = (session(), with_writes_on(Marks::of(&[])));
+        let izmir = of_file("/izmir/config", "admin");
+        leave_context(&mut app, &session, &izmir);
+        assert_eq!(retry_target(&session), izmir);
+        give_ops(&mut app);
+        begin_op(&app, &session, restart_web(1, Step::Cancel));
+        assert_eq!(session.op_tasks.borrow()[0].asked.1, izmir);
+    }
+
+    #[test]
+    fn a_late_answer_names_the_file_of_its_context() {
+        let (session, mut app) = restarting();
+        session.op_tasks.borrow_mut()[0].asked.1 = of_file("/izmir/config", "admin");
+        leave_context(&mut app, &session, of_file("/ankara/config", "admin"));
+        let refused = Msg::Op(1, Box::new(answer(false, "Not done.")));
+        apply_msg(&mut app, &session, refused);
+        let says = "In admin · /izmir/config: the restart of lab/web: Not done.";
+        assert_eq!(told(&app), Some((Some(Mark::Error), says)));
+    }
+
+    #[test]
+    fn a_late_answer_tells_both_two_names_of_one_file_and_two_files_of_one_name_apart() {
+        let deep = "/srv/clusters/production/izmir.yaml";
+        let long = "kubernetes-admin@kubernetes";
+        for (file, name, says) in [
+            (deep, "prod", "In prod · …ction/izmir.yaml: "),
+            (deep, "dev", "In dev · …uction/izmir.yaml: "),
+            ("/srv/ankara/config", long, "In …rnetes · …ankara/config: "),
+            ("/srv/izmir/config", long, "In …rnetes · …/izmir/config: "),
+        ] {
+            let (session, mut app) = restarting();
+            session.op_tasks.borrow_mut()[0].asked.1 = of_file(file, name);
+            leave_context(&mut app, &session, "other");
+            let refused = Msg::Op(1, Box::new(answer(false, "Not done.")));
+            apply_msg(&mut app, &session, refused);
+            let text = app.status.unwrap().text;
+            assert_eq!(text, format!("{says}the restart of lab/web: Not done."));
+        }
+    }
+
+    #[test]
+    fn one_name_in_two_files_is_told_apart_on_leaving() {
+        let session = session();
+        for file in ["/ankara/config", "/izmir/config"] {
+            running(&session, Step::Cancel, async { Some("disk full".into()) });
+            session.op_tasks.borrow_mut().last_mut().unwrap().asked.1 = of_file(file, "admin");
+        }
+        session.left_dialog.store(1, Ordering::SeqCst);
+        let told = finish_op(&session, Duration::from_secs(5));
+        let says = "In admin · /ankara/config: the audit log has no line for the cancel: disk full\n\
+            In admin · /izmir/config: the audit log has no line for the cancel: disk full";
+        assert_eq!(told.as_deref(), Some(says));
     }
 
     // It was read in the same batch as the key or the login that left the context.
@@ -5393,7 +5457,7 @@ mod tests {
             .map(|region| format!("arn:aws:eks:{region}:123456789012:cluster/prod"));
         for name in names {
             running(&session, Step::Cancel, async { Some("disk full".into()) });
-            session.op_tasks.borrow_mut().last_mut().unwrap().asked.1 = name;
+            session.op_tasks.borrow_mut().last_mut().unwrap().asked.1 = name.into();
         }
         session.left_dialog.store(1, Ordering::SeqCst);
         let told = finish_op(&session, Duration::from_secs(5));
@@ -5607,8 +5671,8 @@ mod tests {
             begin_op(&app, &session, OpRequest { id, op, step });
             apply_msg(&mut app, &session, Msg::LoginGone(0));
             let again = app.switch_request.take().unwrap();
-            assert_eq!(again, "dev");
-            for context in std::iter::once(again.as_str()).chain(to) {
+            assert_eq!(again, "dev".into());
+            for context in std::iter::once(again.name.as_str()).chain(to) {
                 leave_context(&mut app, &session, context);
             }
             let connected = rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -5990,7 +6054,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("k8rs-ops-live-{}", std::process::id()));
         let path = dir.join("audit.log");
         let audit = audit::AuditLog::new(Some(path.clone()));
-        let ops = ops::Ops::new(context, cluster.watch_client.clone(), audit);
+        let ops = ops::Ops::new(context.into(), cluster.watch_client.clone(), audit);
         let state = || runtime.block_on(web_state(&cluster.client));
         let restart = |uid: &str| {
             ops::Op::restart(ops::Target {
@@ -6050,7 +6114,7 @@ mod tests {
         assert!(session.follow_task.borrow().is_none());
         assert!(!session.connected.get() && session.epoch.get() == old + 1);
         assert_eq!(app.context, "dead[2J");
-        assert_eq!(retry_target(&session), "dead\x1b[2J");
+        assert_eq!(retry_target(&session), "dead\x1b[2J".into());
         apply_msg(
             &mut app,
             &session,
@@ -6150,7 +6214,10 @@ mod tests {
         take_msg(&mut app, &session, Msg::LoginGone(7));
         assert_eq!(app.switch_request, None);
         take_msg(&mut app, &session, Msg::LoginGone(0));
-        assert_eq!(app.switch_request.as_deref(), Some("dev"));
+        assert_eq!(
+            app.switch_request.as_ref().map(|c| c.name.as_str()),
+            Some("dev")
+        );
     }
 
     #[test]
@@ -6221,7 +6288,7 @@ mod tests {
     #[test]
     fn the_kind_watch_after_a_switch_starts_in_the_fallback_namespace() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         app.tab = app::Tab::Resources;
         apply_msg(
             &mut app,
@@ -6238,7 +6305,7 @@ mod tests {
     #[test]
     fn a_version_read_again_is_shown_unless_its_context_was_left() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         app.overview = Some(loaded_in("shop").overview);
         apply_msg(&mut app, &session, Msg::Version(0, Some("v1.38.0".into())));
         assert_eq!(app::api_version(&app), "v1.38.0");
@@ -6255,7 +6322,7 @@ mod tests {
     #[test]
     fn an_asked_for_version_read_starts_once_and_only_when_connected() {
         let session = session();
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         app.version_request = true;
         session.connected.set(false);
         start_requests(&mut app, &session);

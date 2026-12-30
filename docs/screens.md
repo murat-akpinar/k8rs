@@ -3638,7 +3638,7 @@ The row `Context` of the Cluster block on Overview has the same name, cut at its
 
 The `$` line names the file and the context right after `kubectl`: `kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get pods -A`. It is cut on the right as before, and `C` copies all of it. The login sentence has the same two: `Login needed. Run "kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get ns" in another terminal, then press r.`
 
-**Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long, its start is cut. The two prompts for a name have a row `File` instead, because the name alone is typed:
+**Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long, its start is cut; where only one row is left, the name and the path are each cut at their start, so both stay readable. The two prompts for a name have a row `File` instead, because the name alone is typed:
 
 ```text
 ╭─ Writes are off · kubernetes-admin@kubernetes ───────────────────────╮

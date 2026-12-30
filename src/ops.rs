@@ -38,8 +38,8 @@ use crate::evict::{Halt, Plan, unless_quit};
 use crate::follow::rollout;
 use crate::forward::{Forward, Trouble, Tunnel};
 use crate::k8s::{
-    API_TIMEOUT, ApiFailure, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned, named_command,
-    slim, slim_pdb, within,
+    API_TIMEOUT, ApiFailure, ContextId, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned,
+    named_command, slim, slim_pdb, within,
 };
 use crate::owner::{
     Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, REPLICA_SETS, ReplicaSets, not_allowed_or,
@@ -650,7 +650,7 @@ impl Outcome {
 }
 
 pub struct Ops {
-    context: String,
+    context: ContextId,
     client: Client,
     shells: Client,
     audit: AuditLog,
@@ -707,7 +707,7 @@ pub async fn unless<T>(stop: impl Future<Output = ()>, work: impl Future<Output 
 
 impl Ops {
     // `client` must not repeat a request by itself, as `Cluster.client` does; `watch_client` does not.
-    pub fn new(context: String, client: Client, audit: AuditLog) -> Self {
+    pub fn new(context: ContextId, client: Client, audit: AuditLog) -> Self {
         Self {
             context,
             shells: client.clone(),
@@ -716,7 +716,7 @@ impl Ops {
         }
     }
 
-    pub fn context(&self) -> &str {
+    pub fn context(&self) -> &ContextId {
         &self.context
     }
 
@@ -1325,7 +1325,7 @@ impl Ops {
         let name = |raw: &str| escape_hidden(&raw.replace('\\', r"\\"));
         let entry = AuditEntry {
             at: Timestamp::now(),
-            context: name(&self.context),
+            context: name(&self.context.name),
             namespace: object.namespace.map(name),
             kind: object.kind().into(),
             name: name(object.name),

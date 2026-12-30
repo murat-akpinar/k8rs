@@ -530,7 +530,7 @@ mod tests {
         use crate::app::refresh_problems;
         use crate::theme::{Flavour, theme};
         use k8s_openapi::serde_json::from_str;
-        let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
         app.now = "2027-01-01T00:00:00Z".parse().unwrap();
         app.pod_objs = vec![
             from_str(include_str!(
@@ -562,7 +562,7 @@ mod tests {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let pod: Pod = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-            let mut app = App::new(theme(Flavour::Mocha, true), String::new(), String::new());
+            let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
             (app.pods, app.pod_objs) = (vec![PodRow::from(&pod)], vec![pod.clone()]);
             refresh_problems(&mut app, now);
             let shown = squash(&why_lines(&app, &app.pods[0], 70).join(" "));

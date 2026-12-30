@@ -31,7 +31,7 @@ const NO_KEY: &str = "";
 fn mark_hint(app: &App, p: &ContextPicker) -> &'static str {
     match p.names.get(p.at) {
         Some(_) if app.marks.unread.is_some() => NO_KEY,
-        Some(name) if app.marks.covers(&name.raw) => "p unprotect",
+        Some(name) if app.marks.covers(&name.id.name) => "p unprotect",
         Some(_) => "p protect",
         None => NO_KEY,
     }
@@ -48,7 +48,7 @@ fn marks(app: &App, name: &ContextName, current: bool) -> Vec<Span<'static>> {
     let t = &app.theme;
     let words = [
         (current, CURRENT, t.muted),
-        (app.marks.covers(&name.raw), PROTECTED, t.error),
+        (app.marks.covers(&name.id.name), PROTECTED, t.error),
         (!name.warnings.is_empty(), CLASH, t.warn),
     ];
     let mut spans = Vec::new();

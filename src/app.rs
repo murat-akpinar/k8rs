@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,8 +13,8 @@ use crate::capacity::CapacityRow;
 use crate::cert_report::CertRow;
 use crate::forward::End;
 use crate::k8s::{
-    Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow, ReportData,
-    RowFilter, TableRow, apply_update, apply_watched, bounded, by_key, strip_control,
+    ContextId, Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow,
+    ReportData, RowFilter, TableRow, apply_update, apply_watched, by_key, strip_control,
     trim_events_keeping,
 };
 use crate::marks::Marks;
@@ -55,8 +56,8 @@ pub use confirm::{
 };
 use contexts::contexts_key;
 pub use contexts::{
-    ContextName, ContextPicker, open_contexts, renew_view, reset_for_context, resume_view,
-    shown_name,
+    ContextName, ContextPicker, open_contexts, place_name, renew_view, reset_for_context,
+    resume_view,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};
@@ -227,6 +228,8 @@ pub struct App {
     pub now: Timestamp,
     // The context's own name, which the marks are matched with; `context` is its copy for the screen.
     pub raw_context: String,
+    // The added file it is from, see `ContextId`.
+    pub kubeconfig: Option<PathBuf>,
     // What the header names before the first load has answered.
     pub context: String,
     pub server: String,
@@ -277,7 +280,7 @@ pub struct App {
     pub contexts_request: bool,
     // From `x` until the names arrive or Esc: only q, Ctrl+C and Esc work, so no key lands on the screen below.
     pub contexts_loading: bool,
-    pub switch_request: Option<String>,
+    pub switch_request: Option<ContextId>,
     pub selected: usize,
     pub detail: bool,
     // The row (and its popup) an open view came from, while its list does not have it.
@@ -326,14 +329,22 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(theme: Theme, raw_context: String, server: String) -> Self {
+    pub fn new(theme: Theme, context: ContextId, server: String) -> Self {
         Self {
             theme,
-            context: bounded(&raw_context),
-            raw_context,
+            context: context.label(),
+            raw_context: context.name,
+            kubeconfig: context.file,
             server,
             loading: true,
             ..Self::default()
+        }
+    }
+
+    pub fn context_id(&self) -> ContextId {
+        ContextId {
+            file: self.kubeconfig.clone(),
+            name: self.raw_context.clone(),
         }
     }
 }
@@ -1035,7 +1046,7 @@ mod tests {
     use ratatui::crossterm::event::KeyEventState;
 
     fn app() -> App {
-        App::new(theme(Flavour::Mocha, true), String::new(), String::new())
+        App::new(theme(Flavour::Mocha, true), "".into(), String::new())
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -1067,7 +1078,10 @@ mod tests {
         assert_eq!(a.tab, Tab::Overview);
         press(&mut a, KeyCode::Enter);
         assert!(a.contexts.is_none());
-        assert_eq!(a.switch_request.as_deref(), Some("dead"));
+        assert_eq!(
+            a.switch_request.as_ref().map(|c| c.name.as_str()),
+            Some("dead")
+        );
     }
 
     #[test]
@@ -1167,7 +1181,10 @@ mod tests {
         open_contexts(&mut a, Ok((raw.to_vec(), Clashes::new())), "a\x1b[2Jb");
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
-        assert_eq!(a.switch_request.as_deref(), Some(long.as_str()));
+        assert_eq!(
+            a.switch_request.as_ref().map(|c| c.name.as_str()),
+            Some(long.as_str())
+        );
     }
 
     #[test]
@@ -1181,7 +1198,10 @@ mod tests {
         assert!(p.names[1].warnings.is_empty());
         press(&mut a, KeyCode::Char('k'));
         press(&mut a, KeyCode::Enter);
-        assert_eq!(a.switch_request.as_deref(), Some("d\x1bev"));
+        assert_eq!(
+            a.switch_request.as_ref().map(|c| c.name.as_str()),
+            Some("d\x1bev")
+        );
     }
 
     #[test]
@@ -1206,7 +1226,10 @@ mod tests {
         );
         press(&mut a, KeyCode::Char('j'));
         press(&mut a, KeyCode::Enter);
-        assert_eq!(a.switch_request.as_deref(), Some(second.as_str()));
+        assert_eq!(
+            a.switch_request.as_ref().map(|c| c.name.as_str()),
+            Some(second.as_str())
+        );
     }
 
     #[test]
@@ -1398,6 +1421,35 @@ mod tests {
         assert_eq!(a.mark_error.as_deref(), Some("full"));
         apply_mark_change(&mut a, Marks::default(), None);
         assert!(a.mark_error.is_none());
+    }
+
+    #[test]
+    fn a_reset_takes_the_file_of_the_new_context_and_drops_that_of_the_old() {
+        let izmir = ContextId {
+            file: Some("/home/me/izmir/config".into()),
+            name: "admin".into(),
+        };
+        let mut a = guarded("dev");
+        reset_for_context(&mut a, izmir.clone());
+        assert_eq!(a.kubeconfig, izmir.file);
+        assert_eq!(a.context_id(), izmir);
+        assert_eq!(a.context, "izmir/config · admin");
+        reset_for_context(&mut a, "admin".into());
+        assert_eq!((a.kubeconfig.as_ref(), a.context.as_str()), (None, "admin"));
+        assert_eq!(a.context_id(), "admin".into());
+    }
+
+    #[test]
+    fn the_picker_does_not_take_the_same_name_of_another_file_for_the_current_context() {
+        let mut a = guarded("dev");
+        let izmir = ContextId {
+            file: Some("/home/me/izmir/config".into()),
+            name: "dev".into(),
+        };
+        open_contexts(&mut a, Ok((vec!["dev".into()], Clashes::new())), &izmir);
+        assert_eq!(a.contexts.as_ref().unwrap().current, None);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request, Some("dev".into()));
     }
 
     #[test]

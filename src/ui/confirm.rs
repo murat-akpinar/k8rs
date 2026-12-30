@@ -10,7 +10,7 @@ use super::resources::{mark_style, mark_symbol};
 use super::{drain, edit, forward};
 use super::{fit_text, height, popup_block, undo};
 use crate::app::{
-    App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, shown_name,
+    App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, place_name,
 };
 use crate::approve::{NAME_ROOM, NAME_ROWS};
 use crate::audit::told_name;
@@ -39,6 +39,7 @@ const MISSED_START: &str = "A start it missed while it was suspended may happen 
 const GOING_ON: &str = "◌";
 // The mark and the space after it.
 const MARK_WIDTH: usize = 2;
+const NAME_ROW: usize = TEXT_ROOM - LABEL - 1;
 const SENTENCE_ROOM: usize = TEXT_ROOM - 1;
 // Room for the longest sentence with a name of `LABEL_MAX` in it.
 const SENTENCE_ROWS: usize = 4;
@@ -171,7 +172,7 @@ pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<L
 
 // A name that needs more rows keeps its end: that is where long names differ.
 fn name_rows(label: &str, name: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
-    let room = TEXT_ROOM - LABEL - 1;
+    let room = NAME_ROW;
     if most <= 1 {
         return labelled(label, &[undo::fit_start(name, room).as_str()], t);
     }
@@ -335,9 +336,12 @@ fn shell_text(op: &Op) -> Option<String> {
 // Where it happens, what Kubernetes says to it, and the name to type.
 fn asked(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let context = shown_name(&app.raw_context);
+    let context = app.context_id();
     let few = |rows: usize| rows.min(object_most.saturating_add(1));
-    let mut lines = name_rows("Context", &context, few(CONTEXT_ROWS), t);
+    let mut lines = match few(CONTEXT_ROWS) {
+        0 | 1 => labelled("Context", &[&undo::fit_place(&context, NAME_ROW)], t),
+        most => name_rows("Context", &place_name(&context), most, t),
+    };
     lines.push(Line::default());
     add_part(&mut lines, answer(c, t));
     if c.has_input() {
@@ -1017,6 +1021,84 @@ pub(super) mod tests {
         }
     }
 
+    fn with_op(op: Op, consequence: &str) -> App {
+        let mut a = dialog(answered(
+            true,
+            "Dry-run passed: Kubernetes would accept this.",
+        ));
+        let c = a.confirm.as_mut().unwrap();
+        (c.op, c.consequence) = (op, Some(consequence.into()));
+        a
+    }
+
+    // Every dialog that names its context, some with texts that leave it one row.
+    fn every_dialog() -> Vec<(&'static str, App)> {
+        let long = "n".repeat(253);
+        let cordon = Op::Cordon {
+            node: long.clone(),
+            uid: "u".into(),
+            cordon: true,
+        };
+        let scale = Op::Scale {
+            target: Target {
+                kind: Workload::StatefulSet,
+                namespace: "lab".into(),
+                name: long.clone(),
+                uid: "u".into(),
+            },
+            from: 3,
+            to: 1,
+            disks_go: true,
+        };
+        let mut approve = approving(&long, "jane", "none");
+        approval_of(&mut approve).names = Some("x".repeat(NAME_ROOM * 2));
+        approval_of(&mut approve).asks = "x".repeat(NAME_ROOM * 2);
+        let mut shell = on_pod();
+        press(&mut shell, 'e');
+        press_enter(&mut shell);
+        let mut forward = on_pod();
+        press(&mut forward, 'w');
+        let passed = answered(true, "Dry-run passed: Kubernetes would close the node.");
+        let plan = plan_of(
+            vec![node_pod("shop", "p", owned("ReplicaSet"))],
+            k8s_openapi::serde_json::json!([]),
+        );
+        vec![
+            ("restart", dialog(Stage::Asking)),
+            (
+                "undo",
+                going_back(&[(long.as_str(), Some(long.as_str()), Some("b")); 6]),
+            ),
+            ("scale", with_op(scale, &"text ".repeat(40))),
+            ("delete", deleting(&long, &"text ".repeat(80))),
+            ("cordon", with_op(cordon, "No new pods.")),
+            ("drain", drain(passed, Some(plan))),
+            ("exec", shell),
+            ("port-forward", forward),
+            ("approve", approve),
+            ("suspend", on_tick(false, Some("It stops."))),
+            ("run now", on_run(&"text ".repeat(40), &["one", "two"])),
+        ]
+    }
+
+    #[test]
+    fn a_long_context_name_in_two_files_gives_two_different_rows_in_every_dialog() {
+        for file in ["/srv/ankara/config", "/srv/izmir/config"] {
+            for (name, mut a) in every_dialog() {
+                a.raw_context = "c".repeat(253);
+                a.kubeconfig = Some(file.into());
+                let rows = screen(80, 24, &a);
+                let all = rows.join("\n");
+                let context = text_of("Context", &rows);
+                assert!(context.ends_with(&format!("c · {file}")), "{name}: {all}");
+                // A scale goes back to its number.
+                let ends = [" esc cancel ─╯", " esc back ─╯"];
+                let last = |r: &String| ends.iter().any(|end| r.contains(end));
+                assert!(rows.iter().any(last), "{name}: {all}");
+            }
+        }
+    }
+
     // The whole text of a labelled row, joined from the rows it goes on in.
     pub(in crate::ui) fn text_of(label: &str, rows: &[String]) -> String {
         let inner = |r: &String| r.chars().skip(5).take(70).collect::<String>();
@@ -1176,6 +1258,29 @@ pub(super) mod tests {
 
     fn press(a: &mut App, c: char) {
         handle_key(a, KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn two_names_in_one_file_of_a_long_path_look_different_in_every_dialog() {
+        let file = format!("/srv/{}/izmir.yaml", "d".repeat(80));
+        for context in ["prod", "dev"] {
+            for (name, mut a) in every_dialog() {
+                a.raw_context = context.into();
+                a.kubeconfig = Some(file.clone().into());
+                let rows = screen(80, 24, &a);
+                let all = rows.join("\n");
+                let shown = text_of("Context", &rows);
+                assert!(
+                    shown.starts_with(&format!("{context} · …")),
+                    "{name}: {all}"
+                );
+                assert!(shown.ends_with("d/izmir.yaml"), "{name}: {all}");
+            }
+        }
+    }
+
+    fn press_enter(a: &mut App) {
+        handle_key(a, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub use problems::wrap;
 use resources::draw_resources;
 use scale::draw_scale;
 use undo::cells;
-pub use undo::fit_start;
+pub use undo::{fit_place, fit_start};
 use yaml::draw_yaml;
 
 const MIN_WIDTH: u16 = 80;
