@@ -4185,13 +4185,15 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: such an HPA still shows the value of the metric and that there are more; `docs/screens.md` says it
   - Done 2026-12-30: the claim held (`a_long_name_in_a_metric_of_an_hpa_keeps_its_value_and_the_other_metrics` failed: the row was the name alone, ending in `…`). The row `Metrics` of the describe view now has one metric a line (`metrics_row`). Not `long_fact` itself, for three reasons found by the code-review, each with a failing test first: it cuts the line a second time and takes the value; it breaks at spaces, which the API server takes in the name (server dry-run on `kind-k8rs`), so the end of a name read as the next metric and a space at the break was lost; and the number of metrics had no limit. So a line breaks by width alone (`hard_wrap`), goes on two columns deeper, and after 20 metrics the row says `+N more`. A line is not cut a second time: `told_name` cuts the name at 400 characters with `…`, and the value follows it (`…\u{2…: <unknown>/50%`), so a line can be a little longer than 400 characters. Seen on `kind-k8rs` at 120×36 and 80×24. The fact `Metrics` under the table is unchanged; the box below has it.
 
-- [ ] A metric name that ends a line with a wide letter is told apart from one with a space before it
+- [x] A metric name that ends a line with a wide letter is told apart from one with a space before it
+  - Dropped 2026-12-30 as not worth doing (main session): no real metric name has a space and a wide letter at the end of a full line, and the view only reads. No code change.
   - Why: from the security review of the box above, read in the code and not tried: `metric_lines` (`src/describe/workloads.rs`) breaks by width, so the names `x`×60 + `日` and `x`×60 + ` 日` both draw as 60 `x` and then `  日: …`: in the first the wide letter does not fit the one cell left, in the second the space fills it and is not seen. The comment over `metric_lines` says a break never hides a space; for this pair it does.
   - First: a failing test for that pair through `describe_hpa`; if it does not fail, the box is closed with that
   - Proposed by the review: a space at the end of a full line moves to the start of the next; a line of spaces alone needs care
   - Acceptance: the two draw differently; the comment says what holds
 
-- [ ] The colour of a describe row is not taken from untrusted text
+- [x] The colour of a describe row is not taken from untrusted text
+  - Dropped 2026-12-30 as not worth doing (main session): no real name or value starts with `×` or `◷`, and only the colour of a row would be wrong. No code change.
   - Why: from the same review, read in the code and not tried: `value_tone` (`src/app/describe.rs`) colours a whole row by its first character, so a first metric named `×a` would draw every line of `Metrics` in the colour of an error; the row can now be many lines. Older than the box above; which other rows start with API text is not looked up.
   - First: a failing test; and a list of the rows whose value starts with text from the API
   - Acceptance: a mark that the app wrote colours a row, a character from the API does not

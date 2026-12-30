@@ -73,6 +73,7 @@
 - Plan the boxes from the second reading of phase 8
 - Let one agent implement each box
 - Sort findings into four, the fourth is not worth doing
+- Close two boxes that are not worth doing
 
 ### Features
 
