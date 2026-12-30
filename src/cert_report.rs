@@ -6,7 +6,7 @@ use crate::audit::told_name;
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
 use crate::drain::rank;
 use crate::k8s::{
-    Mark, ShellCommand, Summary, bounded, items, named_command, plain, row_key, text_at,
+    Mark, ShellCommand, Summary, bounded, cut_text, items, named_command, plain, row_key, text_at,
 };
 use crate::ui::format_age;
 
@@ -103,7 +103,7 @@ fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
         told,
         uid: csr.metadata.uid.clone(),
         requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
-        signer: bounded(&csr.spec.signer_name),
+        signer: cut_text(&csr.spec.signer_name),
         created: csr.metadata.creation_timestamp.as_ref().map(|t| t.0),
         state,
         condition,
@@ -543,6 +543,19 @@ mod tests {
         let lines = rows.into_iter().map(|row| CertRow::Csr(row).command());
         let lines: Vec<String> = lines.map(|line| line.as_ref().to_owned()).collect();
         assert_eq!(lines, ["kubectl describe csr good", "kubectl get csr"]);
+    }
+
+    #[test]
+    fn a_cut_requester_or_signer_never_ends_as_if_it_were_whole() {
+        let mut sent = csr("c", &"s".repeat(401), json!({}));
+        sent.spec.username = Some("x".repeat(378) + "\u{200b}");
+        let row = CertRow::Csr(csr_rows(&[slim_csr(&sent)]).remove(0));
+        let summary = row.summary(now());
+        let sentence = summary.sentence.text(now());
+        let want = format!("Waiting for approval: {}…", "x".repeat(377));
+        assert_eq!(sentence, want);
+        let signer = summary.facts.iter().find(|f| f.label == "Signer").unwrap();
+        assert_eq!(signer.value.text(now()), format!("{}…", "s".repeat(399)));
     }
 
     #[test]

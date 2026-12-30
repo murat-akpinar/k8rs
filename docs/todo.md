@@ -4135,7 +4135,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: the title of such a row ends in `…`; an ordinary name stays as it is
   - security-reviewer
 
-- [ ] Every sentence and fact of a box is cut with a mark
+- [x] Every sentence and fact of a box is cut with a mark
   - Why: `sentence` (`src/k8s/summary.rs`), which `fact` uses too, cuts at 400 characters with `bounded`, without `…`, and takes away a `…` that `told_name` put there. A budget of 396 `x` and `\u{200b}` in `lab` gives the fact `Budgets` of Drain safety as `lab/` and 396 `x`; a requester of 378 `x` and `\u{200b}` ends `Waiting for approval: …` in `x`. Seen only where the text has about 400 columns. Found by the security review of the box above, read in the code. The next box needs it: `Deployment/` before a told name is cut the same way.
   - Uses: `fit_text` in `sentence`, as `told_name` (`src/audit.rs`) does. The same cut in the cells NAME and ROLE of a table (`role_text`, `src/k8s/access.rs`): fix it here or say why not
   - Also `budgets_in_the_way` (`src/drain.rs`), which cuts `lab/<budget>` with `bounded`; the drain dialog adds its own mark first, so it does not show today
@@ -4153,6 +4153,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
   - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
   - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] Every value of a describe view and every cell but the name is cut with a mark
+  - Why: `row` and `pairs` (`src/describe.rs`) and some table cells (TIMEZONE, the cells of a Service, REFERENCE of an HPA) cut at 400 characters with `bounded`, without `…`. The describe view can be scrolled, so there a cut value reads as the whole one. Found by the security review of the box about sentences and facts, read in the code.
+  - Uses: `cut_text` (`src/k8s.rs`); names that a key or a command is made of stay with `bounded`
+  - Acceptance: a failing test first: such a value and such a cell end in `…`; a text of 400 characters or fewer stays as it is
   - security-reviewer
 
 - [ ] A manual run whose answer comes late or not at all names its Job

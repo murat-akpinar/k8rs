@@ -1,7 +1,7 @@
 use k8s_openapi::api::core::v1::Node;
 
 use crate::drain::rank;
-use crate::k8s::{Mark, Summary, bounded, plain};
+use crate::k8s::{Mark, Summary, cut_text, plain};
 
 // --- START FEATURE: version-report ---
 // https://kubernetes.io/releases/version-skew-policy/#kubelet, read 2026-12-25: a kubelet is never
@@ -70,7 +70,7 @@ fn row(apiserver: &str, node: &Node) -> VersionRow {
     let skew = kubelet_skew(apiserver, kubelet);
     VersionRow {
         node: node.metadata.name.clone().unwrap_or_default(),
-        kubelet: bounded(kubelet),
+        kubelet: cut_text(kubelet),
         skew,
         supported: match skew {
             Skew::Same => true,
@@ -290,6 +290,16 @@ mod tests {
                 "Cannot tell: the nodes are out of date."
             );
         }
+    }
+
+    #[test]
+    fn a_cut_version_ends_in_a_mark() {
+        let node = json!({"metadata": {"name": "n"},
+            "status": {"nodeInfo": {"kubeletVersion": "v".repeat(401)}}});
+        let row = version_rows("v1.37.0", &[from_value(node).unwrap()]).remove(0);
+        let kubelet = &row.summary("v1.37.0", false).facts[1].value;
+        let want = format!("{}…", "v".repeat(399));
+        assert_eq!(kubelet.text(k8s_openapi::jiff::Timestamp::UNIX_EPOCH), want);
     }
 
     #[test]

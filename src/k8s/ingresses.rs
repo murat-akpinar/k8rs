@@ -5,7 +5,7 @@ use k8s_openapi::api::networking::v1::{
 };
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
+use super::cut_text;
 use super::kinds::{KindRow, Mark};
 use super::services::NONE;
 use super::storage::{DEFAULT_MARK, annotation, text, text_or};
@@ -78,8 +78,8 @@ impl KindRow for IngressRow {
         Self {
             id: identity(&obj.metadata),
             class: text_or(spec.and_then(|s| s.ingress_class_name.as_ref()), NONE),
-            hosts: bounded(&hosts(rules)),
-            address: bounded(&address(obj)),
+            hosts: cut_text(&hosts(rules)),
+            address: cut_text(&address(obj)),
             ports: if tls.is_empty() { "80" } else { "80, 443" },
         }
     }
@@ -115,7 +115,7 @@ impl KindRow for IngressRow {
 
 fn parameters(p: &IngressClassParametersReference) -> String {
     let group = p.api_group.as_ref().map(|g| format!(".{g}"));
-    bounded(&format!(
+    cut_text(&format!(
         "{}{}/{}",
         p.kind,
         group.unwrap_or_default(),

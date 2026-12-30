@@ -2,7 +2,7 @@ use k8s_openapi::api::core::v1::ServiceAccount;
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, Role, RoleBinding, RoleRef};
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
+use super::cut_text;
 use super::kinds::KindRow;
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
@@ -45,7 +45,7 @@ fn made(id: &Identity) -> String {
 }
 
 fn role_text(role: &RoleRef) -> String {
-    bounded(&format!("{}/{}", role.kind, role.name))
+    cut_text(&format!("{}/{}", role.kind, role.name))
 }
 
 // --- START FEATURE: role-row ---
@@ -231,6 +231,16 @@ mod tests {
             RoleBindingRow::from_obj(&binding).role,
             "ClusterRole/pod-reader"
         );
+    }
+
+    #[test]
+    fn a_cut_role_in_the_table_ends_in_a_mark() {
+        let role = |name: String| {
+            let of = json!({"roleRef": {"kind": "Role", "name": name}});
+            row_of::<RoleBindingRow>(&from_value(of).unwrap()).cells[0].clone()
+        };
+        assert_eq!(role("r".repeat(395)), format!("Role/{}", "r".repeat(395)));
+        assert_eq!(role("r".repeat(396)), format!("Role/{}…", "r".repeat(394)));
     }
 
     #[test]

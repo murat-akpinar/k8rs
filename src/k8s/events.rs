@@ -5,7 +5,7 @@ use k8s_openapi::jiff::Timestamp;
 
 use super::kinds::{KindRow, Mark, TableRow};
 use super::summary::{self, Summary};
-use super::{MAX_ERROR_CHARS, bounded, message_text, strip_control};
+use super::{MAX_ERROR_CHARS, bounded, cut_text, message_text, strip_control};
 
 pub const EVENTS_MAX: usize = 1000;
 
@@ -56,7 +56,7 @@ pub fn event_time(e: &Event) -> Option<Timestamp> {
 }
 
 // --- START FEATURE: event-list-row ---
-// One row of the Events kind. Every API string passes `bounded`; the popup's whole message
+// One row of the Events kind. Every API string passes `bounded` or `cut_text`; the popup's whole message
 // passes `whole_message`, which keeps line breaks and cuts at EVENT_MESSAGE_MAX bytes.
 #[derive(Debug, PartialEq)]
 pub struct EventListRow {
@@ -117,9 +117,9 @@ impl KindRow for EventListRow {
             namespace: text(e.metadata.namespace.as_deref()),
             name: text(e.metadata.name.as_deref()),
             kind: text(e.type_.as_deref()),
-            reason: text(e.reason.as_deref()),
+            reason: cut_text(e.reason.as_deref().unwrap_or_default()),
             object,
-            message: bounded(message.lines().next().unwrap_or_default()),
+            message: cut_text(message.lines().next().unwrap_or_default()),
             whole: whole_message(&message),
             count: e
                 .series
@@ -127,11 +127,12 @@ impl KindRow for EventListRow {
                 .and_then(|s| s.count)
                 .or(e.count)
                 .unwrap_or(1),
-            from: text(
+            from: cut_text(
                 e.reporting_component
                     .as_deref()
                     .filter(|c| !c.is_empty())
-                    .or(e.source.as_ref().and_then(|s| s.component.as_deref())),
+                    .or(e.source.as_ref().and_then(|s| s.component.as_deref()))
+                    .unwrap_or_default(),
             ),
             seen: event_time(e),
             last: e.last_timestamp.as_ref().map(|t| t.0),

@@ -5,13 +5,12 @@ use k8s_openapi::serde_json::{Value, from_value};
 use kube::core::DynamicObject;
 
 use super::workloads::{
-    MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, rule_text, selects_all,
-    wrap_rule,
+    MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, selects_all, wrap_rule,
 };
 use super::{Describe, NONE, Row, Section, row, selector_text};
 use crate::k8s::{
-    Condition, ConditionHealth, GatewayKind, MAX_LISTENERS, addresses, conditions, hostnames,
-    items, listener_text, parameters, parents, target_text, target_weight, text_at,
+    Condition, ConditionHealth, GatewayKind, MAX_LISTENERS, addresses, conditions, cut_text,
+    hostnames, items, listener_text, parameters, parents, target_text, target_weight, text_at,
 };
 
 fn condition_text(c: &Condition, width: usize) -> String {
@@ -106,7 +105,7 @@ fn listener_rows(listener: &Value, statuses: &[Value], generation: Option<i64>) 
     let all = status.map(|s| conditions(s, "/conditions", generation));
     let all = all.unwrap_or_default();
     let wrong = all.iter().filter(|c| c.health == ConditionHealth::Bad);
-    wrapped(&rule_text(&text))
+    wrapped(&cut_text(&text))
         .chain(condition_rows(wrong, "    "))
         .collect()
 }
@@ -192,7 +191,7 @@ fn targets_text(rule: &Value, namespace: &str) -> String {
         [] => String::new(),
         some => format!(" · {}", some.join(", ")),
     };
-    rule_text(&(to + &filters))
+    cut_text(&(to + &filters))
 }
 
 fn rule_rows(rule: &Value, namespace: &str) -> Vec<Row> {
@@ -205,7 +204,7 @@ fn rule_rows(rule: &Value, namespace: &str) -> Vec<Row> {
         matches
     };
     let line =
-        |m: &Value| wrapped(&format!("{} → {to}", rule_text(&match_text(m)))).collect::<Vec<Row>>();
+        |m: &Value| wrapped(&format!("{} → {to}", cut_text(&match_text(m)))).collect::<Vec<Row>>();
     matches.iter().flat_map(line).collect()
 }
 

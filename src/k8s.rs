@@ -387,6 +387,12 @@ pub(crate) fn bounded(text: &str) -> String {
     let kept: String = strip_control(text).chars().take(MAX_ERROR_CHARS).collect();
     strip_control(&kept)
 }
+
+// `bounded` for text that is only read: a cut ends in `…`, so it never reads as the whole. Not for
+// a name that a key or a command is made of.
+pub(crate) fn cut_text(text: &str) -> String {
+    crate::ui::fit_text(&strip_control(text), MAX_ERROR_CHARS)
+}
 // --- END FEATURE: safe-error-text ---
 
 // --- START FEATURE: hide-in-message ---
@@ -970,7 +976,7 @@ async fn created_at(namespaces: &Api<Namespace>) -> Result<Option<Timestamp>> {
 
 async fn git_version(client: &Client) -> Result<String> {
     let version = client.apiserver_version().await.context("get /version")?;
-    Ok(bounded(&version.git_version))
+    Ok(cut_text(&version.git_version))
 }
 
 // Ends a call that has no answer after `limit`, whatever the client's own limits are.

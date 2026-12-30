@@ -5,11 +5,11 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::jiff::Timestamp;
 use kube::core::Selector;
 
-use super::bounded;
 use super::kinds::KindRow;
 use super::label_filter::usable_selector;
 use super::pods::condition_true;
 use super::summary::{self, Summary};
+use super::{bounded, cut_text};
 
 pub(super) const NONE: &str = "<none>";
 pub(super) const PENDING: &str = "<pending>";
@@ -120,7 +120,7 @@ impl KindRow for ServiceRow {
             namespace: text(&obj.metadata.namespace),
             name: text(&obj.metadata.name),
             created: obj.metadata.creation_timestamp.as_ref().map(|t| t.0),
-            kind: bounded(spec.type_.as_deref().unwrap_or("ClusterIP")),
+            kind: cut_text(spec.type_.as_deref().unwrap_or("ClusterIP")),
             cluster_ip: or_none(bounded(spec.cluster_ip.as_deref().unwrap_or_default())),
             external_ip: external_ip_text(obj),
             ports: or_none(bounded(&ports.join(","))),

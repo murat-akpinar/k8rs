@@ -12,7 +12,6 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
 use super::config_maps::{bytes_text, key_sizes};
 use super::events::EventListRow;
 use super::hpas::HpaRow;
@@ -21,6 +20,7 @@ use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
 use super::services::{MAX_SELECTOR_LABELS, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, storage};
+use super::{bounded, cut_text};
 use crate::audit::told_name;
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
@@ -69,7 +69,7 @@ pub struct Summary {
 
 fn sentence(text: &str) -> Live {
     Live {
-        text: bounded(text),
+        text: cut_text(text),
         ..Live::default()
     }
 }
@@ -115,7 +115,7 @@ pub(super) fn being_deleted() -> Live {
 fn images(template: &PodTemplateSpec) -> Fact {
     let containers = template.spec.iter().flat_map(|s| &s.containers);
     let images: Vec<String> = containers
-        .filter_map(|c| c.image.as_deref().map(bounded))
+        .filter_map(|c| c.image.as_deref().map(cut_text))
         .collect();
     fact("Image", &images.join(", "))
 }
@@ -1533,8 +1533,77 @@ mod tests {
         };
         assert_linear(build, |object| {
             let summary = row_of::<IngressRow>(object).summary;
-            assert!(summary.facts[2].value.text(Timestamp::UNIX_EPOCH).len() <= 400);
+            let sent_to = summary.facts[2].value.text(Timestamp::UNIX_EPOCH);
+            assert!(sent_to.chars().count() <= 400);
         });
+    }
+
+    #[test]
+    fn a_cut_sentence_or_fact_always_ends_in_a_mark() {
+        use crate::k8s::events::EventListRow;
+        use crate::k8s::storage::StorageClassRow;
+        type Told<'a> = (&'a str, &'a str, &'a dyn Fn(&str) -> String);
+        let hosts = |x: &str| {
+            let object = json!({"spec": {"rules": [{"host": x}]}});
+            lines::<IngressRow>(object).remove(2)
+        };
+        let address = |x: &str| {
+            let at = json!({"loadBalancer": {"ingress": [{"hostname": x}]}});
+            says::<IngressRow>(json!({"status": at}))
+        };
+        let image = |x: &str| {
+            let mut object = replicas(1, 1);
+            object["spec"]["template"] =
+                json!({"spec": {"containers": [{"name": "a", "image": x}]}});
+            lines::<DeploymentRow>(object).remove(2)
+        };
+        let nodes = |x: &str| {
+            let mut object = replicas(1, 1);
+            object["spec"]["template"]["spec"]["nodeSelector"] = json!({"k": x});
+            lines::<DaemonSetRow>(object).remove(3)
+        };
+        let schedule = |x: &str| {
+            let spec = json!({"schedule": x, "jobTemplate": {}});
+            lines::<CronJobRow>(json!({"spec": spec})).remove(1)
+        };
+        let event = |field: &str, line: usize, x: &str| {
+            let mut object = json!({"metadata": {}, "involvedObject": {}});
+            object[field] = x.into();
+            lines::<EventListRow>(object).remove(line)
+        };
+        let provisioner = |x: &str| lines::<StorageClassRow>(json!({"provisioner": x})).remove(1);
+        let handler =
+            |x: &str| lines::<IngressClassRow>(json!({"spec": {"controller": x}})).remove(1);
+        let service = |x: &str| lines::<ServiceRow>(json!({"spec": {"type": x}})).remove(3);
+        let told: [Told; 12] = [
+            ("", "", &|x| sentence(x).text),
+            ("Hosts: ", "", &hosts),
+            ("Reachable at ", ".", &address),
+            ("Image: ", "", &image),
+            ("Node selector: k=", "", &nodes),
+            ("Schedule: ", "", &schedule),
+            ("", "", &|x| event("message", 0, x)),
+            ("Reason: ", "", &|x| event("reason", 2, x)),
+            ("Source: ", "", &|x| event("reportingComponent", 4, x)),
+            ("Provisioner: ", "", &provisioner),
+            ("Controller: ", "", &handler),
+            ("Type: ", "", &service),
+        ];
+        let wrong = told.iter().filter_map(|(before, after, tell)| {
+            // What is in the text besides the letters: a label is no part of it.
+            let label = before.find(": ").map_or(0, |at| at + 2);
+            let room = 400 - (before.len() - label) - after.len();
+            let whole = tell(&"x".repeat(room));
+            let cut = tell(&"x".repeat(room + 1));
+            let fits = whole == format!("{before}{}{after}", "x".repeat(room));
+            let marked = cut.ends_with('…') && cut.chars().count() == label + 400;
+            (!fits || !marked).then_some((*before, fits, marked))
+        });
+        let wrong: Vec<_> = wrong.collect();
+        assert!(
+            wrong.is_empty(),
+            "(text, whole fits, cut is marked): {wrong:#?}"
+        );
     }
 
     #[test]

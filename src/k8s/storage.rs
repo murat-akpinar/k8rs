@@ -6,7 +6,7 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 
-use super::bounded;
+use super::cut_text;
 use super::kinds::{KindRow, Mark};
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
@@ -27,11 +27,11 @@ const ACCESS_MODES: [(&str, &str); 4] = [
 ];
 
 pub(super) fn text(field: Option<&String>) -> String {
-    bounded(field.map_or("", String::as_str))
+    cut_text(field.map_or("", String::as_str))
 }
 
 pub(super) fn text_or(field: Option<&String>, missing: &str) -> String {
-    bounded(field.map_or(missing, String::as_str))
+    cut_text(field.map_or(missing, String::as_str))
 }
 
 pub(super) fn annotation<'a>(meta: &'a ObjectMeta, key: &str) -> Option<&'a String> {
@@ -52,7 +52,7 @@ fn access_modes(modes: Option<&Vec<String>>) -> String {
 // kubectl prints a missing quantity as `0`.
 pub(super) fn storage(capacity: Option<&BTreeMap<String, Quantity>>) -> String {
     let size = capacity.and_then(|c| c.get("storage"));
-    size.map_or_else(|| "0".into(), |q| bounded(&q.0))
+    size.map_or_else(|| "0".into(), |q| cut_text(&q.0))
 }
 
 fn phase(meta: &ObjectMeta, phase: Option<&String>) -> String {
@@ -263,7 +263,7 @@ impl KindRow for StorageClassRow {
             default: DEFAULT_CLASS
                 .iter()
                 .any(|key| annotation(meta, key).is_some_and(|v| v == "true")),
-            provisioner: bounded(&obj.provisioner),
+            provisioner: cut_text(&obj.provisioner),
             reclaim_policy: text_or(obj.reclaim_policy.as_ref(), "Delete"),
             volume_binding_mode: text_or(obj.volume_binding_mode.as_ref(), "Immediate"),
             allow_volume_expansion: obj.allow_volume_expansion.unwrap_or(false),

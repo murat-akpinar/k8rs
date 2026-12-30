@@ -3,10 +3,10 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use kube::core::Selector;
 
-use super::bounded;
 use super::kinds::{KindRow, Mark, ready_mark};
 use super::label_filter::usable_selector;
 use super::summary::{self, Summary};
+use super::{bounded, cut_text};
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Identity {
@@ -151,7 +151,7 @@ fn node_selector_text(selector: Option<&std::collections::BTreeMap<String, Strin
         .collect();
     match pairs.join(",") {
         text if text.is_empty() => "<none>".into(),
-        text => bounded(&text),
+        text => cut_text(&text),
     }
 }
 

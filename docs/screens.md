@@ -2410,7 +2410,7 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 
 In the sentence and the facts of a binding, a character that is not seen in the name of an account, user, group or role is written out: `Users: helpdesk\u{200b}`. The ROLE column keeps the cleaned name.
 
-The same in the title of the box, `lab/good\u{200b}`, and for the objects a rule of a role is limited to: `Allows get on pods named good\u{200b}.` The NAME column keeps the cleaned name. A name in a title ends in `…` at 400 characters, on a terminal wide enough to show that many.
+The same in the title of the box, `lab/good\u{200b}`, and for the objects a rule of a role is limited to: `Allows get on pods named good\u{200b}.` The NAME column keeps the cleaned name. A name in a title ends in `…` at 400 characters, on a terminal wide enough to show that many. So does every sentence and fact of a box, and the ROLE column. The NAME column stops at 400 characters without a `…`, because the row is known by that text.
 
 The same for the verbs, groups, resources and addresses of a rule, `Allows get on pods\u{200b}.`, and for the pull secrets of a ServiceAccount, `Pull secrets: regcred\u{200b}`. Only a `*` alone is put in words: `*\u{200b}` allows nothing more than its own name, so it reads `*\u{200b}`. A long list of pull secrets ends in `…`, as the other lists do.
 

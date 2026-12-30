@@ -24,7 +24,7 @@ use crate::audit::told_name;
 use super::failure::Loaded;
 use super::gateway::{items, text_at};
 use super::watch::by_key;
-use super::{Failure, KindUpdate, apply_watched, bounded, loaded_failure};
+use super::{Failure, KindUpdate, apply_watched, bounded, cut_text, loaded_failure};
 
 pub const PDBS: &str = "poddisruptionbudgets";
 pub const SERVICES: &str = "services";
@@ -278,7 +278,7 @@ pub fn slim_csr(csr: &CertificateSigningRequest) -> CertificateSigningRequest {
         },
         spec: CertificateSigningRequestSpec {
             username: username.map(told_name),
-            signer_name: bounded(&csr.spec.signer_name),
+            signer_name: cut_text(&csr.spec.signer_name),
             ..CertificateSigningRequestSpec::default()
         },
         status: Some(CertificateSigningRequestStatus {

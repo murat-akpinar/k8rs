@@ -16,7 +16,7 @@ use super::{
 };
 use crate::app::hard_wrap;
 use crate::k8s::{
-    ConfigMapKeys, IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, bytes_text, external_ip_text,
+    ConfigMapKeys, IngressRow, KindRow, PvcRow, bytes_text, cut_text, external_ip_text,
     message_text, strip_control,
 };
 use crate::ui::fit_text;
@@ -689,11 +689,6 @@ fn policy_port_text(port: &NetworkPolicyPort) -> String {
     }
 }
 
-// A line that is cut ends in `…`, so a shortened permission never reads as the whole one.
-pub(super) fn rule_text(text: &str) -> String {
-    fit_text(&strip_control(text), MAX_ERROR_CHARS)
-}
-
 // What an 80-column terminal draws of a row: borders, scrollbar column and indent take five.
 const RULE_WIDTH: usize = 75;
 
@@ -735,13 +730,13 @@ pub(super) fn wrap_rule(text: &str) -> Vec<String> {
 // One free row that goes on in deeper lines; they stay one row, so they keep its mark's colour.
 pub(super) fn long_row(indent: &str, text: &str) -> Row {
     let deeper = format!("{indent}    ");
-    let lines = wrap(&rule_text(text), indent, &deeper, RULE_WIDTH);
+    let lines = wrap(&cut_text(text), indent, &deeper, RULE_WIDTH);
     (String::new(), lines.join("\n"))
 }
 
 // A list that goes on under its own column.
 pub(super) fn long_fact(key: &str, list: &str) -> Row {
-    let lines = wrap(&rule_text(list), "", "", RULE_WIDTH - KEY_WIDTH);
+    let lines = wrap(&cut_text(list), "", "", RULE_WIDTH - KEY_WIDTH);
     (key.to_owned(), lines.join("\n"))
 }
 
@@ -751,7 +746,7 @@ pub(super) fn ports_text(ports: &[NetworkPolicyPort]) -> String {
         return "all ports".to_owned();
     }
     let all: Vec<String> = ports.iter().map(policy_port_text).collect();
-    rule_text(&all.join(", "))
+    cut_text(&all.join(", "))
 }
 
 // One line per peer; a rule without peers allows every one, and without ports every port.
@@ -765,7 +760,7 @@ fn policy_lines(
     if peers.is_empty() {
         peers.push("anywhere".into());
     }
-    let line = |peer: &String| rule_text(&format!("{word} {peer} · {ports}"));
+    let line = |peer: &String| cut_text(&format!("{word} {peer} · {ports}"));
     let lines = peers.iter().flat_map(|p| wrap_rule(&line(p)));
     lines.map(|l| (String::new(), l)).collect()
 }
@@ -802,7 +797,7 @@ pub fn describe_network_policy(np: &NetworkPolicy, events: &[Event], now: Timest
     let applies = if selects_all(&pods) {
         "all pods in the namespace".to_owned()
     } else {
-        rule_text(&chosen("pods", &pods))
+        cut_text(&chosen("pods", &pods))
     };
     let facts = vec![
         ("Applies to".to_owned(), applies),

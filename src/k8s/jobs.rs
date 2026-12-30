@@ -7,7 +7,7 @@ use super::kinds::{KindRow, Mark};
 use super::label_filter::usable_selector;
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
-use super::{bounded, bounded_message};
+use super::{bounded, bounded_message, cut_text};
 use crate::ui::format_age;
 
 const NONE: &str = "<none>";
@@ -186,7 +186,7 @@ impl KindRow for CronJobRow {
         let status = obj.status.as_ref();
         Self {
             id: identity(&obj.metadata),
-            schedule: bounded(&spec.schedule),
+            schedule: cut_text(&spec.schedule),
             timezone: spec
                 .time_zone
                 .as_deref()

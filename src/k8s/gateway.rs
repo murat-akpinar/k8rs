@@ -8,7 +8,7 @@ use super::label_filter::bounded_labels;
 use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
-use super::{bounded, bounded_message, is_ambiguous};
+use super::{bounded, bounded_message, cut_text, is_ambiguous};
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -441,7 +441,7 @@ fn route_answer(parents: &[Parent]) -> (Mark, String) {
 type Facts = Vec<(&'static str, String)>;
 
 fn class_cells(data: &Value) -> (Vec<String>, Facts) {
-    let controller = bounded(text_at(data, "/spec/controllerName").unwrap_or_default());
+    let controller = cut_text(text_at(data, "/spec/controllerName").unwrap_or_default());
     let facts = vec![
         ("Controller", controller.clone()),
         (
@@ -464,8 +464,8 @@ fn status_cell(data: &Value, kind: &str) -> String {
 }
 
 fn gateway_cells(data: &Value) -> (Vec<String>, Facts) {
-    let class = bounded(text_at(data, "/spec/gatewayClassName").unwrap_or_default());
-    let address = bounded(&addresses(data).join(","));
+    let class = cut_text(text_at(data, "/spec/gatewayClassName").unwrap_or_default());
+    let address = cut_text(&addresses(data).join(","));
     let listeners = items(data, "/spec/listeners").iter().map(listener_text);
     let shown = if address.is_empty() { "none" } else { &address };
     let facts = vec![
@@ -492,7 +492,7 @@ fn route_cells(obj: &DynamicObject, parents: &[Parent]) -> (Vec<String>, Facts) 
         ("Attached to", list_or(names.into_iter(), "none")),
         ("Sends to", list_or(targets.into_iter(), "none")),
     ];
-    (vec![bounded(&hosts.unwrap_or_default())], facts)
+    (vec![cut_text(&hosts.unwrap_or_default())], facts)
 }
 
 // --- START FEATURE: gateway-api-row ---

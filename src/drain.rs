@@ -6,8 +6,8 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 
 use crate::audit::told_name;
 use crate::k8s::{
-    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, is_ready, labels_match,
-    plain,
+    MIRROR_ANNOTATION, Mark, Summary, bounded, condition_true, cordoned, cut_text, is_ready,
+    labels_match, plain,
 };
 use crate::owner::controller;
 
@@ -422,7 +422,7 @@ fn in_the_way(rows: &[DrainRow]) -> (BTreeMap<String, usize>, usize) {
 
 pub fn budgets_in_the_way(node: &NodeDrain) -> (Vec<String>, usize) {
     let (full, shared) = in_the_way(&drain_rows(node, Unchecked::Nothing));
-    (full.keys().map(|name| bounded(name)).collect(), shared)
+    (full.keys().map(|name| cut_text(name)).collect(), shared)
 }
 
 pub fn shared_text(n: usize) -> String {
@@ -457,7 +457,7 @@ pub fn lost_names(node: &NodeDrain) -> (String, String) {
     let (alone, local) = node.lost_by_reason();
     let names = |pods: &[&PodRef]| match pods {
         [] => "none".into(),
-        pods => bounded(&name_list(pods)),
+        pods => cut_text(&name_list(pods)),
     };
     (names(&alone), names(&local))
 }
@@ -1004,6 +1004,25 @@ mod tests {
         }
         let both = row(&["good", "good\u{200b}"]).why;
         assert!(both.ends_with(r": lab/good, lab/good\u{200b}"), "{both}");
+    }
+
+    #[test]
+    fn a_cut_budget_or_pod_name_never_ends_as_if_it_were_whole() {
+        let mut full = full_budget();
+        full.metadata.name = Some("x".repeat(396) + "\u{200b}");
+        let mut lost = alone("a");
+        lost.metadata.name = Some("p".repeat(397));
+        let node = node_of(report(&[pod("b"), lost], &[full]));
+        let budget = format!("lab/{}…", "x".repeat(395));
+        let facts = node.summary(Unchecked::Nothing).facts;
+        assert_eq!(
+            facts[0]
+                .value
+                .text(k8s_openapi::jiff::Timestamp::UNIX_EPOCH),
+            budget
+        );
+        assert_eq!(budgets_in_the_way(&node).0, [budget]);
+        assert_eq!(lost_names(&node).0, format!("lab/{}…", "p".repeat(395)));
     }
 
     #[test]

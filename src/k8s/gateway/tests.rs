@@ -509,3 +509,21 @@ fn a_name_that_was_changed_for_the_screen_is_marked() {
         }
     }
 }
+
+#[test]
+fn a_cut_fact_of_a_gateway_or_its_class_ends_in_a_mark() {
+    let (long, want) = ("x".repeat(401), format!("{}…", "x".repeat(399)));
+    let gateway = json!({"metadata": {}, "spec": {"gatewayClassName": long},
+        "status": {"addresses": [{"value": long}]}});
+    let class = json!({"metadata": {}, "spec": {"controllerName": long}});
+    let facts = |kind, object: Value| {
+        let facts = gateway_row(kind, &from_value(object).unwrap())
+            .summary
+            .facts;
+        let texts = facts.iter().map(|f| f.value.text(Timestamp::UNIX_EPOCH));
+        texts.collect::<Vec<_>>()
+    };
+    let gateway = facts(GatewayKind::Gateway, gateway);
+    assert_eq!(gateway[..2], [want.clone(), want.clone()]);
+    assert_eq!(facts(GatewayKind::Class, class)[0], want);
+}

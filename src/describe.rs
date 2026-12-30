@@ -10,11 +10,11 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
 use crate::k8s::{
-    BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, event_time,
-    message_text, selects_pod, strip_control,
+    BETA_CLASS, CUT_MARK, KindLoaded, NodeRow, PodRow, bounded, cut_text, event_time, message_text,
+    selects_pod,
 };
 use crate::rules::explain_pod;
-use crate::ui::{fit_text, format_age};
+use crate::ui::format_age;
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 // Other tools keep such a copy too; Rancher's and Banzai Cloud's are compressed, so their content
@@ -189,7 +189,7 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     }
     parts.sort();
     let texts: Vec<String> = parts.into_iter().map(|(_, t)| t).collect();
-    fit_text(&strip_control(&texts.join(",")), MAX_ERROR_CHARS)
+    cut_text(&texts.join(","))
 }
 
 // What a describe view keeps of an object's metadata: an annotation that can
