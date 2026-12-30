@@ -1307,7 +1307,7 @@ fn a_huge_old_class_is_held_cut_keeps_what_it_hides_and_its_row_says_it_was_cut(
 }
 
 #[test]
-fn the_metrics_of_an_hpa_say_when_they_were_cut_before_a_hidden_character() {
+fn the_metrics_of_an_hpa_are_not_cut_before_a_hidden_character() {
     let metric = |name: &str| {
         json!({"type": "Resource", "resource": {"name": name,
         "target": {"type": "Utilization", "averageUtilization": 50}}})
@@ -1318,8 +1318,86 @@ fn the_metrics_of_an_hpa_say_when_they_were_cut_before_a_hidden_character() {
     .unwrap();
     let view = describe_hpa(&hpa, &[], now());
     let told = value(rows(&view, ""), "Metrics");
-    assert!(told.ends_with('…'), "{told}");
-    assert_eq!(told.chars().count(), 400);
+    assert!(told.ends_with("\nmemory\\u{200b}: <unknown>/50%"), "{told}");
+    assert!(!told.contains('…'), "{told}");
+}
+
+#[test]
+fn a_long_name_in_a_metric_of_an_hpa_keeps_its_value_and_the_other_metrics() {
+    let told_of = |first: &str| metrics_told(&[first.to_owned(), "memory".to_owned()]);
+    let unwrapped = |told: &str| -> Vec<String> {
+        let metrics = told.split("\nmemory").map(|m| m.replace("\n  ", ""));
+        metrics.collect()
+    };
+    let hidden = unwrapped(&told_of(&"\u{200b}".repeat(50)));
+    let written = r"\u{200b}".repeat(50);
+    assert_eq!(
+        hidden,
+        [
+            format!("{written}: <unknown>/50%"),
+            ": <unknown>/50%".into()
+        ]
+    );
+    // A name that is cut says so, and its value still follows.
+    let cut = unwrapped(&told_of(&"\u{200b}".repeat(51)));
+    let kept = &written[..399];
+    assert_eq!(
+        cut,
+        [format!("{kept}…: <unknown>/50%"), ": <unknown>/50%".into()]
+    );
+    assert_eq!(told_of("cpu"), "cpu: <unknown>/50%\nmemory: <unknown>/50%");
+}
+
+fn metrics_told(names: &[String]) -> String {
+    let metric = |name: &String| {
+        json!({"type": "Resource", "resource": {"name": name,
+        "target": {"type": "Utilization", "averageUtilization": 50}}})
+    };
+    let metrics: Vec<_> = names.iter().map(metric).collect();
+    let hpa: HorizontalPodAutoscaler = from_value(json!({"metadata": {"name": "h"}, "spec": {
+        "maxReplicas": 2, "scaleTargetRef": {"kind": "Deployment", "name": "web"},
+        "metrics": metrics}}))
+    .unwrap();
+    let view = describe_hpa(&hpa, &[], now());
+    value(rows(&view, ""), "Metrics").to_owned()
+}
+
+// The API server takes a space in the name of a resource (server dry-run on kind-k8rs).
+#[test]
+fn a_metric_that_goes_on_never_reads_as_the_next_metric() {
+    let told = metrics_told(&[format!("cpu: 5%/50%{}memory", " ".repeat(51))]);
+    let lines: Vec<&str> = told.split('\n').collect();
+    assert_eq!(lines.len(), 2, "{told}");
+    assert!(lines[1].starts_with("  "), "{told:?}");
+}
+
+// The row is not cleaned as a whole, so a new line or an escape of a name must not reach it.
+#[test]
+fn a_metric_name_cannot_start_a_line_or_send_an_escape() {
+    let told = metrics_told(&["cpu\nmemory\x1b[2J".to_owned()]);
+    assert_eq!(told, r"cpu\u{a}memory\u{1b}[2J: <unknown>/50%");
+}
+
+#[test]
+fn two_metrics_that_differ_in_spaces_where_the_line_ends_are_told_apart() {
+    let name = |gap: usize| format!("{}{}{}", "x".repeat(30), " ".repeat(gap), "y".repeat(40));
+    // A space at the end of a line is not seen.
+    let seen = |gap| -> Vec<String> {
+        let told = metrics_told(&[name(gap)]);
+        told.split('\n').map(|l| l.trim_end().to_owned()).collect()
+    };
+    assert_ne!(seen(1), seen(2));
+}
+
+#[test]
+fn the_metrics_of_an_hpa_end_after_twenty_and_count_the_rest() {
+    let names: Vec<String> = (0..25).map(|i| format!("m{i}")).collect();
+    let told = metrics_told(&names);
+    let lines: Vec<&str> = told.split('\n').collect();
+    assert_eq!(lines.len(), 21, "{told}");
+    assert_eq!(lines[19], "m19: <unknown>/50%");
+    assert_eq!(lines[20], "+5 more");
+    assert_eq!(metrics_told(&names[..20]).split('\n').count(), 20);
 }
 
 #[test]

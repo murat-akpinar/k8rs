@@ -69,7 +69,7 @@ pub type Row = (String, String);
 pub type Section = (String, Vec<Row>);
 
 // An empty key is a free line (indented two columns); a key is padded to one column of values.
-// A value may hold several lines, split by `\n`: only `wrap` puts one in, API text has none.
+// A value may hold several lines, split by `\n`: only `wrap` and the row `Metrics` of an HPA put one in, API text has none.
 // An empty section title is the unlabelled block at the top.
 #[derive(Debug, Default, PartialEq)]
 pub struct Describe {

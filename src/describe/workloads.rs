@@ -464,14 +464,30 @@ pub fn describe_cronjob(cj: &CronJob, events: &[Event], now: Timestamp) -> Descr
     finish("CronJob", &cj.metadata, sections, events, now)
 }
 
-fn metrics_text(hpa: &HorizontalPodAutoscaler) -> String {
+const MAX_METRICS: usize = 20;
+
+// One metric a line. A line is not cut again: `told_name` has cut the name, and a second cut would
+// take the value after it. It breaks by width alone and goes on deeper: a name may hold spaces, and
+// a break at one would hide how many there are, or let its end read as the next metric.
+fn metric_lines(text: &str) -> Vec<String> {
+    let width = RULE_WIDTH - KEY_WIDTH;
+    let parts = hard_wrap(text, width, width - 2).into_iter().enumerate();
+    parts
+        .map(|(i, part)| format!("{}{part}", if i > 0 { "  " } else { "" }))
+        .collect()
+}
+
+fn metrics_row(hpa: &HorizontalPodAutoscaler) -> Row {
     let all = crate::k8s::metric_texts(hpa, told_name);
     if all.is_empty() {
-        NONE.to_owned()
-    } else {
-        // A cut that fell before a hidden character would leave a name reading as another.
-        cut_text(&all.join(", "))
+        return row("Metrics", NONE);
     }
+    let shown = all.iter().take(MAX_METRICS);
+    let mut lines: Vec<String> = shown.flat_map(|m| metric_lines(m)).collect();
+    if all.len() > MAX_METRICS {
+        lines.push(format!("+{} more", all.len() - MAX_METRICS));
+    }
+    ("Metrics".to_owned(), lines.join("\n"))
 }
 
 pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timestamp) -> Describe {
@@ -486,7 +502,7 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
             "Reference",
             &told_name(&format!("{}/{}", target.kind, target.name)),
         ),
-        row("Metrics", &metrics_text(hpa)),
+        metrics_row(hpa),
         row("Min replicas", &min),
         row("Max replicas", &spec.max_replicas.to_string()),
         row(
