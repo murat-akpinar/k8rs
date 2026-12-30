@@ -2486,6 +2486,7 @@ mod tests {
         logs::LogView {
             namespace: "lab".into(),
             pod: "web".into(),
+            uid: None,
             targets: vec![crate::k8s::LogTarget {
                 name: "app".into(),
                 init: false,

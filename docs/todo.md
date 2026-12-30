@@ -4348,6 +4348,11 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - No red test: config only
   - How it counts (clippy 0.1.101, its source and probes): the lines between the braces, without blank lines, lines with only a comment, and the signature. In an `async fn` the two brace lines count too, so 48 fit. Files in `tests/` are checked as well; none is over it.
 
+- [x] The closing line of a log says that the pod was made again
+  - Why: found by the table of the next box. After a followed pod was deleted and made again under its name, the line said that the connection to the API server dropped, or gave the exit code of the new pod's container.
+  - How: the log view keeps the `uid` of the pod it reads. The line is `the pod was deleted and made again · r resume` (user, 2026-12-30), also while all containers are read. A stream that broke still says that.
+  - Acceptance: a failing test first; on `kind-k8rs`, a pod deleted and made again while its log is open: the new line, and `r` follows the new pod
+
 - [ ] One answer to which run of a container is on screen and how it ended
   - Why: four fixes of Phase 8 were one of these places disagreeing with another. `offers_previous`, `end_reason` (`src/app/logs.rs`), `empty_text` and `end_note` (`src/ui/logs.rs`) each work it out alone; `offers_previous` compares the run, `end_reason` the restart count. No open bug is known.
   - First a table test through the four as they are, green before any change. Rows: running, exited, in back-off, restarted since the read, pod made again; each with and without `p`. Columns: is `p` offered, the closing line, the empty text. A cell that looks wrong is asked about, not pinned.

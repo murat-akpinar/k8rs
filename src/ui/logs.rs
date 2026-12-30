@@ -319,6 +319,10 @@ fn source_note(app: &App, view: &LogView) -> Option<String> {
             EndReason::PodDeleted.text()
         ));
     };
+    if view.is_made_again(pod) {
+        let why = EndReason::PodMadeAgain.text();
+        return Some(format!("── stream ended: {why}{} ──", resume(app, view)));
+    }
     let (now, old) = (log_targets(pod), &view.targets[first]);
     let name = &old.name;
     let what = match &view.sources[first] {

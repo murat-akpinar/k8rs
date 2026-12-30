@@ -43,6 +43,7 @@ pub enum LogEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EndReason {
     PodDeleted,
+    PodMadeAgain,
     Restarted,
     Exited(i32),
     Dropped,
@@ -64,6 +65,7 @@ impl EndReason {
     pub fn text(&self) -> String {
         match self {
             Self::PodDeleted => "the pod was deleted".into(),
+            Self::PodMadeAgain => "the pod was deleted and made again".into(),
             Self::Restarted => "the container restarted".into(),
             Self::Exited(code) => format!("the container exited with code {code}"),
             Self::Dropped => "the connection to the API server dropped".into(),
@@ -123,6 +125,8 @@ impl LogWindow {
 pub struct LogView {
     pub namespace: String,
     pub pod: String,
+    // Of the pod this read is about; a pod made again has another one.
+    pub uid: Option<String>,
     pub targets: Vec<LogTarget>,
     pub current: usize,
     // Every container is read at once; `current` is then only the one to go back to.
@@ -188,6 +192,10 @@ impl LogView {
         self.current = same.unwrap_or(self.current.min(fresh.len() - 1));
         self.targets = fresh;
         self.all &= self.can_all();
+    }
+
+    pub fn is_made_again(&self, now: &Pod) -> bool {
+        self.uid != now.metadata.uid
     }
 
     // The row of the container list that is shown now. The first one is that of all containers.
@@ -416,6 +424,9 @@ pub fn end_reason(app: &App, view: &LogView) -> Option<EndReason> {
             None => EndReason::Dropped,
         });
     }
+    if view.is_made_again(pod) {
+        return Some(EndReason::PodMadeAgain);
+    }
     if view.all {
         return Some(all_ended(view, &log_targets(pod)));
     }
@@ -549,15 +560,18 @@ pub fn open_log(app: &mut App) {
     let Some((namespace, pod)) = selected_pod(app) else {
         return;
     };
-    let targets = pod_object(app, &namespace, &pod).map(log_targets);
-    let Some((targets, current)) = targets.and_then(|t| Some((t.clone(), default_container(&t)?)))
-    else {
+    let Some(object) = pod_object(app, &namespace, &pod) else {
+        return;
+    };
+    let (targets, uid) = (log_targets(object), object.metadata.uid.clone());
+    let Some(current) = default_container(&targets) else {
         return;
     };
     app.log_ids += 1;
     let mut view = LogView {
         namespace,
         pod,
+        uid,
         targets,
         current,
         all: false,
@@ -638,10 +652,11 @@ fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
         .log
         .as_ref()
         .and_then(|v| pod_object(app, &v.namespace, &v.pod))
-        .map(log_targets);
+        .map(|pod| (log_targets(pod), pod.metadata.uid.clone()));
     if let Some(view) = app.log.as_mut() {
         change(view);
-        if let Some(targets) = fresh {
+        if let Some((targets, uid)) = fresh {
+            view.uid = uid;
             view.take_targets(targets);
         }
         view.id = id;

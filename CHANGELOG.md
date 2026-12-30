@@ -347,6 +347,7 @@
 - Name the Job of a manual run whose answer comes late or not at all
 - Name the context of every write that was left when k8rs ends
 - Offer p and r in the log view as the pod is now
+- Say that the pod was made again when its log ends
 
 ### Maintenance
 

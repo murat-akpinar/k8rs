@@ -6097,6 +6097,61 @@ mod tests {
         );
     }
 
+    fn made_again(app: &mut App, containers: &[&str]) {
+        set_pod(app, containers);
+        app.pod_objs[0].metadata.uid = Some("another".into());
+    }
+
+    #[test]
+    fn a_followed_pod_that_was_made_again_is_not_said_to_have_dropped_or_exited() {
+        let wanted = "── stream ended: the pod was deleted and made again · r resume ──";
+        for now in ["web run", "web 7", "web wait"] {
+            let mut app = on_pod(&["web run"], 24);
+            answer(&mut app, &["tick"]);
+            made_again(&mut app, &[now]);
+            assert_eq!(closing(&app), (wanted.to_owned(), true), "{now}");
+            press(&mut app, 'r');
+            // One that has not started has nothing to read yet.
+            let reads = app.log_request.take().is_some();
+            assert_eq!(reads, now != "web wait", "{now}");
+            assert_eq!(closing(&app).0, "", "{now}");
+        }
+        let mut app = on_pod(&["web run"], 24);
+        made_again(&mut app, &["web run"]);
+        press(&mut app, 'S');
+        answer(&mut app, &["tick"]);
+        set_pod_uid_kept(&mut app, "web 7");
+        let exited = "── stream ended: the container exited with code 7 · r resume ──";
+        assert_eq!(closing(&app).0, exited, "the new pod is the one read now");
+    }
+
+    fn set_pod_uid_kept(app: &mut App, container: &str) {
+        let uid = app.pod_objs[0].metadata.uid.clone();
+        set_pod(app, &[container]);
+        app.pod_objs[0].metadata.uid = uid;
+    }
+
+    #[test]
+    fn a_read_of_all_says_that_the_pod_was_made_again() {
+        let wanted = "── stream ended: the pod was deleted and made again · r resume ──";
+        let mut app = all_with(&THREE, vec![(2, Ok(()))]);
+        made_again(&mut app, &THREE);
+        assert_eq!(closing(&app), (wanted.to_owned(), true), "one has ended");
+        feed(&mut app, crate::app::LogEvent::Over(1, Ok(())));
+        feed(&mut app, crate::app::LogEvent::End(Ok(())));
+        assert_eq!(closing(&app), (wanted.to_owned(), true), "all have ended");
+    }
+
+    #[test]
+    fn a_stream_that_broke_says_so_also_when_the_pod_was_made_again() {
+        let mut app = on_pod(&["web run"], 24);
+        feed(&mut app, crate::app::LogEvent::Lines(lines_of("tick", 3)));
+        feed(&mut app, reset());
+        made_again(&mut app, &["web run"]);
+        let dropped = "── stream ended: the connection to the API server dropped · r resume ──";
+        assert_eq!(closing(&app).0, dropped);
+    }
+
     #[test]
     fn g_on_an_ended_log_never_shows_following_or_offers_to_pause() {
         let mut app = following(24);

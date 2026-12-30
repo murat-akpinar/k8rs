@@ -3438,6 +3438,7 @@ Opens on the pod's default container: the first regular container, or, while the
 | the server refused to go on with a 403 | `── stream ended: you may not read this log any more (get pods/log) ──` | no |
 | the server refused for another reason | `── stream ended: <its reason> · r resume ──` | yes |
 | the pod was deleted | `── stream ended: the pod was deleted ──` | no |
+| the pod was deleted and another one has its name (user, 2026-12-30) | `── stream ended: the pod was deleted and made again · r resume ──` | yes |
 | the previous run is over | `── end of the previous run: the container exited with code 1 ──` | no |
 
 Following a running container (`l` on `lab/chatty`), 120×36. The scrollbar is always there: the buffer holds up to 5000 lines. `p` and `c` are not offered: `chatty` has never restarted and has one container.
