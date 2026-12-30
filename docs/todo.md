@@ -4162,11 +4162,31 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: a row in `no_sentence_tells_a_hidden_name_as_another` for the fact and for the Problems sentence; `docs/screens.md` says it
   - security-reviewer
 
-- [ ] The describe views tell a name with what it hides
+- [x] The describe views tell a name with what it hides
   - Why: `row` (`src/describe.rs`) takes every value through `bounded`, so `d` on an HPA for `web\u{200b}` reads `Reference  Deployment/web`, while the box under the table writes it out. The same for the volume of a claim, the backends, parameters and targets; only the Gateways of a route are written out there. The images too (`src/describe.rs`, `src/describe/workloads.rs`). Read in the code.
   - Uses: `told_name` (`src/audit.rs`), on the raw name and once only
+  - Also `trim_meta` (`src/describe.rs`), found while building it: the watch cleaned the old class annotation of a claim before the view read it, so the row could not write out what it hid. It is now held cut but not cleaned; the row `Annotation` still cleans it.
+  - Not `row` itself: it also takes values that are no names, and the targets of a route do not pass through it. The Gateways of a route were already written out, as read.
   - Acceptance: a failing test first for each name that the shared test already has and a describe view shows; `docs/screens.md` says it
   - security-reviewer
+
+- [ ] The other names of a describe view are told with what they hide, where the API does not check them
+  - Why: found while building the box above. A describe view also names the Secret of an Ingress `tls` entry (`tls_line`), the certificate of a listener (`listener_rows`, `src/describe/gateway.rs`), the Service of a StatefulSet and the metrics of an HPA; none is a row of `no_sentence_tells_a_hidden_name_as_another`, and all pass only through `bounded` or `cut_text`. Whether the API server takes a hidden character in each is not verified.
+  - First: a server dry-run on `kind-k8rs` for each; a name the API checks needs nothing
+  - Uses: `told_name` (`src/audit.rs`), on the raw name and once only
+  - Acceptance: a failing test first: a row in the shared test for each name the API takes, for the fact where the box under the table names it and for the describe row; `docs/screens.md` says it
+  - security-reviewer
+
+- [ ] The dialog of going back shows the start of an image name that is too long
+  - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
+  - Needs the user's decision: which end is kept (the name and tag at the start, or the end where two long names usually differ)
+  - Also, from the security review of the box above (read in the code, not tried): two images that differ only after the cut at 400 characters show the same text on both sides of `→`
+  - Acceptance: a failing test first, through the dialog at 80 columns; `docs/screens.md` says it
+
+- [ ] A describe row says so when it cut a name that stands after other text
+  - Why: from the security review of the box above, read in the code and not tried: `told_name` cuts at 400 characters with `…`, but the rows that put text before the name (`container_rows` in `src/describe.rs`, `template_section` and `rule_lines` in `src/describe/workloads.rs`) are cut again by `row` → `bounded`, which adds no mark. An image name near 400 characters can lose its `…` and read as whole, and in the row of a pod the resources after it are gone.
+  - First: a failing test that shows it; if it cannot be shown, the box is closed with that
+  - Acceptance: the row ends in `…` whenever anything was cut; `docs/screens.md` says it
 
 - [ ] A rule cannot imitate the words for a wildcard
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.

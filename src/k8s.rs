@@ -90,6 +90,7 @@ pub use reports::{
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub use setup::SetupError;
 pub(crate) use setup::tilde;
+pub(crate) use storage::raw_class;
 pub use storage::{BETA_CLASS, PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
 pub(crate) use summary::{gauge_fact, plain};

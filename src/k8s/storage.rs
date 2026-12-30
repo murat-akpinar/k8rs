@@ -73,7 +73,7 @@ fn phase_mark(status: &str) -> Mark {
 }
 
 // The API checks the name in the spec, but not the one in the old annotation.
-pub(super) fn raw_class<'a>(meta: &'a ObjectMeta, spec: Option<&'a String>) -> &'a str {
+pub(crate) fn raw_class<'a>(meta: &'a ObjectMeta, spec: Option<&'a String>) -> &'a str {
     annotation(meta, BETA_CLASS)
         .or(spec)
         .map_or("", String::as_str)

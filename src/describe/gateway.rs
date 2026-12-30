@@ -8,6 +8,7 @@ use super::workloads::{
     MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, selects_all, wrap_rule,
 };
 use super::{Describe, NONE, Row, Section, row, selector_text};
+use crate::audit::told_name;
 use crate::k8s::{
     Condition, ConditionHealth, GatewayKind, MAX_LISTENERS, addresses, conditions, cut_text,
     hostnames, items, listener_text, parameters, parents, target_text, target_weight, text_at,
@@ -62,7 +63,10 @@ fn describe_class(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     let controller = text_at(data, "/spec/controllerName");
     let mut facts = vec![
         row("Controller", controller.unwrap_or(NONE)),
-        row("Parameters", parameters(data).as_deref().unwrap_or(NONE)),
+        row(
+            "Parameters",
+            &told_name(parameters(data).as_deref().unwrap_or(NONE)),
+        ),
     ];
     let description = text_at(data, "/spec/description");
     facts.extend(description.map(|d| row("Description", d)));
@@ -114,7 +118,7 @@ fn describe_gateway(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     let data = &obj.data;
     let class = text_at(data, "/spec/gatewayClassName");
     let facts = vec![
-        row("Class", class.unwrap_or(NONE)),
+        row("Class", &told_name(class.unwrap_or(NONE))),
         long_fact("Address", or_none(&addresses(data).join(", "))),
     ];
     let statuses = items(data, "/status/listeners");
@@ -171,7 +175,7 @@ fn match_text(rule_match: &Value) -> String {
 fn targets_text(rule: &Value, namespace: &str) -> String {
     let targets = items(rule, "/backendRefs");
     let text = |target: &Value| {
-        let name = target_text(target, namespace);
+        let name = told_name(&target_text(target, namespace));
         let weight = target_weight(target);
         if targets.len() > 1 || weight == 0 {
             format!("{name} (weight {weight})")

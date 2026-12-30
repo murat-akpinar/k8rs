@@ -15,9 +15,10 @@ use super::{
     mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
 use crate::app::hard_wrap;
+use crate::audit::told_name;
 use crate::k8s::{
     ConfigMapKeys, IngressRow, KindRow, PvcRow, bytes_text, cut_text, external_ip_text,
-    message_text, strip_control,
+    message_text, raw_class, strip_control,
 };
 use crate::ui::fit_text;
 use crate::yaml::Shown;
@@ -71,7 +72,7 @@ fn template_section(template: &PodTemplateSpec) -> Section {
     let main = main.iter().map(|c| ("Container", c));
     let mut rows = Vec::new();
     for (label, c) in init.chain(main) {
-        let image = c.image.as_deref().unwrap_or(NONE);
+        let image = told_name(c.image.as_deref().unwrap_or(NONE));
         rows.push(row("", &format!("  {label}   {}   {image}", c.name)));
         rows.push(row(
             "",
@@ -480,7 +481,10 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
         .min_replicas
         .map_or_else(|| "<unset>".to_owned(), |n| n.to_string());
     let facts = vec![
-        row("Reference", &format!("{}/{}", target.kind, target.name)),
+        row(
+            "Reference",
+            &told_name(&format!("{}/{}", target.kind, target.name)),
+        ),
         row("Metrics", &metrics_text(hpa)),
         row("Min replicas", &min),
         row("Max replicas", &spec.max_replicas.to_string()),
@@ -521,15 +525,22 @@ const PVC_BAD_WHEN_TRUE: [&str; 5] = [
     "ModifyVolumeError",
 ];
 
-// The facts are the table's own cells, so the two views cannot disagree.
+// The facts are the table's own cells, so the two views cannot disagree; but the two names the
+// API does not check are read again, because a cell has lost what they hide.
 pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestamp) -> Describe {
     let cells = PvcRow::from_obj(pvc);
-    let mode = pvc.spec.as_ref().and_then(|s| s.volume_mode.as_deref());
+    let spec = pvc.spec.as_ref();
+    let mode = spec.and_then(|s| s.volume_mode.as_deref());
+    let class = raw_class(
+        &pvc.metadata,
+        spec.and_then(|s| s.storage_class_name.as_ref()),
+    );
+    let volume = spec.and_then(|s| s.volume_name.as_deref());
     let or_none = |key: &str, value: &str| row(key, if value.is_empty() { NONE } else { value });
     let facts = vec![
-        or_none("StorageClass", &cells.storage_class),
+        or_none("StorageClass", &told_name(class)),
         or_none("Status", &cells.status),
-        or_none("Volume", &cells.volume),
+        or_none("Volume", &told_name(volume.unwrap_or_default())),
         or_none("Capacity", &cells.capacity),
         or_none("Access modes", &cells.access_modes),
         or_none("Volume mode", mode.unwrap_or_default()),
@@ -604,7 +615,7 @@ fn rule_lines(rule: &IngressRule) -> Vec<Row> {
             let path = p.path.as_deref().unwrap_or_default();
             row(
                 "",
-                &format!("  {host}{path} → {}", backend_text(&p.backend)),
+                &format!("  {host}{path} → {}", told_name(&backend_text(&p.backend))),
             )
         })
         .collect()
@@ -625,6 +636,7 @@ pub fn describe_ingress(ing: &Ingress, events: &[Event], now: Timestamp) -> Desc
     // The table's own text, but broken after a comma.
     let (key, address) = long_fact("Address", &address.unwrap_or(NONE).replace(',', ", "));
     let backend = spec.default_backend.as_ref().map(backend_text);
+    let backend = backend.as_deref().map(told_name);
     let facts = vec![
         row("Class", spec.ingress_class_name.as_deref().unwrap_or(NONE)),
         (key, address.replace(", ", ",")),

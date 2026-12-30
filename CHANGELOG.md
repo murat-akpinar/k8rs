@@ -324,6 +324,7 @@
 - Write out hidden characters in the names of other objects in a box
 - Do not take the HPA of a hidden name for the HPA of another workload
 - Write out hidden characters in the name of an image
+- Write out hidden characters in the names of a describe view
 
 ### Maintenance
 

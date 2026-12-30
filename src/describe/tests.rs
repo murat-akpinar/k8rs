@@ -867,7 +867,7 @@ fn an_ingress_describe_names_hosts_tls_and_each_backend_form() {
         "nginx",
         "10.0.0.1",
         "fallback:http",
-        "  a.example → Bucket/b[2J",
+        r"  a.example → Bucket/b\u{1b}[2J",
         "  cert → a.example, b.example",
         "  none → *",
     ] {
@@ -1287,4 +1287,21 @@ fn used_by_names_the_pods_in_order_and_counts_those_after_twenty() {
     let more = shown(32);
     assert_eq!((more.len(), &more[19]), (21, &row("", "  web-19[2J")));
     assert_eq!(more[20], row("", "  +12 more"));
+}
+
+#[test]
+fn a_huge_old_class_is_held_cut_keeps_what_it_hides_and_its_row_says_it_was_cut() {
+    let class = format!("fast\u{200b}{}", "x".repeat(5000));
+    let claim: PersistentVolumeClaim = from_value(json!({"metadata": {
+        "name": "data", "annotations": {crate::k8s::BETA_CLASS: class}
+    }}))
+    .unwrap();
+    let held = whole(&claim);
+    let kept = &held.metadata.annotations.as_ref().unwrap()[crate::k8s::BETA_CLASS];
+    assert_eq!(kept.chars().count(), 401);
+    let view = describe_pvc(&held, &[], now());
+    let told = value(rows(&view, ""), "StorageClass");
+    assert!(told.starts_with(r"fast\u{200b}x"), "{told}");
+    assert!(told.ends_with('…'), "{told}");
+    assert_eq!(told.chars().count(), 400);
 }

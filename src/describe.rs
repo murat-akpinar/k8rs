@@ -9,9 +9,10 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use k8s_openapi::jiff::Timestamp;
 
+use crate::audit::told_name;
 use crate::k8s::{
-    BETA_CLASS, CUT_MARK, KindLoaded, NodeRow, PodRow, bounded, cut_text, event_time, message_text,
-    selects_pod,
+    BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, cut_text,
+    event_time, message_text, selects_pod,
 };
 use crate::rules::explain_pod;
 use crate::ui::format_age;
@@ -202,10 +203,12 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
     };
     annotations.retain(|k, v| !is_hidden_annotation(k, v));
     for (key, value) in annotations {
-        *value = if empty && key != BETA_CLASS {
-            String::new()
-        } else {
-            bounded(value)
+        *value = match key.as_str() {
+            // A name: only cut, so the row can write out what it hides; one character more than
+            // a row shows, so the row can say that it was cut.
+            BETA_CLASS => value.chars().take(MAX_ERROR_CHARS + 1).collect(),
+            _ if empty => String::new(),
+            _ => bounded(value),
         };
     }
 }
@@ -350,7 +353,7 @@ fn container_rows(
     init: bool,
 ) -> Vec<Row> {
     let kind = if init { " (init)" } else { "" };
-    let image = c.image.as_deref().unwrap_or(NONE);
+    let image = told_name(c.image.as_deref().unwrap_or(NONE));
     let head = format!(
         "  {}{kind}   {image}   {}",
         c.name,

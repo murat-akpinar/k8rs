@@ -1998,6 +1998,10 @@ fn outcome(op: &Op, result: kube::Result<Option<u64>>) -> Outcome {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::describe::{
+        Describe, describe_deployment, describe_gateway_api, describe_hpa, describe_ingress,
+        describe_pod, describe_pvc,
+    };
     use crate::owner::owned_replica_sets;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -4650,7 +4654,7 @@ pub mod tests {
 
     fn report_row(csr: &CertificateSigningRequest) -> crate::cert_report::CertRow {
         let csr = crate::k8s::slim_csr(csr);
-        crate::cert_report::cert_rows(&[csr], &[], &[], Timestamp::UNIX_EPOCH).remove(0)
+        crate::cert_report::cert_rows(&[csr], &[], &[], AT).remove(0)
     }
 
     // The sentence and the facts of a binding, where one of its names is `name`.
@@ -4789,6 +4793,35 @@ pub mod tests {
         let (to, _) = go_back(&web, &now, &was);
         let told = [&to.images[0].old, &to.images[0].new].map(|i| i.as_deref().unwrap());
         (crate::undo::image_text(&was), told.join(" "))
+    }
+
+    const AT: Timestamp = Timestamp::UNIX_EPOCH;
+
+    // Every row of a describe view of an object with this `spec`; a claim is bound.
+    fn described<T: DeserializeOwned>(spec: Value, view: impl Fn(&T) -> Describe) -> String {
+        let object = json!({"metadata": {"name": "a", "namespace": "lab"}, "spec": spec,
+            "status": {"phase": "Bound"}});
+        let sections = view(&k8s_openapi::serde_json::from_value(object).unwrap()).sections;
+        let rows = sections.into_iter().flat_map(|(_, rows)| rows);
+        let told: Vec<String> = rows.map(|(key, value)| format!("{key} {value}")).collect();
+        told.join("\n")
+    }
+
+    // The row of a claim as the watch holds it; its annotation is another row.
+    fn described_old_class(class: &str) -> String {
+        let old = json!({"volume.beta.kubernetes.io/storage-class": class});
+        let claim = json!({"metadata": {"name": "a", "annotations": old}});
+        let claim = k8s_openapi::serde_json::from_value(claim).unwrap();
+        let view = describe_pvc(&crate::describe::whole(&claim), &[], AT);
+        let mut rows = view.sections[0].1.iter();
+        rows.find(|(key, _)| key == "StorageClass")
+            .unwrap()
+            .1
+            .clone()
+    }
+
+    fn described_gateway(kind: crate::k8s::GatewayKind, spec: Value) -> String {
+        described(spec, |o| describe_gateway_api(kind, o, &[], AT))
     }
 
     // The names that the API server takes with nearly any character. A new one is a new row.
@@ -4976,6 +5009,71 @@ pub mod tests {
             ("image in the key of going back", &|n| going_back("a", n).0),
             ("image that is left", &|n| going_back(n, "a").1),
             ("image to go back to", &|n| going_back("a", n).1),
+            ("kind of the target of an HPA in describe", &|n| {
+                described(
+                    json!({"maxReplicas": 2, "scaleTargetRef": {"kind": n, "name": "other"}}),
+                    |o| describe_hpa(o, &[], AT),
+                )
+            }),
+            ("target of an HPA in describe", &|n| {
+                described(
+                    json!({"maxReplicas": 2,
+                        "scaleTargetRef": {"kind": "Deployment", "name": n}}),
+                    |o| describe_hpa(o, &[], AT),
+                )
+            }),
+            ("volume of a claim in describe", &|n| {
+                described(json!({"volumeName": n}), |o| describe_pvc(o, &[], AT))
+            }),
+            ("old class of a claim in describe", &described_old_class),
+            ("kind of the backend of an Ingress in describe", &|n| {
+                described(
+                    json!({"defaultBackend": {"resource": {"kind": n, "name": "other"}}}),
+                    |o| describe_ingress(o, &[], AT),
+                )
+            }),
+            ("backend of an Ingress in describe", &|n| {
+                described(
+                    json!({"defaultBackend": {"resource": {"kind": "Bucket", "name": n}}}),
+                    |o| describe_ingress(o, &[], AT),
+                )
+            }),
+            ("backend of a rule of an Ingress in describe", &|n| {
+                described(
+                    json!({"rules": [{"http": {"paths": [{"pathType": "Prefix", "path": "/",
+                        "backend": {"resource": {"kind": "Bucket", "name": n}}}]}}]}),
+                    |o| describe_ingress(o, &[], AT),
+                )
+            }),
+            ("parameters of a GatewayClass in describe", &|n| {
+                described_gateway(
+                    GatewayKind::Class,
+                    json!({"parametersRef": {"group": "e.com", "kind": "Params", "name": n}}),
+                )
+            }),
+            ("class of a Gateway in describe", &|n| {
+                described_gateway(GatewayKind::Gateway, json!({"gatewayClassName": n}))
+            }),
+            ("Gateway of a route in describe", &|n| {
+                described_gateway(GatewayKind::Route, json!({"parentRefs": [{"name": n}]}))
+            }),
+            ("target of a route in describe", &|n| {
+                described_gateway(
+                    GatewayKind::Route,
+                    json!({"rules": [{"backendRefs": [{"name": n, "port": 80}]}]}),
+                )
+            }),
+            ("image of a Deployment in describe", &|n| {
+                described(
+                    json!({"selector": {}, "template": image_template(n)}),
+                    |o| describe_deployment(o, &[], AT),
+                )
+            }),
+            ("image of a pod in describe", &|n| {
+                described(image_template(n)["spec"].clone(), |o| {
+                    describe_pod(o, &[], AT)
+                })
+            }),
         ];
         let wrong = |(_, tell): &&Field| {
             let (plain, hidden, typed) =

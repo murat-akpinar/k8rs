@@ -2418,6 +2418,8 @@ The same for every other object that a sentence or a fact names and whose name t
 
 The same for an image, wherever it is named outside a describe view: the fact `Image`, the row `Container` of a pod, the sentence in Problems (`the image name nginx\u{200b} is not valid`), and the key and the dialog of going back. There `a:1\u{200b} → a:1` is a change, not `a:1 in both`. **Added 2026-12-30, user to review.**
 
+The describe views (`d`) write the same names out the same way, so a row there and the box under the table never disagree: `Reference  Deployment/web\u{200b}` of an HPA, `Volume` and `StorageClass` of a claim (the class also when it stands in the old annotation), `Backend` and the rules of an Ingress, `Parameters` of a GatewayClass, `Class` of a Gateway, the Gateways and targets of a route, and the image of every container row (`Container   c   nginx\u{200b}`, and `c   nginx\u{200b}   requests …` of a pod). The row `Annotation` is no name and stays cleaned. **Added 2026-12-30, user to review.**
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.
