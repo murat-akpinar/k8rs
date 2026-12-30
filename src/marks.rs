@@ -259,7 +259,7 @@ fn write_names(path: &Path, names: &BTreeSet<String>) -> io::Result<()> {
 }
 
 // "Permission denied (os error 13)" inside a sentence is "permission denied".
-fn reason(err: &io::Error) -> String {
+pub(crate) fn reason(err: &io::Error) -> String {
     let text = err.to_string();
     let text = text.split(" (os error").next().unwrap_or_default();
     if err.raw_os_error().is_none() {

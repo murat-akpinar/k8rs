@@ -1773,7 +1773,7 @@ fn begin_connect(session: &Session, context: ContextId) {
         let waits = || {
             let _ = tx.send(Msg::LoginWait(epoch));
         };
-        let result = reconnect(&context.name, waits).await;
+        let result = reconnect(&context, waits).await;
         let _ = tx.send(Msg::Connected(epoch, Box::new(result)));
     });
     *session.connect_task.borrow_mut() = Some(handle);
@@ -1978,8 +1978,9 @@ fn start(options: Options) -> Result<(), String> {
     }
     let runtime =
         Runtime::new().map_err(|err| format!("could not start the async runtime: {err}"))?;
+    let asked = options.context.as_deref().map(ContextId::from);
     let cluster = runtime
-        .block_on(connect(options.context.as_deref()))
+        .block_on(connect(asked.as_ref()))
         .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
@@ -4092,7 +4093,9 @@ mod tests {
         let mut session = session();
         let (tx, rx) = mpsc::channel();
         session.tx = tx;
-        let real = session.runtime.block_on(connect(Some(&context)));
+        let real = session
+            .runtime
+            .block_on(connect(Some(&context.as_str().into())));
         *session.cluster.borrow_mut() =
             Arc::new(real.unwrap_or_else(|e| panic!("{}", e.message())));
         let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
@@ -6100,7 +6103,7 @@ mod tests {
         let (context, limited) = test_cluster_context();
         assert!(!limited, "refused: only as kind-k8rs");
         let runtime = Runtime::new().unwrap();
-        let real = runtime.block_on(connect(Some(&context)));
+        let real = runtime.block_on(connect(Some(&context.as_str().into())));
         let cluster = real.unwrap_or_else(|e| panic!("{}", e.message()));
         let dir = std::env::temp_dir().join(format!("k8rs-ops-live-{}", std::process::id()));
         let path = dir.join("audit.log");
@@ -6433,6 +6436,7 @@ mod tests {
             name: "x\x1b[2J".into(),
             kubeconfig: "~/.kube/config".into(),
             available: vec!["a".into()],
+            file: None,
         };
         assert!(!connect_failure(unknown).text.contains('\x1b'));
         let other = SetupError::Other(anyhow::anyhow!("boom\x1b[2J"));

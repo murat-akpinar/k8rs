@@ -809,10 +809,24 @@ fn read_config() -> Result<ReadConfig, SetupError> {
         home,
     })
 }
+
+// No merge, so no name in it can clash with one of another file.
+fn read_added_config(file: PathBuf) -> Result<ReadConfig> {
+    let home = std::env::home_dir();
+    let kubeconfig = setup::read_added(&file)
+        .map_err(|reason| anyhow!("{} {reason}", setup::tilde(&file, home.as_deref())))?;
+    Ok(ReadConfig {
+        kubeconfig,
+        clashes: Clashes::new(),
+        paths: vec![file],
+        home,
+    })
+}
 // --- END FEATURE: context-names ---
 
 // --- START FEATURE: kube-connect ---
 // Resolved like kubectl: $KUBECONFIG (merged) or ~/.kube/config, then --context or current-context.
+// A context of an added file is looked for in that file alone (decision 026).
 pub(crate) fn watch_config(config: &Config) -> Config {
     let mut config = config.clone();
     config.read_timeout = Some(WATCH_READ_TIMEOUT);
@@ -834,31 +848,43 @@ pub(crate) fn shell_config(config: &Config, silence: Duration) -> Config {
 // A context as the kubeconfig describes it, before any login.
 struct Target {
     config: Config,
-    context: String,
+    context: ContextId,
     server: String,
     name_clash: bool,
     off_current: bool,
 }
 
-async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
+fn unknown_context(read: &ReadConfig, name: String, file: Option<PathBuf>) -> SetupError {
+    let paths = read.paths.iter();
+    let shown = paths.map(|p| setup::tilde(p, read.home.as_deref()));
+    let names = context_names(&read.kubeconfig);
+    SetupError::UnknownContext {
+        name,
+        kubeconfig: shown.collect::<Vec<_>>().join(":"),
+        available: names.iter().map(|n| bounded(n)).collect(),
+        file,
+    }
+}
+
+async fn read_target(context: Option<&ContextId>) -> Result<Target, SetupError> {
+    let file = context.and_then(|c| c.file.clone());
+    let read = match file.clone() {
+        // Waits for the disk, so not on a thread that other tasks need.
+        Some(file) => tokio::task::spawn_blocking(|| read_added_config(file))
+            .await
+            .context("could not read the kubeconfig")??,
+        None => read_config()?,
+    };
+    let name = context.map(|c| c.name.as_str());
+    let context = resolve_context(name, read.kubeconfig.current_context.clone())?;
+    if !read.kubeconfig.contexts.iter().any(|c| c.name == context) {
+        return Err(unknown_context(&read, context, file));
+    }
     let ReadConfig {
         kubeconfig,
         clashes,
-        paths,
-        home,
-    } = read_config()?;
-    let context = resolve_context(context, kubeconfig.current_context.clone())?;
-    if !kubeconfig.contexts.iter().any(|c| c.name == context) {
-        let shown = paths.iter().map(|p| setup::tilde(p, home.as_deref()));
-        return Err(SetupError::UnknownContext {
-            name: context,
-            kubeconfig: shown.collect::<Vec<_>>().join(":"),
-            available: context_names(&kubeconfig)
-                .iter()
-                .map(|n| bounded(n))
-                .collect(),
-        });
-    }
+        ..
+    } = read;
     has_name(&context)?;
     let options = KubeConfigOptions {
         context: Some(context.clone()),
@@ -878,7 +904,10 @@ async fn read_target(context: Option<&str>) -> Result<Target, SetupError> {
         config,
         name_clash: clashes.contains_key(&context),
         off_current,
-        context,
+        context: ContextId {
+            file,
+            name: context,
+        },
         server,
     })
 }
@@ -903,7 +932,7 @@ fn build_cluster(target: Target) -> Result<Cluster> {
         shell_client: client(shell_config)?,
         name_clash: target.name_clash,
         off_current: target.off_current,
-        context: target.context.into(),
+        context: target.context,
         server: target.server,
         namespace,
         certs,
@@ -912,7 +941,7 @@ fn build_cluster(target: Target) -> Result<Cluster> {
 }
 
 // Before the TUI opens: a login program may ask its questions in the terminal.
-pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
+pub async fn connect(context: Option<&ContextId>) -> Result<Cluster, SetupError> {
     let mut target = read_target(context).await?;
     let gate = login::with_terminal(&mut target.config.auth_info)?;
     let mut cluster = build_cluster(target)?;
@@ -925,7 +954,7 @@ pub async fn connect(context: Option<&str>) -> Result<Cluster, SetupError> {
 
 // While the TUI is open. `waits` is called when there is a login program to wait for; kube blocks
 // on it, so that happens on a thread of its own. Dropping this ends the program.
-pub async fn reconnect(context: &str, waits: impl FnOnce()) -> Result<Cluster, SetupError> {
+pub async fn reconnect(context: &ContextId, waits: impl FnOnce()) -> Result<Cluster, SetupError> {
     let mut target = read_target(Some(context)).await?;
     let gate = login::without_terminal(&mut target.config.auth_info)?;
     if gate.is_some() {
@@ -1323,6 +1352,145 @@ pub(crate) mod tests {
         assert_eq!(
             refused.to_string(),
             "this context has no name, so kubectl cannot be pointed at it; give it one in the kubeconfig"
+        );
+    }
+
+    // A kubeconfig in a directory of its own.
+    struct AddedFile(PathBuf);
+
+    impl AddedFile {
+        fn new(directory: &str, text: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("k8rs-{}-{directory}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("config");
+            std::fs::write(&file, text).unwrap();
+            Self(file)
+        }
+
+        fn target(&self, name: &str) -> Result<Target, SetupError> {
+            let context = ContextId {
+                file: Some(self.0.clone()),
+                name: name.into(),
+            };
+            target_of(Some(&context))
+        }
+    }
+
+    impl Drop for AddedFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    fn target_of(context: Option<&ContextId>) -> Result<Target, SetupError> {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(read_target(context))
+    }
+
+    // `cluster` is what the cluster entry has beside its server.
+    fn admin_config(server: &str, cluster: &str) -> String {
+        format!(
+            "current-context: admin\ncontexts:\n- name: admin\n  context: {{cluster: k, user: u}}\n\
+             clusters:\n- name: k\n  cluster: {{server: '{server}'{cluster}}}\n\
+             users:\n- name: u\n  user: {{}}\n"
+        )
+    }
+
+    fn found(target: Result<Target, SetupError>) -> Target {
+        target.unwrap_or_else(|err| panic!("{}", err.message()))
+    }
+
+    #[test]
+    fn two_added_files_with_the_same_names_lead_to_two_servers() {
+        let ankara = AddedFile::new("ankara", &admin_config("https://ankara:6443", ""));
+        let izmir = AddedFile::new("izmir", &admin_config("https://izmir:6443", ""));
+        for (file, server) in [
+            (&ankara, "https://ankara:6443"),
+            (&izmir, "https://izmir:6443"),
+        ] {
+            let target = found(file.target("admin"));
+            assert_eq!(target.server, server);
+            assert_eq!(target.config.cluster_url.to_string(), format!("{server}/"));
+            assert!(!target.name_clash);
+            assert_eq!(target.context.file.as_ref(), Some(&file.0));
+            assert_eq!(target.context.name, "admin");
+        }
+    }
+
+    #[test]
+    fn an_added_file_is_read_again_for_every_connection() {
+        let file = AddedFile::new("reread", &admin_config("https://old:6443", ""));
+        assert_eq!(found(file.target("admin")).server, "https://old:6443");
+        std::fs::write(&file.0, admin_config("https://new:6443", "")).unwrap();
+        assert_eq!(found(file.target("admin")).server, "https://new:6443");
+    }
+
+    #[test]
+    fn a_certificate_of_an_added_file_is_looked_for_beside_it() {
+        let text = admin_config("https://a:6443", ", certificate-authority: ca.pem");
+        let file = AddedFile::new("beside", &text);
+        std::fs::copy("tests/fixtures/cert.pem", file.0.with_file_name("ca.pem")).unwrap();
+        let target = found(file.target("admin"));
+        assert_eq!(kubeconfig_certs(&target.config).len(), 1);
+    }
+
+    // Runs itself again with a `$KUBECONFIG` of its own, which cannot be set inside a process.
+    #[test]
+    fn the_own_kubeconfig_gives_nothing_to_a_context_of_an_added_file() {
+        const OWN: &str = "K8RS_TEST_OWN_KUBECONFIG";
+        if std::env::var_os(OWN).is_none() {
+            let cert =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cert.pem");
+            let ca = format!(", certificate-authority: '{}'", cert.display());
+            let own = AddedFile::new("own", &admin_config("https://own:6443", &ca));
+            let test = "k8s::tests::the_own_kubeconfig_gives_nothing_to_a_context_of_an_added_file";
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env("KUBECONFIG", &own.0)
+                .env(OWN, "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && out.contains("1 passed"), "{out}");
+            return;
+        }
+        for own in [None, Some(ContextId::from("admin"))] {
+            let own = found(target_of(own.as_ref()));
+            assert_eq!(own.server, "https://own:6443");
+            assert_eq!(own.context, "admin".into());
+            assert_eq!(kubeconfig_certs(&own.config).len(), 1);
+        }
+        let file = AddedFile::new("alone", &admin_config("https://added:6443", ""));
+        let added = found(file.target("admin"));
+        assert_eq!(added.server, "https://added:6443");
+        assert!(kubeconfig_certs(&added.config).is_empty());
+    }
+
+    #[test]
+    fn a_context_that_an_added_file_does_not_have_or_name_is_refused() {
+        let text = |file: &AddedFile, name| file.target(name).err().unwrap().message();
+        let file = AddedFile::new("a b", &admin_config("https://a:6443", ""));
+        let path = file.0.display().to_string();
+        let gone = text(&file, "prod");
+        assert!(gone.contains("\n\n  Contexts there: admin\n"), "{gone}");
+        let check = format!("kubectl --kubeconfig '{path}' config get-contexts");
+        assert!(gone.ends_with(&check), "{gone}");
+        let unnamed = AddedFile::new(
+            "unnamed",
+            "contexts:\n- name: ''\n  context: {cluster: k, user: u}\n",
+        );
+        let refused = text(&unnamed, "");
+        assert!(refused.starts_with("this context has no name"), "{refused}");
+    }
+
+    #[test]
+    fn an_added_file_that_cannot_be_used_is_named_with_the_reason() {
+        let file = AddedFile::new("bad", "users:\n- user: {token: s3cretvalue\n");
+        let text = file.target("admin").err().unwrap().message();
+        assert!(text.ends_with("/config is not valid YAML"), "{text}");
+        assert!(
+            !text.contains("s3cretvalue") && !text.contains("kubectl"),
+            "{text}"
         );
     }
 

@@ -1,12 +1,17 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+use std::{fs, io, thread};
 
 use anyhow::Context;
-use kube::config::Kubeconfig;
+use kube::config::{Kubeconfig, KubeconfigError};
 
 use super::clashes::{Clashes, KubeFile, name_clashes};
 use super::{ShellCommand, bounded, strip_control};
+use crate::marks::reason;
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
 pub enum SetupError {
@@ -17,6 +22,8 @@ pub enum SetupError {
         name: String,
         kubeconfig: String,
         available: Vec<String>,
+        // The added file it was looked for in, see `ContextId`.
+        file: Option<PathBuf>,
     },
     Other(anyhow::Error),
 }
@@ -91,6 +98,59 @@ fn with_directory(file: &Path) -> String {
     let parts: PathBuf = directory.into_iter().chain(file.file_name()).collect();
     bounded(&parts.display().to_string())
 }
+
+// --- START FEATURE: added-kubeconfig ---
+// Read alone and again for every connection; nothing of it is kept (decision 026). A reason never
+// has a word of the file, nor kube's own text, which names a command for another file.
+const ADDED_FILE_LIMIT: Duration = Duration::from_secs(2);
+const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const NOT_YAML: &str = "is not valid YAML";
+
+// A read on a dead network mount cannot be ended, so its thread is left behind.
+pub fn answer_within<T: Send + 'static>(
+    limit: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel();
+    let started = thread::Builder::new().spawn(move || {
+        let _ = tx.send(read());
+    });
+    started.ok()?;
+    rx.recv_timeout(limit).ok()
+}
+
+// The reason follows the path of the file in a sentence.
+pub fn read_added(path: &Path) -> Result<Kubeconfig, String> {
+    let path = path.to_path_buf();
+    // kube panics on some broken text; without this it would read as a slow disk.
+    let read =
+        move || catch_unwind(|| read_regular(&path)).unwrap_or_else(|_| Err(NOT_YAML.into()));
+    answer_within(ADDED_FILE_LIMIT, read).unwrap_or_else(|| Err("gave no answer in 2 s".into()))
+}
+
+fn read_regular(path: &Path) -> Result<Kubeconfig, String> {
+    let meta = fs::metadata(path).map_err(|err| unreadable(&err))?;
+    // Opening a pipe would wait for ever.
+    if !meta.is_file() {
+        return Err("is not a regular file".into());
+    }
+    if meta.len() > ADDED_FILE_MAX_BYTES {
+        return Err("is larger than 4 MiB".into());
+    }
+    Kubeconfig::read_from(path).map_err(|err| match err {
+        KubeconfigError::ReadConfig(err, _) => unreadable(&err),
+        _ => NOT_YAML.into(),
+    })
+}
+
+fn unreadable(err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::NotFound {
+        "is not there".into()
+    } else {
+        format!("could not be read ({})", reason(err))
+    }
+}
+// --- END FEATURE: added-kubeconfig ---
 
 // --- START FEATURE: setup-errors ---
 // Same lookup as kubectl: every $KUBECONFIG entry, else ~/.kube/config. Only file existence is
@@ -181,6 +241,7 @@ impl SetupError {
                 name,
                 kubeconfig,
                 available,
+                file,
             } => {
                 let contexts = if available.is_empty() {
                     "none".to_owned()
@@ -189,8 +250,9 @@ impl SetupError {
                 };
                 format!(
                     "context \"{}\" is not in {kubeconfig}\n\n  Contexts there: {contexts}\n  \
-                     Check yourself:  kubectl config get-contexts",
-                    bounded(name)
+                     Check yourself:  {}",
+                    bounded(name),
+                    contexts_command(file.as_deref())
                 )
             }
             Self::Other(err) => super::error_text(err),
@@ -304,6 +366,7 @@ mod tests {
             name: "pr\x1bod".into(),
             kubeconfig: "~/.kube/config".into(),
             available: vec!["kind-k8rs".into()],
+            file: None,
         };
         let text = unknown.message();
         assert!(text.starts_with(
@@ -409,5 +472,89 @@ mod tests {
         let result = read_kubeconfig(std::slice::from_ref(&dir), dir.parent());
         let text = crate::k8s::error_text(&result.unwrap_err());
         assert!(text.contains("could not read ~/"), "{text}");
+    }
+
+    #[test]
+    fn a_read_that_never_ends_is_given_up_at_its_limit() {
+        let limit = Duration::from_millis(200);
+        assert_eq!(answer_within(Duration::from_secs(10), || 7), Some(7));
+        let (_open, never) = std::sync::mpsc::channel::<()>();
+        let start = std::time::Instant::now();
+        assert_eq!(answer_within(limit, move || never.recv().is_ok()), None);
+        assert!(start.elapsed() >= limit, "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_added_file_that_cannot_be_used_says_why_and_nothing_of_its_content() {
+        let reason = |path: &Path| read_added(path).expect_err("refused");
+        assert_eq!(reason(Path::new("/nonexistent/c.yaml")), "is not there");
+        assert_eq!(reason(&std::env::temp_dir()), "is not a regular file");
+
+        let fifo = std::env::temp_dir().join(format!("k8rs-{}-fifo", std::process::id()));
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let refused = reason(&fifo);
+        std::fs::remove_file(&fifo).unwrap();
+        assert_eq!(refused, "is not a regular file");
+
+        const MAX: usize = 4 * 1024 * 1024;
+        for (len, expected) in [(MAX, None), (MAX + 1, Some("is larger than 4 MiB"))] {
+            let file = scratch("large.yaml", &format!("#{}\n", "x".repeat(len - 2)));
+            let refused = read_added(&file).err();
+            std::fs::remove_file(file).unwrap();
+            assert_eq!(refused.as_deref(), expected, "{len}");
+        }
+
+        for text in [
+            "users:\n- user:\n    token: s3cretvalue12345\n  bad: [unclosed\n",
+            "users: s3cretvalue12345\n",
+        ] {
+            let bad = scratch("added-bad.yaml", text);
+            let refused = reason(&bad);
+            std::fs::remove_file(bad).unwrap();
+            assert_eq!(refused, "is not valid YAML");
+        }
+    }
+
+    // kube panics on half a character of UTF-16.
+    #[test]
+    fn an_added_file_that_kube_panics_on_is_not_said_to_be_slow() {
+        let file = scratch("half.yaml", "");
+        std::fs::write(&file, [0xff, 0xfe, b'A']).unwrap();
+        let refused = read_added(&file).err();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(refused.as_deref(), Some("is not valid YAML"));
+    }
+
+    #[test]
+    fn an_added_file_without_permission_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = scratch("closed.yaml", "contexts: []\n");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let is_root = std::fs::read(&file).is_ok();
+        let refused = read_added(&file).err();
+        std::fs::remove_file(file).unwrap();
+        if !is_root {
+            assert_eq!(
+                refused.as_deref(),
+                Some("could not be read (permission denied)")
+            );
+        }
+    }
+
+    #[test]
+    fn a_context_gone_from_an_added_file_is_checked_in_that_file() {
+        let gone = SetupError::UnknownContext {
+            name: "prod".into(),
+            kubeconfig: "/tmp/a b/c.yaml".into(),
+            available: vec!["dev".into(), "test".into()],
+            file: Some("/tmp/a b/c.yaml".into()),
+        };
+        assert_eq!(
+            gone.message(),
+            "context \"prod\" is not in /tmp/a b/c.yaml\n\n  Contexts there: dev, test\n  \
+             Check yourself:  kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts"
+        );
     }
 }

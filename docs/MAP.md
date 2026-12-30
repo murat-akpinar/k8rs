@@ -41,6 +41,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | watch-kind | src/k8s/watch.rs |
 | classify-failure | src/k8s/failure.rs |
 | setup-errors | src/k8s/setup.rs |
+| added-kubeconfig | src/k8s/setup.rs |
 | pods-fallback | src/k8s.rs |
 | failure-screen | src/ui/failure.rs |
 | pod-rules | src/rules.rs |
@@ -155,6 +156,8 @@ Look here before writing something new. If something already does the job, don't
 | connect to a pod (`Ops::connect`, the only caller of exec and port-forward): the connection comes with the read of the uid, awaited before anything goes through; whether an object is still the chosen one (`Ops::still_it`, `Astray`) | src/ops.rs |
 | work that a stop takes back, also one that comes as the work ends (`unless`; it looks only when the work waits, so work with a second call yields before it, as `Ops::check` does; `unless_quit` for a drain, a forward and a shell that opens) | src/ops.rs, src/evict.rs |
 | read or change the files of the marks (`marked-contexts`, `unprotected-contexts`) off the event loop, one job after the other (`start_marks_worker`, `MarkJob`); leaving waits up to 2 s for a change (`finish_marks`) | src/main.rs |
+| read an added kubeconfig alone, with a size and a time limit and a reason that has nothing of its content (`read_added`); stop waiting for a read of the disk at a limit (`answer_within`); it holds its thread for that long, so never on the event loop | src/k8s/setup.rs |
+| the reason of an I/O error inside a sentence (`reason`) | src/marks.rs |
 | a context name as it is drawn and typed, never blank (`shown_name`) | src/app/contexts.rs |
 | a context: its file and its raw name (`ContextId`; `App::context_id` for the open one), never the name alone; name marks, `Clashes` and the audit column go by the name, an exception from the protection by both. Drawn as `label` (file first) in the header and on Overview, as `place_name` (path last; the path alone is `shown_file`) in dialogs and in `In <context>: …`, in one row through `fit_place`, which keeps the end of both. A command reaches it through `ContextId::flags`, never through the label; `off_current` (`Cluster`, `App`, `Ops`) says that a context without a file has to be named too | src/k8s/setup.rs, src/app/contexts.rs, src/ui/undo.rs |
 | give the terminal to another program and take it back (`hand_over`: stops the key reader, `suspend_terminal`, the work, `resume_terminal`, drops the keys the work did not read, a new reader); `None` when the reader was in the middle of a key and nothing ran; the work gets the messages that waited, apply them before newer ones (`run_unseen` runs the event loop without drawing meanwhile, for a shell and an editor); a connected shell ends only through `begin_end`, `leave_ops` or, when it connected later, `end_session`, which also end it in the pod; `suspend_terminal` is the only way out of the TUI, also for quit and panic (decision 018) | src/main.rs |

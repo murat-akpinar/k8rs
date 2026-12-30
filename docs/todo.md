@@ -4546,7 +4546,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - When the name was marked by another k8rs while the prompt was open, no exception is written and the picker says `… could not be written (the name itself is protected), so nothing changed.` (code review). The other way: write it, and the context would open later without a question
     - When both files cannot be read, the picker names `marked-contexts` only, and the other one after that is repaired. The other way: both sentences, which take four rows at 80 columns
 
-- [ ] k8rs connects to a context of an added file through that file alone
+- [x] k8rs connects to a context of an added file through that file alone
   - Before the list, so no commit shows a row that cannot be connected. Nothing on the screen leads here yet; the tests do
   - Files: `src/k8s/setup.rs`, `src/k8s.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `ContextId`, `contexts_command`, `server_of`, `context_names`, `kubeconfig_certs`
@@ -4566,6 +4566,32 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - a context that is gone from `/tmp/a b/c.yaml`: the message has `kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts`
   - Acceptance: a context without a file connects as before; the older tests of `setup.rs` keep their expectations
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - When the file cannot be used, the block in place of the tab body has the path and one of the reasons of the picker: `~/clusters/izmir.yaml is not valid YAML`. `docs/screens.md` names the reasons only for the picker. The other way: a sentence of its own per reason, which would say the same in other words
+    - A file that kube reads but cannot take for another reason, such as YAML documents of two kinds, also `is not valid YAML`: `docs/screens.md` has no reason nearer to it. The other way: one more reason for a case that is hardly ever met
+    - The size and the kind of the file are checked before kube opens it, as the box says, so a file that is swapped in between is read without them (code review). The other way: read it through one handle and do kube's work on relative paths here; only somebody who can already write the user's kubeconfig could use the gap
+    - A read that a dead network mount never ends leaves its thread behind, one more with each retry every 30 s, until the mount is back (code review). The other way: remember which paths are being read, a state shared by all connections for a rare case
+  - Connected live through a file of its own with `KUBECONFIG=/nonexistent`: the 34 pods of `kind-k8rs`, by `connect` and by `reconnect` (a test that was not kept, 2026-12-30)
+
+- [ ] A broken certificate or text in a kubeconfig shows no line of a key and always ends the connecting
+  - Why: `KubeconfigError::ParseCertificates` prints `PemError::InvalidHeader(line)`, a line of the file. A `certificate-authority` that also holds a private key with a blank line in it can so put a line of the key on the screen, or on stderr at the start; `error_text` (`src/k8s.rs`) lets it through. Found by the security review of the box above (2026-12-30), read in the code of kube 5.3.0 and pem 4.0.0, not tried; it is older than that box and holds for the own kubeconfig too. First of the open boxes, because it is about a credential
+  - Also from that review: kube panics on a kubeconfig that starts with `FF FE` and has an odd number of bytes. `read_added` catches it; for the own kubeconfig (`read_config`) the task of `begin_connect` dies and the screen stays at `loading`
+  - Produces: a fixed sentence for `ParseCertificates` in `error_text`, as `is_kubeconfig_parse` has one for `Parse`; a panic while the own kubeconfig is read becomes the text for a broken one
+  - Acceptance: failing tests first: a CA file with such a key gives the sentence, and no line of the key is in the text; the 3 bytes `FF FE 41` as the own kubeconfig give an error, at the start and in a running k8rs
+  - security-reviewer
+
+- [ ] A certificate file that a kubeconfig names cannot hold up a connection
+  - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else
+  - Uses: `answer_within`, `ADDED_FILE_MAX_BYTES` (`src/k8s/setup.rs`)
+  - Produces: before the config is built, the files named by the user and the cluster of the chosen context (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are looked at inside `answer_within`: regular, and at most 4 MiB. Only those of the chosen context, so a broken entry does not close the others. A file that is missing stays kube's error, as today
+  - Acceptance: failing tests first: a FIFO as each of the four gives its reason within 3 s; one over 4 MiB is refused; a FIFO in the entry of another context changes nothing; the text names the file, never its content; `docs/screens.md` has the sentence
+  - security-reviewer
+
+- [ ] The block for a context that is gone keeps its lines
+  - Why: `docs/screens.md` ("A context that is gone from an added file") draws the message on four lines. `connect_failure` (`src/main.rs`) sends it through `error_text`, which drops the line breaks, so it reads `Contexts there: kind-k8rs  Check yourself:  kubectl config get-contexts` in one run (seen live at 120×36 and 80×24 with a context of the own kubeconfig, 2026-12-30). The text is also cut at 400 characters, so with many contexts the command at its end is lost
+  - Produces: the lines reach `src/ui/failure.rs` as lines, each cleaned on its own; `Check yourself` is there whatever the number of contexts
+  - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line
+  - Acceptance (live, 80×24 and 120×36): the context is deleted from the file while the picker is open, then picked
 
 - [ ] The context picker lists the contexts of the added files
   - Files: `src/kubeconfigs.rs` (new), `src/marks.rs`, `src/k8s.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/main.rs`, `docs/MAP.md`. The list is written by hand until the add box
@@ -4621,6 +4647,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - `FileRequest::Look(PathBuf)` and `Add(PathBuf)`; `MarkJob::Add(PathBuf)`; `Msg::FileLooked(PathBuf, Result<Vec<String>, String>)`
     - `AddedFiles::add(&self, path: &Path) -> Option<String>`; `MarksFile::drop_exceptions(&self, path: &Path) -> Option<String>`, called first: when it fails, the file is not added
   - The file is read off the event loop. An answer counts only while the box still waits for that path
+  - To decide before the code (security review, 2026-12-30): a `tokenFile` may name any file of this computer, and what is in it goes as the token to the server that the same kubeconfig names. Recommended: the question shows a `tokenFile` outside the directory of the added file too, by its path; decision 026 has only the login programs there
   - Every key but Ctrl+C belongs to the box: `q_quits` is false while it is open. A paste goes into the path: control characters and line breaks are dropped, and it never counts as `Enter`. While it is saved, no key but Ctrl+C does anything
   - After adding, the picker is read again and stands on the first context of the new file
   - The picker's border and key line get `A add file`: the older tests that hold them whole (`src/ui.rs:4420-4539`) change for this reason only
