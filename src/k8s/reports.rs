@@ -210,7 +210,7 @@ pub fn slim_pvc(pvc: &PersistentVolumeClaim) -> PersistentVolumeClaim {
         metadata: name_only(&pvc.metadata),
         spec: None,
         status: Some(PersistentVolumeClaimStatus {
-            phase: phase.map(bounded),
+            phase: phase.map(cut_text),
             ..PersistentVolumeClaimStatus::default()
         }),
     }
@@ -236,11 +236,11 @@ pub fn slim_ingress(ingress: &Ingress) -> Ingress {
 fn slim_rule(rule: &IngressRule) -> IngressRule {
     let path = |p: &HTTPIngressPath| HTTPIngressPath {
         backend: slim_backend(&p.backend),
-        path: p.path.as_deref().map(bounded),
+        path: p.path.as_deref().map(cut_text),
         path_type: String::new(),
     };
     IngressRule {
-        host: rule.host.as_deref().map(bounded),
+        host: rule.host.as_deref().map(cut_text),
         http: rule.http.as_ref().map(|http| HTTPIngressRuleValue {
             paths: http.paths.iter().map(path).collect(),
         }),

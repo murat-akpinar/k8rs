@@ -42,7 +42,7 @@ fn pod_selector(spec: &ServiceSpec) -> Option<PodSelector> {
 }
 
 // --- START FEATURE: service-row ---
-// The cells are what `kubectl get svc` prints; each free-text field passes `bounded`.
+// The cells are what `kubectl get svc` prints; what is only read passes `cut_text`.
 #[derive(Debug, PartialEq)]
 pub struct ServiceRow {
     namespace: String,
@@ -88,7 +88,7 @@ fn external_ip(spec: &ServiceSpec, load_balancer: Vec<String>) -> String {
 pub fn external_ip_text(obj: &Service) -> String {
     let default = ServiceSpec::default();
     let spec = obj.spec.as_ref().unwrap_or(&default);
-    bounded(&external_ip(spec, ingress_addresses(obj)))
+    cut_text(&external_ip(spec, ingress_addresses(obj)))
 }
 
 fn port_text(port: &ServicePort) -> String {
@@ -121,9 +121,9 @@ impl KindRow for ServiceRow {
             name: text(&obj.metadata.name),
             created: obj.metadata.creation_timestamp.as_ref().map(|t| t.0),
             kind: cut_text(spec.type_.as_deref().unwrap_or("ClusterIP")),
-            cluster_ip: or_none(bounded(spec.cluster_ip.as_deref().unwrap_or_default())),
+            cluster_ip: or_none(cut_text(spec.cluster_ip.as_deref().unwrap_or_default())),
             external_ip: external_ip_text(obj),
-            ports: or_none(bounded(&ports.join(","))),
+            ports: or_none(cut_text(&ports.join(","))),
             selector: pod_selector(spec),
         }
     }

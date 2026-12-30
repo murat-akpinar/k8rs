@@ -7,7 +7,7 @@ use super::kinds::{KindRow, Mark};
 use super::label_filter::usable_selector;
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
-use super::{bounded, bounded_message, cut_text};
+use super::{bounded_message, cut_text};
 use crate::ui::format_age;
 
 const NONE: &str = "<none>";
@@ -47,7 +47,7 @@ pub fn slim_job(job: &Job) -> Job {
     let conditions = job.status.as_ref().and_then(|s| s.conditions.clone());
     let cut = |c: JobCondition| JobCondition {
         message: c.message.as_deref().map(|m| bounded_message(Some(m))),
-        reason: c.reason.as_deref().map(bounded),
+        reason: c.reason.as_deref().map(cut_text),
         ..c
     };
     Job {
@@ -190,7 +190,7 @@ impl KindRow for CronJobRow {
             timezone: spec
                 .time_zone
                 .as_deref()
-                .map_or_else(|| NONE.into(), bounded),
+                .map_or_else(|| NONE.into(), cut_text),
             suspend: bool_text(spec.suspend),
             active: status.and_then(|s| s.active.as_ref()).map_or(0, Vec::len),
             last_schedule: status

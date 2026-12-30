@@ -13,8 +13,8 @@ use k8s_openapi::jiff::Timestamp;
 use ratatui::text::Span;
 
 use super::{
-    Describe, KEY_WIDTH, NONE, ObjectMeta, Row, Section, bounded, event_rows, insert_after,
-    mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
+    Describe, KEY_WIDTH, NONE, ObjectMeta, Row, Section, event_rows, insert_after, mask_env,
+    meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
 use crate::app::hard_wrap;
 use crate::audit::{told_name, told_object, told_part, told_path, told_target};
@@ -44,7 +44,7 @@ pub(crate) fn limit_text(limit: Option<&IntOrString>) -> String {
 fn title(kind: &str, meta: &ObjectMeta) -> String {
     let namespace = meta.namespace.as_ref().map(|ns| format!("{ns}/"));
     let name = meta.name.as_deref().unwrap_or_default();
-    bounded(&format!("{kind} · {}{name}", namespace.unwrap_or_default()))
+    cut_text(&format!("{kind} · {}{name}", namespace.unwrap_or_default()))
 }
 
 // Name, namespace, created and labels, then `facts` after them.
@@ -94,7 +94,7 @@ fn cond(
     message: Option<String>,
 ) -> Cond {
     (
-        bounded(&kind.unwrap_or_default()),
+        cut_text(&kind.unwrap_or_default()),
         status.unwrap_or_default(),
         reason,
         message.map(|m| message_text(Some(&m))),

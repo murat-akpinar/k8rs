@@ -8,7 +8,7 @@ use super::label_filter::bounded_labels;
 use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
-use super::{bounded, bounded_message, cut_text, is_ambiguous};
+use super::{bounded_message, cut_text, is_ambiguous};
 use crate::audit::{told_name, told_object, told_target};
 
 const GROUP: &str = "gateway.networking.k8s.io";
@@ -110,7 +110,7 @@ pub(crate) fn conditions(holder: &Value, path: &str, generation: Option<i64>) ->
     let read = |c: &Value| {
         let kind = text_at(c, "/type").unwrap_or_default();
         let status = text_at(c, "/status").unwrap_or_default();
-        let reason = bounded(text_at(c, "/reason").unwrap_or_default());
+        let reason = cut_text(text_at(c, "/reason").unwrap_or_default());
         let good = if BAD_WHEN_TRUE.contains(&kind) {
             "False"
         } else {
@@ -129,13 +129,13 @@ pub(crate) fn conditions(holder: &Value, path: &str, generation: Option<i64>) ->
             message
         };
         Condition {
-            kind: bounded(kind),
+            kind: cut_text(kind),
             health,
             reason,
             why,
             // A controller may leave the field out, which says nothing.
             stale: seen.zip(generation).is_some_and(|(seen, now)| seen < now),
-            status: bounded(status),
+            status: cut_text(status),
         }
     };
     items(holder, path).iter().map(read).collect()

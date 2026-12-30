@@ -109,7 +109,7 @@ fn a_cut_event_message_ends_in_an_ellipsis() {
     let long_address = format!("Get \"http://a/{}?token=made-up\": eof", a(500));
     for (message, shown) in [
         (a(400), a(400)),
-        (a(401), format!("{}…", a(400))),
+        (a(401), format!("{}…", a(399))),
         ("first\nsecond".into(), "first…".into()),
         ("first\r\n\nthird".into(), "first…".into()),
         ("first\n \n".into(), "first".into()),
@@ -119,7 +119,7 @@ fn a_cut_event_message_ends_in_an_ellipsis() {
             "exec: \"/bin/x dummy\ntoken\": failed\nmore".into(),
             "exec: \"…\": failed…".into(),
         ),
-        (long_address, format!("Get \"http://a/{}…", a(400 - 14))),
+        (long_address, format!("Get \"http://a/{}…", a(399 - 14))),
         (String::new(), String::new()),
     ] {
         let kept = slim_event_saying_cut(&event_saying(&message));
@@ -134,10 +134,11 @@ fn a_cut_event_message_ends_in_an_ellipsis() {
 fn the_rules_read_a_cut_event_message_as_before() {
     let pod = fixture("bad-volume");
     let start = "for volume \"v\" : ";
-    let kept = "a".repeat(400 - start.len());
+    let kept = "a".repeat(399 - start.len());
+    let cut = format!("{kept}…");
     for (message, cause) in [
         (format!("{start}gone\nsecond"), "gone"),
-        (format!("{start}{kept}a"), kept.as_str()),
+        (format!("{start}{kept}aa"), cut.as_str()),
     ] {
         let mut e = event_saying(&message);
         e.reason = Some("FailedMount".into());
@@ -1473,4 +1474,112 @@ fn a_row_cut_after_other_text_says_that_it_was_cut() {
     let whole = template_of("a".repeat(380));
     let whole = &rows(&whole, "Pod template")[0].1;
     assert_eq!(whole, &format!("  Container   web   {}", "a".repeat(380)));
+}
+
+// Every value here is cut before `row` sees it, or is drawn without `row`.
+fn values_of(n: usize) -> Vec<(&'static str, String)> {
+    let long = "a".repeat(n);
+    let mut deployment = workload("Deployment", json!({}), json!({}));
+    deployment["metadata"]["labels"] = json!({"k": long});
+    let deployment = describe_deployment(&from_value(deployment).unwrap(), &[], now());
+    let service: Service = from_value(json!({"metadata": {"name": long}, "spec": {
+        "type": "ExternalName", "selector": {"k": long}, "externalName": long}}))
+    .unwrap();
+    let event: Event = from_value(json!({"metadata": {"name": "e"}, "type": long,
+        "reason": long, "source": {"component": long}, "message": long}))
+    .unwrap();
+    let service = describe_service(&service, &[event], now());
+    let mut daemonset = workload("DaemonSet", json!({}), json!({}));
+    daemonset["spec"]["template"]["spec"]["nodeSelector"] = json!({"k": long});
+    let daemonset = describe_daemonset(&from_value(daemonset).unwrap(), &[], now());
+    let mut pod = fixture("web");
+    pod.metadata.name = Some(long.clone());
+    let node: Node = from_value(json!({
+        "metadata": {"name": long, "labels": {format!("node-role.kubernetes.io/{long}"): ""}},
+        "spec": {"taints": [{"key": "k", "value": long, "effect": "NoSchedule"}]},
+        "status": {"addresses": [{"type": "InternalIP", "address": long}]}}))
+    .unwrap();
+    let node = describe_node(&node, None, &[], now());
+    let told = |view: &Describe, key: &str| value(rows(view, ""), key).to_owned();
+    let e = &service.events[0];
+    vec![
+        ("labels", told(&deployment, "Labels")),
+        ("selector of a Service", told(&service, "Selector")),
+        ("external IP", told(&service, "External IP")),
+        ("node selector", told(&daemonset, "Node selector")),
+        ("roles", told(&node, "Roles")),
+        ("taints", told(&node, "Taints")),
+        ("addresses", told(&node, "Addresses")),
+        ("title of a Service", service.title.clone()),
+        ("title of a pod", describe_pod(&pod, &[], now()).title),
+        ("title of a node", node.title.clone()),
+        ("type of an event", e.kind.clone()),
+        ("reason of an event", e.reason.clone()),
+        ("source of an event", e.from.clone()),
+        ("message of an event", e.message.clone()),
+    ]
+}
+
+#[test]
+fn a_cut_value_of_a_describe_view_ends_in_a_mark() {
+    let is_marked = |text: &str| text.ends_with('…') && text.chars().count() == 400;
+    let unmarked: Vec<_> = values_of(450)
+        .into_iter()
+        .filter(|(_, text)| !is_marked(text))
+        .map(|(what, _)| what)
+        .collect();
+    assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
+    for (what, text) in values_of(370) {
+        assert!(text.contains(&"a".repeat(370)), "{what}: {text}");
+        assert!(!text.contains('…'), "{what}: {text}");
+    }
+    let whole = values_of(398).remove(0).1;
+    assert_eq!(whole, format!("k={}", "a".repeat(398)));
+}
+
+// `is_cut` cannot tell our own mark from one the message had, and digits before it can be a
+// password: so an address cut inside its port is hidden too.
+#[test]
+fn digits_before_a_mark_are_hidden_as_a_password_that_was_cut() {
+    let start = "a".repeat(400 - 1 - " http://10.0.0.1:80".len());
+    let port = format!("{start} http://10.0.0.1:8080/x");
+    for (message, end) in [
+        ("dial http://user:1234…", "dial http://…"),
+        ("dial http://user:dummy…", "dial http://…"),
+        (
+            "at http://a:12… 34@nas.example/x no",
+            "at http://…@nas.example/x no",
+        ),
+        (&port, "a http://…"),
+    ] {
+        let kept = slim_event_saying_cut(&event_saying(message));
+        let shown = &event_rows(&[kept], now())[0].message;
+        assert!(shown.ends_with(end), "{shown}");
+    }
+}
+
+// Cleaning after a cut can make a text shorter, so the row alone would not see that it was cut.
+#[test]
+fn a_value_that_gets_shorter_when_it_is_cleaned_is_still_marked() {
+    let family = format!("{}👨\u{200d}👩\u{200d}👧tail", "a".repeat(396));
+    let hidden = format!("{}{}", "\u{200b}".repeat(300), "a".repeat(200));
+    let mut pod = fixture("web");
+    pod.metadata.annotations = Some(
+        [
+            ("k".to_owned(), family.clone()),
+            (BETA_CLASS.to_owned(), hidden),
+        ]
+        .into(),
+    );
+    trim_meta(&mut pod.metadata);
+    let view = describe_pod(&pod, &[], now());
+    let notes = rows(&view, "").iter().filter(|(k, _)| k == "Annotation");
+    let mut told: Vec<(&str, String)> = notes.map(|(_, v)| ("annotation", v.clone())).collect();
+    assert_eq!(told.len(), 2);
+    let status = json!({"conditions": [{"type": family, "status": "True"}]});
+    let obj = workload("Deployment", json!({}), status);
+    let view = describe_deployment(&from_value(obj).unwrap(), &[], now());
+    told.push(("condition", rows(&view, "Conditions")[0].1.clone()));
+    let unmarked: Vec<_> = told.iter().filter(|(_, v)| !v.ends_with('…')).collect();
+    assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
 }

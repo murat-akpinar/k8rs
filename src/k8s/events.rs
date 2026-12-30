@@ -22,7 +22,7 @@ pub fn slim_event(event: &Event) -> Event {
     event.message = event
         .message
         .as_deref()
-        .map(|m| bounded(message_text(Some(m)).lines().next().unwrap_or_default()));
+        .map(|m| cut_text(message_text(Some(m)).lines().next().unwrap_or_default()));
     event
 }
 
@@ -107,16 +107,16 @@ impl KindRow for EventListRow {
     fn from_obj(e: &Event) -> Self {
         let text = |s: Option<&str>| bounded(s.unwrap_or_default());
         let involved = &e.involved_object;
-        let object = format!(
+        let object = cut_text(&format!(
             "{}/{}",
-            text(involved.kind.as_deref()).to_lowercase(),
-            text(involved.name.as_deref())
-        );
+            involved.kind.as_deref().unwrap_or_default().to_lowercase(),
+            involved.name.as_deref().unwrap_or_default()
+        ));
         let message = message_text(e.message.as_deref());
         Self {
             namespace: text(e.metadata.namespace.as_deref()),
             name: text(e.metadata.name.as_deref()),
-            kind: text(e.type_.as_deref()),
+            kind: cut_text(e.type_.as_deref().unwrap_or_default()),
             reason: cut_text(e.reason.as_deref().unwrap_or_default()),
             object,
             message: cut_text(message.lines().next().unwrap_or_default()),

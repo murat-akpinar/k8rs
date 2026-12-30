@@ -570,7 +570,7 @@ pub(crate) fn message_text(message: Option<&str>) -> String {
 }
 
 pub(crate) fn bounded_message(message: Option<&str>) -> String {
-    bounded(&message_text(message))
+    cut_text(&message_text(message))
 }
 
 fn push_address(out: &mut String, address: &str, with: &str) {

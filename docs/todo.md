@@ -4311,11 +4311,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first; the mockup in `docs/screens.md`; `tui-snapshot` at 80×24
   - security-reviewer
 
-- [ ] Every value of a describe view and every cell but the name is cut with a mark
+- [x] Every value of a describe view and every cell but the name is cut with a mark
   - Why: `row` and `pairs` (`src/describe.rs`) and some table cells (TIMEZONE, the cells of a Service, REFERENCE of an HPA) cut at 400 characters with `bounded`, without `…`. The describe view can be scrolled, so there a cut value reads as the whole one. Found by the security review of the box about sentences and facts, read in the code.
   - Uses: `cut_text` (`src/k8s.rs`); names that a key or a command is made of stay with `bounded`
   - `row` is done (box "A describe row says so when it cut a name that stands after other text"). Left: `pairs`, whose text is cut before `row` sees it (`Labels`, the selector of a Service, the node selector of a DaemonSet), `External IP` of a Service (`external_ip_text`, `src/k8s/services.rs`), where a cut inside an address reads as another address, the rows made without `row` (the title, the name of a condition in `cond`, the cells of an event), and the table cells
   - Acceptance: a failing test first: such a value and such a cell end in `…`; a text of 400 characters or fewer stays as it is
+  - Done 2026-12-30: also STATUS and WHY of Problems and WHY of Waste, which are cells too; `bounded_message` (`src/k8s.rs`) now cuts with the mark, so the text is marked wherever it is shown. The stores of events, Jobs, HPAs, claims and Ingresses cut with the mark as well, or it would be lost before a row is made. From the two reviews: a text that gets shorter when it is cleaned after the cut (a joined emoji, hidden characters in the class annotation of a claim) has the mark too. An event, a Job or an HPA whose message is cut exactly inside the port of an address shows `http://…`, because the text is cleaned again and `80…` may be a password; taking the mark for the end of a port showed digits of a password, so that was not kept. NODE and the account of a pod stay without the mark: `P` compares them.
   - security-reviewer
 
 - [ ] A manual run whose answer comes late or not at all names its Job

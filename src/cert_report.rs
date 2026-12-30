@@ -102,7 +102,7 @@ fn csr_row(csr: &CertificateSigningRequest) -> CsrRow {
         name: bounded(own_name),
         told,
         uid: csr.metadata.uid.clone(),
-        requester: bounded(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
+        requester: cut_text(csr.spec.username.as_deref().unwrap_or(NOT_KNOWN)),
         signer: cut_text(&csr.spec.signer_name),
         created: csr.metadata.creation_timestamp.as_ref().map(|t| t.0),
         state,

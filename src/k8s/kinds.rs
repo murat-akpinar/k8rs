@@ -512,7 +512,10 @@ pub fn row_order(a: &TableRow, b: &TableRow) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k8s_openapi::api::core::v1::ConfigMap;
+    use crate::k8s::{
+        CronJobRow, EventListRow, GatewayKind, HpaRow, NodeRow, PodRow, ServiceRow, gateway_row,
+    };
+    use k8s_openapi::api::core::v1::{ConfigMap, Node, Pod};
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
     use k8s_openapi::serde_json::{Value, from_value, json};
 
@@ -743,5 +746,108 @@ mod tests {
                 (Some("lab"), "b")
             ]
         );
+    }
+
+    // The cells that hold free text; a name, a namespace and what `P` compares stay without a mark.
+    fn cells_of(n: usize) -> Vec<(&'static str, String)> {
+        let long = "a".repeat(n);
+        let service = row_of::<ServiceRow>(
+            &from_value(
+                json!({"metadata": {"name": "s"}, "spec": {"clusterIP": long,
+                "externalIPs": [long],
+                "ports": vec![json!({"port": 80, "protocol": "a".repeat(n / 10)}); 10]}}),
+            )
+            .unwrap(),
+        );
+        let cron = row_of::<CronJobRow>(
+            &from_value(
+                json!({"metadata": {"name": "c"}, "spec": {"schedule": "@daily",
+                "timeZone": long, "jobTemplate": {}}}),
+            )
+            .unwrap(),
+        );
+        let hpa = row_of::<HpaRow>(
+            &from_value(json!({"metadata": {"name": "h"}, "spec": {"maxReplicas": 2,
+                "scaleTargetRef": {"kind": "Deployment", "name": long}}}))
+            .unwrap(),
+        );
+        let event = row_of::<EventListRow>(
+            &from_value(json!({"metadata": {"name": "e"}, "type": long,
+                "involvedObject": {"kind": "Pod", "name": long}}))
+            .unwrap(),
+        );
+        let class = gateway_row(
+            GatewayKind::Class,
+            &from_value(json!({"metadata": {"name": "g"}, "status": {"conditions": [
+                {"type": "Accepted", "status": long}]}}))
+            .unwrap(),
+        );
+        let node = NodeRow::from(
+            &from_value::<Node>(json!({"metadata": {"name": "n"}, "status": {
+                "addresses": [{"type": "InternalIP", "address": long},
+                    {"type": "ExternalIP", "address": long}],
+                "nodeInfo": {"kubeletVersion": long, "osImage": long, "kernelVersion": long,
+                    "containerRuntimeVersion": long, "architecture": "", "bootID": "",
+                    "kubeProxyVersion": "", "machineID": "", "operatingSystem": "",
+                    "systemUUID": ""}}}))
+            .unwrap(),
+        );
+        let pod = PodRow::from(
+            &from_value::<Pod>(json!({"metadata": {"name": "p"},
+                "spec": {"containers": [{"name": "c"}]},
+                "status": {"reason": long, "podIP": long, "containerStatuses": [{"name": "c",
+                    "image": "", "imageID": "", "ready": false, "restartCount": 1,
+                    "lastState": {"terminated": {"exitCode": 1, "reason": long}}}]}}))
+            .unwrap(),
+        );
+        vec![
+            ("CLUSTER-IP", service.cells[1].clone()),
+            ("EXTERNAL-IP", service.cells[2].clone()),
+            ("PORT(S)", service.cells[3].clone()),
+            ("TIMEZONE", cron.cells[1].clone()),
+            ("REFERENCE", hpa.cells[0].clone()),
+            ("TYPE", event.cells[1].clone()),
+            ("OBJECT", event.cells[3].clone()),
+            ("ACCEPTED", class.cells[1].clone()),
+            ("INTERNAL-IP", node.internal_ip),
+            ("node EXTERNAL-IP", node.external_ip),
+            ("VERSION", node.version),
+            ("OS-IMAGE", node.os_image),
+            ("KERNEL-VERSION", node.kernel),
+            ("CONTAINER-RUNTIME", node.runtime),
+            ("STATUS", pod.status),
+            ("IP", pod.ip),
+            ("last run", pod.containers[0].last_run.clone().unwrap()),
+        ]
+    }
+
+    #[test]
+    fn a_cut_cell_ends_in_a_mark() {
+        let is_marked = |text: &str| text.ends_with('…') && text.chars().count() == 400;
+        let unmarked: Vec<_> = cells_of(450)
+            .into_iter()
+            .filter(|(_, text)| !is_marked(text))
+            .map(|(what, text)| (what, text.chars().count()))
+            .collect();
+        assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
+        for (what, text) in cells_of(300) {
+            assert!(!text.contains('…'), "{what}: {text}");
+        }
+        assert_eq!(cells_of(400)[3].1, "a".repeat(400));
+    }
+
+    // Each metric is cut on its own, so a long name does not take the next one away.
+    #[test]
+    fn a_cut_metric_name_in_the_targets_has_a_mark() {
+        let metric = |name: &str| {
+            json!({"type": "Resource", "resource": {"name": name,
+                "target": {"type": "Utilization", "averageUtilization": 50}}})
+        };
+        let hpa = from_value(json!({"metadata": {"name": "h"}, "spec": {"maxReplicas": 2,
+            "scaleTargetRef": {"kind": "Deployment", "name": "web"},
+            "metrics": [metric(&"a".repeat(450)), metric("cpu")]}}))
+        .unwrap();
+        let want = format!("{}…: <unknown>/50%, cpu: <unknown>/50%", "a".repeat(399));
+        assert_eq!(row_of::<HpaRow>(&hpa).cells[1], want);
     }
 }

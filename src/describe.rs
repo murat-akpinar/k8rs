@@ -11,8 +11,8 @@ use k8s_openapi::jiff::Timestamp;
 
 use crate::audit::told_name;
 use crate::k8s::{
-    BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, bounded, cut_text,
-    event_time, message_text, selects_pod,
+    BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, cut_text, event_time,
+    message_text, selects_pod,
 };
 use crate::rules::explain_pod;
 use crate::ui::format_age;
@@ -93,7 +93,7 @@ fn row(key: &str, value: &str) -> Row {
 
 fn pairs(map: &BTreeMap<String, String>) -> String {
     let all: Vec<String> = map.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    bounded(&all.join(", "))
+    cut_text(&all.join(", "))
 }
 
 fn created_text(created: Option<Timestamp>, now: Timestamp) -> String {
@@ -193,6 +193,14 @@ pub fn selector_text(selector: &LabelSelector) -> String {
     cut_text(&texts.join(","))
 }
 
+fn cut_raw(text: &str) -> String {
+    let mut kept: String = text.chars().take(MAX_ERROR_CHARS).collect();
+    if kept.len() < text.len() {
+        kept.push('…');
+    }
+    kept
+}
+
 // What a describe view keeps of an object's metadata: an annotation that can
 // repeat a hidden value is dropped, and the others are cut to a bounded size, or emptied on what a
 // Gateway made, all but the class name a claim's `StorageClass` row is read from.
@@ -204,11 +212,10 @@ pub fn trim_meta(meta: &mut ObjectMeta) {
     annotations.retain(|k, v| !is_hidden_annotation(k, v));
     for (key, value) in annotations {
         *value = match key.as_str() {
-            // A name: only cut, so the row can write out what it hides; one character more than
-            // a row shows, so the row can say that it was cut.
-            BETA_CLASS => value.chars().take(MAX_ERROR_CHARS + 1).collect(),
+            // A name: only cut, so the row can write out what it hides.
+            BETA_CLASS => cut_raw(value),
             _ if empty => String::new(),
-            _ => bounded(value),
+            _ => cut_text(value),
         };
     }
 }
@@ -453,16 +460,16 @@ fn event_row(e: &Event, now: Timestamp) -> EventRow {
     let (kept, is_cut) = kept
         .strip_suffix(CUT_MARK)
         .map_or((kept, false), |first| (first, true));
-    let mut message = bounded(message_text(Some(kept)).lines().next().unwrap_or_default());
+    let mut message = cut_text(message_text(Some(kept)).lines().next().unwrap_or_default());
     // A hidden end has its `…` already.
     if is_cut && !message.ends_with('…') {
         message.push('…');
     }
     EventRow {
-        kind: bounded(e.type_.as_deref().unwrap_or_default()),
-        reason: bounded(e.reason.as_deref().unwrap_or_default()),
+        kind: cut_text(e.type_.as_deref().unwrap_or_default()),
+        reason: cut_text(e.reason.as_deref().unwrap_or_default()),
         age,
-        from: bounded(event_from(e)),
+        from: cut_text(event_from(e)),
         message,
     }
 }
@@ -495,7 +502,7 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     sections.push(containers_section(pod));
     sections.push(pod_conditions(&conditions));
     Describe {
-        title: bounded(&format!("Pod · {}/{}", summary.namespace, summary.name)),
+        title: cut_text(&format!("Pod · {}/{}", summary.namespace, summary.name)),
         sections,
         events: event_rows(events, now),
     }
@@ -623,7 +630,7 @@ pub fn describe_node(
     }
     let conditions = node.status.as_ref().and_then(|s| s.conditions.as_deref());
     Describe {
-        title: bounded(&format!("Node · {}", summary.name)),
+        title: cut_text(&format!("Node · {}", summary.name)),
         sections: vec![
             (String::new(), rows),
             (String::new(), sizes),

@@ -5,7 +5,9 @@ use k8s_openapi::api::networking::v1::{Ingress, IngressBackend};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 
 use crate::drain::{phase, rank};
-use crate::k8s::{Mark, ShellCommand, Summary, bounded, matches_no_pod, named_command, plain};
+use crate::k8s::{
+    Mark, ShellCommand, Summary, bounded, cut_text, matches_no_pod, named_command, plain,
+};
 
 // From this many evicted pods on, a namespace gets a row.
 const EVICTED_PILE: usize = 5;
@@ -120,7 +122,7 @@ fn backends(ingress: &Ingress) -> impl Iterator<Item = (String, &IngressBackend)
         paths.map(move |p| {
             let route = format!("{host}{}", p.path.as_deref().unwrap_or_default());
             let route = if route.is_empty() { "/".into() } else { route };
-            (bounded(&route), &p.backend)
+            (cut_text(&route), &p.backend)
         })
     });
     default
@@ -142,7 +144,7 @@ fn dead_backends(ingress: &Ingress, podless: &Podless, pods_stale: bool) -> Vec<
             ),
             Some(true) => (WasteKind::DeadIngressBackend, "matches no pod"),
         };
-        let service = bounded(service);
+        let service = cut_text(service);
         // The route can be long, so what is wrong comes before it.
         let why = format!("Service {service} {fault}; {route} sends traffic to it");
         let row = described(kind, "ingress", &ingress.metadata, why);
@@ -170,7 +172,7 @@ fn unbound(pvc: &PersistentVolumeClaim) -> Option<WasteRow> {
         "" => (WasteKind::UnboundPvc, "no disk yet".into()),
         other => (
             WasteKind::UnboundPvc,
-            format!("no disk yet ({})", bounded(other)),
+            format!("no disk yet ({})", cut_text(other)),
         ),
     };
     Some(described(kind, "pvc", &pvc.metadata, why))
@@ -586,5 +588,18 @@ mod tests {
                 assert!(text.chars().count() < 2000);
             }
         }
+    }
+
+    #[test]
+    fn a_cut_route_and_a_cut_phase_have_a_mark() {
+        let long = "a".repeat(450);
+        let path = format!("/{long}");
+        let spec = json!({"rules": [{"http": {"paths": [
+            {"path": path, "pathType": "Prefix", "backend": to("gone")}]}}]});
+        let dead = dead_backends(&ingress("lab", "i", spec), &Podless::new(), false);
+        let claim = unbound(&claim("c", json!({"phase": long}))).unwrap();
+        let cut = format!("/{}… sends traffic to it", "a".repeat(398));
+        assert!(dead[0].why.ends_with(&cut), "{}", dead[0].why);
+        assert!(claim.why.ends_with("a…)"), "{}", claim.why);
     }
 }

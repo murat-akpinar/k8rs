@@ -1097,7 +1097,7 @@ A node without a pod says `No pod runs on this node.`, or `No pod of namespace l
 Everything the rules flag, and nothing healthy, in one list. The rules are the ones in `src/rules.rs`; this file fixes only how they look. A row is `× namespace/pod[/container]  STATUS · one-line why`:
 - `×` is an error, `◷` a warning (waiting or stuck). Rows are sorted errors first, then warnings, then namespace/name.
 - `/container` is shown for init containers and for pods with more than one container.
-- STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text.
+- STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text. A message of the server is kept up to 400 characters; a longer one ends in `…` in the popup too.
 - The title counts findings. The list is always cluster-wide: `n` (namespace) and `/` (filter) are not offered here, and are left out of the key hints.
 - The `$` line follows the selected row: the first command of its finding (`kubectl logs … --previous`, `kubectl describe pod …`), or `kubectl get pods -A` when the list is empty.
 - A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out for the first 10 minutes: those are normal starting up, not a problem. Example row (not in the sample data below):
@@ -3131,7 +3131,7 @@ What each describe shows, after the name, namespace, created time and labels (**
 - † The `✓` conditions a pod lists side by side go on the same way; a `✓` is never parted from its name.
 - † What follows the `?` of an address in a condition, and a command it repeats, is always `…`, as in the Events table.
 - Past 400 characters the text ends in `…`; `y` shows the whole.
-- A row is cut at 400 characters as a whole and then ends in `…`, also when a name stands after other text in it: `Container   c   <image>`, `c   <image>   requests …` of a pod, where the cut can take the resources, and a rule of an Ingress. A row of 400 characters or fewer stays as it is. `Labels`, a selector written as pairs and `External IP` of a Service are still cut at 400 characters without the mark (box "Every value of a describe view and every cell but the name is cut with a mark"). **Added 2026-12-30, user to review.**
+- A row is cut at 400 characters as a whole and then ends in `…`, also when a name stands after other text in it: `Container   c   <image>`, `c   <image>   requests …` of a pod, where the cut can take the resources, and a rule of an Ingress. A row of 400 characters or fewer stays as it is. The same holds for `Labels`, a selector, `External IP` of a Service, the title and the cells of the Events table, and for every table cell. Only a name, a namespace, and the node and the account of a pod are cut without the mark, because a key or a command is made of them. **Added 2026-12-30, user to review.**
 - Every other row (`Labels`, `Annotation`, …) and the Events table are still cut with `…`.
 
 An HTTPRoute at 80 columns (made-up sample):

@@ -343,6 +343,7 @@
 - Put the kind and the name of a parameter, a target, a claim and an event object in quotes when they mislead
 - Keep a long value in the popup of an event from reading as its next line
 - Say where the message starts in the popup of an event
+- End every cut value of a describe view and every cut cell with a mark
 
 ### Maintenance
 

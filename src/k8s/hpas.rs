@@ -10,7 +10,7 @@ use k8s_openapi::jiff::Timestamp;
 use super::kinds::{KindRow, Mark};
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
-use super::{MAX_ERROR_CHARS, bounded, bounded_message};
+use super::{MAX_ERROR_CHARS, bounded_message, cut_text};
 use crate::rules::hpa_findings;
 
 const UNKNOWN: &str = "<unknown>";
@@ -18,7 +18,7 @@ const MAX_SHOWN: usize = 2;
 
 // kubectl prints a quantity that a present status or target lacks as Go's nil.
 fn quantity_text(quantity: Option<&Quantity>) -> String {
-    quantity.map_or_else(|| "<nil>".into(), |q| bounded(&q.0))
+    quantity.map_or_else(|| "<nil>".into(), |q| cut_text(&q.0))
 }
 
 // How a metric text writes the name of a resource: the API checks it only in a container metric.
@@ -165,8 +165,8 @@ impl KindRow for HpaRow {
         let target = &spec.scale_target_ref;
         Self {
             id: identity(&obj.metadata),
-            reference: format!("{}/{}", bounded(&target.kind), bounded(&target.name)),
-            targets: targets_text(obj, bounded),
+            reference: cut_text(&format!("{}/{}", target.kind, target.name)),
+            targets: targets_text(obj, cut_text),
             min_pods: spec
                 .min_replicas
                 .map_or_else(|| "<unset>".into(), |n| n.to_string()),
@@ -215,7 +215,7 @@ pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
     let raw = |text: &str| text.chars().take(MAX_ERROR_CHARS).collect::<String>();
     let cut = |c: HorizontalPodAutoscalerCondition| HorizontalPodAutoscalerCondition {
         message: c.message.as_deref().map(|m| bounded_message(Some(m))),
-        reason: c.reason.as_deref().map(bounded),
+        reason: c.reason.as_deref().map(cut_text),
         ..c
     };
     HorizontalPodAutoscaler {
@@ -306,7 +306,7 @@ mod tests {
                 {"type": "Resource", "resource": {"name": "memory", "current": {"averageValue": "100Mi"}}}]}
         }));
         assert_eq!(
-            targets_text(&obj, bounded),
+            targets_text(&obj, cut_text),
             "cpu: 80%/50%, memory: 100Mi/200Mi + 1 more..."
         );
         let row = row_of::<HpaRow>(&obj);
@@ -325,14 +325,14 @@ mod tests {
             ("<none>", "<unset>")
         );
         assert_eq!(
-            metric_text(&from_value(json!({"type": "New"})).unwrap(), None, bounded),
+            metric_text(&from_value(json!({"type": "New"})).unwrap(), None, cut_text),
             "<unknown type>"
         );
         let auto = hpa(
             json!({"metadata": {"name": "h"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "w"}, "maxReplicas": 3,
             "metrics": [{"type": "Resource", "resource": {"name": "cpu", "target": {"type": "Utilization"}}}]}}),
         );
-        assert_eq!(targets_text(&auto, bounded), "cpu: <unknown>/<auto>");
+        assert_eq!(targets_text(&auto, cut_text), "cpu: <unknown>/<auto>");
     }
 
     // The text kubectl v1.37.4 printed for the pairs on kind-k8rs (2026-12-25).
@@ -348,7 +348,7 @@ mod tests {
             let status = (!current.is_null())
                 .then(|| from_value::<MetricStatus>(source("current", &current)).unwrap());
             assert_eq!(
-                metric_text(&spec, status.as_ref(), bounded),
+                metric_text(&spec, status.as_ref(), cut_text),
                 want,
                 "{kind} {current}"
             );
@@ -429,7 +429,7 @@ mod tests {
             let text = metric_text(
                 &from_value(source("target")).unwrap(),
                 Some(&status),
-                bounded,
+                cut_text,
             );
             assert!(text.starts_with("[2J9") && text.contains("/[2J9"), "{kind}");
             assert!(

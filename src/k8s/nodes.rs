@@ -7,7 +7,7 @@ use k8s_openapi::jiff::Timestamp;
 use kube::{Api, Client};
 
 use super::label_filter::bounded_labels;
-use super::{Counts, bounded, for_each_page, summarise};
+use super::{Counts, bounded, cut_text, for_each_page, summarise};
 
 const ROLE_PREFIX: &str = "node-role.kubernetes.io/";
 const ROLE_LABEL: &str = "kubernetes.io/role";
@@ -62,7 +62,7 @@ fn or_unknown(s: &str) -> String {
     if s.is_empty() {
         UNKNOWN.into()
     } else {
-        bounded(s)
+        cut_text(s)
     }
 }
 
@@ -78,7 +78,7 @@ fn roles(labels: &BTreeMap<String, String>) -> String {
     if roles.is_empty() {
         return NONE.into();
     }
-    bounded(&roles.into_iter().collect::<Vec<_>>().join(","))
+    cut_text(&roles.into_iter().collect::<Vec<_>>().join(","))
 }
 
 // Quantities in the binary suffixes kubelet reports become GiB; anything else is shown as sent.
@@ -90,14 +90,14 @@ fn gib(quantity: &str) -> String {
     let factor = BINARY_UNITS.iter().find(|(unit, _)| *unit == suffix);
     match (number.parse::<f64>(), factor) {
         (Ok(n), Some((_, f))) => format!("{:.1} GiB", n * f / GIB),
-        _ => bounded(quantity),
+        _ => cut_text(quantity),
     }
 }
 
 fn resources(list: Option<&BTreeMap<String, Quantity>>) -> Resources {
     let get = |key: &str| {
         list.and_then(|l| l.get(key))
-            .map_or_else(|| UNKNOWN.into(), |q| bounded(&q.0))
+            .map_or_else(|| UNKNOWN.into(), |q| cut_text(&q.0))
     };
     Resources {
         cpu: get("cpu"),
@@ -123,7 +123,7 @@ impl From<&Node> for NodeRow {
             status: words.join(","),
             roles: roles(&labels),
             created: node.metadata.creation_timestamp.as_ref().map(|t| t.0),
-            version: bounded(&info.kubelet_version),
+            version: cut_text(&info.kubelet_version),
             internal_ip: first_ip(&addresses, "InternalIP"),
             external_ip: first_ip(&addresses, "ExternalIP"),
             os_image: or_unknown(&info.os_image),
@@ -134,7 +134,7 @@ impl From<&Node> for NodeRow {
             allocatable: resources(status.allocatable.as_ref()),
             addresses: shown_addresses(&addresses),
             taints: taints(node),
-            labels: labels.iter().map(|(k, v)| bounded(&label(k, v))).collect(),
+            labels: labels.iter().map(|(k, v)| cut_text(&label(k, v))).collect(),
             label_map: bounded_labels(Some(&labels)),
         }
     }
@@ -162,7 +162,7 @@ fn first_ip(addresses: &[NodeAddress], kind: &str) -> String {
     addresses
         .iter()
         .find(|a| a.type_ == kind)
-        .map_or_else(|| NONE.into(), |a| bounded(&a.address))
+        .map_or_else(|| NONE.into(), |a| cut_text(&a.address))
 }
 
 // Hostname repeats the node name.
@@ -170,7 +170,7 @@ fn shown_addresses(addresses: &[NodeAddress]) -> Vec<String> {
     addresses
         .iter()
         .filter(|a| a.type_ != "Hostname")
-        .map(|a| bounded(&format!("{} {}", a.type_, a.address)))
+        .map(|a| cut_text(&format!("{} {}", a.type_, a.address)))
         .collect()
 }
 
@@ -192,7 +192,7 @@ fn kernel(info: &NodeSystemInfo) -> String {
     if info.architecture.is_empty() {
         kernel
     } else {
-        format!("{kernel} ({})", bounded(&info.architecture))
+        format!("{kernel} ({})", cut_text(&info.architecture))
     }
 }
 
@@ -211,7 +211,7 @@ fn taints(node: &Node) -> Vec<String> {
         .iter()
         .map(|t| {
             let key = label(&t.key, t.value.as_deref().unwrap_or_default());
-            bounded(&format!("{key}:{}", t.effect))
+            cut_text(&format!("{key}:{}", t.effect))
         })
         .collect()
 }

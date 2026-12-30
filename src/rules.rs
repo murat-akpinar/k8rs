@@ -9,7 +9,9 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
 use crate::audit::told_name;
-use crate::k8s::{PRESSURES, ShellCommand, bounded, bounded_message, named_command, strip_control};
+use crate::k8s::{
+    PRESSURES, ShellCommand, bounded, bounded_message, cut_text, named_command, strip_control,
+};
 
 mod volumes;
 pub use volumes::{is_reported_once, is_volume_event};
@@ -77,7 +79,7 @@ const PRESSURE_RULES: usize = 3;
 const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
 
 // --- START FEATURE: pod-rules ---
-// Every string from the API goes through bounded before it reaches a Finding.
+// Every string from the API goes through bounded or cut_text before it reaches a Finding.
 pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
     let Some(status) = &pod.status else {
         return Vec::new();
@@ -206,7 +208,7 @@ pub fn overview_findings(p: &Problems) -> impl Iterator<Item = &Finding> {
 }
 
 // --- START FEATURE: job-rules ---
-// Status is the condition's own reason, read and never recomputed. API text goes through bounded.
+// Status is the condition's own reason, read and never recomputed. API text goes through bounded or cut_text.
 pub fn job_findings(job: &Job) -> Vec<Finding> {
     let failed = job
         .status
@@ -229,7 +231,7 @@ pub fn job_findings(job: &Job) -> Vec<Finding> {
     let status = condition
         .reason
         .as_deref()
-        .map(bounded)
+        .map(cut_text)
         .filter(|r| !r.is_empty());
     vec![Finding {
         severity: Severity::Error,
@@ -259,7 +261,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
     let Some(condition) = failed("AbleToScale").or_else(|| failed("ScalingActive")) else {
         return Vec::new();
     };
-    let reason = bounded(condition.reason.as_deref().unwrap_or_default());
+    let reason = cut_text(condition.reason.as_deref().unwrap_or_default());
     if reason == "ScalingDisabled" {
         return Vec::new();
     }
@@ -292,7 +294,7 @@ pub fn hpa_findings(hpa: &HorizontalPodAutoscaler) -> Vec<Finding> {
 // --- END FEATURE: hpa-rules ---
 
 // --- START FEATURE: node-rules ---
-// Every string from the API goes through bounded before it reaches a Finding.
+// Every string from the API goes through bounded or cut_text before it reaches a Finding.
 pub fn node_findings(node: &Node, now: Timestamp) -> Vec<Finding> {
     let conditions = node_conditions(node);
     let not_ready = not_ready_since(conditions)
@@ -369,7 +371,7 @@ fn pressure_finding(node: &Node, kind: &str, words: &str) -> Finding {
 // --- END FEATURE: node-rules ---
 
 // --- START FEATURE: event-rules ---
-// Every string from the API goes through bounded before it reaches a Finding.
+// Every string from the API goes through bounded or cut_text before it reaches a Finding.
 const PROBE_FAILED: &str = "Unhealthy";
 const FLAP_MIN: i32 = 3;
 const FLAP_WINDOW: SignedDuration = SignedDuration::from_hours(1);
@@ -473,7 +475,7 @@ pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
 fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str) -> Finding {
     let first_line = message.lines().next().unwrap_or_default().trim();
     let mut why = format!("liveness/readiness probe failing ({times}x)");
-    let line = bounded(first_line);
+    let line = cut_text(first_line);
     if !line.is_empty() {
         why += &format!("; {line}");
     }
@@ -531,7 +533,7 @@ fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<ShellCommand>) -> Findin
         namespace,
         name,
         container: None,
-        status: bounded(&d.status),
+        status: cut_text(&d.status),
         why: strip_control(&d.why),
     }
 }
@@ -555,10 +557,10 @@ fn stuck_finding(pod: &Pod) -> Finding {
     let finalizers = pod.metadata.finalizers.iter().flatten().collect::<Vec<_>>();
     let holder = match finalizers.as_slice() {
         [] => "the kubelet has not confirmed that it stopped".to_owned(),
-        [one] => format!("finalizer {} holds it", bounded(one)),
+        [one] => format!("finalizer {} holds it", cut_text(one)),
         many => format!(
             "finalizers {} hold it",
-            bounded(
+            cut_text(
                 &many
                     .iter()
                     .map(|f| f.as_str())
@@ -601,7 +603,7 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         CRASH_LOOP.to_owned()
     } else {
         run.and_then(|t| t.reason.as_deref())
-            .map_or_else(|| "Terminated".to_owned(), bounded)
+            .map_or_else(|| "Terminated".to_owned(), cut_text)
     };
     let mut why = run.map_or_else(
         || "it keeps crashing".to_owned(),
@@ -623,7 +625,7 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
 
 fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref()?.waiting.as_ref()?;
-    let reason = bounded(waiting.reason.as_deref()?);
+    let reason = cut_text(waiting.reason.as_deref()?);
     let reason = reason.as_str();
     let message = bounded_message(waiting.message.as_deref());
     let why = if IMAGE_REASONS.contains(&reason) {
@@ -702,7 +704,7 @@ fn memory_limit(spec: Option<&PodSpec>, container: &str) -> Option<String> {
         .as_ref()?
         .limits
         .as_ref()?;
-    limits.get("memory").map(|q| bounded(&q.0))
+    limits.get("memory").map(|q| cut_text(&q.0))
 }
 
 fn namespace_flag(namespace: Option<&str>) -> ShellCommand {
@@ -1822,5 +1824,44 @@ mod tests {
                 .unwrap();
             hides_the_query(&pod_findings(&pod, now));
         }
+    }
+
+    // The popup of a finding has the text whole, so there a cut must be told.
+    #[test]
+    fn a_cut_status_and_a_cut_reason_why_end_in_a_mark() {
+        let long = "a".repeat(450);
+        let waiting = |reason: &str, message: &str| {
+            let mut v = serde_json::to_value(fixture("web")).unwrap();
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"waiting": {"reason": reason, "message": message}});
+            findings(&serde_json::from_value(v).unwrap()).remove(0)
+        };
+        let failed = |kind: &str, status: &str| {
+            serde_json::json!({"metadata": {"name": "x"}, "spec": {"maxReplicas": 2,
+                "scaleTargetRef": {"kind": "Deployment", "name": "web"}, "template": {}},
+                "status": {"conditions": [
+                    {"type": kind, "status": status, "reason": long, "message": long}]}})
+        };
+        let job = serde_json::from_value(failed("Failed", "True")).unwrap();
+        let job = job_findings(&crate::k8s::slim_job(&job)).remove(0);
+        let hpa = serde_json::from_value(failed("ScalingActive", "False")).unwrap();
+        let hpa = hpa_findings(&crate::k8s::slim_hpa(&hpa)).remove(0);
+        let probe = probe_event(serde_json::json!({"message": long}));
+        let probe = event_findings(&[crate::k8s::slim_event(&probe)]).remove(0);
+        let unmarked: Vec<_> = [
+            ("waiting status", waiting(&long, "m").status),
+            ("waiting why", waiting("Odd", &long).why),
+            ("job status", job.status),
+            ("job why", job.why),
+            ("hpa status", hpa.status),
+            ("hpa why", hpa.why),
+            ("probe why", probe.why),
+        ]
+        .into_iter()
+        .filter(|(_, text)| !text.ends_with("a…"))
+        .map(|(what, _)| what)
+        .collect();
+        assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
+        assert!(waiting("Odd", &"a".repeat(400)).why.ends_with("aa"));
     }
 }

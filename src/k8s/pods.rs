@@ -10,7 +10,7 @@ use kube::Client;
 
 use super::label_filter::bounded_labels;
 use super::used_by::used_volumes;
-use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
+use super::{PodGroups, bounded, cut_text, for_each_page, pod_scope, scoped_api};
 use crate::audit::told_name;
 
 pub const NONE: &str = "<none>";
@@ -264,7 +264,7 @@ fn last_run(s: &ContainerStatus) -> Option<String> {
         Some(reason) => format!("Terminated · {reason} · exit code {}", t.exit_code),
         None => format!("Terminated · exit code {}", t.exit_code),
     };
-    Some(bounded(&text))
+    Some(cut_text(&text))
 }
 
 fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<ContainerRow> {
@@ -282,6 +282,7 @@ fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<Container
         .collect()
 }
 
+// Not marked: the pods of a node or of an account are found by it.
 fn or_none(s: Option<&str>) -> String {
     bounded(non_empty(s).unwrap_or(NONE))
 }
@@ -291,7 +292,7 @@ impl From<&Pod> for PodRow {
         let (spec, status) = (pod.spec.clone().unwrap_or_default(), pod.status.clone());
         let status = status.unwrap_or_default();
         let tally = tally(pod, &spec, &status);
-        let status_text = bounded(&tally.reason);
+        let status_text = cut_text(&tally.reason);
         Self {
             namespace: bounded(pod.metadata.namespace.as_deref().unwrap_or_default()),
             name: bounded(pod.metadata.name.as_deref().unwrap_or_default()),
@@ -303,7 +304,7 @@ impl From<&Pod> for PodRow {
             created: pod.metadata.creation_timestamp.as_ref().map(|t| t.0),
             node: or_none(spec.node_name.as_deref()),
             account: or_none(spec.service_account_name.as_deref()),
-            ip: or_none(status.pod_ip.as_deref()),
+            ip: cut_text(non_empty(status.pod_ip.as_deref()).unwrap_or(NONE)),
             containers: containers(
                 &spec.containers,
                 status.container_statuses.as_deref().unwrap_or_default(),
