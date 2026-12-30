@@ -4150,7 +4150,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - security-reviewer
   - Found by the dry-runs of 2026-12-30 on `kind-k8rs`, U+200B taken: kind and name of an HPA target, `volumeName`, the old class annotation of a claim and a volume, `claimRef`, kind and name of an Ingress `resource` backend and of IngressClass parameters, name of GatewayClass parameters, `gatewayClassName`, name in `parentRefs` and `backendRefs`, kind and name of the object of an event. Refused: `storageClassName`, `ingressClassName`, Service backend, TLS Secret, `externalName`, provisioner, controllers, finalizers, `nodeName`, listener names.
 
-- [ ] An HPA of a hidden name is not taken for the HPA of another workload
+- [x] An HPA of a hidden name is not taken for the HPA of another workload
   - Why: `slim_hpa` (`src/k8s/hpas.rs`) cleans the target with `bounded` and `looks_after` (`src/scale.rs`) compares that text, so an HPA for `web\u{200b}` makes the scale dialog of the Deployment `web` say `The HPA … also sets this number`. Read in the code; not tried live.
   - Acceptance: a failing test first, through `slim_hpa`: no warning for such an HPA, the warning for a real one stays; a huge target is still not held whole
   - security-reviewer

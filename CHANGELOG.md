@@ -321,6 +321,7 @@
 - Mark the cut of a long name in the title of a box
 - Mark the cut of a long sentence or fact in a box
 - Write out hidden characters in the names of other objects in a box
+- Do not take the HPA of a hidden name for the HPA of another workload
 
 ### Maintenance
 

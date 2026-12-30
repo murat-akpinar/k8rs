@@ -10,7 +10,7 @@ use k8s_openapi::jiff::Timestamp;
 use super::kinds::{KindRow, Mark};
 use super::summary::{self, Summary};
 use super::workloads::{Identity, identity};
-use super::{bounded, bounded_message};
+use super::{MAX_ERROR_CHARS, bounded, bounded_message};
 use crate::rules::hpa_findings;
 
 const UNKNOWN: &str = "<unknown>";
@@ -199,11 +199,13 @@ impl KindRow for HpaRow {
 // --- END FEATURE: hpa-row ---
 
 // The Problems rule reads the identity and the conditions, a scale the target and the range; the
-// metrics stay behind.
+// metrics stay behind. The target is only cut, not cleaned: it is compared, never shown, and a name
+// without its hidden characters is the name of another object.
 pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
     let meta = &hpa.metadata;
     let of = &hpa.spec.scale_target_ref;
     let conditions = hpa.status.as_ref().and_then(|s| s.conditions.clone());
+    let raw = |text: &str| text.chars().take(MAX_ERROR_CHARS).collect::<String>();
     let cut = |c: HorizontalPodAutoscalerCondition| HorizontalPodAutoscalerCondition {
         message: c.message.as_deref().map(|m| bounded_message(Some(m))),
         reason: c.reason.as_deref().map(bounded),
@@ -217,9 +219,9 @@ pub fn slim_hpa(hpa: &HorizontalPodAutoscaler) -> HorizontalPodAutoscaler {
         },
         spec: HorizontalPodAutoscalerSpec {
             scale_target_ref: CrossVersionObjectReference {
-                api_version: of.api_version.as_deref().map(bounded),
-                kind: bounded(&of.kind),
-                name: bounded(&of.name),
+                api_version: of.api_version.as_deref().map(raw),
+                kind: raw(&of.kind),
+                name: raw(&of.name),
             },
             min_replicas: hpa.spec.min_replicas,
             max_replicas: hpa.spec.max_replicas,

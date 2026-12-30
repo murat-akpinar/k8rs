@@ -211,4 +211,21 @@ mod tests {
             assert_eq!(hpa_warning(&[other], &web(), None), None);
         }
     }
+
+    #[test]
+    fn an_hpa_of_a_hidden_name_is_not_taken_for_the_hpa_of_another_object() {
+        let warns = |api: &str, kind: &str, name: &str| {
+            let kept = crate::k8s::slim_hpa(&hpa("lab", api, kind, name));
+            hpa_warning(&[kept], &web(), None).is_some()
+        };
+        assert!(warns("apps/v1", "Deployment", "web"));
+        for (api, kind, name) in [
+            ("apps/v1", "Deployment", "web\u{200b}"),
+            ("apps/v1", "Deployment", "\u{7}web"),
+            ("apps/v1", "Deployment\u{200b}", "web"),
+            ("apps\u{200b}/v1", "Deployment", "web"),
+        ] {
+            assert!(!warns(api, kind, name), "{api:?} {kind:?} {name:?}");
+        }
+    }
 }
