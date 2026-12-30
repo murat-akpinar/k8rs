@@ -4392,7 +4392,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
 
 `a.yaml`, `b.yaml` and the own kubeconfig then all have a context `kind-k8rs`, and all reach the kind cluster.
 
-- [ ] Decision 026: several kubeconfig files
+- [x] Decision 026: several kubeconfig files
   - Files: `docs/decisions/026-several-kubeconfigs.md` (new), `docs/PROJECT.md`
   - The 11 points of the planning box, with these additions:
     - Point 3: `--kubeconfig <path>` and `--context <name>` together, right after each `kubectl`; the path is absolute. Commands inside a view (`Check it yourself: …`, `Next step to learn`) carry neither.

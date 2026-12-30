@@ -34,6 +34,9 @@ These views only read; writes are under "v2 write scope". Metrics stay out: Capa
   failed Job and an HPA that cannot scale show in the Problems tab; and a cluster without Gateway
   API shows "not installed", not an error.
 - Context: works when switching context or namespace restarts the views without restarting k8rs.
+- Several kubeconfigs: works when a file added by its path in the context picker is still there after a
+  restart, `x` switches between the contexts of all files, each connection uses only its own file, and
+  the `$` line reaches the same cluster when pasted.
 - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table
   that matches the kubectl command on the `$` line.
 - Find and move around: works when `/` searches an open log, describe or YAML view and never
@@ -62,6 +65,8 @@ Decisions 014 and 023. Every write asks first and is recorded in the audit log.
   calls): not planned.
 - Metrics (CPU/memory usage): needs metrics-server; later.
 - API server serving-certificate expiry: needs its own TLS handshake; later.
+- Several clusters side by side, a `--kubeconfig` flag, and a file browser for kubeconfig files
+  (decision 026): not planned.
 
 ## Components
 | Component | Role | Stack |
@@ -96,6 +101,7 @@ Kept under `docs/decisions/`. Current list:
 - 023-cronjob-writes.md — suspend, resume and run now for a CronJob, keys `z` and `h`; adds to 014 (accepted 2026-12-29)
 - 024-clipboard.md — copy with OSC 52, `crossterm` 0.29 as a direct dependency with `osc52`; keys `C` and `Y` (accepted 2026-12-29)
 - 025-quiet-log.md — a followed log that is quiet for 295 s is opened again from its newest line; adds to 011 (accepted 2026-12-29)
+- 026-several-kubeconfigs.md — kubeconfig files added by path in the context picker, each read alone, protected until opened by name; adds to 014 and 015 (accepted 2026-12-30)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

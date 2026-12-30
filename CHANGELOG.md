@@ -76,6 +76,7 @@
 - Close two boxes that are not worth doing
 - Let the main session write every box itself
 - Plan phase 9
+- Decide how added kubeconfig files work
 
 ### Features
 
