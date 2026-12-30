@@ -92,7 +92,12 @@ const KEY_IMAGE: usize = 38;
 
 pub fn key_row(before: &Before) -> String {
     let image = before.image.as_deref().filter(|image| !image.is_empty());
-    let image = image.map(|image| format!(" ({})", fit_start(image, KEY_IMAGE)));
+    // Of several images the middle is not cut: the start of one and the end of another read as one.
+    let fit = |image: &str| match image.contains(", ") {
+        true => fit_start(image, KEY_IMAGE),
+        false => fit_middle(image, KEY_IMAGE),
+    };
+    let image = image.map(|image| format!(" ({})", fit(image)));
     let image = image.unwrap_or_default();
     format!("  u go back to revision {}{image}", before.revision)
 }
@@ -171,6 +176,16 @@ mod tests {
         assert!(
             long.ends_with("rrr:1.2)") && long.chars().count() <= 70,
             "{long}"
+        );
+        let image = "registry.example.com/team/web-frontend:2026.12.30-build.4711";
+        assert_eq!(
+            row(Some(image)),
+            "  u go back to revision 1 (registry.example.com/team/…-build.4711)"
+        );
+        let two = "registry.example.com/team/web-frontend:1.0, docker.io/envoyproxy/envoy:v1.30.0";
+        assert_eq!(
+            row(Some(two)),
+            "  u go back to revision 1 (…0, docker.io/envoyproxy/envoy:v1.30.0)"
         );
     }
 }

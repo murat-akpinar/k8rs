@@ -4247,9 +4247,10 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first at 80 and 120 columns: a usual name, a name of 200 characters, a protected context, `name clash · read-only`, a chosen namespace, running port-forwards, a switch; the mockups of `docs/screens.md` are redrawn; `tui-snapshot` at both sizes
   - Done 2026-12-30: as proposed. The label has the style of the selected tab (`tab_selected`) and is cut by cells, so a name of wide letters does not push the state off the row; in the red row of a protected context it has the colours of the row. Right after a switch the address is not known yet, so the word `cluster` is left out until it is.
 
-- [ ] The key of going back in a pod's popup shows the start of an image name that is too long
+- [x] The key of going back in a pod's popup shows the start of an image name that is too long
   - Why: read in the code while doing the box above, not tried live: `key_row` (`src/ui/undo.rs`) cuts the image with `fit_start` at 38 characters, so `u go back to revision 1 (…)` keeps the end, as the dialog did. The test `the_key_of_a_popup_names_the_version_and_the_image_when_it_is_known` expects the end.
   - Acceptance: a failing test first; the row keeps the start and the end, the middle cut by one `…`, as the dialog does (`fit_middle`; decided 2026-12-30, main session); `docs/screens.md` says it
+  - Done 2026-12-30: as decided. The images of several containers are one text there; such a list is still cut at its start, because the start of one name and the end of another would read as one image.
 
 - [x] A describe row says so when it cut a name that stands after other text
   - Why: from the security review of the box above, read in the code and not tried: `told_name` cuts at 400 characters with `…`, but the rows that put text before the name (`container_rows` in `src/describe.rs`, `template_section` and `rule_lines` in `src/describe/workloads.rs`) are cut again by `row` → `bounded`, which adds no mark. An image name near 400 characters can lose its `…` and read as whole, and in the row of a pod the resources after it are gone.

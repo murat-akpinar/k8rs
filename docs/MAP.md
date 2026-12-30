@@ -165,7 +165,7 @@ Look here before writing something new. If something already does the job, don't
 | k8rs's own directory under an XDG base directory or its default in the home directory (`user_dir`) | src/theme.rs |
 | create that directory, private when it is new (`create_user_dir`) | src/theme.rs |
 | rounded block with a `─ name` title (`titled_block`; `styled_title_block` for a title in another colour) | src/ui.rs |
-| the cells a text takes on screen (`cells`); cut text to a width with `…` (`fit_text`); the same at its start, for names that differ at the end (`fit_start`); the same with the matches of a search marked, moved so that the first one is on screen (`marked_line`); the marks alone, for a part of a text (`marked_spans`) | src/ui.rs, src/ui/undo.rs |
+| the cells a text takes on screen (`cells`); cut text to a width with `…` (`fit_text`); the same at its start, for names that differ at the end (`fit_start`); the same in the middle, for image names (`fit_middle`); the same with the matches of a search marked, moved so that the first one is on screen (`marked_line`); the marks alone, for a part of a text (`marked_spans`) | src/ui.rs, src/ui/undo.rs |
 | key-line hints that fit the width, always ending `? help  q quit` (`fit_hints`) | src/ui.rs |
 | AGE as kubectl prints it (`format_age`), or a number of seconds (`format_seconds`) | src/ui.rs |
 | certificate days left at a given moment, its ok / warn / error threshold and the texts of both (`cert_info`, `days_left`, `level`, `days_text`, `date_text`) | src/certs.rs |

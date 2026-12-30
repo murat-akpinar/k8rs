@@ -337,6 +337,7 @@
 - Write the API group of a certificate or a route target that is not of the core group
 - Show the start and the end of a long image name in the dialog of going back
 - Write the API group of a route parent that is not of the Gateway API
+- Show the start of a long image name in the key of going back
 
 ### Maintenance
 
