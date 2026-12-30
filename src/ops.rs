@@ -4751,12 +4751,54 @@ pub mod tests {
         crate::k8s::row_of::<R>(&k8s_openapi::serde_json::from_value(binding).unwrap()).title()
     }
 
+    fn image_template(image: &str) -> Value {
+        json!({"spec": {"containers": [{"name": "c", "image": image}]}})
+    }
+
+    // The sentence of Problems and the container row of a pod whose image name is not valid.
+    fn failing_image(image: &str) -> (String, String) {
+        let mut pod = image_template(image);
+        pod["metadata"] = json!({"name": "a", "namespace": "lab"});
+        pod["status"] = json!({"phase": "Pending", "containerStatuses": [{"name": "c",
+            "image": "", "imageID": "", "ready": false, "restartCount": 0,
+            "state": {"waiting": {"reason": "InvalidImageName", "message": "no"}}}]});
+        let pod = k8s_openapi::serde_json::from_value(pod).unwrap();
+        let why = crate::rules::pod_findings(&pod, Timestamp::UNIX_EPOCH)
+            .remove(0)
+            .why;
+        let row = crate::k8s::PodRow::from(&pod);
+        (why, row.containers[0].image.clone())
+    }
+
+    // What the key in a popup and the dialog say of the images.
+    fn going_back(now: &str, was: &str) -> (String, String) {
+        let object = |image: &str| -> kube::api::DynamicObject {
+            let template = image_template(image);
+            k8s_openapi::serde_json::from_value(
+                json!({"metadata": {"name": "web"}, "spec": {"template": template}}),
+            )
+            .unwrap()
+        };
+        let (now, was) = (object(now), object(was));
+        let web = Target {
+            kind: Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: "u".into(),
+        };
+        let (to, _) = go_back(&web, &now, &was);
+        let told = [&to.images[0].old, &to.images[0].new].map(|i| i.as_deref().unwrap());
+        (crate::undo::image_text(&was), told.join(" "))
+    }
+
     // The names that the API server takes with nearly any character. A new one is a new row.
     #[test]
     fn no_sentence_tells_a_hidden_name_as_another() {
         use crate::drain::{Blocker, DrainReport, NodeDrain, budgets_text};
         use crate::k8s::{ClusterRoleBindingRow, ClusterRoleRow, RoleBindingRow, RoleRow};
-        use crate::k8s::{GatewayKind, HpaRow, IngressClassRow, IngressRow, PvRow, PvcRow};
+        use crate::k8s::{
+            DeploymentRow, GatewayKind, HpaRow, IngressClassRow, IngressRow, PvRow, PvcRow,
+        };
         type Field<'a> = (&'a str, &'a dyn Fn(&str) -> String);
         let pod = || PodRef {
             namespace: "lab".into(),
@@ -4926,6 +4968,14 @@ pub mod tests {
                 )
             }),
             ("object of an event", &event_text),
+            ("image of a Deployment", &|n| {
+                spec_text::<DeploymentRow>(json!({"selector": {}, "template": image_template(n)}))
+            }),
+            ("image in Problems", &|n| failing_image(n).0),
+            ("image of a pod", &|n| failing_image(n).1),
+            ("image in the key of going back", &|n| going_back("a", n).0),
+            ("image that is left", &|n| going_back(n, "a").1),
+            ("image to go back to", &|n| going_back("a", n).1),
         ];
         let wrong = |(_, tell): &&Field| {
             let (plain, hidden, typed) =

@@ -2416,6 +2416,8 @@ The same for the verbs, groups, resources and addresses of a rule, `Allows get o
 
 The same for every other object that a sentence or a fact names and whose name the API does not check: the target of an HPA (`Target: Deployment/web\u{200b}`), the volume of a claim, the claim of a volume, the class of either when it stands in the old annotation, a backend of an Ingress that is not a Service, the parameters of an IngressClass or GatewayClass, the class of a Gateway, the Gateways and targets of a route, and the object of an event. The columns keep the cleaned names. **Added 2026-12-30, user to review.**
 
+The same for an image, wherever it is named outside a describe view: the fact `Image`, the row `Container` of a pod, the sentence in Problems (`the image name nginx\u{200b} is not valid`), and the key and the dialog of going back. There `a:1\u{200b} → a:1` is a change, not `a:1 in both`. **Added 2026-12-30, user to review.**
+
 #### Keys and help
 
 `←` `→` (previous / next kind) and `Shift+←` `Shift+→` (previous / next group) work in Resources only. `Enter` opens describe, else YAML, else nothing (user, 2026-12-23); on Events it opens the full message.

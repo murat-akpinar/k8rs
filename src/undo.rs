@@ -4,8 +4,9 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::serde_json::{Value, json};
 use kube::api::DynamicObject;
 
+use crate::audit::told_name;
 use crate::follow::HASH_LABEL;
-use crate::k8s::bounded;
+use crate::k8s::{bounded, cut_text};
 use crate::ops::Target;
 use crate::owner::Version;
 use crate::restart::{number, paused, replacing};
@@ -22,7 +23,8 @@ pub struct GoBack {
     pub text: String,
     // The changed ones first.
     pub images: Vec<Image>,
-    // Tells one template and change cause from another; they can hold passwords.
+    // Tells one template, change cause and set of current images from another; they can hold
+    // passwords.
     pub content: u64,
 }
 
@@ -39,6 +41,8 @@ pub struct Image {
     pub container: String,
     pub old: Option<String>,
     pub new: Option<String>,
+    // Of the raw names: `old` and `new` are cut and can read the same.
+    pub changed: bool,
 }
 
 pub const REVISION: &str = "deployment.kubernetes.io/revision";
@@ -116,7 +120,8 @@ pub fn go_back(target: &Target, deploy: &DynamicObject, rs: &DynamicObject) -> (
     let revision = revision(&rs.metadata).unwrap_or(0);
     let now = deploy.data.pointer("/spec/template");
     let mut hasher = DefaultHasher::new();
-    (template.to_string(), &cause).hash(&mut hasher);
+    let current = containers(now.unwrap_or(&Value::Null));
+    (template.to_string(), &cause, current).hash(&mut hasher);
     let to = GoBack {
         revision,
         replica_set: rs.metadata.name.clone().unwrap_or_default(),
@@ -143,8 +148,8 @@ pub fn not_newest(pod: &str, name: &str) -> String {
 pub fn image_text(rs: &DynamicObject) -> String {
     let template = rs.data.pointer("/spec/template");
     let all = containers(template.unwrap_or(&Value::Null));
-    let images: Vec<&str> = all.iter().map(|(_, image)| *image).collect();
-    bounded(&images.join(", "))
+    let images: Vec<String> = all.iter().map(|(_, image)| told_name(image)).collect();
+    cut_text(&images.join(", "))
 }
 
 // `$patch` because a merge would keep the containers and labels that only the newer version has. The
@@ -174,20 +179,24 @@ fn containers(template: &Value) -> Vec<(&str, &str)> {
 
 fn images(now: &Value, was: &Value) -> Vec<Image> {
     let (now, was) = (containers(now), containers(was));
-    let image = |all: &[(&str, &str)], name: &str| {
+    let raw = |all: &[(&str, &str)], name: &str| {
         let found = all.iter().find(|(n, _)| *n == name);
-        found.map(|(_, image)| bounded(image))
+        found.map(|(_, image)| image.to_string())
     };
-    let back = was.iter().filter(|(n, _)| image(&now, n).is_none());
+    let back = was.iter().filter(|(n, _)| raw(&now, n).is_none());
     let names = now.iter().chain(back).map(|(name, _)| *name);
     let mut images: Vec<Image> = names
-        .map(|name| Image {
-            container: bounded(name),
-            old: image(&now, name),
-            new: image(&was, name),
+        .map(|name| {
+            let (old, new) = (raw(&now, name), raw(&was, name));
+            Image {
+                container: bounded(name),
+                changed: old != new,
+                old: old.as_deref().map(told_name),
+                new: new.as_deref().map(told_name),
+            }
         })
         .collect();
-    images.sort_by_key(|i| i.old == i.new);
+    images.sort_by_key(|i| !i.changed);
     images
 }
 // --- END FEATURE: undo-text ---
@@ -321,6 +330,7 @@ mod tests {
             container: container.into(),
             old: old.map(Into::into),
             new: new.map(Into::into),
+            changed: old != new,
         };
         let change = image("web", Some("busybox:doesnotexist"), Some("busybox:1.36.1"));
         assert_eq!(to.images, [change]);
@@ -348,11 +358,19 @@ mod tests {
             to.images,
             [
                 image("gone", Some("g"), None),
-                image("web", Some("b[2J"), Some("a")),
+                image("web", Some(r"b\u{1b}[2J"), Some("a")),
                 image("init", None, Some("i")),
                 image("log", Some("l:1"), Some("l:1")),
             ]
         );
+    }
+
+    #[test]
+    fn an_image_that_differs_only_in_what_it_hides_is_not_the_same_in_both() {
+        let (now, was) = (deploy("2", one("a:1\u{200b}")), one("a:1"));
+        let (to, _) = go_back(&target(), &now, &rs(Some("1"), "u-web", was));
+        assert_eq!(to.images[0].old.as_deref(), Some(r"a:1\u{200b}"));
+        assert_eq!(to.images[0].new.as_deref(), Some("a:1"));
     }
 
     #[test]

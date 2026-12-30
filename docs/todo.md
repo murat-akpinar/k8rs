@@ -4155,14 +4155,15 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first, through `slim_hpa`: no warning for such an HPA, the warning for a real one stays; a huge target is still not held whole
   - security-reviewer
 
-- [ ] An image is told with what it hides
+- [x] An image is told with what it hides
   - Why: `images` (`src/k8s/summary.rs`), the container rows and `waiting_diagnosis` (`src/rules.rs`) take the image only through `cut_text` or `bounded`, so `nginx\u{200b}` reads `nginx`, also in `the image name nginx is not valid`. The API server takes U+200B in it (server dry-run on `kind-k8rs`, 2026-12-30). An image is no object, so it was left out of the box above.
+  - Also `image_text` and `images` (`src/undo.rs`), found while building it: the dialog of going back read `nginx in both` for `nginx\u{200b}` and `nginx`.
   - Uses: `told_name` (`src/audit.rs`), on the raw text and once only
   - Acceptance: a failing test first: a row in `no_sentence_tells_a_hidden_name_as_another` for the fact and for the Problems sentence; `docs/screens.md` says it
   - security-reviewer
 
 - [ ] The describe views tell a name with what it hides
-  - Why: `row` (`src/describe.rs`) takes every value through `bounded`, so `d` on an HPA for `web\u{200b}` reads `Reference  Deployment/web`, while the box under the table writes it out. The same for the volume of a claim, the backends, parameters and targets; only the Gateways of a route are written out there. Read in the code.
+  - Why: `row` (`src/describe.rs`) takes every value through `bounded`, so `d` on an HPA for `web\u{200b}` reads `Reference  Deployment/web`, while the box under the table writes it out. The same for the volume of a claim, the backends, parameters and targets; only the Gateways of a route are written out there. The images too (`src/describe.rs`, `src/describe/workloads.rs`). Read in the code.
   - Uses: `told_name` (`src/audit.rs`), on the raw name and once only
   - Acceptance: a failing test first for each name that the shared test already has and a describe view shows; `docs/screens.md` says it
   - security-reviewer

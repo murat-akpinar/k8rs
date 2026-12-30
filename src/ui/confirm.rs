@@ -603,6 +603,7 @@ pub(super) mod tests {
                         container: (*container).into(),
                         old: old.map(Into::into),
                         new: new.map(Into::into),
+                        changed: old != new,
                     })
                     .collect(),
             }),

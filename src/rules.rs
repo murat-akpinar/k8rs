@@ -8,6 +8,7 @@ use k8s_openapi::api::core::v1::{
 };
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
+use crate::audit::told_name;
 use crate::k8s::{PRESSURES, ShellCommand, bounded, bounded_message, named_command, strip_control};
 
 mod volumes;
@@ -626,7 +627,7 @@ fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let reason = reason.as_str();
     let message = bounded_message(waiting.message.as_deref());
     let why = if IMAGE_REASONS.contains(&reason) {
-        let image = bounded(
+        let image = told_name(
             spec_container(pod.spec.as_ref(), &cs.name)
                 .and_then(|c| c.image.as_deref())
                 .unwrap_or(&cs.image),

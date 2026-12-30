@@ -45,7 +45,7 @@ fn image_rows(image: &Image, named: bool) -> Vec<String> {
     let text = |image: &Option<String>| image.clone().unwrap_or_else(|| NONE.into());
     let (old, new) = (text(&image.old), text(&image.new));
     let room = ROOM - name.chars().count();
-    if old == new {
+    if !image.changed {
         const BOTH: &str = " in both";
         return vec![format!(
             "{name}{}{BOTH}",
@@ -82,7 +82,7 @@ pub fn images(to: &GoBack, most: usize, t: &Theme) -> Vec<Line<'static>> {
         1 => rows.push("and 1 more container".into()),
         more => rows.push(format!("and {more} more containers")),
     }
-    let same = all.iter().all(|i| i.old == i.new);
+    let same = !all.iter().any(|i| i.changed);
     match (same, rows.as_mut_slice()) {
         (true, [only]) if !named => {
             rows = wrap(
@@ -100,6 +100,34 @@ pub fn images(to: &GoBack, most: usize, t: &Theme) -> Vec<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 50 hidden characters, written out, push the tag past the cut.
+    #[test]
+    fn an_image_that_changes_only_after_the_cut_is_not_told_as_the_same() {
+        use k8s_openapi::serde_json::{from_value, json};
+        let object = |tag: &str| {
+            let image = format!("a{}:{tag}", "\u{200b}".repeat(50));
+            let containers = json!([{"name": "web", "image": image}]);
+            from_value(json!({"metadata": {"name": "web"},
+                "spec": {"template": {"spec": {"containers": containers}}}}))
+            .unwrap()
+        };
+        let target = crate::ops::Target {
+            kind: crate::ops::Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: "u".into(),
+        };
+        let back = |now: &str| crate::undo::go_back(&target, &object(now), &object("1")).0;
+        let text = |now: &str| {
+            let lines = images(&back(now), 3, &Theme::default());
+            let text: String = lines.iter().map(ToString::to_string).collect();
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert!(text("1").contains("in both"), "{}", text("1"));
+        assert!(!text("2").contains("in both"), "{}", text("2"));
+        assert_ne!(back("2"), back("3"), "the check before sending misses it");
+    }
 
     #[test]
     fn the_key_of_a_popup_names_the_version_and_the_image_when_it_is_known() {

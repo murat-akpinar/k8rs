@@ -11,6 +11,7 @@ use kube::Client;
 use super::label_filter::bounded_labels;
 use super::used_by::used_volumes;
 use super::{PodGroups, bounded, for_each_page, pod_scope, scoped_api};
+use crate::audit::told_name;
 
 pub const NONE: &str = "<none>";
 // The kubelet sets it on the API copy of a static pod.
@@ -272,7 +273,7 @@ fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<Container
             let status = statuses.iter().find(|s| s.name == c.name);
             ContainerRow {
                 name: bounded(&c.name),
-                image: bounded(c.image.as_deref().unwrap_or(NONE)),
+                image: told_name(c.image.as_deref().unwrap_or(NONE)),
                 restarts: status.map_or(0, |s| s.restart_count),
                 ready: status.is_some_and(|s| s.ready),
                 last_run: status.and_then(last_run),

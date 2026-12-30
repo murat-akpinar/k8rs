@@ -116,7 +116,7 @@ pub(super) fn being_deleted() -> Live {
 fn images(template: &PodTemplateSpec) -> Fact {
     let containers = template.spec.iter().flat_map(|s| &s.containers);
     let images: Vec<String> = containers
-        .filter_map(|c| c.image.as_deref().map(cut_text))
+        .filter_map(|c| c.image.as_deref().map(told_name))
         .collect();
     fact("Image", &images.join(", "))
 }
