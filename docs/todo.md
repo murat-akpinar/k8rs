@@ -3838,7 +3838,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Tried on `kind-k8rs` (v1.37.0, 2026-12-30): `lab/tick` has no `startingDeadlineSeconds` and had missed starts. Resumed at second 20, it started the missed Job in that same second, then the next one at second 0. It is suspended again and both Jobs were deleted by name.
   - Not tried: a missed start with `startingDeadlineSeconds`. The command that would have made CronJobs for it was not permitted in the unattended run. The sentence says "may", so it does not promise a start; the try is now a line of the closure box.
   - From the code review: the `◷` row is there only beside the sentence it belongs to, not while Kubernetes is asked and not after a refusal; a CronJob that is being deleted is refused.
-  - `.claude/rules/kubernetes.md` was not changed: its line waits for the user's approval of that change.
+  - `.claude/rules/kubernetes.md`, line 8, names decision 023 too (changed 2026-12-30, approved by the user the same day).
   - Decided by recommendation (unattended run), user to review:
     - A CronJob that is being deleted, which the box did not name. Options: refuse it with the sentence of a pod, `× lab/tick is already being deleted.`; or let the patch through. Taken: refuse, in both directions. Otherwise k8rs would say that it starts Jobs again.
     - What the lines about a write whose context was left call it. Options: `suspend` and `resume`, as for `cordon`; or nouns. Taken: `the suspension of lab/tick` and `the resumption of lab/tick`, as for `deletion` and `approval`.
@@ -3969,7 +3969,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
   - Decide by recommendation: write the characters out, as for a sender in the approval dialog. A long name must still fit.
   - Acceptance: a failing test first for both places with a budget `good\u{200b}`; the text for `good` stays as it is
   - security-reviewer
-  - Two older tests pinned the dropped character. Claude accepted the change of these two expectations in the user's place on 2026-12-30: the user had asked for the night to go on without questions. User to review.
+  - Two older tests pinned the dropped character. Claude accepted the change of these two expectations in the user's place on 2026-12-30: the user had asked for the night to go on without questions. Approved by the user on 2026-12-30.
 
     | Test | Now | Then |
     |---|---|---|
@@ -4096,7 +4096,7 @@ Phases 7 to 9 were "Look at last" (user, 2026-12-25) and got this order on 2026-
 
 ## Phase 9: Several kubeconfigs
 
-The first three boxes come from the recurring kinds of the Phase 8 closure (decided by Claude on 2026-12-30, the user had left it to Claude).
+The first three boxes come from the recurring kinds of the Phase 8 closure (decided by Claude on 2026-12-30, the user had left it to Claude). A second reading of the whole Phase 8 code by another model (2026-12-30, asked for by the user) found no important bug; its minor findings are the CSR lines of the first box and the two boxes after it.
 
 - [ ] A binding names another account as the one that gets a role
   - Why: `role_binding` (`src/k8s/summary.rs`) and `role_text` (`src/k8s/access.rs`) take the names of subjects and roles only through `bounded`, so the user `helpdesk\u{200b}` reads `helpdesk gets what ClusterRole … allows` and `Users: helpdesk`. Read in the code. The API server takes U+200B in a User subject and in the name of a roleRef (server dry-run on `kind-k8rs`, 2026-12-30).
@@ -4105,8 +4105,23 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Mechanism, instead of a type for raw names: `bounded` has about 159 call sites, most of them for names that the API checks, and table cells keep the cleaned name on purpose. One table test, `no_sentence_tells_a_hidden_name_as_another`: for each such field the text for `good\u{200b}` differs from the text for `good`. A new field is a new row.
   - Acceptance: a failing test first for the sentence and for the facts `Role`, `Service accounts`, `Users` and `Groups` of both binding kinds; `CORP\jane` and a name with nothing hidden stay as they are; no older expectation changes (if one must, stop and ask)
   - Acceptance: the table test has rows for the budget (Drain safety, refused eviction), the sender (dialog) and the requester (report), green before the change
+  - Also the name of a CSR itself (second reading, read in the code): `approval` (`src/approve.rs`), `CertRow::title` (`src/cert_report.rs`) and `ObjectRef::label` of an `ApproveCsr` (`src/ops.rs`) take it only through `bounded`, so `good\u{200b}` reads `good does not wait for an approval any more`. A name that `slim_csr` already wrote out is not written out twice.
+  - And `Confirm::name_matches` (`src/app/confirm.rs`) compares the typed text with the raw name, so a CSR `good\u{200b}` can never be approved: the dialog shows `good`, and typing it does nothing. Decided (user, 2026-12-30): the dialog shows the written-out name and that text is what the user types. The write still goes to the raw name.
+  - Acceptance: rows in the table test for these CSR texts; a failing test first for the typed name of `good\u{200b}`; `good` alone does not confirm it; an ordinary name is typed as before
   - Acceptance (live): the binding on `kind-k8rs`, made for this and deleted by name, at 80×24 and 120×36
   - security-reviewer
+
+- [ ] A manual run whose answer comes late or not at all names its Job
+  - Why: `no_answer_yet` and `unseen` (`src/main.rs`) say only "the manual run of lab/tick … check it" after a quit or a context switch, while the dialog names the Job and `:jobs` (`accepted`, `no_answer` in `src/ops.rs`). Second reading, read in the code.
+  - Also: until the Job has a name, the `$` line, `C` and the audit line give `kubectl create job --from=cronjob/tick -n lab`, which kubectl refuses. `docs/screens.md` says "until the name is known it is left out", which does not say whether the name or the line is. Proposed, ask before the code: no `$` line and nothing for `C` until then; the audit line keeps its text. `a_run_now_is_named_before_and_after_its_job_is_known` pins the old text, so its change needs the user's approval.
+  - Acceptance: a failing test first for a quit and for a context switch during the send, with and without an answer; the other writes keep their sentences
+  - Acceptance: `docs/screens.md` says which of the two is left out
+
+- [ ] Log view: `p` and `r` fit the pod as it is now
+  - Why (second reading, read in the code): `offers_previous` (`src/app/logs.rs`) still offers `p` when the pod is gone, though `S` and `r` are not offered then. And a view opened on a container in back-off or ended is not followed, so when the container starts again `can_reread` stays false: `p` goes away "until the log is read again" (user, 2026-12-29), but no `r` is there to read it.
+  - Proposed, ask before the code: no `p` for a deleted pod, except the way back from a previous run; `r` is offered in a view of one container when the pod has another run than the one on screen
+  - Before the box "One answer to which run", which must not change behaviour
+  - Acceptance: a failing test first for each; on `kind-k8rs`, a container in back-off that starts again: `r` reads the new run
 
 - [ ] clippy holds functions to 50 lines
   - Why: functions over the limit were found and split by hand in several phases
