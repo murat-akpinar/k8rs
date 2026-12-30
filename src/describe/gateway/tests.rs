@@ -143,6 +143,28 @@ fn a_target_of_another_group_says_so_in_its_rule() {
 }
 
 #[test]
+fn a_parent_of_another_group_says_so() {
+    let istio = json!({"group": "networking.istio.io", "kind": "Gateway", "name": "front",
+        "sectionName": "https"});
+    let spec = json!({"parentRefs": [{"name": "front"}, istio,
+        {"group": "", "kind": "Service", "name": "web"}]});
+    let status = json!({"parents": [{"parentRef": istio, "conditions": [
+        {"type": "Accepted", "status": "True", "reason": "Accepted"}]}]});
+    let d = describe_gateway_api(GatewayKind::Route, &object(spec, status), &[], now());
+    assert_eq!(
+        section_of(&d, "Attached to"),
+        [
+            "  Gateway shop/front",
+            "    ◷ no answer yet",
+            "  Gateway.networking.istio.io shop/front · listener https",
+            "    ✓ Accepted",
+            "  Service shop/web",
+            "    ◷ no answer yet"
+        ]
+    );
+}
+
+#[test]
 fn a_route_says_who_answered_and_where_each_match_goes() {
     let spec = json!({
         "hostnames": ["shop.example.com", "www.example.com"],

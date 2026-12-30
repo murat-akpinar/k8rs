@@ -4216,11 +4216,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first; a reference with no group, an empty one or the usual kind's own stays as it is; `docs/screens.md` says it
   - Done 2026-12-30: `target_text` writes `Kind.group` whenever the reference has a group; both usual kinds (Service, Secret) are of the core group, so every group is another one. With a group and no kind the usual kind is written (`Service.example.io web`). The order stays: kind, namespace, name, port (`Service.example.io shop/web:80`). The API server takes a route target of a foreign group with the kind `Service`, and one without a kind; it refuses a group with U+200B in `backendRefs` and in `certificateRefs` (pattern; server dry-run on `kind-k8rs`). Changed expectation of the box above: `Cert issued` with the group `example.io` is now `Cert.example.io issued`.
 
-- [ ] A parent of a route of another API group says so
+- [x] A parent of a route of another API group says so
   - Why: seen by the agent and by the security review of the box above, read in the code and not tried: `parents` (`src/k8s/gateway.rs`) reads the group of a `parentRefs` entry to match it but leaves it out of the text, so `{"group": "networking.istio.io", "kind": "Gateway", "name": "front"}` reads `Gateway lab/front`, as the Gateway API one does; a route that names both shows one. Istio has a kind `Gateway` in that group, so a real cluster can hold it.
   - Written as the targets are (user, 2026-12-30): `Gateway.networking.istio.io lab/front`; a parent of the Gateway API group, or with no group, stays as it is
   - First: a server dry-run on `kind-k8rs`, whether the API takes such a parent
   - Acceptance: a failing test first, for the fact `Attached to` and the describe row; `docs/screens.md` says it
+  - Done 2026-12-30: `parents` writes `Kind.group` when the group is neither the Gateway API's nor the core one (`Service lab/web`, as a service mesh uses, stays); the fact, the sentence and the describe rows all take their text from it, so a route that names both Gateways shows two. The API server takes such a parent, and refuses U+200B in its `group` and `kind` (pattern; server dry-run on `kind-k8rs`). Seen there at 120×36 and 80×24 with a throwaway HTTPRoute `lab/box-parents`, deleted after.
 
 - [x] The dialog of going back shows the start of an image name that is too long
   - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
@@ -4232,8 +4233,17 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
 
 - [ ] The test of linear time does not fail on a busy machine
   - Why: seen 2026-12-30: `k8s::tests::cleaning_parts_that_grow_together_takes_time_in_line_with_their_number` failed once (`6.349989ms grew to 59.779606ms`, `assert_linear` in `src/k8s.rs`) in the run of the stop hook, while a build and two agents were running; it passed 5 times alone and in 4 other full runs the same hour. `src/k8s.rs` was not changed then. A red run blocks a stop or a commit that has nothing to do with it.
+  - Seen again twice on 2026-12-30 in the full run of the stop hook, with an agent at work: `6.699132ms grew to 61.071749ms` and `6.800431ms grew to 60.107625ms`, so about 9 times on each of the three. Alone it passed 6 of 6, with the tests of its module 2 of 2, and in the full run of `test-runner`. It comes with load, but a ratio this steady is not explained yet.
   - First: find out whether the ratio of 9.4 is noise alone (ten rounds of the fastest run) or the function is slower than linear at 10 000 parts
   - Acceptance: the cause is named; the test fails for a quadratic function and not for a busy machine
+
+- [ ] The name of the connected context stands beside the connection state
+  - Why (user, 2026-12-30): with several clusters to pick from with `x`, the one in use should be read at a glance, as a label to the left of `● connected`. Today the name is only at the left end, as plain text among the address and the version (`header_name`, `src/ui.rs`).
+  - Source: the context name of the kubeconfig, which the header already has (`app.overview.context`, else `app.context`); nothing new is read or stored
+  - Proposed (main session, 2026-12-30): the name moves, it is not shown twice. 120 columns: `⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0      kind-k8rs   ● connected`; 80 columns: `⬢ k8rs │ v1.37.0      kind-k8rs   ● connected`. The label is set apart by an existing role of `src/theme.rs`, no new colour.
+  - Order on the right: label, then the warnings (`name clash`, `Protected`, `read-only`), then the state. The state and the warnings are never cut; a name that is too long is cut with `…`, after the address has gone. A protected context keeps its red header row, and the label is readable in it.
+  - After a switch with `x` the label names the new context at once, also while it says `◌ loading` or cannot be reached
+  - Acceptance: a failing test first at 80 and 120 columns: a usual name, a name of 200 characters, a protected context, `name clash · read-only`, a chosen namespace, running port-forwards, a switch; the mockups of `docs/screens.md` are redrawn; `tui-snapshot` at both sizes
 
 - [ ] The key of going back in a pod's popup shows the start of an image name that is too long
   - Why: read in the code while doing the box above, not tried live: `key_row` (`src/ui/undo.rs`) cuts the image with `fit_start` at 38 characters, so `u go back to revision 1 (…)` keeps the end, as the dialog did. The test `the_key_of_a_popup_names_the_version_and_the_image_when_it_is_known` expects the end.

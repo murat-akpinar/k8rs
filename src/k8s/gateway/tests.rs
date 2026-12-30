@@ -323,6 +323,26 @@ fn two_listeners_of_one_gateway_are_one_name_but_two_answers() {
 }
 
 #[test]
+fn a_parent_of_another_group_is_not_told_as_the_gateway() {
+    let of = |group: &str, kind: &str| json!({"group": group, "kind": kind, "name": "front"});
+    let istio = of("networking.istio.io", "Gateway");
+    let refs = json!([{"name": "front"}, of(GROUP, "Gateway"), istio, of("", "Service"),
+        {"group": "example.io", "name": "bare", "namespace": "infra"}]);
+    assert_eq!(
+        facts(GatewayKind::Route, &route(refs, &[]))[1],
+        "Attached to: Gateway lab/front, Gateway.networking.istio.io lab/front, \
+         Service lab/front, Gateway.example.io infra/bare"
+    );
+    let no = json!([condition("Accepted", "False", "R", "not from here")]);
+    let refused = route(json!([{"name": "front"}, istio]), &[(istio.clone(), no)]);
+    let want = "Gateway.networking.istio.io lab/front refused it: not from here.";
+    assert_eq!(
+        says(GatewayKind::Route, &refused),
+        (Mark::Error, want.into())
+    );
+}
+
+#[test]
 fn a_route_lists_its_hosts_as_kubectl_and_each_target_once() {
     let target = |name: &str, ns: &str| json!({"name": name, "namespace": ns, "port": 80});
     let spec = json!({"hostnames": ["a.example", "b.example"], "rules": [

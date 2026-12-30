@@ -188,7 +188,7 @@ enum Answer {
 }
 
 pub struct Parent {
-    // `Gateway lab/front`
+    // `Gateway lab/front`; `Gateway.networking.istio.io lab/front` for one of another API group.
     pub name: String,
     // ` · listener https`, when the route asks for one.
     pub part: String,
@@ -269,8 +269,15 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
             .collect();
         let section = key.section.map(|s| format!(" · listener {s}"));
         let port = key.port.map(|p| format!(" · port {p}"));
+        let group = match key.group {
+            GROUP | "" => String::new(),
+            other => format!(".{other}"),
+        };
         Parent {
-            name: told_name(&format!("{} {}/{}", key.kind, key.namespace, key.name)),
+            name: told_name(&format!(
+                "{}{group} {}/{}",
+                key.kind, key.namespace, key.name
+            )),
             part: section.unwrap_or_default() + &port.unwrap_or_default(),
             answer: answer(&conditions),
             conditions,
