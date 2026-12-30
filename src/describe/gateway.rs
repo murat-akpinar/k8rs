@@ -92,7 +92,12 @@ fn allowed_routes(listener: &Value) -> String {
 }
 
 // The certificate's Secret is only named; it is never read.
-fn listener_rows(listener: &Value, statuses: &[Value], generation: Option<i64>) -> Vec<Row> {
+fn listener_rows(
+    listener: &Value,
+    statuses: &[Value],
+    generation: Option<i64>,
+    namespace: &str,
+) -> Vec<Row> {
     let host = text_at(listener, "/hostname").unwrap_or("any host");
     let mut text = format!(
         "{} · {host} · {}",
@@ -100,7 +105,8 @@ fn listener_rows(listener: &Value, statuses: &[Value], generation: Option<i64>) 
         allowed_routes(listener)
     );
     let secrets = items(listener, "/tls/certificateRefs").iter();
-    let secrets = secrets.filter_map(|s| text_at(s, "/name")).map(told_name);
+    let secrets = secrets.filter(|s| text_at(s, "/name").is_some());
+    let secrets = secrets.map(|s| told_name(&target_text(s, namespace, "Secret")));
     let secrets: Vec<String> = secrets.collect();
     if !secrets.is_empty() {
         text += &format!(" · certificate {}", secrets.join(", "));
@@ -124,8 +130,9 @@ fn describe_gateway(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     ];
     let statuses = items(data, "/status/listeners");
     let listeners = items(data, "/spec/listeners").iter().take(MAX_LISTENERS);
+    let namespace = obj.metadata.namespace.as_deref().unwrap_or_default();
     let listeners = listeners
-        .flat_map(|l| listener_rows(l, statuses, obj.metadata.generation))
+        .flat_map(|l| listener_rows(l, statuses, obj.metadata.generation, namespace))
         .collect();
     (
         facts,
@@ -176,7 +183,7 @@ fn match_text(rule_match: &Value) -> String {
 fn targets_text(rule: &Value, namespace: &str) -> String {
     let targets = items(rule, "/backendRefs");
     let text = |target: &Value| {
-        let name = told_name(&target_text(target, namespace));
+        let name = told_name(&target_text(target, namespace, "Service"));
         let weight = target_weight(target);
         if targets.len() > 1 || weight == 0 {
             format!("{name} (weight {weight})")

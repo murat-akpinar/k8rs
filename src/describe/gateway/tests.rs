@@ -93,6 +93,23 @@ fn a_listener_shows_only_the_conditions_that_are_wrong() {
 }
 
 #[test]
+fn a_certificate_of_another_namespace_or_kind_says_so() {
+    let refs = json!([{"name": "own"}, {"name": "same", "namespace": "shop", "kind": "Secret"},
+        {"name": "web-tls", "namespace": "infra"},
+        {"name": "issued", "group": "example.io", "kind": "Cert"}]);
+    let spec = json!({"listeners": [{"name": "s", "protocol": "HTTPS", "port": 443,
+        "tls": {"certificateRefs": refs}}]});
+    let d = describe_gateway_api(GatewayKind::Gateway, &object(spec, json!({})), &[], now());
+    let rows = section_of(&d, "Listeners");
+    let all: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+    assert_eq!(
+        all.join(" "),
+        "s · HTTPS on port 443 · any host · routes from its own namespace · \
+         certificate own, same, infra/web-tls, Cert issued"
+    );
+}
+
+#[test]
 fn a_route_says_who_answered_and_where_each_match_goes() {
     let spec = json!({
         "hostnames": ["shop.example.com", "www.example.com"],
@@ -188,7 +205,11 @@ fn a_long_answer_and_a_long_list_of_hosts_go_on_in_the_next_line() {
 #[test]
 fn an_empty_selector_lets_every_namespace_in() {
     let listener = |namespaces: Value| json!({"name": "a", "protocol": "HTTP", "port": 80, "allowedRoutes": {"namespaces": namespaces}});
-    let text = |namespaces: Value| listener_rows(&listener(namespaces), &[], None).remove(0).1;
+    let text = |namespaces: Value| {
+        listener_rows(&listener(namespaces), &[], None, "")
+            .remove(0)
+            .1
+    };
     let open = text(json!({"from": "Selector", "selector": {}}));
     assert!(open.ends_with("routes from every namespace"), "{open}");
     let unread = text(json!({"from": "Selector"}));

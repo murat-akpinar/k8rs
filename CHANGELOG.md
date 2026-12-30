@@ -326,6 +326,7 @@
 - Write out hidden characters in the name of an image
 - Write out hidden characters in the names of a describe view
 - Write out hidden characters in the metric of an HPA and the certificate of a listener
+- Say the namespace and the kind of a listener certificate that is not the Gateway's own Secret
 
 ### Maintenance
 

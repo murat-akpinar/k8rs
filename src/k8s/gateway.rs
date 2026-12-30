@@ -283,12 +283,13 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
         .collect()
 }
 
-// `web:80`; with its namespace when it is not the route's, with its kind when it is no Service.
-pub(crate) fn target_text(target: &Value, namespace: &str) -> String {
+// `web:80`; with its namespace when it is not the namespace of the object that names it, with its
+// kind when it is not the usual one (a Service for a route, a Secret for a certificate).
+pub(crate) fn target_text(target: &Value, namespace: &str, usual: &str) -> String {
     let name = text_at(target, "/name").unwrap_or(NONE);
     let elsewhere = text_at(target, "/namespace").filter(|&ns| ns != namespace);
     let elsewhere = elsewhere.map(|ns| format!("{ns}/")).unwrap_or_default();
-    let kind = text_at(target, "/kind").filter(|&k| k != "Service");
+    let kind = text_at(target, "/kind").filter(|&k| k != usual);
     let kind = kind.map(|k| format!("{k} ")).unwrap_or_default();
     let port = target.get("port").and_then(Value::as_i64);
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
@@ -489,7 +490,7 @@ fn route_cells(obj: &DynamicObject, parents: &[Parent]) -> (Vec<String>, Facts) 
     let rules = items(data, "/spec/rules").iter();
     let targets = rules.flat_map(|r| items(r, "/backendRefs"));
     let targets = targets.filter(|t| target_weight(t) > 0);
-    let targets = distinct(targets.map(|t| told_name(&target_text(t, namespace))));
+    let targets = distinct(targets.map(|t| told_name(&target_text(t, namespace, "Service"))));
     let names = distinct(parents.iter().map(|p| p.name.clone()));
     let facts = vec![
         ("Hostnames", list_or(hostnames(data), "any")),

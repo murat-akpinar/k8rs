@@ -4184,10 +4184,16 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Needs the user's decision: a smaller budget for a name inside a metric text, or one wrapped line per metric in describe (`long_fact`)
   - Acceptance: a failing test first: such an HPA still shows the value of the metric and that there are more; `docs/screens.md` says it
 
-- [ ] The certificate of a listener says its namespace when it is not the Gateway's
+- [x] The certificate of a listener says its namespace when it is not the Gateway's
   - Why: found by the same code-review, read in the code and not tried: `listener_rows` (`src/describe/gateway.rs`) reads only `name` of a `certificateRefs` entry, so the Secret `web-tls` of another namespace reads as the one of the Gateway's own. The targets of a route say it (`target_text`).
   - First: a server dry-run on `kind-k8rs`: whether `namespace`, `group` and `kind` of the entry take a hidden character; if so they go through `told_name`
   - Acceptance: a failing test first; `docs/screens.md` says it
+  - Done 2026-12-30: the claim held (test first). The API server refuses a hidden character in all three (server dry-run on `kind-k8rs`: `namespace`, `group` and `kind` each have a pattern), so none needs `told_name` of its own. `target_text` now takes the usual kind, so a certificate that is no Secret says its kind too (`Cert issued`). The group is not shown, as for the targets of a route.
+
+- [ ] A certificate or a target of another API group says so
+  - Why: found by the code-review of the box above: `target_text` (`src/k8s/gateway.rs`) reads `kind` and never `group`, so the certificate `web-tls` with the group `example.io` and the kind `Secret` reads as the core Secret `web-tls`, and a route target of a foreign group with the kind `Service` as the Service. The API server takes such a certificate (server dry-run on `kind-k8rs`, 2026-12-30); a route target was not tried.
+  - Needs the user's decision: how the group is written (`Secret.example.io web-tls`, as kubectl names a kind of a group, or another form)
+  - Acceptance: a failing test first; a reference with no group, an empty one or the usual kind's own stays as it is; `docs/screens.md` says it
 
 - [ ] The dialog of going back shows the start of an image name that is too long
   - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
@@ -4205,6 +4211,8 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Proposed: a verb, group, resource, address or object name with a space or a comma is shown in quotes; no real one has them
   - Also the lists `Sends to` and `Attached to` (`ingress` in `src/k8s/summary.rs`, `route_cells` in `src/k8s/gateway.rs`): an Ingress with the one backend `Bucket/a, web:80` reads as one that also sends to the Service `web`. Found by the code-review of the box above. The API server takes such a name in an Ingress `resource` backend and in `backendRefs` and `parentRefs` of a route (server dry-run on `kind-k8rs`, 2026-12-30).
   - Also the metrics of an HPA and the certificates of a listener: `resource.name` `cpu: 10%/50%, memory` reads as two metrics in `Metrics` and TARGETS, and the certificate `a, b` as two. Found by the code-review of the box about the other names of a describe view, read in the code. The API server takes a hidden character in both names (server dry-run on `kind-k8rs`, 2026-12-30); a comma or a space was not tried.
+  - Also a name that imitates a namespace or a kind: the certificate `infra/web-tls` of the Gateway's own namespace reads as the Secret `web-tls` of the namespace `infra`, and the certificate `Cert issued` as the `Cert` named `issued`; the same for the targets of a route (`target_text` in `src/k8s/gateway.rs`). Found by the code-review of the box about the namespace of a certificate. The API server takes both certificate names (server dry-run on `kind-k8rs`, 2026-12-30).
+  - Also a space at the start of such a name, from the security review of the same box (read in the code, not tried): `hides_something` looks only at the ends of the whole text, so with a namespace or a kind in front the name ` web-tls` reads `infra/ web-tls` and the space is not written out as `\u{20}`
   - Acceptance: a failing test first: such a rule reads differently from the wildcard rule; ordinary rules stay as they are; `docs/screens.md` says it
   - security-reviewer
 
