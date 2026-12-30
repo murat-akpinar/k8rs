@@ -6,12 +6,12 @@ use super::App;
 use super::confirm::Step;
 use super::contexts::shown_name;
 use crate::audit::{AuditLog, audit_path};
-use crate::k8s::{Cluster, MAX_ERROR_CHARS};
+use crate::k8s::{Cluster, ContextId, MAX_ERROR_CHARS};
 use crate::marks::Marks;
 use crate::ops::Ops;
 
 // --- START FEATURE: production-guard ---
-// A marked context starts with writes off, and only typing its name turns them on, until it is left
+// A protected context starts with writes off, and only typing its name turns them on, until it is left
 // (decision 014). Under `--read-only` and on a name clash nothing does (decision 015).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ask {
@@ -19,10 +19,10 @@ pub enum Ask {
     RemoveMark,
 }
 
-// `raw` is what the marks hold; `shown` is what is drawn and has to be typed.
+// `id` is what the marks are asked for; `shown` is what is drawn and has to be typed.
 pub struct NamePrompt {
     pub ask: Ask,
-    pub raw: String,
+    pub id: ContextId,
     pub shown: String,
     pub name_clash: bool,
     pub typed: String,
@@ -36,12 +36,12 @@ impl NamePrompt {
 
 // Set by a key; the event loop has the marks file written and clears it.
 pub struct MarkRequest {
-    pub context: String,
+    pub context: ContextId,
     pub protect: bool,
 }
 
 pub fn is_protected(app: &App) -> bool {
-    app.marks.covers(&app.raw_context)
+    app.marks.covers(app.context_id())
 }
 
 // What a write key does in a protected context.
@@ -49,7 +49,7 @@ pub fn ask_for_writes(app: &mut App) {
     if is_protected(app) && !app.writes_on && can_turn_on(app) {
         app.name_prompt = Some(NamePrompt {
             ask: Ask::TurnWritesOn,
-            raw: app.raw_context.clone(),
+            id: app.context_id(),
             shown: shown_name(&app.raw_context),
             name_clash: false,
             typed: String::new(),
@@ -166,7 +166,7 @@ fn confirmed(app: &mut App, p: NamePrompt) {
         Ask::TurnWritesOn => app.writes_on = can_turn_on(app),
         Ask::RemoveMark => {
             app.mark_request = Some(MarkRequest {
-                context: p.raw,
+                context: p.id,
                 protect: false,
             });
         }
@@ -175,23 +175,32 @@ fn confirmed(app: &mut App, p: NamePrompt) {
 
 // `p` in the context picker: protecting needs no question, removing the protection does.
 pub fn mark_key(app: &mut App) {
-    let Some(name) = app.contexts.as_ref().and_then(|p| p.names.get(p.at)) else {
+    let Some(p) = app.contexts.as_mut() else {
+        return;
+    };
+    let Some(name) = p.names.get(p.at) else {
         return;
     };
     if app.marks.unread.is_some() {
         return;
     }
-    if app.marks.covers(&name.id.name) {
+    // Its exception would change nothing, and the mark protects other contexts too.
+    if name.id.file.is_some() && app.marks.by_name(&name.id) {
+        p.note = Some(format!(
+            "{0} is protected by its name, in every file. Take that off on the {0} without a file, or in {1}.",
+            name.shown, app.marks.file
+        ));
+    } else if app.marks.covers(&name.id) {
         app.name_prompt = Some(NamePrompt {
             ask: Ask::RemoveMark,
-            raw: name.id.name.clone(),
+            id: name.id.clone(),
             shown: name.shown.clone(),
             name_clash: !name.warnings.is_empty(),
             typed: String::new(),
         });
     } else {
         app.mark_request = Some(MarkRequest {
-            context: name.id.name.clone(),
+            context: name.id.clone(),
             protect: true,
         });
     }
@@ -199,7 +208,7 @@ pub fn mark_key(app: &mut App) {
 
 // Writes turned on earlier belong to the mark as it was: a changed one starts with them off.
 pub fn apply_marks(app: &mut App, marks: Marks) {
-    app.writes_on &= app.marks.agree(&marks, &app.raw_context);
+    app.writes_on &= app.marks.agree(&marks, &app.context_id());
     app.marks = marks;
 }
 

@@ -6,7 +6,7 @@ use ratatui::widgets::{Clear, Paragraph};
 use super::problems::wrap;
 use super::undo::fit_start;
 use super::{fit_text, height, popup_block};
-use crate::app::{App, Ask, NamePrompt, hard_wrap};
+use crate::app::{App, Ask, NamePrompt, hard_wrap, shown_file};
 use crate::theme::Theme;
 
 pub(super) const WIDTH: u16 = 72;
@@ -22,17 +22,21 @@ const NAME_ROWS: usize = 8;
 const TURN_ON: &str = "This context is protected, so k8rs only reads here.";
 const TURN_ON_HOW: &str = "Type its name to turn writes on until you leave it.";
 const REMOVE: &str = "k8rs will be able to change this cluster again, now and after every start.";
+const REMOVE_ELSEWHERE: &str = "This also opens it in the added files where you opened it before.";
 const REMOVE_CLASH: &str = "Writes stay off here because of the name clash. Once that is fixed, k8rs can change this cluster.";
 const REMOVE_READ_ONLY: &str =
     "Writes stay off now because of --read-only. Without it, k8rs can change this cluster.";
 
 fn texts(app: &App, p: &NamePrompt) -> Vec<&'static str> {
-    match p.ask {
+    let elsewhere = p.id.file.is_none() && app.marks.opened_in_a_file(&p.id.name);
+    let also = (p.ask == Ask::RemoveMark && elsewhere).then_some(REMOVE_ELSEWHERE);
+    let texts = match p.ask {
         Ask::TurnWritesOn => vec![TURN_ON, TURN_ON_HOW],
         Ask::RemoveMark if p.name_clash => vec![REMOVE_CLASH],
         Ask::RemoveMark if app.read_only => vec![REMOVE_READ_ONLY],
         Ask::RemoveMark => vec![REMOVE],
-    }
+    };
+    texts.into_iter().chain(also).collect()
 }
 
 // `Enter` is named only once it works.
@@ -82,10 +86,13 @@ fn lines(app: &App, p: &NamePrompt) -> Vec<Line<'static>> {
     let text = text.map(|s| Line::styled(format!("  {s}"), t.text));
     let name = hard_wrap(&p.shown, room, room);
     let name = &name[..name.len().min(NAME_ROWS)];
+    let file = p.id.file.as_deref();
+    let file = file.map(|file| fit_start(&shown_file(file), room));
     std::iter::once(Line::default())
         .chain(text)
         .chain([Line::default()])
         .chain(labelled("Context", name, t))
+        .chain(file.iter().flat_map(|file| labelled("File", &[file], t)))
         .chain(typed_name(&p.typed, TYPED_ROWS, t))
         .chain([Line::default()])
         .collect()

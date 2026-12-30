@@ -6202,6 +6202,8 @@ Where that is not true, the first sentence says what is (user, 2026-12-25):
 | has a name clash, with or without `--read-only` | Writes stay off here because of the name clash. Once that is fixed, k8rs can change this cluster. |
 | `--read-only` | Writes stay off now because of --read-only. Without it, k8rs can change this cluster. |
 
+When the name was opened in an added file before it was marked, taking the mark off opens it there too, and one more sentence says so (**added 2026-12-30 in an unattended run, user to review**): `This also opens it in the added files where you opened it before.`
+
 A context with a name clash never opens "Writes are off": typing its name would not turn them on (decision 015). A write key there says why in the status line.
 
 ## States

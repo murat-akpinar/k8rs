@@ -207,6 +207,7 @@
 - Know a context by its file and its name
 - Name the file and the context in a command for an added kubeconfig
 - Name the context in a command when it is not the current one
+- Protect the contexts of an added kubeconfig until each is opened by its name
 
 ### Fixes
 

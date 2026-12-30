@@ -3822,7 +3822,7 @@ mod tests {
         app.typing = true;
         app.name_prompt = Some(crate::app::NamePrompt {
             ask: crate::app::Ask::TurnWritesOn,
-            raw: "prod".into(),
+            id: "prod".into(),
             shown: "prod".into(),
             name_clash: false,
             typed: String::new(),

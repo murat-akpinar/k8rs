@@ -57,7 +57,7 @@ pub use confirm::{
 use contexts::contexts_key;
 pub use contexts::{
     ContextName, ContextPicker, aim, open_contexts, place_name, renew_view, reset_for_context,
-    resume_view,
+    resume_view, shown_file,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};
@@ -226,7 +226,7 @@ pub struct App {
     pub mark_request: Option<MarkRequest>,
     // Set by the event loop before every draw; AGE and certificate days count from it.
     pub now: Timestamp,
-    // The context's own name, which the marks are matched with; `context` is its copy for the screen.
+    // The context's own name; `context` is its copy for the screen.
     pub raw_context: String,
     // The added file it is from, see `ContextId`.
     pub kubeconfig: Option<PathBuf>,
@@ -671,6 +671,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     app.owner_wait = None;
     stop_edit(app);
     clear_status(app);
+    if let Some(p) = app.contexts.as_mut() {
+        p.note = None;
+    }
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
         KeyCode::Char('q') if q_quits(app) => app.quit = true,
@@ -1375,7 +1378,7 @@ mod tests {
         a.marks = Marks::of(&["d\x1bev"]);
         press(&mut a, KeyCode::Char('p'));
         let asked = a.mark_request.take().unwrap();
-        assert!(asked.protect && asked.context == "prod" && a.name_prompt.is_none());
+        assert!(asked.protect && asked.context == "prod".into() && a.name_prompt.is_none());
         press(&mut a, KeyCode::Char('k'));
         press(&mut a, KeyCode::Char('p'));
         assert!(a.mark_request.is_none());
@@ -1385,8 +1388,78 @@ mod tests {
         type_text(&mut a, "dev");
         press(&mut a, KeyCode::Enter);
         let asked = a.mark_request.take().unwrap();
-        assert!(!asked.protect && asked.context == "d\x1bev");
+        assert!(!asked.protect && asked.context == "d\x1bev".into());
         assert!(a.name_prompt.is_none() && a.contexts.is_some() && !a.writes_on);
+    }
+
+    fn of_file(file: &str, name: &str) -> ContextId {
+        ContextId {
+            file: Some(file.into()),
+            name: name.into(),
+        }
+    }
+
+    // `dev` of the own kubeconfig, of `a.yaml` and of `b.yaml`, on the one of `b.yaml`.
+    fn with_added() -> App {
+        let mut a = with_contexts(&["dev", "dev", "dev"], "dev");
+        let p = a.contexts.as_mut().unwrap();
+        p.names[1].id = of_file("/c/a.yaml", "dev");
+        p.names[2].id = of_file("/c/b.yaml", "dev");
+        p.at = 2;
+        a
+    }
+
+    #[test]
+    fn p_on_a_context_of_an_added_file_asks_for_the_exception_of_that_file_only() {
+        let mut a = with_added();
+        press(&mut a, KeyCode::Char('p'));
+        assert!(a.mark_request.is_none() && a.name_prompt.is_some());
+        type_text(&mut a, "dev");
+        press(&mut a, KeyCode::Enter);
+        let asked = a.mark_request.take().expect("a request");
+        assert!(!asked.protect && asked.context == of_file("/c/b.yaml", "dev"));
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Char('p'));
+        let asked = a.mark_request.take().expect("a request");
+        assert!(asked.protect && asked.context == "dev".into());
+    }
+
+    #[test]
+    fn p_on_a_name_that_is_marked_itself_only_says_why_until_the_next_key() {
+        for next in ['j', 'k', '?', 'C'] {
+            let mut a = with_added();
+            a.marks = Marks::of(&["dev"]);
+            press(&mut a, KeyCode::Char('p'));
+            assert!(a.mark_request.is_none() && a.name_prompt.is_none());
+            let note = |a: &App| a.contexts.as_ref().unwrap().note.clone();
+            assert!(note(&a).is_some());
+            press(&mut a, KeyCode::Char(next));
+            assert_eq!(note(&a), None, "{next}");
+        }
+        let mut a = with_added();
+        a.marks = Marks::of(&["dev"]);
+        press(&mut a, KeyCode::Char('g'));
+        press(&mut a, KeyCode::Char('p'));
+        assert!(a.name_prompt.is_some(), "the one without a file is asked");
+    }
+
+    #[test]
+    fn writes_turned_on_in_an_added_context_go_off_when_its_exception_goes() {
+        let dir = std::env::temp_dir().join(format!("k8rs-exception-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = crate::marks::MarksFile::new(dir.to_str(), None);
+        let here = of_file("/c/a.yaml", "dev");
+        let mut a = App::new(theme(Flavour::Mocha, true), here.clone(), String::new());
+        assert!(is_protected(&a));
+        let (opened, _) = file.change(&here, false);
+        apply_marks(&mut a, opened);
+        assert!(!is_protected(&a));
+        a.writes_on = true;
+        apply_marks(&mut a, file.change(of_file("/c/b.yaml", "dev"), false).0);
+        assert!(a.writes_on);
+        apply_marks(&mut a, file.change(&here, true).0);
+        assert!(!a.writes_on && is_protected(&a));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

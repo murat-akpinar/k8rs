@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use ratatui::crossterm::event::KeyCode;
 
 use super::describe::resume_describe;
@@ -28,6 +30,8 @@ pub struct ContextPicker {
     // The row of the context the session is on (matched by its id); `⏎` on it changes nothing.
     pub current: Option<usize>,
     pub error: Option<String>,
+    // Why the last key did nothing; the next key takes it away.
+    pub note: Option<String>,
 }
 
 // A row, and a name to type, is never blank.
@@ -41,12 +45,13 @@ pub fn shown_name(raw: &str) -> String {
 pub fn place_name(id: &ContextId) -> String {
     let name = shown_name(&id.name);
     match &id.file {
-        Some(file) => {
-            let home = std::env::home_dir();
-            format!("{name} · {}", path_end(&tilde(file, home.as_deref())))
-        }
+        Some(file) => format!("{name} · {}", shown_file(file)),
         None => name,
     }
+}
+
+pub fn shown_file(file: &Path) -> String {
+    path_end(&tilde(file, std::env::home_dir().as_deref()))
 }
 
 // The command with what takes it to the open context, when kubectl alone would not go there. A name
@@ -90,6 +95,7 @@ pub fn open_contexts(
         at,
         current,
         error,
+        note: None,
     });
 }
 

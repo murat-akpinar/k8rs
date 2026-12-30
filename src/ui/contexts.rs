@@ -29,7 +29,7 @@ const NO_KEY: &str = "";
 fn mark_hint(app: &App, p: &ContextPicker) -> &'static str {
     match p.names.get(p.at) {
         Some(_) if app.marks.unread.is_some() => NO_KEY,
-        Some(name) if app.marks.covers(&name.id.name) => "p unprotect",
+        Some(name) if app.marks.covers(&name.id) => "p unprotect",
         Some(_) => "p protect",
         None => NO_KEY,
     }
@@ -46,7 +46,7 @@ fn marks(app: &App, name: &ContextName, current: bool) -> Vec<Span<'static>> {
     let t = &app.theme;
     let words = [
         (current, CURRENT, t.muted),
-        (app.marks.covers(&name.id.name), PROTECTED, t.error),
+        (app.marks.covers(&name.id), PROTECTED, t.error),
         (!name.warnings.is_empty(), CLASH, t.warn),
     ];
     let mut spans = Vec::new();
@@ -80,10 +80,11 @@ fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Line<'static>
     lines.into_iter().enumerate().map(row).collect()
 }
 
-// What went wrong with the marks file first, then why the name is in doubt.
+// Why the last key did nothing and what went wrong with the marks files first, then why the name is in doubt.
 fn notes(app: &App, name: &ContextName, room: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
-    let failed = app.marks.unread.iter().chain(&app.mark_error);
+    let note = app.contexts.iter().filter_map(|p| p.note.as_ref());
+    let failed = note.chain(&app.marks.unread).chain(&app.mark_error);
     let failed = failed.flat_map(|text| noted("×", text, t.error, room));
     let clash = name.warnings.iter();
     let clash = clash.flat_map(|text| noted("!", text, t.warn, room));
@@ -108,7 +109,8 @@ fn popup_width(app: &App, p: &ContextPicker) -> u16 {
         let marks = marks(app, name, p.current == Some(i));
         name.shown.chars().count() + width_of(&marks)
     };
-    let texts = app.marks.unread.is_some()
+    let texts = p.note.is_some()
+        || app.marks.unread.is_some()
         || app.mark_error.is_some()
         || p.names.iter().any(|n| !n.warnings.is_empty());
     if texts || p.names.iter().enumerate().map(row).any(|w| w > room) {

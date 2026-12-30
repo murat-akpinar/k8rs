@@ -4515,7 +4515,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - security-reviewer
   - Decided by recommendation, user to review: a context with an empty name is refused when connecting (`this context has no name, so kubectl cannot be pointed at it; give it one in the kubeconfig`). `kubectl --context ''` goes to the current-context, so the audit log would have named another cluster (security review, 2026-12-30). The other way was to connect and leave the command out of the audit line
 
-- [ ] The contexts of an added file are protected until each is opened by its name
+- [x] The contexts of an added file are protected until each is opened by its name
   - Why: decision 026. A name mark taken off one `dev` would open every other `dev`, and a context that comes into the file later has no mark
   - Files: `src/marks.rs`, `src/app/contexts.rs`, `src/app/guard.rs`, `src/ui/contexts.rs`, `src/ui/guard.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `ContextId`; `read_names`, `write_names`, `reason` (`src/marks.rs`)
@@ -4538,6 +4538,13 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - `p` on a row whose name is marked: no `MarkRequest`, no prompt, and the `×` line is on the screen; the next `j` takes it away
   - Acceptance: every older test of the marks keeps its expectation
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - The row `File` of the prompts "Writes are off" and "Remove the protection" is drawn in this box. `docs/screens.md` has it and no box named it. The other way: leave it to the box of the list, where the prompt would for one commit not say which file it opens
+    - The `×` line of `p` goes away with every key, also `?`, `C` and `Y`, which the picker does not handle itself. `docs/screens.md` says "with the next key". The other way: only with the picker's own keys, so the line would still be there after the help
+    - A path with a tab or a line break, or one that is not UTF-8, gets no exception, so its contexts stay protected and the picker says why. The first tab of a line ends the path, so such a path could open a context of another file. The other way: escape these characters, for paths that the list of files refuses anyway
+    - An exception stays while its name is marked (decision 026), so taking the name mark off opens that context of the added file again. The prompt then says `This also opens it in the added files where you opened it before.` (code review). The other ways: say nothing, or drop the exceptions of a name when it is marked
+    - When the name was marked by another k8rs while the prompt was open, no exception is written and the picker says `… could not be written (the name itself is protected), so nothing changed.` (code review). The other way: write it, and the context would open later without a question
+    - When both files cannot be read, the picker names `marked-contexts` only, and the other one after that is repaired. The other way: both sentences, which take four rows at 80 columns
 
 - [ ] k8rs connects to a context of an added file through that file alone
   - Before the list, so no commit shows a row that cannot be connected. Nothing on the screen leads here yet; the tests do

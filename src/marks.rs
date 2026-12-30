@@ -5,20 +5,25 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::audit::FILE_MODE;
-use crate::k8s::{path_end, tilde};
+use crate::k8s::{ContextId, path_end, tilde};
 use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: marked-contexts ---
-// The contexts the user protects, one raw name per line (decision 014). A file that cannot be read
-// must never look like a file without marks: every context then counts as marked.
+// The contexts the user protects, one raw name per line (decision 014), and those of added files that
+// are not protected, `<path><tab><name>` (decision 026). A file that cannot be read must never look
+// like an empty one: every context then counts as protected.
 const MARKS_FILE: &str = "marked-contexts";
+const EXCEPTIONS_FILE: &str = "unprotected-contexts";
 const MARKS_MAX_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Default)]
 pub struct Marks {
     names: BTreeSet<String>,
-    // Why the file could not be read, as the picker says it.
+    exceptions: BTreeSet<String>,
+    // Why one of the files could not be read, as the picker says it.
     pub unread: Option<String>,
+    // The file of the names, for the screen.
+    pub file: String,
 }
 
 impl Marks {
@@ -26,91 +31,161 @@ impl Marks {
     pub fn of(names: &[&str]) -> Self {
         Self {
             names: names.iter().map(|n| (*n).to_owned()).collect(),
-            unread: None,
+            file: "~/.config/k8rs/marked-contexts".to_owned(),
+            ..Self::default()
         }
     }
 
     // The same answer for this context, for the same reason.
-    pub fn agree(&self, other: &Self, context: &str) -> bool {
-        let state = |marks: &Self| (marks.unread.is_some(), marks.names.contains(context));
+    pub fn agree(&self, other: &Self, context: &ContextId) -> bool {
+        let state = |marks: &Self| {
+            let unread = marks.unread.is_some();
+            (unread, marks.by_name(context), marks.excepts(context))
+        };
         state(self) == state(other)
     }
 
-    pub fn covers(&self, context: &str) -> bool {
-        self.unread.is_some() || self.names.contains(context)
+    pub fn covers(&self, context: impl Into<ContextId>) -> bool {
+        let context = context.into();
+        self.unread.is_some()
+            || self.by_name(&context)
+            || (context.file.is_some() && !self.excepts(&context))
+    }
+
+    pub fn by_name(&self, context: &ContextId) -> bool {
+        self.names.contains(&context.name)
+    }
+
+    // An added file has an exception for this name, which counts again without the name mark.
+    pub fn opened_in_a_file(&self, name: &str) -> bool {
+        let mut names = self.exceptions.iter().filter_map(|l| l.split_once('\t'));
+        names.any(|(_, excepted)| excepted == name)
+    }
+
+    fn excepts(&self, context: &ContextId) -> bool {
+        let file = context.file.as_deref();
+        let line = file.and_then(|file| exception(file, &context.name).ok());
+        line.is_some_and(|line| self.exceptions.contains(&line))
     }
 }
 
+// The first tab ends the path, so a path with one could stand for another file.
+fn exception(file: &Path, name: &str) -> io::Result<String> {
+    let file = file
+        .to_str()
+        .filter(|file| !file.contains(['\t', '\n', '\r']));
+    let unfit = || io::Error::other("the path has a tab or a line break, or is not UTF-8");
+    Ok(format!("{}\t{name}", file.ok_or_else(unfit)?))
+}
+
 #[derive(Clone)]
-pub struct MarksFile {
+struct NamesFile {
     path: Option<PathBuf>,
     shown: String,
 }
 
-impl MarksFile {
-    pub fn new(xdg: Option<&str>, home: Option<&str>) -> Self {
-        let path = user_dir(xdg, home, ".config").map(|dir| dir.join(MARKS_FILE));
+impl NamesFile {
+    fn new(dir: Option<&Path>, name: &str, home: Option<&str>) -> Self {
+        let path = dir.map(|dir| dir.join(name));
         let shown = path.as_ref().map_or_else(
-            || MARKS_FILE.to_owned(),
+            || name.to_owned(),
             |p| path_end(&tilde(p, home.map(Path::new))),
         );
         Self { path, shown }
     }
 
-    pub fn read(&self) -> Marks {
-        let names = self.located().and_then(read_names);
-        match names {
-            Ok(names) => Marks {
-                names,
-                unread: None,
-            },
-            Err(err) => Marks {
-                names: BTreeSet::new(),
-                unread: Some(format!(
-                    "{} could not be read ({}), so every context counts as protected.",
-                    self.shown,
-                    reason(&err)
-                )),
-            },
+    fn located(&self) -> io::Result<&Path> {
+        let missing = || io::Error::other("HOME is not set");
+        self.path.as_deref().ok_or_else(missing)
+    }
+
+    fn read(&self) -> Result<BTreeSet<String>, String> {
+        self.located().and_then(read_names).map_err(|err| {
+            format!(
+                "{} could not be read ({}), so every context counts as protected.",
+                self.shown,
+                reason(&err)
+            )
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct MarksFile {
+    marked: NamesFile,
+    excepted: NamesFile,
+}
+
+impl MarksFile {
+    pub fn new(xdg: Option<&str>, home: Option<&str>) -> Self {
+        let dir = user_dir(xdg, home, ".config");
+        let file = |name| NamesFile::new(dir.as_deref(), name, home);
+        Self {
+            marked: file(MARKS_FILE),
+            excepted: file(EXCEPTIONS_FILE),
         }
     }
 
-    // Starts from the file, not from what was read earlier: another k8rs may have marked a context
+    pub fn read(&self) -> Marks {
+        let read = self.marked.read();
+        let read = read.and_then(|names| Ok((names, self.excepted.read()?)));
+        let (sets, unread) = match read {
+            Ok(sets) => (sets, None),
+            Err(text) => (Default::default(), Some(text)),
+        };
+        Marks {
+            names: sets.0,
+            exceptions: sets.1,
+            unread,
+            file: self.marked.shown.clone(),
+        }
+    }
+
+    // Starts from the files, not from what was read earlier: another k8rs may have marked a context
     // since. The text says why nothing was written.
     // ponytail: no lock, so two k8rs writing within the same moment can lose one mark.
-    pub fn change(&self, context: &str, protect: bool) -> (Marks, Option<String>) {
+    pub fn change(&self, context: impl Into<ContextId>, protect: bool) -> (Marks, Option<String>) {
+        let context = context.into();
         let before = self.read();
         if before.unread.is_some() {
             return (before, None);
         }
-        let mut names = before.names.clone();
-        if protect {
-            names.insert(context.to_owned());
-        } else {
-            names.remove(context);
-        }
-        let written = storable(context)
-            .and_then(|()| self.located())
-            .and_then(|path| write_names(path, &names));
-        match written {
-            Ok(()) => (
-                Marks {
-                    names,
-                    unread: None,
-                },
-                None,
+        let mut after = before.clone();
+        // A line protects in the one file and does the opposite in the other.
+        let (file, lines, line, listed) = match &context.file {
+            None => (
+                &self.marked,
+                &mut after.names,
+                Ok(context.name.clone()),
+                protect,
             ),
+            Some(path) => {
+                // Marked since the question was asked: the exception would open it later, unasked.
+                let marked = !protect && before.by_name(&context);
+                let line = if marked {
+                    Err(io::Error::other("the name itself is protected"))
+                } else {
+                    exception(path, &context.name)
+                };
+                (&self.excepted, &mut after.exceptions, line, !protect)
+            }
+        };
+        let written = storable(&context.name).and(line).and_then(|line| {
+            if listed {
+                lines.insert(line);
+            } else {
+                lines.remove(&line);
+            }
+            write_names(file.located()?, lines)
+        });
+        match written {
+            Ok(()) => (after, None),
             Err(err) => {
-                let (file, why) = (&self.shown, reason(&err));
+                let (file, why) = (&file.shown, reason(&err));
                 let text = format!("{file} could not be written ({why}), so nothing changed.");
                 (before, Some(text))
             }
         }
-    }
-
-    fn located(&self) -> io::Result<&Path> {
-        let missing = || io::Error::other("HOME is not set");
-        self.path.as_deref().ok_or_else(missing)
     }
 }
 
@@ -318,7 +393,7 @@ mod tests {
         symlink(&real, dir.path()).unwrap();
         let (marks, error) = dir.file().change("three", true);
         assert!(error.is_none());
-        assert!(["one", "two", "three"].iter().all(|n| marks.covers(n)));
+        assert!(["one", "two", "three"].iter().all(|n| marks.covers(*n)));
         assert!(dir.path().is_symlink());
         assert_eq!(fs::read_to_string(&real).unwrap(), "one\nthree\ntwo\n");
     }
@@ -326,7 +401,7 @@ mod tests {
     #[test]
     fn the_file_is_shown_under_the_home_directory() {
         let marks = MarksFile::new(None, Some("/h"));
-        assert_eq!(marks.shown, "~/.config/k8rs/marked-contexts");
+        assert_eq!(marks.marked.shown, "~/.config/k8rs/marked-contexts");
     }
 
     fn mode(path: &Path) -> u32 {
@@ -365,6 +440,120 @@ mod tests {
                 assert_eq!(mode(&dir.path()), was, "{was:o}, linked: {linked}");
             }
         }
+    }
+
+    fn added(file: &str, name: &str) -> ContextId {
+        ContextId {
+            file: Some(file.into()),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn a_context_of_an_added_file_starts_protected_and_is_opened_alone() {
+        let dir = Scratch::new("added");
+        let (a, b) = (added("/c/a.yaml", "dev"), added("/c/b.yaml", "dev"));
+        assert!(dir.file().read().covers(&a) && !dir.file().read().covers("dev"));
+        let (marks, error) = dir.file().change(&a, false);
+        assert_eq!(error, None);
+        for marks in [marks, dir.file().read()] {
+            assert!(!marks.covers(&a) && marks.covers(&b) && !marks.covers("dev"));
+            assert!(marks.covers(added("/c/a.yaml", "came later")));
+        }
+        assert!(!dir.path().exists());
+        let opened = dir.0.join("k8rs/unprotected-contexts");
+        assert_eq!(fs::read_to_string(&opened).unwrap(), "/c/a.yaml\tdev\n");
+        assert_eq!(mode(&opened), 0o600);
+        let (marks, error) = dir.file().change(&a, true);
+        assert!(marks.covers(&a) && error.is_none());
+        assert!(dir.file().read().covers(&a) && !dir.path().exists());
+        assert_eq!(fs::read_to_string(&opened).unwrap(), "");
+    }
+
+    #[test]
+    fn a_name_mark_covers_that_name_in_every_file_also_one_that_was_opened() {
+        let dir = Scratch::new("both");
+        let a = added("/c/a.yaml", "dev");
+        dir.file().change(&a, false);
+        let (marks, _) = dir.file().change("dev", true);
+        assert!(marks.covers("dev") && marks.covers(&a) && marks.by_name(&a));
+        assert_eq!(fs::read_to_string(dir.path()).unwrap(), "dev\n");
+        let (marks, _) = dir.file().change("dev", false);
+        assert!(!marks.covers("dev") && !marks.covers(&a) && !marks.by_name(&a));
+        assert!(marks.covers(added("/c/b.yaml", "dev")));
+    }
+
+    // Marked by another k8rs while the prompt was open: the exception would open it later, unasked.
+    #[test]
+    fn a_name_that_was_marked_meanwhile_gets_no_exception() {
+        let dir = Scratch::new("marked-meanwhile");
+        let a = added("/c/a.yaml", "dev");
+        dir.file().change("dev", true);
+        let (marks, error) = dir.file().change(&a, false);
+        assert!(marks.covers(&a));
+        let error = error.unwrap_or_default();
+        assert!(
+            error.ends_with(
+                "unprotected-contexts could not be written (the name itself is protected), so nothing changed."
+            ),
+            "{error}"
+        );
+        assert!(dir.file().change("dev", false).0.covers(&a));
+    }
+
+    #[test]
+    fn exceptions_that_cannot_be_read_protect_every_context() {
+        let dir = Scratch::new("unread-exceptions");
+        dir.write(b"");
+        let opened = dir.0.join("k8rs/unprotected-contexts");
+        fs::write(&opened, b"/c/a.yaml\tdev\n\xff\n").unwrap();
+        let marks = dir.file().read();
+        assert!(marks.covers("dev") && marks.covers(added("/c/a.yaml", "dev")));
+        let text = marks.unread.unwrap();
+        assert!(
+            text.contains("unprotected-contexts could not be read ("),
+            "{text}"
+        );
+        let (marks, _) = dir.file().change(added("/c/a.yaml", "x"), false);
+        assert!(marks.unread.is_some());
+        assert_eq!(fs::read(&opened).unwrap(), b"/c/a.yaml\tdev\n\xff\n");
+    }
+
+    #[test]
+    fn an_exception_that_would_open_another_context_is_refused() {
+        let dir = Scratch::new("exception-names");
+        for (file, name) in [
+            ("/c/a.yaml", "x\n/c/b.yaml\tdev"),
+            ("/c/a.yaml", "dev\r"),
+            ("/c/a.yaml", ""),
+            ("/c/a\tb.yaml", "dev"),
+            ("/c/a\nb.yaml", "dev"),
+        ] {
+            let context = added(file, name);
+            let (marks, error) = dir.file().change(&context, false);
+            assert!(marks.covers(&context), "{context:?}");
+            let error = error.unwrap_or_default();
+            assert!(
+                error.contains("unprotected-contexts could not be written ("),
+                "{error}"
+            );
+            assert!(dir.file().read().covers(added("/c/b.yaml", "dev")));
+        }
+        // The first tab ends the path, so a name may hold one.
+        let tab = added("/c/a.yaml", "a\tb");
+        assert!(!dir.file().change(&tab, false).0.covers(&tab));
+        assert!(dir.file().read().covers(added("/c/a.yaml\ta", "b")));
+    }
+
+    #[test]
+    fn marks_agree_only_when_the_exception_is_the_same_too() {
+        let dir = Scratch::new("agree");
+        let a = added("/c/a.yaml", "dev");
+        let before = dir.file().read();
+        let (after, _) = dir.file().change(&a, false);
+        assert!(!before.agree(&after, &a) && after.agree(&after, &a));
+        assert!(before.agree(&after, &added("/c/b.yaml", "dev")));
+        assert!(before.agree(&after, &"dev".into()));
     }
 
     #[test]

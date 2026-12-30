@@ -442,7 +442,7 @@ mod tests {
         ("name prompt", |a| {
             a.name_prompt = Some(NamePrompt {
                 ask: Ask::RemoveMark,
-                raw: "dev".into(),
+                id: "dev".into(),
                 shown: "dev".into(),
                 name_clash: false,
                 typed: String::new(),

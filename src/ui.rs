@@ -4584,6 +4584,32 @@ mod tests {
     }
 
     #[test]
+    fn p_on_a_name_that_is_marked_itself_says_so_under_the_list_until_the_next_key() {
+        use crate::app::handle_key;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = on_pods();
+        let names = vec!["prod".into(), "prod".into()];
+        crate::app::open_contexts(&mut app, Ok((names, Clashes::new())), "kind-k8rs");
+        app.marks = crate::marks::Marks::of(&["prod"]);
+        let p = app.contexts.as_mut().unwrap();
+        (p.names[1].id.file, p.at) = (Some("/c/izmir.yaml".into()), 1);
+        for (width, height) in [(80, 24), (120, 36)] {
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('p')));
+            let all = screen(width, height, &app).join("\n");
+            for line in [
+                "│  × prod is protected by its name, in every file. Take that off on    │",
+                "│    the prod without a file, or in ~/.config/k8rs/marked-contexts.    │",
+            ] {
+                assert!(all.contains(line), "{all}");
+            }
+            assert!(all.contains(" ⏎ pick  p unprotect  esc ─╯"), "{all}");
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('j')));
+            let all = screen(width, height, &app).join("\n");
+            assert!(!all.contains("by its name"), "{all}");
+        }
+    }
+
+    #[test]
     fn a_long_name_with_marks_widens_the_picker_instead_of_losing_its_end() {
         let mut app = on_pods();
         let name = "gke_project_europe-west1_payments";
@@ -4599,7 +4625,7 @@ mod tests {
     fn prompt(ask: crate::app::Ask, shown: &str, typed: &str) -> crate::app::NamePrompt {
         crate::app::NamePrompt {
             ask,
-            raw: shown.into(),
+            id: shown.into(),
             shown: shown.into(),
             name_clash: false,
             typed: typed.into(),
@@ -4677,6 +4703,70 @@ mod tests {
             all.contains("aEND▏") && all.contains("⏎ turn writes on"),
             "{all}"
         );
+    }
+
+    #[test]
+    fn removing_a_name_mark_says_that_opened_contexts_of_added_files_open_too() {
+        use crate::app::Ask;
+        let dir = std::env::temp_dir().join(format!("k8rs-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = crate::marks::MarksFile::new(dir.to_str(), None);
+        let name = format!("{}END", "a".repeat(390));
+        use crate::k8s::ContextId;
+        let own = ContextId::from(name.as_str());
+        let added = ContextId {
+            file: Some("/c/a.yaml".into()),
+            ..own.clone()
+        };
+        let mut app = protected();
+        let mut told = |marks, id: &ContextId| {
+            app.marks = marks;
+            let mut p = prompt(Ask::RemoveMark, &name, &name);
+            p.id = id.clone();
+            app.name_prompt = Some(p);
+            let all = screen(80, 24, &app).join("\n");
+            assert!(all.contains("── ⏎ remove   esc keep it ─╯"), "{all}");
+            assert!(all.contains("aEND▏"), "{all}");
+            all.contains("│  This also opens it in the added files where you opened it before.")
+        };
+        assert!(!told(file.change(&own, true).0, &own));
+        file.change(&own, false);
+        file.change(&added, false);
+        let (marks, _) = file.change(&own, true);
+        assert!(told(marks.clone(), &own));
+        assert!(!told(marks, &added));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_name_prompt_of_an_added_file_names_the_file_too() {
+        use crate::app::Ask;
+        let mut app = protected();
+        let long = format!("/c/{}/izmir.yaml", "d".repeat(300));
+        for ask in [Ask::TurnWritesOn, Ask::RemoveMark] {
+            let mut p = prompt(ask, "admin", "adm");
+            p.id.file = Some("/c/izmir.yaml".into());
+            app.name_prompt = Some(p);
+            let rows = screen(80, 24, &app);
+            let at = rows.iter().position(|r| r.contains("│  Context  admin "));
+            let at = at.expect("the context");
+            assert!(
+                rows[at + 1].contains("│  File     /c/izmir.yaml "),
+                "{rows:?}"
+            );
+            assert!(rows[at + 2].contains("│  Name     adm▏ "), "{rows:?}");
+            let name = format!("{}END", "a".repeat(390));
+            let mut p = prompt(ask, &name, &name);
+            p.id.file = Some(long.clone().into());
+            app.name_prompt = Some(p);
+            let all = screen(80, 24, &app).join("\n");
+            assert!(
+                all.contains("│  File     …ddd") && all.contains("ddd/izmir.yaml "),
+                "{all}"
+            );
+            assert_eq!(all.matches("aEND").count(), 2, "{all}");
+            assert!(all.contains(" ─╯") && all.contains("── ⏎ "), "{all}");
+        }
     }
 
     fn sample_findings() -> Vec<crate::rules::Finding> {
