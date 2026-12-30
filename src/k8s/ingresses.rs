@@ -113,7 +113,7 @@ impl KindRow for IngressRow {
 }
 // --- END FEATURE: ingress-row ---
 
-pub(super) fn raw_parameters(p: &IngressClassParametersReference) -> String {
+fn raw_parameters(p: &IngressClassParametersReference) -> String {
     let group = p.api_group.as_ref().map(|g| format!(".{g}"));
     format!("{}{}/{}", p.kind, group.unwrap_or_default(), p.name)
 }

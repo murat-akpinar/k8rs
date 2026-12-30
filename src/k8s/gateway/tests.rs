@@ -101,6 +101,20 @@ fn the_captured_objects_have_the_cells_kubectl_prints_and_wait_for_a_controller(
 }
 
 #[test]
+fn the_parameters_of_a_class_cannot_imitate_a_second_object() {
+    let told = |name: &str| {
+        let parameters = json!({"group": "a.io", "kind": "Bucket", "name": name});
+        let spec = json!({"controllerName": "a.io/x", "parametersRef": parameters});
+        facts(GatewayKind::Class, &object(spec, json!({}))).remove(1)
+    };
+    assert_eq!(told("x"), "Parameters: Bucket.a.io/x");
+    assert_eq!(
+        told("x, Bucket.a.io/y"),
+        r#"Parameters: Bucket.a.io/"x, Bucket.a.io/y""#
+    );
+}
+
+#[test]
 fn a_class_says_who_handles_it_or_why_not() {
     let class = |conditions: Value| {
         let spec = json!({"controllerName": "example.com/gw", "parametersRef":

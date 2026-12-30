@@ -49,6 +49,22 @@ fn the_captured_class_and_gateway_wait_for_a_controller() {
 }
 
 #[test]
+fn the_parameters_of_a_class_cannot_imitate_a_second_object() {
+    let told = |name: &str| {
+        let parameters = json!({"group": "a.io", "kind": "Bucket", "name": name});
+        let spec = json!({"controllerName": "a.io/x", "parametersRef": parameters});
+        let d = describe_gateway_api(GatewayKind::Class, &object(spec, json!({})), &[], now());
+        let mut rows = d.sections[0].1.iter();
+        rows.find(|r| r.0 == "Parameters").unwrap().1.clone()
+    };
+    assert_eq!(told("x"), "Bucket.a.io/x");
+    assert_eq!(
+        told("x, Bucket.a.io/y"),
+        r#"Bucket.a.io/"x, Bucket.a.io/y""#
+    );
+}
+
+#[test]
 fn the_captured_route_has_no_answer_yet() {
     let d = describe_gateway_api(GatewayKind::Route, &fixture("httproute-front"), &[], now());
     assert_eq!(

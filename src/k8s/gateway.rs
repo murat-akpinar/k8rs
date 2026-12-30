@@ -9,7 +9,7 @@ use super::services::NONE;
 use super::summary::{list, plain};
 use super::workloads::identity;
 use super::{bounded, bounded_message, cut_text, is_ambiguous};
-use crate::audit::{told_name, told_target};
+use crate::audit::{told_name, told_object, told_target};
 
 const GROUP: &str = "gateway.networking.k8s.io";
 const VERSION: &str = "v1";
@@ -155,8 +155,7 @@ fn because(start: &str, c: &Condition) -> String {
 // What the object at `/spec/parametersRef` is, as an IngressClass names its own.
 pub(crate) fn parameters(data: &Value) -> Option<String> {
     let at = |key: &str| text_at(data, &format!("/spec/parametersRef/{key}"));
-    let group = at("group").map(|g| format!(".{g}")).unwrap_or_default();
-    Some(format!("{}{group}/{}", at("kind")?, at("name")?))
+    Some(told_object(at("kind")?, at("group"), at("name")?))
 }
 
 pub(crate) fn addresses(data: &Value) -> Vec<&str> {
@@ -465,7 +464,7 @@ fn class_cells(data: &Value) -> (Vec<String>, Facts) {
         ("Controller", controller.clone()),
         (
             "Parameters",
-            parameters(data).map_or_else(|| "none".into(), |p| told_name(&p)),
+            parameters(data).unwrap_or_else(|| "none".into()),
         ),
         (
             "Description",

@@ -17,13 +17,13 @@ use k8s_openapi::jiff::Timestamp;
 use super::config_maps::{bytes_text, key_sizes};
 use super::events::EventListRow;
 use super::hpas::{HpaRow, targets_text};
-use super::ingresses::{IngressClassRow, IngressRow, raw_parameters};
+use super::ingresses::{IngressClassRow, IngressRow};
 use super::jobs::{CronJobRow, JobRow};
 use super::kinds::{KindRow, Mark};
 use super::services::{MAX_SELECTOR_LABELS, NONE, PENDING, ServicePods, ServiceRow};
 use super::storage::{PvRow, PvcRow, StorageClassRow, raw_class, storage};
 use super::{cut_text, strip_control};
-use crate::audit::{told_before_group, told_name, told_part, told_target};
+use crate::audit::{told_before_group, told_name, told_object, told_part, told_target};
 use crate::describe::{backend_text, limit_text, policy_types, selector_text, selects_all};
 use crate::rules::hpa_findings;
 use crate::ui::{fit_text, format_age};
@@ -293,7 +293,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
     });
     let pods = if now == 1 { "pod" } else { "pods" };
     let target = &obj.spec.scale_target_ref;
-    let target = format!("{}/{}", target.kind, target.name);
+    let target = told_object(&target.kind, None, &target.name);
     let text = match (hpa_findings(obj).pop(), row.mark()) {
         (Some(finding), _) => finding.why,
         (None, Mark::Ok) => format!("Scaling works: {now} {pods} now, between {min} and {max}."),
@@ -303,7 +303,7 @@ pub(super) fn hpa(obj: &HorizontalPodAutoscaler, row: &HpaRow) -> Summary {
     Summary {
         sentence: sentence(&text),
         facts: vec![
-            fact("Target", &told_name(&target)),
+            fact("Target", &target),
             fact("Metrics", &targets_text(obj, told_part)),
             fact("Pods", &format!("{now} now · {min} to {max}")),
         ],
@@ -433,7 +433,7 @@ pub(super) fn ingress(obj: &Ingress, row: &IngressRow) -> Summary {
 
 pub(super) fn ingress_class(obj: &IngressClass, row: &IngressClassRow) -> Summary {
     let parameters = obj.spec.as_ref().and_then(|s| s.parameters.as_ref());
-    let parameters = parameters.map(|p| told_name(&raw_parameters(p)));
+    let parameters = parameters.map(|p| told_object(&p.kind, p.api_group.as_deref(), &p.name));
     let text = format!("Ingresses of this class are handled by {}.", row.controller);
     Summary {
         sentence: sentence(&text),
@@ -523,8 +523,8 @@ pub(super) fn volume(obj: &PersistentVolume, row: &PvRow) -> Summary {
     );
     let claim = spec.and_then(|s| s.claim_ref.as_ref());
     let claim = claim.map_or_else(String::new, |c| {
-        let part = |s: &Option<String>| s.clone().unwrap_or_default();
-        told_name(&format!("{}/{}", part(&c.namespace), part(&c.name)))
+        let part = |s: &Option<String>| told_target(s.as_deref().unwrap_or_default());
+        cut_text(&format!("{}/{}", part(&c.namespace), part(&c.name)))
     });
     let text = match row.status.as_str() {
         "Bound" => format!("Used by {claim}."),
@@ -818,7 +818,7 @@ pub(super) fn event(obj: &Event, row: &EventListRow, count: i32, from: &str) -> 
     Summary {
         sentence: sentence(&row.message),
         facts: vec![
-            fact("Object", &told_name(&format!("{kind}/{name}"))),
+            fact("Object", &told_object(&kind, None, name)),
             fact("Reason", &row.reason),
             fact("Count", &count.to_string()),
             fact("Source", from),
@@ -1542,6 +1542,63 @@ mod tests {
             r#"Sends to: Bucket.example.io/"a, web:80""#
         );
         assert_eq!(sends_to(" a"), r"Sends to: Bucket.example.io/\u{20}a");
+    }
+
+    #[test]
+    fn the_parameters_of_a_class_cannot_imitate_another_group() {
+        let told = |parameters: Value| {
+            let spec = json!({"controller": "a.io/x", "parameters": parameters});
+            lines::<IngressClassRow>(json!({"spec": spec})).remove(2)
+        };
+        let of_group = json!({"apiGroup": "a.io", "kind": "Bucket", "name": "x"});
+        assert_eq!(told(of_group), "Parameters: Bucket.a.io/x");
+        let dotted = json!({"kind": "Bucket.a.io", "name": "x"});
+        assert_eq!(told(dotted), r#"Parameters: "Bucket.a.io"/x"#);
+        let listed = json!({"kind": "Bucket", "name": "x, Bucket/y"});
+        assert_eq!(told(listed), r#"Parameters: Bucket/"x, Bucket/y""#);
+        assert_eq!(
+            told(json!({"kind": "Bucket", "name": "x"})),
+            "Parameters: Bucket/x"
+        );
+    }
+
+    #[test]
+    fn the_target_of_an_hpa_cannot_imitate_another_group() {
+        let told = |kind: &str, name: &str| {
+            let target = json!({"apiVersion": "apps/v1", "kind": kind, "name": name});
+            let hpa = json!({"spec": {"maxReplicas": 2, "scaleTargetRef": target}});
+            lines::<crate::k8s::hpas::HpaRow>(hpa).remove(1)
+        };
+        assert_eq!(told("Deployment", "web"), "Target: Deployment/web");
+        assert_eq!(
+            told("Deployment.apps", "web"),
+            r#"Target: "Deployment.apps"/web"#
+        );
+        assert_eq!(told("Deployment", "a, b"), r#"Target: Deployment/"a, b""#);
+    }
+
+    #[test]
+    fn the_claim_of_a_volume_cannot_imitate_one_of_another_namespace() {
+        let says = |namespace: &str, name: &str| {
+            let claim = json!({"namespace": namespace, "name": name});
+            says::<PvRow>(json!({"spec": {"claimRef": claim}, "status": {"phase": "Bound"}}))
+        };
+        assert_eq!(says("lab", "data"), "Used by lab/data.");
+        assert_eq!(says("a", "b/c"), r#"Used by a/"b/c"."#);
+        assert_eq!(says("a/b", "c"), r#"Used by "a/b"/c."#);
+        assert_eq!(says("lab", "a, lab/b"), r#"Used by lab/"a, lab/b"."#);
+    }
+
+    #[test]
+    fn the_object_of_an_event_cannot_imitate_another_one() {
+        let told = |kind: &str, name: &str| {
+            let object = json!({"kind": kind, "name": name});
+            lines::<EventListRow>(json!({"metadata": {}, "involvedObject": object})).remove(1)
+        };
+        assert_eq!(told("Pod", "web-0.a"), "Object: pod/web-0.a");
+        assert_eq!(told("Pod.a.io", "web"), r#"Object: "pod.a.io"/web"#);
+        assert_eq!(told("Pod/a", "web"), r#"Object: "pod/a"/web"#);
+        assert_eq!(told("Pod", "a/web"), r#"Object: pod/"a/web""#);
     }
 
     #[test]

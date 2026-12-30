@@ -17,7 +17,7 @@ use super::{
     mask_env, meta_section, pairs, resources_text, row, selector_text, trim_meta,
 };
 use crate::app::hard_wrap;
-use crate::audit::{told_before_group, told_name, told_part, told_path, told_target};
+use crate::audit::{told_name, told_object, told_part, told_path, told_target};
 use crate::k8s::{
     ConfigMapKeys, IngressRow, KindRow, MAX_ERROR_CHARS, PvcRow, bytes_text, cut_text,
     external_ip_text, fit_item, message_text, raw_class, strip_control,
@@ -500,10 +500,7 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
         .min_replicas
         .map_or_else(|| "<unset>".to_owned(), |n| n.to_string());
     let facts = vec![
-        row(
-            "Reference",
-            &told_name(&format!("{}/{}", target.kind, target.name)),
-        ),
+        row("Reference", &told_object(&target.kind, None, &target.name)),
         metrics_row(hpa),
         row("Min replicas", &min),
         row("Max replicas", &spec.max_replicas.to_string()),
@@ -623,16 +620,8 @@ pub(crate) fn backend_text(backend: &IngressBackend) -> String {
         return cut_text(&format!("{}{port}", told_target(&service.name)));
     }
     let resource = backend.resource.as_ref();
-    let told = |r: &TypedLocalObjectReference| {
-        let group = r.api_group.as_deref().filter(|g| !g.is_empty());
-        let group = group.map(|g| format!(".{}", told_target(g)));
-        cut_text(&format!(
-            "{}{}/{}",
-            told_before_group(&r.kind),
-            group.unwrap_or_default(),
-            told_target(&r.name)
-        ))
-    };
+    let told =
+        |r: &TypedLocalObjectReference| told_object(&r.kind, r.api_group.as_deref(), &r.name);
     resource.map_or_else(|| NONE.into(), told)
 }
 

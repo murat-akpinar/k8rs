@@ -340,6 +340,7 @@
 - Show the start of a long image name in the key of going back
 - Put a name in quotes when it could be read as a wildcard or a list
 - Put the other names of a binding, a role, a route and an Ingress in quotes when they mislead
+- Put the kind and the name of a parameter, a target, a claim and an event object in quotes when they mislead
 
 ### Maintenance
 

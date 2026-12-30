@@ -64,10 +64,7 @@ fn describe_class(obj: &DynamicObject) -> (Vec<Row>, Vec<Option<Section>>) {
     let controller = text_at(data, "/spec/controllerName");
     let mut facts = vec![
         row("Controller", controller.unwrap_or(NONE)),
-        row(
-            "Parameters",
-            &told_name(parameters(data).as_deref().unwrap_or(NONE)),
-        ),
+        row("Parameters", parameters(data).as_deref().unwrap_or(NONE)),
     ];
     let description = text_at(data, "/spec/description");
     facts.extend(description.map(|d| row("Description", d)));

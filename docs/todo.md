@@ -4290,12 +4290,19 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Decided 2026-12-30: quotes everywhere, also for a group with a space (user). Decided while building, user to review: `URL secrets` for a URL without `/`; the group of a resource backend is shown (`Bucket.example.io/a`); a path is quoted for a space, a `"` or a `→` but not for a comma, which patterns have.
   - The API server takes all of these names (server dry-run on `kind-k8rs`, 2026-12-30), but not such a Secret in the TLS of an Ingress nor an `Exact` or `PathPrefix` path of a route.
 
-- [ ] A kind with a dot cannot imitate the group of a parameter, a target or an object
+- [x] A kind with a dot cannot imitate the group of a parameter, a target or an object
   - Why: from the security review of the box above, read in the code and not tried: `raw_parameters` (`src/k8s/ingresses.rs`) and `parameters` (`src/k8s/gateway.rs`) join kind, group and name before `told_name`, so the kind `Bucket.a.io` without a group and `Bucket` of the group `a.io` both read `Bucket.a.io/x`. The same join: the target of an HPA (`src/k8s/summary.rs`, `src/describe/workloads.rs`), the claim of a volume and the object of an event (`src/k8s/summary.rs`).
   - First: a server dry-run for each; one that the API server refuses is left as it is
   - Uses: `told_before_group`, `told_target` (`src/audit.rs`)
   - Acceptance: a failing test first for each that is taken; ordinary names stay as they are; `docs/screens.md` says it
+  - Done: server dry-run on `kind-k8rs`, 2026-12-30. Taken: the parameters of an IngressClass, the target of an HPA, the claim of a volume, the object of an event. A GatewayClass with such a kind is refused, but one whose parameters are named `x/y, z` is taken, so its name is quoted too. The popup of an event took its object from the table cell and now has the text of the box (both found by the code-review). The table columns stay as kubectl prints them.
   - security-reviewer
+
+- [ ] A long value in the popup of an event never reads as the next line of it
+  - Why: from the security review of the box above, read in the code and not tried: `draw_event_popup` (`src/ui/resources.rs`) wraps its lines without an indent, so a `Reason` padded with spaces can start a screen line with `Object     pod/other`
+  - First: a server dry-run of an event with such a reason; if it is refused, the box is closed with that
+  - Uses: `hard_wrap`, which takes a second width; the row `Metrics` of an HPA goes on two columns deeper in this way (`metric_lines`, `src/describe/workloads.rs`)
+  - Acceptance: a failing test first; the message keeps the full width; `docs/screens.md` says it
 
 - [ ] Every value of a describe view and every cell but the name is cut with a mark
   - Why: `row` and `pairs` (`src/describe.rs`) and some table cells (TIMEZONE, the cells of a Service, REFERENCE of an HPA) cut at 400 characters with `bounded`, without `…`. The describe view can be scrolled, so there a cut value reads as the whole one. Found by the security review of the box about sentences and facts, read in the code.

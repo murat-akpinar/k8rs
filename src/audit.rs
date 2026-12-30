@@ -95,6 +95,14 @@ pub fn told_before_group(raw: &str) -> String {
     told_apart(raw, &[' ', ',', '"', '/', ':', '.'])
 }
 
+// `Bucket.example.io/a`, or `Bucket/a` in the core group.
+pub fn told_object(kind: &str, group: Option<&str>, name: &str) -> String {
+    let group = group.filter(|g| !g.is_empty());
+    let group = group.map(|g| format!(".{}", told_target(g)));
+    let (kind, name) = (told_before_group(kind), told_target(name));
+    cut_text(&format!("{kind}{}/{name}", group.unwrap_or_default()))
+}
+
 // The same for a path before its target, as in `/api → web:80`. A comma is common in a pattern.
 pub fn told_path(raw: &str) -> String {
     told_apart(raw, &[' ', '"', '→'])

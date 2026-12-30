@@ -527,8 +527,12 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
 // Drawn over the sub-tabs too, so a long message has room at 80×24.
 fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
     let t = &app.theme;
-    let cells = full_cells(columns(KindId::Event), row, app.now);
+    let mut cells = full_cells(columns(KindId::Event), row, app.now);
     let heads = ["Namespace", "Last seen", "Type", "Reason", "Object"];
+    // The cell has the cleaned names, which could be read as another object.
+    if let Some(told) = row.summary.facts.iter().find(|f| f.label == "Object") {
+        cells[4] = told.value.text(app.now);
+    }
     let lines: Vec<String> = heads
         .iter()
         .zip(&cells)
@@ -1071,6 +1075,19 @@ mod tests {
             assert!(contains(&lines, text), "{text}");
         }
         assert_eq!(hints(&a), ["esc close", "? help", "q quit"]);
+    }
+
+    #[test]
+    fn the_event_popup_tells_the_object_as_the_box_under_the_table_does() {
+        let event = k8s_openapi::serde_json::json!({"metadata": {"name": "e"},
+            "involvedObject": {"kind": "Pod.a.io", "name": "web\u{200b}"}});
+        let event = k8s_openapi::serde_json::from_value(event).unwrap();
+        let mut a = loaded(vec![crate::k8s::row_of::<crate::k8s::EventListRow>(&event)]);
+        a.resources.kind = KindId::Event;
+        a.detail = true;
+        let lines = screen(80, 24, &a);
+        let told = r#"Object     "pod.a.io"/web\u{200b}"#;
+        assert!(contains(&lines, told), "{}", lines.join("\n"));
     }
 
     #[test]

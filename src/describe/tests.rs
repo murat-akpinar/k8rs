@@ -1329,6 +1329,19 @@ fn a_huge_old_class_is_held_cut_keeps_what_it_hides_and_its_row_says_it_was_cut(
 }
 
 #[test]
+fn the_reference_of_an_hpa_cannot_imitate_another_group() {
+    let told = |kind: &str| {
+        let hpa: HorizontalPodAutoscaler = from_value(json!({"metadata": {"name": "h"}, "spec": {
+            "maxReplicas": 2,
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": kind, "name": "web"}}}))
+        .unwrap();
+        value(rows(&describe_hpa(&hpa, &[], now()), ""), "Reference").to_owned()
+    };
+    assert_eq!(told("Deployment"), "Deployment/web");
+    assert_eq!(told("Deployment.apps"), r#""Deployment.apps"/web"#);
+}
+
+#[test]
 fn the_metrics_of_an_hpa_are_not_cut_before_a_hidden_character() {
     let metric = |name: &str| {
         json!({"type": "Resource", "resource": {"name": name,
