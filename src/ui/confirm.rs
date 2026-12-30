@@ -650,14 +650,7 @@ pub(super) mod tests {
 
     #[test]
     fn every_container_has_its_image_row() {
-        let shown = |images: &[(&str, Option<&str>, Option<&str>)]| {
-            let inner = |r: &String| r.chars().skip(5).take(70).collect::<String>();
-            let rows = screen(80, 24, &going_back(images));
-            let rows: Vec<String> = rows.iter().map(|r| inner(r).trim_end().into()).collect();
-            let first = rows.iter().position(|r| r.starts_with("  Image")).unwrap();
-            let rows = rows[first..].iter().take_while(|r| !r.is_empty());
-            rows.map(|r| r[9..].trim().to_owned()).collect::<Vec<_>>()
-        };
+        let shown = image_rows_at_80;
         assert_eq!(
             shown(&[("c", Some("busybox:1.36.1"), Some("busybox:1.36.1"))]).join(" "),
             "busybox:1.36.1 in both; other settings of the template differ."
@@ -686,22 +679,182 @@ pub(super) mod tests {
         let old = format!("registry.example.com/{}:old", "x".repeat(80));
         let new = format!("registry.example.com/{}:new", "x".repeat(80));
         let rows = shown(&[("c", Some(&old), Some(&new))]);
-        assert!(
-            rows[0].starts_with('…') && rows[0].ends_with("x:old →"),
-            "{rows:?}"
+        assert_eq!(
+            rows,
+            [
+                format!(
+                    "registry.example.com/{}…{}:old →",
+                    "x".repeat(17),
+                    "x".repeat(13)
+                ),
+                format!(
+                    "registry.example.com/{}…{}:new",
+                    "x".repeat(18),
+                    "x".repeat(14)
+                ),
+                REST.to_owned(),
+            ]
         );
-        assert!(
-            rows[1].starts_with('…') && rows[1].ends_with("x:new"),
-            "{rows:?}"
+        let rows = shown(&[("a", Some(&old), Some(&old)), ("b", None, None)]);
+        assert_eq!(
+            rows[0],
+            format!(
+                "a: registry.example.com/{}…{}:old in both",
+                "x".repeat(11),
+                "x".repeat(10)
+            )
+        );
+    }
+
+    const REST: &str = "Everything else in the pod template goes back as well.";
+    const HIDDEN: &str = "The two names differ in a part that is not shown.";
+
+    fn image_rows_at_80(images: &[(&str, Option<&str>, Option<&str>)]) -> Vec<String> {
+        let rows = screen(80, 24, &going_back(images));
+        let inner = |r: &String| r.chars().skip(5).take(70).collect::<String>();
+        let rows: Vec<String> = rows.iter().map(|r| inner(r).trim_end().into()).collect();
+        let first = rows.iter().position(|r| r.starts_with("  Image")).unwrap();
+        let rows = rows[first..].iter().take_while(|r| !r.is_empty());
+        rows.map(|r| r[9..].trim().to_owned()).collect()
+    }
+
+    #[test]
+    fn two_long_images_that_differ_in_the_digest_read_differently() {
+        let image = |end: &str| {
+            let digest = "a".repeat(60);
+            format!("registry.example.com/team/payments-service-backend@sha256:{digest}{end}")
+        };
+        let rows = image_rows_at_80(&[("c", Some(&image("1111")), Some(&image("2222")))]);
+        assert_eq!(
+            rows,
+            [
+                format!(
+                    "registry.example.com/team/payments-ser…{}1111 →",
+                    "a".repeat(13)
+                ),
+                format!(
+                    "registry.example.com/team/payments-serv…{}2222",
+                    "a".repeat(14)
+                ),
+                REST.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_image_with_hidden_characters_says_which_image_it_is() {
+        let long = format!("busybox:1.36.1{}", r"\u{200b}".repeat(60));
+        let short = r"busybox:1.36.1\u{200b}";
+        let rows = image_rows_at_80(&[("c", Some(&long), Some(short))]);
+        assert_eq!(
+            rows[..2],
+            [
+                r"busybox:1.36.1\u{200b}\u{200b}\u{200b}…}\u{200b}\u{200b} →",
+                short
+            ]
+        );
+        let rows = image_rows_at_80(&[("c", Some(short), Some(&long))]);
+        assert_eq!(
+            rows[..2],
+            [
+                format!("{short} →").as_str(),
+                r"busybox:1.36.1\u{200b}\u{200b}\u{200b}\…b}\u{200b}\u{200b}",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_image_of_wide_letters_is_cut_by_cells() {
+        let (old, new) = ("宽".repeat(60), format!("{}1", "宽".repeat(60)));
+        let rows = image_rows_at_80(&[("c", Some(&old), Some(&new))]);
+        // The second cell of a wide letter reads as a space.
+        let rows: Vec<String> = rows.iter().map(|r| r.replace(' ', "")).collect();
+        assert_eq!(
+            rows[..2],
+            [
+                format!("{}…{}→", "宽".repeat(19), "宽".repeat(8)),
+                format!("{}…{}1", "宽".repeat(19), "宽".repeat(8)),
+            ]
+        );
+        assert_eq!(rows.len(), 3, "{rows:?}");
+    }
+
+    #[test]
+    fn two_images_that_each_fit_a_row_are_whole() {
+        let (old, new) = (
+            format!("{}:1", "o".repeat(54)),
+            format!("{}:2", "n".repeat(56)),
+        );
+        let rows = image_rows_at_80(&[("c", Some(&old), Some(&new))]);
+        assert_eq!(rows, [format!("{old} →"), new, REST.to_owned()]);
+    }
+
+    #[test]
+    fn only_images_that_read_alike_get_the_row_about_a_part_not_shown() {
+        let image = |middle: &str, end: &str| {
+            format!(
+                "registry.example.com/{}{middle}{}:{end}",
+                "x".repeat(60),
+                "y".repeat(60)
+            )
+        };
+        let rows = |old: &str, new: &str| image_rows_at_80(&[("c", Some(old), Some(new))]);
+        let middle = rows(&image("a", "1"), &image("b", "1"));
+        assert_eq!(
+            middle,
+            [
+                format!(
+                    "registry.example.com/{}…{}:1 →",
+                    "x".repeat(17),
+                    "y".repeat(15)
+                ),
+                format!(
+                    "registry.example.com/{}…{}:1",
+                    "x".repeat(18),
+                    "y".repeat(16)
+                ),
+                HIDDEN.to_owned(),
+                REST.to_owned(),
+            ]
+        );
+        let end = rows(&image("a", "1"), &image("a", "2"));
+        assert!(!end.iter().any(|r| r == HIDDEN), "{end:?}");
+        let start = rows(&format!("a{}", image("a", "1")), &image("a", "1"));
+        assert!(!start.iter().any(|r| r == HIDDEN), "{start:?}");
+        let whole = rows(&image("a", "1"), "busybox:1.36.1");
+        assert!(!whole.iter().any(|r| r == HIDDEN), "{whole:?}");
+    }
+
+    // U+093E joins the letter before it and takes a cell of its own.
+    #[test]
+    fn a_letter_wider_than_the_start_of_a_row_does_not_push_the_end_off_it() {
+        let image = |end: &str| format!("a{}/{}:{end}", "\u{93e}".repeat(44), "x".repeat(60));
+        let rows = image_rows_at_80(&[("c", Some(&image("1")), Some(&image("2")))]);
+        assert_eq!(
+            rows,
+            [
+                format!("…{}:1 →", "x".repeat(15)),
+                format!("…{}:2", "x".repeat(16)),
+                REST.to_owned(),
+            ]
         );
     }
 
     #[test]
     fn the_answer_to_an_undo_stays_on_the_screen_with_the_longest_names() {
         let image = |end: &str| format!("{}{end}", "i".repeat(200));
-        let (old, new) = (image("1"), image("2"));
+        longest_names_stay(&image("1"), &image("2"));
+    }
+
+    #[test]
+    fn the_answer_to_an_undo_stays_on_the_screen_when_long_images_read_alike() {
+        let image = |middle: &str| format!("{}{middle}{}", "i".repeat(100), "i".repeat(100));
+        longest_names_stay(&image("1"), &image("2"));
+    }
+
+    fn longest_names_stay(old: &str, new: &str) {
         let long = "c".repeat(63);
-        let one = (long.as_str(), Some(old.as_str()), Some(new.as_str()));
+        let one = (long.as_str(), Some(old), Some(new));
         for (allowed, message) in [
             (
                 true,

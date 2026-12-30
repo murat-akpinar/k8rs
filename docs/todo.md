@@ -4196,7 +4196,8 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - First: a failing test; and a list of the rows whose value starts with text from the API
   - Acceptance: a mark that the app wrote colours a row, a character from the API does not
 
-- [ ] The fact `Metrics` under the table keeps the values when a name is long
+- [x] The fact `Metrics` under the table keeps the values when a name is long
+  - Decided 2026-12-30 (main session, the user handed it the decision): (d), it stays; the cut is told by `…` and `d` shows all. No code change.
   - Why: seen on `kind-k8rs`, 2026-12-30, while building the box above: a fact is one line of the box, cut at the width of the terminal, so a metric `cpu` with 50 hidden characters reads `Metrics     cpu\u{200b}\u{200b}…` at 120 columns, with no value and no second metric. It does not take 400 characters: the line holds about 100 at 120 columns, so some 12 hidden characters are enough (worked out from the width, not tried). `Fact` holds one line and the box has room for four facts (`docs/screens.md`, "Row summary"), so no existing mechanism wraps it.
   - Needs the user's decision, one of: (a) the fact counts and points to describe, such as `2 metrics; d shows them`, whenever a name does not fit; (b) the value stands before the name, `<unknown>/50% cpu\u{200b}…`, unlike kubectl; (c) each name is cut in the middle to a fixed length and the value kept; (d) it stays, since the cut is told by `…` and `d` shows all
   - Acceptance: a failing test first, through the drawn box at 80 and 120 columns; `docs/screens.md` says it
@@ -4219,11 +4220,22 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - First: a server dry-run on `kind-k8rs`, whether the API takes such a parent
   - Acceptance: a failing test first, for the fact `Attached to` and the describe row; `docs/screens.md` says it
 
-- [ ] The dialog of going back shows the start of an image name that is too long
+- [x] The dialog of going back shows the start of an image name that is too long
   - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
   - Decided (user, 2026-12-30): the start is kept, the name and the tag
+  - Decided 2026-12-30 (main session, the user handed it the decision), after the start alone made two images that differ in the tag or digest read alike: start and end are shown, the middle cut by one `…`, `registry.example.com/team/…@sha256:bbbb`
   - Also, from the security review of the box above (read in the code, not tried): two images that differ only after the cut at 400 characters show the same text on both sides of `→`
   - Acceptance: a failing test first, through the dialog at 80 columns; `docs/screens.md` says it
+  - Done 2026-12-30: the rows were cut by `fit_start` (`src/ui/undo.rs`), which keeps only the end. The image rows of the dialog are now cut by `fit_middle`: the start, one `…`, and the end, which takes a third of the row; counted in cells, so a name of wide letters fits too. A name that fits its row is whole. The row `The two names differ in a part that is not shown.` appears only when the two rows read alike: the new name, cut to the room of the first row, gives the same text as the old one. That covers a difference in the cut middle and one after the cut at 400 characters. The test `every_container_has_its_image_row` expected the end of a long image (`…xxx:old →`); it now expects start and end (`registry.example.com/xxx…xxx:old →`). Seen on `kind-k8rs` at 120×36 and 80×24 with a throwaway Deployment `lab/longimg` of two revisions (`…payments-ser…ow:1.0.0-bbbb2222 →` / `…payments-serv…row:1.0.0-aaaa1111`), the undo not confirmed, the Deployment deleted after. From the security review: a first letter of joined marks wider than the start of the row pushed the tag off the dialog; `fit_middle` now measures in cells and drops such a start, so the end is always shown. Dropped as not worth doing (no image that can be pulled looks so): a wide letter exactly at the cut that keeps the row about a part not shown away, and a name that is one single letter wider than its row.
+
+- [ ] The test of linear time does not fail on a busy machine
+  - Why: seen 2026-12-30: `k8s::tests::cleaning_parts_that_grow_together_takes_time_in_line_with_their_number` failed once (`6.349989ms grew to 59.779606ms`, `assert_linear` in `src/k8s.rs`) in the run of the stop hook, while a build and two agents were running; it passed 5 times alone and in 4 other full runs the same hour. `src/k8s.rs` was not changed then. A red run blocks a stop or a commit that has nothing to do with it.
+  - First: find out whether the ratio of 9.4 is noise alone (ten rounds of the fastest run) or the function is slower than linear at 10 000 parts
+  - Acceptance: the cause is named; the test fails for a quadratic function and not for a busy machine
+
+- [ ] The key of going back in a pod's popup shows the start of an image name that is too long
+  - Why: read in the code while doing the box above, not tried live: `key_row` (`src/ui/undo.rs`) cuts the image with `fit_start` at 38 characters, so `u go back to revision 1 (…)` keeps the end, as the dialog did. The test `the_key_of_a_popup_names_the_version_and_the_image_when_it_is_known` expects the end.
+  - Acceptance: a failing test first; the row keeps the start and the end, the middle cut by one `…`, as the dialog does (`fit_middle`; decided 2026-12-30, main session); `docs/screens.md` says it
 
 - [x] A describe row says so when it cut a name that stands after other text
   - Why: from the security review of the box above, read in the code and not tried: `told_name` cuts at 400 characters with `…`, but the rows that put text before the name (`container_rows` in `src/describe.rs`, `template_section` and `rule_lines` in `src/describe/workloads.rs`) are cut again by `row` → `bounded`, which adds no mark. An image name near 400 characters can lose its `…` and read as whole, and in the row of a pod the resources after it are gone.

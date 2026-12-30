@@ -14,8 +14,9 @@ const CONTAINER_MAX: usize = 20;
 const NONE: &str = "none";
 const REST: &str = "Everything else in the pod template goes back as well.";
 const OTHERS: &str = "Other settings of the template differ.";
+const HIDDEN: &str = "The two names differ in a part that is not shown.";
 
-// The end stays: that is where two versions of an image differ.
+// The end stays: that is where long names differ.
 pub fn fit_start(text: &str, room: usize) -> String {
     let rows = hard_wrap(text, room, room);
     if rows.len() < 2 {
@@ -37,6 +38,26 @@ pub fn fit_start(text: &str, room: usize) -> String {
     format!("…{}", &text[from..])
 }
 
+fn cells(text: &str) -> usize {
+    let span = Span::raw(text);
+    let parts = span.styled_graphemes(span.style);
+    parts.map(|g| usize::from(g.symbol.cell_width())).sum()
+}
+
+// Start and end stay, the end a third of the room: the registry says which image it is, the tag or
+// the tail of a digest tells two versions apart (decided 2026-12-30).
+fn fit_middle(text: &str, room: usize) -> String {
+    if cells(text) <= room {
+        return text.to_owned();
+    }
+    let end = room / 3;
+    // `hard_wrap` never leaves a row empty: a first letter of joined marks can be wider than the
+    // start, and then the end is all that is shown.
+    let start = hard_wrap(text, room - end, room)[0];
+    let start = Some(start).filter(|start| cells(start) <= room - end);
+    format!("{}{}", start.unwrap_or_default(), fit_start(text, end))
+}
+
 fn image_rows(image: &Image, named: bool) -> Vec<String> {
     let name = match named {
         true => format!("{}: ", fit_text(&image.container, CONTAINER_MAX)),
@@ -49,17 +70,22 @@ fn image_rows(image: &Image, named: bool) -> Vec<String> {
         const BOTH: &str = " in both";
         return vec![format!(
             "{name}{}{BOTH}",
-            fit_start(&old, room - BOTH.len())
+            fit_middle(&old, room - BOTH.len())
         )];
     }
     let row = format!("{name}{old} → {new}");
-    match hard_wrap(&row, ROOM, ROOM).len() {
-        1 => vec![row],
-        _ => vec![
-            format!("{name}{} →", fit_start(&old, room - 2)),
-            fit_start(&new, ROOM),
-        ],
+    if hard_wrap(&row, ROOM, ROOM).len() == 1 {
+        return vec![row];
     }
+    // Compared at the room of the first row: what only the wider second row shows has nothing
+    // beside it to differ from.
+    let first = fit_middle(&old, room - 2);
+    let alike = first == fit_middle(&new, room - 2);
+    let mut rows = vec![format!("{name}{first} →"), fit_middle(&new, ROOM)];
+    if alike {
+        rows.push(HIDDEN.into());
+    }
+    rows
 }
 
 const KEY_IMAGE: usize = 38;
@@ -126,6 +152,7 @@ mod tests {
         };
         assert!(text("1").contains("in both"), "{}", text("1"));
         assert!(!text("2").contains("in both"), "{}", text("2"));
+        assert!(text("2").contains(HIDDEN), "{}", text("2"));
         assert_ne!(back("2"), back("3"), "the check before sending misses it");
     }
 
