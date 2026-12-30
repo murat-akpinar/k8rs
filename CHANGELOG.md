@@ -71,6 +71,7 @@
 - Plan the boxes from the phase 8 closure checks
 - Plan the first boxes of phase 9
 - Plan the boxes from the second reading of phase 8
+- Let one agent implement each box
 
 ### Features
 
