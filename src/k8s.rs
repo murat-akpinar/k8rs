@@ -1943,8 +1943,9 @@ pub(crate) mod tests {
         }
     }
 
-    // Two sizes are compared because a fixed limit fails on a busy machine. Four times the items
-    // take about 4 times as long when linear and 16 when quadratic; the fastest run has least noise.
+    // Two sizes are compared because a fixed limit fails on a busy machine. 16 times the items take
+    // about 16 times as long when linear and 256 when quadratic. The limit is 4 times from both: on
+    // a busy machine each size can have its fastest run on another kind of core, 2.6 times slower.
     // The sizes take turns, so a busy moment slows both, and a noisy result gets more rounds.
     pub(crate) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
         let time = |object| {
@@ -1952,16 +1953,34 @@ pub(crate) mod tests {
             run(object);
             start.elapsed()
         };
-        let objects = (build(2_500), build(10_000));
-        let (mut small, mut large) = (time(&objects.0), time(&objects.1));
-        for round in 2..=10 {
-            small = small.min(time(&objects.0));
-            large = large.min(time(&objects.1));
-            if round >= 3 && large < small * 8 {
+        let objects = (build(625), build(10_000));
+        assert_linear_times(|| (time(&objects.0), time(&objects.1)));
+    }
+
+    fn assert_linear_times(mut round: impl FnMut() -> (Duration, Duration)) {
+        let (mut small, mut large) = round();
+        for n in 2..=10 {
+            let times = round();
+            small = small.min(times.0);
+            large = large.min(times.1);
+            if n >= 3 && large < small * 64 {
                 return;
             }
         }
         panic!("{small:?} grew to {large:?}");
+    }
+
+    // Linear, 2.3 µs an item on the fast core and 6.1 µs on the slow one.
+    #[test]
+    fn assert_linear_accepts_a_large_run_that_only_had_a_slow_core() {
+        assert_linear_times(|| (Duration::from_micros(1_462), Duration::from_micros(60_965)));
+    }
+
+    // 256 times, but the small run only had the slow core.
+    #[test]
+    #[should_panic(expected = "grew to")]
+    fn assert_linear_refuses_quadratic_time() {
+        assert_linear_times(|| (Duration::from_micros(2_600), Duration::from_micros(256_000)));
     }
 
     #[test]

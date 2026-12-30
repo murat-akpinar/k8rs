@@ -381,6 +381,7 @@
 - Wait for a closed port that a starting program still holds
 - Keep starting programs away from the ports of five more tests
 - Catch a forward step that ends before its port is closed every time
+- Keep the check of linear time from failing on a busy machine
 
 ## 0.1.0 — 2026-12-13
 
