@@ -3076,7 +3076,7 @@ Describe of `lab/app-settings`:
 - **`Enter`** opens a popup with the whole message, control characters stripped and cut at 4096 bytes with `…`, plus namespace, last seen, type, reason, object, count and source (`reportingComponent`, else `source.component`). It may cover the sub-tab rows, so a long message has room at 80×24. `Esc` closes it.
 - Denied (403): the shared block under In-table states (`You may not list events in all namespaces`), as the other kinds.
 
-The popup (`Enter`), 80×24. Its lines break at the width, also inside a word. A long value above the message goes on under itself, 11 columns in, so its next line never reads as another field; the message keeps the full width (**added 2026-12-30, user to review**):
+The popup (`Enter`), 80×24. Its lines break at the width, also inside a word. A long value above the message goes on under itself, 11 columns in, so its next line never reads as another field (**added 2026-12-30, user to review**). The message keeps the full width, under a row `Message` of its own: what stands below that row is the message, also a line that looks like a field (user, 2026-12-30):
 
 ```text
  ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
@@ -3093,7 +3093,7 @@ The popup (`Enter`), 80×24. Its lines break at the width, also inside a word. A
 │ │Object     pod/init-crash                                                 │…║
 │ │Count      256                                                            │…║
 │ │From       kubelet                                                        │…█
-│ │                                                                          │…█
+│ │Message                                                                   │…█
 │▶│Back-off restarting failed container init in pod init-crash_lab(054787fc-4│…█
 │ │524-41f6-8543-02cbdc482ea2)                                               │ ▼
 ╰─╰────────────────────────────────────────────────────────────── esc close ─╯─╯

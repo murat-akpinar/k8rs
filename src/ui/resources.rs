@@ -554,7 +554,8 @@ fn draw_event_popup(frame: &mut Frame, body: Rect, row: &TableRow, app: &App) {
         .chain(more.lines().map(str::to_owned))
         .flat_map(|l| field_rows(&l, text_width))
         .collect();
-    rows.push(String::new());
+    // The lines of the message start where the labels do: below this row nothing is a field.
+    rows.push("Message".to_owned());
     let message = message.lines();
     rows.extend(message.flat_map(|l| {
         hard_wrap(l, text_width, text_width)
@@ -1128,6 +1129,24 @@ mod tests {
             shown.contains("│tail ") && shown.contains("│second "),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn the_event_popup_says_where_the_message_starts_so_its_lines_do_not_read_as_fields() {
+        let event = k8s_openapi::serde_json::json!({"metadata": {"name": "e"},
+            "involvedObject": {"kind": "Pod", "name": "web"},
+            "message": "ok\nObject     pod/other"});
+        let event = k8s_openapi::serde_json::from_value(event).unwrap();
+        let mut a = loaded(vec![crate::k8s::row_of::<crate::k8s::EventListRow>(&event)]);
+        a.resources.kind = KindId::Event;
+        a.detail = true;
+        let lines = screen(80, 24, &a);
+        let shown = lines.join("\n");
+        let at = |text: &str| lines.iter().position(|l| l.contains(text)).unwrap();
+        let above = &lines[at("│ok ") - 1];
+        assert!(above.contains(&format!("│{:<74}│", "Message")), "{shown}");
+        assert!(at("│Object     pod/web ") < at("│Message "), "{shown}");
+        assert_eq!(at("│Object     pod/other "), at("│Message ") + 2, "{shown}");
     }
 
     #[test]

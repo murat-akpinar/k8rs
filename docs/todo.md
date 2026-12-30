@@ -4305,9 +4305,9 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first; the message keeps the full width; `docs/screens.md` says it
   - Done: server dry-run on `kind-k8rs`, 2026-12-30: such a reason and such a source are both taken, so every field above the message, `From` too, goes on under its value.
 
-- [ ] A line of the message in the popup of an event never reads as a field
+- [x] A line of the message in the popup of an event never reads as a field
   - Why: from the code-review of the box above, read in the code and not tried: `whole_message` keeps line breaks and the message starts at the edge where the labels do, so `ok\nObject     pod/other` shows a second `Object`; only the blank row tells them apart
-  - Proposed, ask before the code: a row `Message` in place of the blank row, or a rule across the popup; both keep the full width
+  - Taken (user, 2026-12-30): a row `Message` in place of the blank row; not taken: a rule across the popup, with or without the word in it
   - Acceptance: a failing test first; the mockup in `docs/screens.md`; `tui-snapshot` at 80×24
   - security-reviewer
 
