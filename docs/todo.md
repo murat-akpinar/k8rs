@@ -4408,7 +4408,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: `grep -c '026-several-kubeconfigs' docs/PROJECT.md` prints 1; the rule line stands in `.claude/rules/kubernetes.md` (both decided with the plan, see the planning box)
   - No red test: docs only
 
-- [ ] Draw the screens of several kubeconfigs
+- [x] Draw the screens of several kubeconfigs
   - Files: `docs/screens.md` (Context picker, Protected contexts, Header, Keys, "No kubeconfig")
   - Draw at 120×36 and 80×24, with the wording below, and get the user's approval before any UI code
   - Keys, in the picker only: `A` add file, `D` remove file (only on a row of an added file). All 26 small letters are taken by read and write keys; neither capital is bound

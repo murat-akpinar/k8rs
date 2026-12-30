@@ -77,6 +77,7 @@
 - Let the main session write every box itself
 - Plan phase 9
 - Decide how added kubeconfig files work
+- Draw the screens of several kubeconfigs
 
 ### Features
 

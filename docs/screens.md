@@ -12,6 +12,8 @@
 
 **Write dialogs (Phase 6) drawn and approved by the user 2026-12-25** (section "Write dialogs (Phase 6)").
 
+**Several kubeconfigs (Phase 9) drawn and approved by the user 2026-12-30** (section "Context picker: added kubeconfig files").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -141,6 +143,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `b` | sort by restarts, then newest first, then by name again | Pods |
 | `P` | the pods of this object, in the Pods tab; `Esc` goes back | Nodes; Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
+| `A` | add a kubeconfig file | the context picker, unless the list of added files cannot be read |
+| `D` | take the kubeconfig file of the highlighted row off the list; the file itself stays | the context picker, on a row of an added file |
 | `:` | go to a kind, or to Pods or Nodes, by its name | same, once the first load is over |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
@@ -152,14 +156,14 @@ One table for every read key. A key listed under a state works only there, and a
 | `T` | show / hide the time of each line | log view with lines |
 | `S` | time window: all, the last 5m, 15m, 1h, 24h, all again | log view, but not of a container that has not run, a failed read or a deleted pod |
 | `r` | try again: reconnect, resume an ended log stream, check a failed or not-installed kind again | the unreachable state, an ended log stream, a failed or not-installed kind, a report list that is denied, failed or not installed; on every tab while the header says `◌ data incomplete`: a new full list, asked for beside the running watch, which goes on if the list fails; `r try again` is then the first hint of the key line, except where the tab's own hints already name it (Drain safety without its budgets) |
-| `C` | copy the whole `$` command, also what the screen cuts | everywhere `q` quits, the help and dialogs without an input included; text inside a prompt, an input and the box of `:`; nothing while a write runs |
+| `C` | copy the whole `$` command, also what the screen cuts | everywhere `q` quits, the help and dialogs without an input included; text inside a prompt, an input (the path of an added file too) and the box of `:`; nothing while a write runs |
 | `Y` | copy the name of the selected object, without namespace or kind: the highlighted row, or the object of the open view, popup or dialog (a log view: the pod; Events: the event itself) | where `C` works and there is an object; nothing on Overview, a certificate of the kubeconfig, a pile of evicted pods, in the help and in a picker |
-| `?` | help popup, `?` again closes it | everywhere; text inside a prompt and the box of `:` |
-| `q` | quit | everywhere; inside the filter or search prompt and the box of `:` `q` is text and `Esc` leaves first |
+| `?` | help popup, `?` again closes it | everywhere; text inside a prompt, the box of `:` and the box that adds a file |
+| `q` | quit | everywhere; inside the filter or search prompt, the box of `:` and the box that adds a file `q` is text and `Esc` leaves first |
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
-- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `C`, `G`, `N`, `P`, `S`, `T` and `Y`. Nothing else is bound, so a new read key takes a letter outside this list.
-- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
+- **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `A`, `C`, `D`, `G`, `N`, `P`, `S`, `T` and `Y`. Nothing else is bound, so a new read key takes a letter outside this list.
+- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). It also goes into the path of "Add a kubeconfig file", in the same way, up to 400 characters. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
@@ -1488,7 +1492,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 | `In a YAML view` | `Esc` close view · `v` show / hide values, when something is hidden · `/` search, once there is text · `n · N` next / previous match, with a search |
 | Any of these three, with a search | `Esc` clear search / close view: the first `Esc` only clears the search |
 | `In a popup` | `Esc` close popup · `d · y` describe · YAML on a pod or a node; a pod also `l` |
-| `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect |
+| `In a picker` | `Enter` pick the highlighted name · `Esc` close popup; the context picker also `p` protect / unprotect · `A` add a kubeconfig file · `D` take the file off the list, on a row of an added file |
 
 Shown over Pods, which has the most keys of the screens that exist today:
 
@@ -3228,7 +3232,7 @@ Describe view entered from Resources (`d` or `Enter` on `web` in Deployments), 1
 
 ### Context picker (`x`)
 
-A centred `List` popup that shows names only, with the current one marked `current`. The names are sorted, as `kubectl config get-contexts` prints them; the picker opens on the current one. A name with control characters or over the length cap is drawn cleaned or cut with `…`, and a name with nothing printable is drawn as `(unprintable name)`; the name `Enter` picks is always the raw one. While the names are being read only `Esc`, `q` and Ctrl+C work. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged. Protected contexts and the key `p` are in "Write dialogs".
+A centred `List` popup that shows names only, with the current one marked `current`. The names are sorted, as `kubectl config get-contexts` prints them; the picker opens on the current one. A name with control characters or over the length cap is drawn cleaned or cut with `…`, and a name with nothing printable is drawn as `(unprintable name)`; the name `Enter` picks is always the raw one. While the names are being read only `Esc`, `q` and Ctrl+C work. `Enter` switches this k8rs session to the highlighted context: every watch is dropped and the screen reloads from the new cluster, with `◌ loading` in the header until the first list arrives. It never writes the kubeconfig file, so `kubectl config current-context` is unchanged. Protected contexts and the key `p` are in "Write dialogs"; the keys `A` and `D` are in "Context picker: added kubeconfig files".
 
 Context picker (`x`) over Resources, 120×36:
 
@@ -3253,7 +3257,7 @@ Context picker (`x`) over Resources, 120×36:
 │                                    │▶ kind-k8rs   current                       │                                    │
 │                                    │  kind-test                                 │                                    │
 │                                    │                                            │                                    │
-│                                    ╰─────────────────── ⏎ pick  p protect  esc ─╯                                    │
+│                                    ╰─────── ⏎ pick  p protect  A add file  esc ─╯                                    │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -3268,7 +3272,7 @@ Context picker (`x`) over Resources, 120×36:
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl config get-contexts                                                                           kubectl parity
-  j/k move   ⏎ pick   p protect   esc close   ? help   q quit
+  j/k move   ⏎ pick   p protect   A add file   esc close   ? help   q quit
 ```
 
 Context picker (`x`) over Resources, 80×24:
@@ -3288,7 +3292,7 @@ Context picker (`x`) over Resources, 80×24:
 │                │▶ kind-k8rs   current                       │                │
 │                │  kind-test                                 │                │
 │                │                                            │                │
-│                ╰─────────────────── ⏎ pick  p protect  esc ─╯                │
+│                ╰─────── ⏎ pick  p protect  A add file  esc ─╯                │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -3297,7 +3301,7 @@ Context picker (`x`) over Resources, 80×24:
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl config get-contexts                                   kubectl parity
-  j/k move  ⏎ pick  p protect  esc close  ? help  q quit
+  j/k move  ⏎ pick  p protect  A add file  esc close  ? help  q quit
 ```
 
 ### Context picker: two files that use the same name
@@ -3317,7 +3321,7 @@ A context whose cluster or user comes from another file (`user "admin"` for a us
 │  ! This context is from ~/b.yaml, but its cluster "kubernetes" is    │
 │    taken from ~/a.yaml. kubectl does the same.                       │
 │                                                                      │
-╰───────────────────────────────────────────── ⏎ pick  p protect  esc ─╯
+╰───────────────────────────────── ⏎ pick  p protect  A add file  esc ─╯
 ```
 
 A context name that two files define differently, or with the same words but another cluster or user behind them:
@@ -3331,12 +3335,336 @@ A context name that two files define differently, or with the same words but ano
 │  ! Context "prod" is in ~/a.yaml and ~/b.yaml. The one in ~/a.yaml   │
 │    is used.                                                          │
 │                                                                      │
-╰───────────────────────────────────────────── ⏎ pick  p protect  esc ─╯
+╰───────────────────────────────── ⏎ pick  p protect  A add file  esc ─╯
 ```
 
 - While k8rs is on such a context the header shows `name clash` on every tab, and writes are off. Nothing in k8rs turns them on: rename the entry, or start with one file. Any difference counts, `extensions` too.
 - A context that is current, protected and clashing has all three marks: `prod-eu   current · protected · ! name clash` (user, 2026-12-25).
 - A warning names the entry and the files, never anything else of the kubeconfig. A path over 60 characters loses its start (`…`), not its file name. A warning that does not fit the height ends with `…`.
+
+### Context picker: added kubeconfig files
+
+For decision 026. The contexts of `$KUBECONFIG` (or `~/.kube/config`) come first, as before. After them come the added files, sorted by path, each with its contexts by name. The box is 72 wide as soon as there is an added file. Such a row has the path after the name, muted, then the words of any other row. All contexts of an added file start protected.
+
+Over Pods, 120×36:
+
+```text
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 3 ───────────────────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE NAME                READY STATUS           RESTARTS AGE                                                    │
+│▶demo      api                 0/1   CrashLoopBackOff 0        5m                                                     │
+│ demo      web-b695798d4-4jqz9 1/1   Running          0        5m                                                     │
+│ shop      worker              0/1   Pending          0        5m                                                     │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                       ╭─ Context ────────────────────────────────────────────────────────────╮                       │
+│                       │                                                                      │                       │
+│                       │  kind-k8rs   current                                                 │                       │
+│                       │  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │                       │
+│                       │▶ kubernetes-admin@kubernetes   ~/clusters/izmir.yaml · protected     │                       │
+│                       │  ~/clusters/old.yaml   cannot be read                                │                       │
+│                       │                                                                      │                       │
+│                       ╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯                       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts                                 kubectl parity
+  j/k move   ⏎ pick   p unprotect   A add file   D remove file   esc close   ? help   q quit
+```
+
+80×24:
+
+```text
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 3 ──────────────────────────────────────────────────╮
+│ NAMESPACE NAME                READY STATUS           RESTARTS AGE            │
+│▶demo      api                 0/1   CrashLoopBackOff 0        5m             │
+│ demo      web-b695798d4-4jqz9 1/1   Running          0        5m             │
+│ shop      worker              0/1   Pending          0        5m             │
+│   ╭─ Context ────────────────────────────────────────────────────────────╮   │
+│   │                                                                      │   │
+│   │  kind-k8rs   current                                                 │   │
+│   │  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │   │
+│   │▶ kubernetes-admin@kubernetes   ~/clusters/izmir.yaml · protected     │   │
+│   │  ~/clusters/old.yaml   cannot be read                                │   │
+│   │                                                                      │   │
+│   ╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts
+  j/k move  ⏎ pick  p unprotect  A add file  D remove file  ? help  q quit
+```
+
+- **A row that is too long:** the words at its end stay whole. The path loses its start first, down to 16 cells; then the end of the name is cut. The `$` line has both whole.
+- **The `$` line** follows the highlighted row: on a row without a file it is `kubectl config get-contexts`.
+- **`p`** works as in "Protected contexts", for this name in this file only.
+- **`D`** asks nothing, because the file is not touched. The row is gone and the status line says `✓ Forgot ~/clusters/izmir.yaml. The file is still there.`
+- **`A`** is not offered while the list of added files cannot be read.
+- `$KUBECONFIG` that cannot be read is a `×` line under the list; the added files are listed all the same.
+
+**Under the list, for the highlighted row.** The box is as high as its longest text needs, as with a name clash. A file that cannot be read is one row, on which `Enter` and `p` do nothing:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  kind-k8rs   current                                                 │
+│  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │
+│  kubernetes-admin@kubernetes   ~/clusters/izmir.yaml · protected     │
+│▶ ~/clusters/old.yaml   cannot be read                                │
+│                                                                      │
+│  × ~/clusters/old.yaml is not there.                                 │
+│                                                                      │
+╰───────────────────────────────────── A add file  D remove file  esc ─╯
+```
+
+The other reasons: `could not be read (permission denied)`, `is not a regular file`, `is larger than 4 MiB`, `is not valid YAML`, `gave no answer in 2 s`, `has no contexts`; `is not a path that k8rs can use` for a bad line of the list.
+
+A file that other users can read:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  kind-k8rs   current                                                 │
+│  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │
+│▶ kubernetes-admin@kubernetes   ~/clusters/izmir.yaml · protected     │
+│  ~/clusters/old.yaml   cannot be read                                │
+│                                                                      │
+│  ! Other users of this computer can read ~/clusters/izmir.yaml.      │
+│    chmod 600 closes it.                                              │
+│                                                                      │
+╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
+```
+
+`p` on a name that is marked itself. This line and the next one go away with the next key:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  prod   protected                                                    │
+│▶ prod   ~/clusters/izmir.yaml · protected                            │
+│                                                                      │
+│  × prod is protected by its name, in every file. Take that off on    │
+│    the prod without a file, or in ~/.config/k8rs/marked-contexts.    │
+│                                                                      │
+╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
+```
+
+`D` on the file of the connected context. This row also shows how a long one is cut:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  kind-k8rs                                                           │
+│  kubernetes-admin@kubernetes   ~/clusters/ankara.yaml · protected    │
+│▶ kubernetes-admin@kubernetes   …ters/izmir.yaml · current · protected│
+│  ~/clusters/old.yaml   cannot be read                                │
+│                                                                      │
+│  × k8rs is connected through this file. Pick a context of another    │
+│    file first.                                                       │
+│                                                                      │
+╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
+```
+
+**Under the list, for every row:**
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│▶ kind-k8rs   current                                                 │
+│  kind-test                                                           │
+│                                                                      │
+│  × ~/.config/k8rs/kubeconfigs could not be read (permission          │
+│    denied), so no added file is listed.                              │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ pick  p protect  esc ─╯
+```
+
+- `! Only the first 50 files of ~/.config/k8rs/kubeconfigs are read.`
+- After `D`, when the list cannot be written: `× ~/.config/k8rs/kubeconfigs could not be written (permission denied), so nothing changed.`
+
+**Adding a file (`A`)**, 120×36:
+
+```text
+ ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 3 ───────────────────────────────────────────────────────────────── / filter · n namespace ─╮
+│ NAMESPACE NAME                READY STATUS           RESTARTS AGE                                                    │
+│▶demo      api                 0/1   CrashLoopBackOff 0        5m                                                     │
+│ demo      web-b695798d4-4jqz9 1/1   Running          0        5m                                                     │
+│ shop      worker              0/1   Pending          0        5m                                                     │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                       ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮                       │
+│                       │                                                                      │                       │
+│                       │  k8rs remembers only the path and reads the file each time. The file │                       │
+│                       │  stays as it is. Its contexts start protected.                       │                       │
+│                       │                                                                      │                       │
+│                       │  File     ~/clusters/izmir.yaml▏                                     │                       │
+│                       │                                                                      │                       │
+│                       ╰───────────────────────────────────────────────── ⏎ add   esc cancel ─╯                       │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config get-contexts                                                                           kubectl parity
+  ⏎ add   esc cancel
+```
+
+80×24:
+
+```text
+ ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
+  1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ Pods · all namespaces · 3 ──────────────────────────────────────────────────╮
+│ NAMESPACE NAME                READY STATUS           RESTARTS AGE            │
+│▶demo      api                 0/1   CrashLoopBackOff 0        5m             │
+│ demo      web-b695798d4-4jqz9 1/1   Running          0        5m             │
+│ shop      worker              0/1   Pending          0        5m             │
+│   ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮   │
+│   │                                                                      │   │
+│   │  k8rs remembers only the path and reads the file each time. The file │   │
+│   │  stays as it is. Its contexts start protected.                       │   │
+│   │                                                                      │   │
+│   │  File     ~/clusters/izmir.yaml▏                                     │   │
+│   │                                                                      │   │
+│   ╰───────────────────────────────────────────────── ⏎ add   esc cancel ─╯   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config get-contexts                                   kubectl parity
+  ⏎ add  esc cancel
+```
+
+A refusal stands under the path, and the text stays for editing:
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      │
+│  k8rs remembers only the path and reads the file each time. The file │
+│  stays as it is. Its contexts start protected.                       │
+│                                                                      │
+│  File     clusters/izmir.yaml▏                                       │
+│                                                                      │
+│  × Type the whole path, starting with / or ~/.                       │
+│                                                                      │
+╰───────────────────────────────────────────────── ⏎ add   esc cancel ─╯
+```
+
+The other refusals: `The path has a character that cannot be seen.` · `The path is longer than 400 characters.` · `k8rs reads this file already.` · `50 files are the most k8rs remembers.` · `~/clusters/old.yaml is not there.` and the other reasons of a file above · `~/.config/k8rs/kubeconfigs could not be written (permission denied), so the file was not added.`, or the same with `unprotected-contexts`.
+
+While the file is read, and `◌ Saving…` in the same place while the list is written (then no key but Ctrl+C works, and the border names none):
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      │
+│  k8rs remembers only the path and reads the file each time. The file │
+│  stays as it is. Its contexts start protected.                       │
+│                                                                      │
+│  File     ~/clusters/izmir.yaml                                      │
+│                                                                      │
+│  ◌ Reading the file…                                                 │
+│                                                                      │
+╰───────────────────────────────────────────────────────── esc cancel ─╯
+```
+
+When the file names a login program, once, before it is added. At most 5 programs, then `+2 more`; never their arguments or environment:
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      │
+│  This file names programs that log in to its clusters:               │
+│    aws                                                               │
+│    /home/me/clusters/bin/get-token                                   │
+│                                                                      │
+│  k8rs starts one when you switch to a context that needs it, as      │
+│  kubectl does. Add the file only if you trust it.                    │
+│                                                                      │
+╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
+```
+
+- Inside the box every letter is text. A paste goes into the path and never counts as `Enter`. A path longer than its row goes on in the next one; the last 3 rows are shown.
+- `Esc` goes back to the picker, and nothing is written. After adding, the picker stands on the first context of the new file.
+
+**While k8rs is on such a context**, its name has the last two parts of the path before it, so a cut leaves what tells two files apart. Writes off, writes on, `--read-only` (the whole row is red):
+
+```text
+ ⬢ k8rs │ kubernetes v1.37.0   clusters/izmir.yaml · kubernetes-admin@kubernetes   PROTECTED · writes off   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0    clusters/izmir.yaml · kubernetes-admin@kubernetes   PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ kubernetes v1.37.0    clusters/izmir.yaml · kubernetes-admin@kubernetes   PROTECTED · read-only   ● connected
+ ⬢ k8rs │ v1.37.0   clusters/izmir.yaml …  PROTECTED · writes off   ● connected
+ ⬢ k8rs │ v1.37.0   clusters/izmir.yaml ·…  PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ v1.37.0   clusters/izmir.yaml ·…  PROTECTED · read-only   ● connected
+```
+
+The row `Context` of the Cluster block on Overview has the same name, cut at its end: `clusters/izmir.yaml · kubernetes-admi…` at 120 columns, `clusters/izmir.yaml · …` at 80. So have the blocks of an unreachable server and an expired login: `for context clusters/izmir.yaml · kubernetes-admin@kubernet…`
+
+The `$` line names the file and the context right after `kubectl`: `kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get pods -A`. It is cut on the right as before, and `C` copies all of it. The login sentence has the same two: `Login needed. Run "kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get ns" in another terminal, then press r.`
+
+**Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long, its start is cut. The two prompts for a name have a row `File` instead, because the name alone is typed:
+
+```text
+╭─ Writes are off · kubernetes-admin@kubernetes ───────────────────────╮
+│                                                                      │
+│  This context is protected, so k8rs only reads here.                 │
+│  Type its name to turn writes on until you leave it.                 │
+│                                                                      │
+│  Context  kubernetes-admin@kubernetes                                │
+│  File     ~/clusters/izmir.yaml                                      │
+│  Name     kubernetes-ad▏                                             │
+│                                                                      │
+╰────────────────────────────────────────────────── esc keep them off ─╯
+```
+
+```text
+╭─ Remove the protection · kubernetes-admin@kubernetes ────────────────╮
+│                                                                      │
+│  k8rs will be able to change this cluster again, now and after every │
+│  start.                                                              │
+│                                                                      │
+│  Context  kubernetes-admin@kubernetes                                │
+│  File     ~/clusters/izmir.yaml                                      │
+│  Name     kubernetes-admin@kubernetes▏                               │
+│                                                                      │
+╰───────────────────────────────────────────── ⏎ remove   esc keep it ─╯
+```
 
 ## Logs, describe and YAML (Pods, Problems, Nodes)
 
@@ -5805,6 +6133,7 @@ a protected context with a name clash, alone and with --read-only (the whole row
 
 - **Protected** is the word on screen for a marked context. The whole header row is drawn in the error role with colours swapped, so no new palette role is needed, and the word is there without colour too.
 - When the row is too narrow, the cluster URL goes first, then the forwards become a number (`⇄ 2`), then the label stands one cell closer to what follows it, then a long context name is cut with `…`, then the namespace; when fewer than 4 characters of the namespace would be left, the Kubernetes version goes instead (user, 2026-12-25). If that is not enough either, the context name is cut further. The words about writes and the connection state always stay. In the red row of a protected context the label has the colours of the row.
+- **A context of an added file** has the last two parts of the path before its name; see "Context picker: added kubeconfig files".
 - **Forwards** are named `⇄ namespace/pod:local port`, two spaces apart, as many as fit, then `+2`.
 
 ### Protected contexts (production guard)
@@ -5818,7 +6147,7 @@ In the context picker `p` protects the highlighted context, at once and without 
 │  kind-test                                 │
 │  prod-eu   protected                       │
 │                                            │
-╰─────────────────── ⏎ pick  p protect  esc ─╯
+╰─────── ⏎ pick  p protect  A add file  esc ─╯
 ```
 
 The word `protected` is in the error role, like the header (user, 2026-12-25). On a protected context the border says `p unprotect`. When the marks file cannot be read, `p` is not offered. When it cannot be written, the same place says so and nothing changes: `× ~/.config/k8rs/marked-contexts could not be written (permission denied), so nothing changed.` It stays there until the next change of a mark. The box is 46 columns wide, or 72 when a name with its marks, a message or a name clash needs more:
@@ -5833,7 +6162,7 @@ The word `protected` is in the error role, like the header (user, 2026-12-25). O
 │  × ~/.config/k8rs/marked-contexts could not be read (permission      │
 │    denied), so every context counts as protected.                    │
 │                                                                      │
-╰──────────────────────────────────────────────────────── ⏎ pick  esc ─╯
+╰──────────────────────────────────────────── ⏎ pick  A add file  esc ─╯
 ```
 
 **Turning writes on** has no key of its own. Any write key in a protected context asks for the name:
@@ -6188,9 +6517,33 @@ k8rs: context "prod" is not in ~/.kube/config
   Check yourself:  kubectl config get-contexts
 ```
 
+When there are added files, but none of them can be used, one more line says why. When the list itself cannot be read, that line says so:
+
+```text
+$ k8rs
+k8rs: no kubeconfig found
+
+  Looked in: $KUBECONFIG (not set), ~/.kube/config (missing)
+  Added files: ~/clusters/old.yaml (is not there), ~/clusters/new.yaml (is not valid YAML)
+  (without access to the list it reads: Added files: ~/.config/k8rs/kubeconfigs could not be read (permission denied))
+  k8rs needs a kubeconfig to know which cluster to read.
+
+  For the local test cluster:  kind create cluster --name k8rs
+  Check yourself:              kubectl config current-context
+```
+
+A context that is gone from an added file is not a startup error: the block `Something went wrong talking to the cluster` says it in place of the tab body.
+
+```text
+context "prod" is not in ~/clusters/izmir.yaml
+
+  Contexts there: dev, test
+  Check yourself:  kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts
+```
+
 ### Terminal too small
 
-Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.
+Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward, the path of a kubeconfig file) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.
 
 ```text
 
