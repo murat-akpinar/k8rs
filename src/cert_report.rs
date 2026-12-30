@@ -546,6 +546,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_request_name_never_ends_as_if_nothing_were_hidden() {
+        let name = "x".repeat(400) + "\u{200b}";
+        let row = csr_rows(&[csr(&name, CLIENT_SIGNER, json!({}))]).remove(0);
+        let want = format!("CSR · {}…", "x".repeat(399));
+        assert_eq!(CertRow::Csr(row).title(), want);
+    }
+
+    #[test]
     fn api_text_is_stripped_and_cut() {
         let mut long = csr(&"n\u{1b}".repeat(9000), &"s\u{1b}".repeat(9000), json!({}));
         long.spec.username = Some("u\u{1b}".repeat(9000));

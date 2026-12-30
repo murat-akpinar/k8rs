@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use k8s_openapi::jiff::Timestamp;
 
-use crate::k8s::{bounded, cut_line, hides_something};
+use crate::k8s::{MAX_ERROR_CHARS, cut_line, hides_something, strip_control};
 use crate::theme::{create_user_dir, user_dir};
+use crate::ui::fit_text;
 
 // --- START FEATURE: audit-log ---
 // Every write attempt leaves one line, and a write whose line cannot be written is refused
@@ -76,7 +77,7 @@ pub fn name_on_screen(name: &str) -> String {
 
 // For a sentence or a fact: every name that the API server takes with nearly any character.
 pub fn told_name(raw: &str) -> String {
-    bounded(&name_on_screen(raw))
+    fit_text(&strip_control(&name_on_screen(raw)), MAX_ERROR_CHARS)
 }
 
 pub fn audit_path(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {

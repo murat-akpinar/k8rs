@@ -318,6 +318,7 @@
 - Write out hidden characters in the names of roles and in their rules
 - Write out hidden characters in the rules of roles and in pull secrets
 - Mark the cut of a long role name in the box of a binding
+- Mark the cut of a long name in the title of a box
 
 ### Maintenance
 

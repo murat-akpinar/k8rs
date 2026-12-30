@@ -4129,10 +4129,17 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: a failing test first: the fact of such a role ends in `…`; an ordinary role stays as it is
   - security-reviewer
 
-- [ ] The title of the summary box is cut with a mark
-  - Why: `row_of` (`src/k8s/kinds.rs`) builds `told` with `told_name`, which cuts at 400 characters without `…`, so the title of a role of 392 `x` and `\u{200b}` ends as if nothing were hidden. The API server takes such a name (server dry-run on `kind-k8rs`, 2026-12-30). Seen only on a terminal of about 400 columns or more; a narrower one adds the mark. Found by the security review of the box above.
-  - Uses: `fit_text` where `told` is built, as `node_label` in `src/ops.rs` does
+- [x] The title of the summary box is cut with a mark
+  - Why: `row_of` (`src/k8s/kinds.rs`) builds `told` with `told_name`, which cuts at 400 characters without `…`, so the title of a role of 400 `x` and `\u{200b}` ends as if nothing were hidden (from 393 `x` on the `\u{200b}` is cut open). The API server takes such a name (server dry-run on `kind-k8rs`, 2026-12-30). Seen only on a terminal of about 400 columns or more; a narrower one adds the mark. Found by the security review of the box above.
+  - Uses: `fit_text` in `told_name` (`src/audit.rs`) itself, not only in `row_of`: the title of a CSR and of a write dialog had the same cut
   - Acceptance: a failing test first: the title of such a row ends in `…`; an ordinary name stays as it is
+  - security-reviewer
+
+- [ ] Every sentence and fact of a box is cut with a mark
+  - Why: `sentence` (`src/k8s/summary.rs`), which `fact` uses too, cuts at 400 characters with `bounded`, without `…`, and takes away a `…` that `told_name` put there. A budget of 396 `x` and `\u{200b}` in `lab` gives the fact `Budgets` of Drain safety as `lab/` and 396 `x`; a requester of 378 `x` and `\u{200b}` ends `Waiting for approval: …` in `x`. Seen only where the text has about 400 columns. Found by the security review of the box above, read in the code. The next box needs it: `Deployment/` before a told name is cut the same way.
+  - Uses: `fit_text` in `sentence`, as `told_name` (`src/audit.rs`) does. The same cut in the cells NAME and ROLE of a table (`role_text`, `src/k8s/access.rs`): fix it here or say why not
+  - Also `budgets_in_the_way` (`src/drain.rs`), which cuts `lab/<budget>` with `bounded`; the drain dialog adds its own mark first, so it does not show today
+  - Acceptance: a failing test first: such a sentence and such a fact end in `…`; a text of 400 characters or fewer stays as it is
   - security-reviewer
 
 - [ ] The target of an HPA and the volume of a claim are told with what they hide

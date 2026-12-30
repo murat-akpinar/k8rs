@@ -548,6 +548,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_title_never_ends_as_if_nothing_were_hidden() {
+        let title = |name: &str| row_of::<ConfigMapRow>(&config_map("lab", name, &[])).title();
+        let x = |count: usize| "x".repeat(count);
+        assert_eq!(
+            title(&(x(392) + "\u{200b}")),
+            format!(r"lab/{}\u{{200b}}", x(392))
+        );
+        assert_eq!(
+            title(&(x(393) + "\u{200b}")),
+            format!(r"lab/{}\u{{200…", x(393))
+        );
+        assert_eq!(title(&(x(400) + "\u{200b}")), format!("lab/{}…", x(399)));
+        assert_eq!(title(&x(400)), format!("lab/{}", x(400)));
+        assert_eq!(title("app"), "lab/app");
+    }
+
+    #[test]
     fn table_row_carries_identity_age_source_and_every_cell_but_age() {
         let row = table_row(&ConfigMapRow::from_obj(&config_map(
             "lab",
