@@ -4485,7 +4485,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
   - Acceptance: nothing else changes for a context without a file; existing tests change only where a type needs it
   - security-reviewer
 
-- [ ] A command for a context of an added file names the file and the context
+- [x] A command for a context of an added file names the file and the context
   - Files: `src/k8s/command.rs`, `src/k8s/setup.rs`, `src/app/contexts.rs`, `src/app/login.rs`, `src/ui.rs`, `src/ops.rs`, `docs/MAP.md`
   - Uses: `ContextId`, `App::context_id`; `ShellCommand::word` for the quoting, `is_ambiguous`, `escape_hidden`
   - Produces, `src/k8s/command.rs`: `ShellCommand::to_cluster(&self, flags: &Self) -> Self`, which puts the flags after every `kubectl` of the command. `then` notes where a `kubectl` stands in fixed text, `join` moves these places, `word` never adds one. Never search the finished text: a pod may be called `kubectl`, and a filter `x kubectl $(y)` would be opened out of its quotes
@@ -4554,6 +4554,7 @@ Test files for the live checks of this phase. Never `cat` them; remove them by n
     - a certificate path in the file is resolved beside the file
     - the server in the file is changed between two calls of `read_target`: the second target has the new one
     - the certificates of such a target are those of its file, while the own kubeconfig has others (`tests/fixtures/cert.pem` on one side only)
+    - a context with an empty name in an added file is refused with a reason: kubectl takes `--context ''` for none, so the command in the audit log would go to the current-context of the file (security review of the box on the flags, 2026-12-30)
     - a context that is gone from `/tmp/a b/c.yaml`: the message has `kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts`
   - Acceptance: a context without a file connects as before; the older tests of `setup.rs` keep their expectations
   - security-reviewer

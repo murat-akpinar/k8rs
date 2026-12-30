@@ -23,8 +23,6 @@ const MARK_JOIN: &str = " · ";
 const PROTECTED: &str = "protected";
 const CLASH: &str = "! name clash";
 
-pub const COMMAND: &str = "kubectl config get-contexts";
-
 const NO_KEY: &str = "";
 
 // What `p` does on the highlighted context; not offered while the marks cannot be read.

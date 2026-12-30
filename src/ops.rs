@@ -39,7 +39,7 @@ use crate::follow::rollout;
 use crate::forward::{Forward, Trouble, Tunnel};
 use crate::k8s::{
     API_TIMEOUT, ApiFailure, ContextId, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned,
-    named_command, slim, slim_pdb, within,
+    cut_text, named_command, slim, slim_pdb, within,
 };
 use crate::owner::{
     Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, REPLICA_SETS, ReplicaSets, not_allowed_or,
@@ -1319,6 +1319,20 @@ impl Ops {
         within(API_TIMEOUT, call).await.map(|_| ())
     }
 
+    // The flags stand before the verb and a column is cut at its end, so a long name is shortened
+    // here: what was done must stay. The column of the context has the name itself.
+    fn told_command(&self, op: &Op) -> String {
+        let told = escape_hidden(&self.context.name);
+        let short = cut_text(&told);
+        let name = match short == told {
+            true => self.context.name.clone(),
+            false => short,
+        };
+        let file = self.context.file.clone();
+        let flags = ContextId { file, name }.flags();
+        escape_hidden(op.kubectl().to_cluster(&flags).as_ref())
+    }
+
     fn record(&self, op: &Op, outcome: &str) -> Result<()> {
         let object = op.object();
         // Doubled, so that a name with a backslash cannot pass for an escaped one.
@@ -1329,7 +1343,7 @@ impl Ops {
             namespace: object.namespace.map(name),
             kind: object.kind().into(),
             name: name(object.name),
-            kubectl: escape_hidden(op.kubectl().as_ref()),
+            kubectl: self.told_command(op),
             about: op.about(),
             outcome: outcome.replace('\n', " "),
         };
@@ -2339,6 +2353,62 @@ pub mod tests {
         assert!(text.contains(
             "\tkind-k8rs\tlab\tDeployment\tweb\tkubectl rollout restart deployment web -n lab\t"
         ));
+        clean(&path);
+    }
+
+    #[test]
+    fn the_audit_line_of_an_added_file_has_the_flags_that_reach_it() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub(200, WEB);
+        let path = scratch("added-file");
+        let mut ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        for (name, column, flag) in [
+            ("a; b", "a; b", "'a; b'"),
+            ("de\u{200b}v", r"de\u{200b}v", r"'de\u{200b}v'"),
+        ] {
+            ops.context = ContextId {
+                file: Some("/srv/izmir.yaml".into()),
+                name: name.into(),
+            };
+            ops.cancel(&op()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let want = format!(
+                "\t{column}\tlab\tDeployment\tweb\tkubectl --kubeconfig /srv/izmir.yaml \
+                 --context {flag} rollout restart deployment web -n lab\t"
+            );
+            assert!(text.contains(&want), "{text}");
+        }
+        clean(&path);
+    }
+
+    #[test]
+    fn a_long_context_name_leaves_the_write_in_the_audit_line() {
+        let runtime = Runtime::new().unwrap();
+        let (url, _requests) = stub(200, WEB);
+        let path = scratch("long-context");
+        let mut ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+        for name in [
+            "c".repeat(5000),
+            format!("{}prod", "\u{200b}".repeat(520)),
+            "'".repeat(5000),
+        ] {
+            ops.context = ContextId {
+                file: Some("/srv/izmir.yaml".into()),
+                name,
+            };
+            ops.cancel(&op()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = text.lines().last().unwrap();
+            let command = line.split('\t').nth(5).unwrap();
+            assert!(
+                command.starts_with("kubectl --kubeconfig /srv/izmir.yaml --context "),
+                "{command}"
+            );
+            assert!(
+                command.ends_with("…' rollout restart deployment web -n lab"),
+                "{command}"
+            );
+        }
         clean(&path);
     }
 

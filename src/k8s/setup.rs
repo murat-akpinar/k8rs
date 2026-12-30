@@ -6,7 +6,7 @@ use anyhow::Context;
 use kube::config::Kubeconfig;
 
 use super::clashes::{Clashes, KubeFile, name_clashes};
-use super::{bounded, strip_control};
+use super::{ShellCommand, bounded, strip_control};
 
 // Failures before the TUI starts: there is nothing to draw yet, so they go to stderr (exit 1).
 pub enum SetupError {
@@ -62,6 +62,25 @@ impl ContextId {
             None => name,
         }
     }
+
+    // What takes a pasted command to this context. Raw, and the path absolute: a quoted `~` is not
+    // expanded.
+    pub fn flags(&self) -> ShellCommand {
+        let Some(file) = &self.file else {
+            return ShellCommand::default();
+        };
+        file_flag(file).then(" --context").word(&self.name)
+    }
+}
+
+fn file_flag(file: &Path) -> ShellCommand {
+    ShellCommand::from(" --kubeconfig").word(&file.display().to_string())
+}
+
+// The contexts of an added file, or of the user's own kubeconfig.
+pub fn contexts_command(file: Option<&Path>) -> ShellCommand {
+    let flag = file.map(file_flag).unwrap_or_default();
+    ShellCommand::from("kubectl config get-contexts").to_cluster(&flag)
 }
 
 // `clusters/izmir.yaml`: many files are called `config`, and only the directory tells them apart.
@@ -222,6 +241,33 @@ mod tests {
         let hidden = of("/a\x1b[2J/b\nc", "d\x1bev");
         assert_eq!(hidden.label(), "a[2J/bc · dev");
         assert_eq!(ContextId::from("d\x1bev").label(), "dev");
+    }
+
+    #[test]
+    fn a_shell_reads_the_flags_of_an_added_file_as_four_words() {
+        let id = ContextId {
+            file: Some("/tmp/a b/it's $(x).yaml".into()),
+            name: "a; rm b".into(),
+        };
+        let script = format!(r#"printf '%s\n' {}"#, id.flags());
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "--kubeconfig\n/tmp/a b/it's $(x).yaml\n--context\na; rm b\n"
+        );
+        assert_eq!(ContextId::from("a; rm b").flags(), "");
+    }
+
+    #[test]
+    fn the_command_for_the_contexts_names_an_added_file() {
+        assert_eq!(contexts_command(None), "kubectl config get-contexts");
+        assert_eq!(
+            contexts_command(Some(Path::new("/a b/c.yaml"))),
+            "kubectl --kubeconfig '/a b/c.yaml' config get-contexts"
+        );
     }
 
     #[test]

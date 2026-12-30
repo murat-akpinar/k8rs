@@ -1,4 +1,4 @@
-use super::App;
+use super::{App, aim};
 use crate::describe::wrap;
 use crate::k8s::ShellCommand;
 
@@ -21,7 +21,11 @@ pub fn login_text(app: &App) -> String {
     if app.login_wait {
         return "Waiting for the login program…".into();
     }
-    let command = ShellCommand::from("kubectl get ns --context").word(&app.context);
+    // `App.context` is the label, which is a name only without a file.
+    let command = match app.kubeconfig {
+        Some(_) => aim(app, "kubectl get ns".into()),
+        None => ShellCommand::from("kubectl get ns --context").word(&app.context),
+    };
     format!("Login needed. Run \"{command}\" in another terminal, then press r.")
 }
 
@@ -183,6 +187,21 @@ mod tests {
         let mut a = ran_out();
         a.context = "a; rm b".into();
         assert!(login_text(&a).contains("--context 'a; rm b'\" in"));
+    }
+
+    #[test]
+    fn the_login_of_an_added_file_names_the_file_and_the_raw_name() {
+        let mut a = ran_out();
+        let id = crate::k8s::ContextId {
+            file: Some("/srv/a b/izmir.yaml".into()),
+            name: "a; rm b".into(),
+        };
+        (a.context, a.raw_context, a.kubeconfig) = (id.label(), id.name, id.file);
+        assert_eq!(
+            login_text(&a),
+            "Login needed. Run \"kubectl --kubeconfig '/srv/a b/izmir.yaml' --context 'a; rm b' \
+             get ns\" in another terminal, then press r."
+        );
     }
 
     #[test]

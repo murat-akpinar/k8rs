@@ -6,7 +6,9 @@ use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
-use crate::k8s::{Clashes, ContextId, bounded, path_end, tilde};
+use crate::k8s::{
+    Clashes, ContextId, ShellCommand, bounded, contexts_command, is_ambiguous, path_end, tilde,
+};
 
 const UNPRINTABLE: &str = "(unprintable name)";
 
@@ -44,6 +46,20 @@ pub fn place_name(id: &ContextId) -> String {
             format!("{name} · {}", path_end(&tilde(file, home.as_deref())))
         }
         None => name,
+    }
+}
+
+// The command with what takes it to the open context, when that is one of an added file. A name that
+// could be read as another one goes into no command: the list of the file shows them all. Nor does
+// an empty one, which kubectl takes for none.
+pub fn aim(app: &App, command: ShellCommand) -> ShellCommand {
+    match &app.kubeconfig {
+        Some(_) if command.as_ref().is_empty() => command,
+        Some(file) if app.raw_context.is_empty() || is_ambiguous(&app.raw_context) => {
+            contexts_command(Some(file))
+        }
+        Some(_) => command.to_cluster(&app.context_id().flags()),
+        None => command,
     }
 }
 

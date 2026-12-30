@@ -4,23 +4,56 @@ use std::fmt;
 // A command for the `$` line, which people paste into a shell: a CSR may be called `a; rm b`.
 // Its text is either fixed in the source or quoted by `word`; never add a way in from a `String`.
 #[derive(Clone, Debug, Default, Eq)]
-pub struct ShellCommand(String);
+pub struct ShellCommand {
+    text: String,
+    // Where each `kubectl` of the fixed text ends. The finished text is never searched for them: a
+    // name or a filter may hold the word too.
+    programs: Vec<usize>,
+}
+
+const PROGRAM: &str = "kubectl";
 
 impl ShellCommand {
     pub fn then(mut self, fixed: &'static str) -> Self {
-        self.0.push_str(fixed);
+        let start = self.text.len();
+        let ends = fixed.match_indices(PROGRAM).filter_map(|(at, found)| {
+            let end = at + found.len();
+            let alone = (at == 0 || fixed[..at].ends_with(' '))
+                && (end == fixed.len() || fixed[end..].starts_with(' '));
+            alone.then_some(start + end)
+        });
+        self.programs.extend(ends);
+        self.text.push_str(fixed);
         self
     }
 
     pub fn word(mut self, text: &str) -> Self {
-        self.0.push(' ');
-        self.0.push_str(&shell_word(text));
+        self.text.push(' ');
+        self.text.push_str(&shell_word(text));
         self
     }
 
     pub fn join(mut self, flags: &Self) -> Self {
-        self.0.push_str(&flags.0);
+        let start = self.text.len();
+        self.programs
+            .extend(flags.programs.iter().map(|end| start + end));
+        self.text.push_str(&flags.text);
         self
+    }
+
+    // The flags that name the cluster, after every `kubectl` of the command. Not at its end, which
+    // may belong to another program (`--`, `|`, `&&`).
+    pub fn to_cluster(&self, flags: &Self) -> Self {
+        let mut aimed = Self::default();
+        let mut from = 0;
+        for &end in &self.programs {
+            aimed.text.push_str(&self.text[from..end]);
+            aimed.programs.push(aimed.text.len());
+            aimed = aimed.join(flags);
+            from = end;
+        }
+        aimed.text.push_str(&self.text[from..]);
+        aimed
     }
 
     pub fn namespace(self, namespace: Option<&str>) -> Self {
@@ -39,19 +72,19 @@ impl From<&'static str> for ShellCommand {
 
 impl AsRef<str> for ShellCommand {
     fn as_ref(&self) -> &str {
-        &self.0
+        &self.text
     }
 }
 
 impl fmt::Display for ShellCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
 impl<T: AsRef<str> + ?Sized> PartialEq<T> for ShellCommand {
     fn eq(&self, other: &T) -> bool {
-        self.0 == other.as_ref()
+        self.text == other.as_ref()
     }
 }
 
@@ -122,6 +155,40 @@ mod tests {
             "kubectl logs -n 'a; rm b' -c '$(c)' -- -f"
         );
         assert_eq!(ShellCommand::from("kubectl").namespace(None), "kubectl");
+    }
+
+    #[test]
+    fn the_flags_of_the_cluster_follow_every_kubectl_that_is_a_command() {
+        let flags = ShellCommand::from(" --context").word("dev");
+        let aimed = |c: ShellCommand| c.to_cluster(&flags).to_string();
+        assert_eq!(aimed("kubectl".into()), "kubectl --context dev");
+        assert_eq!(
+            aimed("kubectl version && kubectl get nodes".into()),
+            "kubectl --context dev version && kubectl --context dev get nodes"
+        );
+        assert_eq!(
+            aimed(ShellCommand::from("kubectl get pod").word("kubectl")),
+            "kubectl --context dev get pod kubectl"
+        );
+        let list = filtered_command("kubectl get pods".into(), "x kubectl $(y)");
+        assert_eq!(
+            aimed(list),
+            "kubectl --context dev get pods | grep -iF 'x kubectl $(y)'"
+        );
+        let joined = ShellCommand::from("a")
+            .word("ş")
+            .join(&"; kubectl get ns".into());
+        assert_eq!(aimed(joined), "a 'ş'; kubectl --context dev get ns");
+        assert_eq!(
+            aimed(" kubectl.kubernetes.io/x my-kubectl".into()),
+            " kubectl.kubernetes.io/x my-kubectl"
+        );
+        let plain = ShellCommand::from("kubectl get ns");
+        assert_eq!(plain.to_cluster(&ShellCommand::default()), plain);
+        let twice = ShellCommand::from("kubectl get ns")
+            .to_cluster(&" -a".into())
+            .to_cluster(&" -b".into());
+        assert_eq!(twice, "kubectl -b -a get ns");
     }
 
     #[test]

@@ -34,14 +34,16 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, asked_forward, entry, hard_wrap, has_unreadable, is_protected,
+    App, Subject, TABS, Tab, aim, asked_forward, entry, hard_wrap, has_unreadable, is_protected,
     login_notice, login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete,
     offers_drain, offers_forward, offers_pods_of, offers_restart, offers_run_now, offers_scale,
     offers_shell, offers_suspend, offers_undo, pod_filter, pod_scope, q_quits, restart_owner,
     selected_subject, shown_status, table_len, undo_offer, visible_nodes,
 };
 use crate::audit::told_name;
-use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
+use crate::k8s::{
+    RowFilter, ShellCommand, contexts_command, filtered_list, named_command, strip_control,
+};
 use crate::ops::Op;
 use crate::theme::Theme;
 use analysis::draw_analysis;
@@ -102,17 +104,26 @@ fn dialog_command(op: &Op) -> ShellCommand {
 }
 
 pub fn command(app: &App) -> ShellCommand {
+    match asked_command(app) {
+        None if app.contexts.is_some() => contexts_command(None),
+        asked => aim(app, asked.unwrap_or_else(|| view_command(app))),
+    }
+}
+
+// Of the dialog that is open.
+fn asked_command(app: &App) -> Option<ShellCommand> {
     if let Some(c) = &app.confirm {
-        return dialog_command(&c.op);
+        return Some(dialog_command(&c.op));
     }
     if let Some(open) = asked_forward(app) {
-        return open.op.kubectl();
+        return Some(open.op.kubectl());
     }
-    if let Some(op) = app.scale.as_ref().and_then(|input| input.op()) {
-        return op.kubectl();
-    }
+    let op = app.scale.as_ref()?.op()?;
+    Some(op.kubectl())
+}
+
+fn view_command(app: &App) -> ShellCommand {
     match app.tab {
-        _ if app.contexts.is_some() => contexts::COMMAND.into(),
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
         _ if app.yaml.is_some() => app
             .yaml
@@ -8323,6 +8334,124 @@ mod tests {
 
     fn dollar(app: &App) -> String {
         command(app).to_string()
+    }
+
+    fn in_file(mut app: App, name: &str) -> App {
+        app.raw_context = name.into();
+        app.kubeconfig = Some("/srv/izmir.yaml".into());
+        app
+    }
+
+    // A dialog over `op`, on the way to the question.
+    fn asking_for(op: Op) -> App {
+        let mut app = confirm::tests::dialog(crate::app::Stage::Asking);
+        app.confirm.as_mut().unwrap().op = op;
+        app
+    }
+
+    // Every command, with `@` where the flags of an added file belong.
+    fn commands_to_aim() -> Vec<(App, &'static str)> {
+        use crate::ops::{Edited, Target, Workload};
+        let list = |filter: &str| {
+            let mut app = on_logs(&["crash"], 24);
+            app.filter = filter.into();
+            app
+        };
+        let mut overview = connected();
+        overview.tab = Tab::Overview;
+        let popup = |name: &str| {
+            let mut app = on_logs(&["crash"], 24);
+            app.pods[0].name = name.into();
+            app.detail = true;
+            app
+        };
+        let (namespace, pod, uid) = (|| "lab".to_owned(), || "web-1".to_owned(), String::new);
+        let exec = Op::Exec {
+            namespace: namespace(),
+            pod: pod(),
+            uid: uid(),
+            container: "app".into(),
+            command: vec!["kubectl".into(), "sh".into()],
+        };
+        let forward = Op::PortForward {
+            namespace: namespace(),
+            pod: pod(),
+            uid: uid(),
+            remote: 80,
+            local: 8080,
+        };
+        let edit = Op::Replace {
+            target: Target {
+                kind: Workload::Deployment,
+                namespace: namespace(),
+                name: "web".into(),
+                uid: uid(),
+            },
+            from: Edited(json!({}).into()),
+            object: Edited(json!({}).into()),
+        };
+        let mut draining = on_node();
+        draining.confirm = confirm::tests::drain(crate::app::Stage::Asking, None).confirm;
+        vec![
+            (list(""), "kubectl@ get pods -A"),
+            (
+                overview,
+                "kubectl@ cluster-info && kubectl@ describe nodes && kubectl@ get pods -A",
+            ),
+            (
+                list("x kubectl $(y)"),
+                "kubectl@ get pods -A | grep -iF 'x kubectl $(y)'",
+            ),
+            (popup("kubectl"), "kubectl@ describe pod kubectl -n lab"),
+            (popup("-f"), "kubectl@ describe pod -n lab -- -f"),
+            (
+                asking_for(exec),
+                "kubectl@ exec -it web-1 -n lab -c app -- kubectl sh",
+            ),
+            (
+                asking_for(forward),
+                "kubectl@ port-forward pod/web-1 8080:80 -n lab",
+            ),
+            (asking_for(edit), "kubectl@ edit deployment web -n lab"),
+            (draining, "kubectl@ drain worker-2 --ignore-daemonsets"),
+            (blank(), "kubectl@ cluster-info"),
+        ]
+    }
+
+    #[test]
+    fn a_command_for_an_added_file_names_the_file_and_the_context() {
+        for (app, want) in commands_to_aim() {
+            assert_eq!(dollar(&app), want.replace('@', ""), "without a file");
+            let flags = " --kubeconfig /srv/izmir.yaml --context 'a; b'";
+            let mut app = in_file(app, "a; b");
+            assert_eq!(dollar(&app), want.replace('@', flags));
+            let contexts = "kubectl --kubeconfig /srv/izmir.yaml config get-contexts";
+            // kubectl takes an empty `--context` for none and goes to the current one of the file.
+            for name in ["", "de\u{200b}v"] {
+                app.raw_context = name.into();
+                assert_eq!(dollar(&app), contexts, "{name:?}: {want}");
+            }
+            app.kubeconfig = None;
+            assert_eq!(dollar(&app), want.replace('@', ""), "without a file");
+        }
+    }
+
+    #[test]
+    fn a_command_that_is_empty_stays_empty_and_the_picker_keeps_its_own() {
+        let run = |run| {
+            asking_for(Op::RunNow {
+                namespace: "lab".into(),
+                name: "tick".into(),
+                uid: String::new(),
+                run,
+            })
+        };
+        for name in ["dev", "de\u{200b}v"] {
+            assert_eq!(dollar(&in_file(run(None), name)), "");
+            let mut app = in_file(connected(), name);
+            crate::app::open_contexts(&mut app, Ok((vec!["dev".into()], Clashes::new())), "dev");
+            assert_eq!(dollar(&app), "kubectl config get-contexts");
+        }
     }
 
     fn key(app: &mut App, code: ratatui::crossterm::event::KeyCode) {

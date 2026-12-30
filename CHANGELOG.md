@@ -205,6 +205,7 @@
 - Name the new keys in the help popup
 - Show the name of the connected context as a label beside the connection state
 - Know a context by its file and its name
+- Name the file and the context in a command for an added kubeconfig
 
 ### Fixes
 
