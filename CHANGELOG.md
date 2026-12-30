@@ -328,6 +328,7 @@
 - Write out hidden characters in the metric of an HPA and the certificate of a listener
 - Say the namespace and the kind of a listener certificate that is not the Gateway's own Secret
 - End a describe row in … when it is cut after other text
+- Clean a text the same a second time when a dropped joiner lets two parts grow together
 
 ### Maintenance
 

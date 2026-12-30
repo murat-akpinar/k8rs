@@ -270,7 +270,11 @@ fn redraw_emoji(text: &str) -> String {
         .styled_graphemes(span.style)
         .map(|g| g.symbol)
         .peekable();
+    // What a part left when the joiner at its end went: the next part can now be one with it, and
+    // a second cleaning would judge the two as one. So its joiners go too, here.
+    let mut open_end: Option<String> = None;
     while let Some(part) = parts.next() {
+        let grown = open_end.take().is_some_and(|end| grows(&end, part));
         let first = part.chars().next().map_or("", |c| &part[..c.len_utf8()]);
         let mismeasured = first.starts_with(MISMEASURED);
         let one_emoji = part.cell_width() == 2
@@ -282,14 +286,27 @@ fn redraw_emoji(text: &str) -> String {
             };
         let spelling = part.chars().all(is_letter)
             && parts.peek().is_none_or(|next| next.starts_with(is_letter));
-        if one_emoji || spelling {
+        if (one_emoji || spelling) && !grown {
             out.push_str(part);
         } else {
             let shown = part.chars().filter(|&c| c != JOINER);
-            out.extend(shown.map(|c| if MISMEASURED.contains(&c) { '□' } else { c }));
+            let shown: String = shown
+                .map(|c| if MISMEASURED.contains(&c) { '□' } else { c })
+                .collect();
+            out.push_str(&shown);
+            open_end = part.ends_with(JOINER).then_some(shown);
         }
     }
     out
+}
+
+// The text takes the part into its last letter: Hangul parts, or a sign that stands before one.
+fn grows(text: &str, part: &str) -> bool {
+    let letters = |text: &str| {
+        let span = Span::raw(text);
+        span.styled_graphemes(span.style).count()
+    };
+    letters(&format!("{text}{part}")) == letters(text)
 }
 
 // Build-time failures arrive as kube::Error::Auth, request-time ones as kube::Error::Service.
@@ -2105,6 +2122,72 @@ pub(crate) mod tests {
     fn strip_control_keeps_joiners_between_letters() {
         let text = "न\u{94d}\u{200d}त\u{94d}\u{200d}र";
         assert_eq!(strip_control(text), text);
+    }
+
+    #[test]
+    fn cleaning_twice_gives_the_same_as_cleaning_once() {
+        for (raw, shown) in [
+            ("가\u{200d}\u{11a8}\u{200d}a", "가\u{11a8}a"),
+            (
+                "가\u{200d}\u{11a8}\u{200d}\u{11a8}\u{200d}a",
+                "가\u{11a8}\u{11a8}a",
+            ),
+            ("\u{600}\u{200d}👩\u{200d}💻", "\u{600}👩💻"),
+            ("가\u{200d}👩\u{200d}💻", "가👩\u{200d}💻"),
+            ("가\u{200d}é\u{200d}b", "가é\u{200d}b"),
+            ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+            ("🕵\u{fe0f}\u{200d}♂\u{fe0f}", "🕵\u{200d}♂"),
+            ("न\u{94d}\u{200d}त", "न\u{94d}\u{200d}त"),
+            ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+            ("web\u{202e}gnp\u{200f}", "webgnp"),
+            ("a\x1b[31mb\x1b[0m", "a[31mb[0m"),
+            ("web-7d4b9c", "web-7d4b9c"),
+            ("", ""),
+        ] {
+            let once = strip_control(raw);
+            assert_eq!(strip_control(&once), once, "twice: {raw:?}");
+            assert_eq!(bounded(raw), cut_text(raw), "cut or not: {raw:?}");
+            assert_eq!(once, shown, "{raw:?}");
+        }
+    }
+
+    // Every text of up to four of these, which join, break up or grow the part before them.
+    #[test]
+    fn cleaning_twice_gives_the_same_for_every_short_text() {
+        let letters = [
+            "a",
+            "é",
+            "가",
+            "\u{11a8}",
+            "\u{600}",
+            "🇩",
+            "👩",
+            "💻",
+            "🕵",
+            "\u{200d}",
+            "\u{200c}",
+            "\u{301}",
+            "\u{13430}",
+        ];
+        let longer = |texts: &[String]| -> Vec<String> {
+            let more = |t: &String| letters.map(|c| format!("{t}{c}"));
+            texts.iter().flat_map(more).collect()
+        };
+        let mut texts = vec![String::new()];
+        for _ in 0..4 {
+            texts = longer(&texts);
+            let cleaned = texts.iter().map(|t| (t, strip_control(t)));
+            let changed: Vec<_> = cleaned
+                .filter(|(_, once)| &strip_control(once) != once)
+                .collect();
+            assert!(changed.is_empty(), "{}: {:?}", changed.len(), changed[0]);
+        }
+    }
+
+    #[test]
+    fn cleaning_parts_that_grow_together_takes_time_in_line_with_their_number() {
+        let build = |n| format!("가{}a", "\u{200d}\u{11a8}".repeat(n));
+        assert_linear(build, |text| drop(strip_control(text)));
     }
 
     #[test]

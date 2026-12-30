@@ -4181,7 +4181,7 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
 
 - [ ] A long name in a metric of an HPA does not push the values and the other metrics out
   - Why: found by the code-review of the box above, read in the code and not tried: `resource.name` of a metric with about 50 hidden characters is written out to 400 characters by `told_name`, and `row` and `fact` cut at 400, so `Metrics` shows the name only: no `<unknown>/50%`, no second metric, no `+ 1 more...`. Before that box the hidden characters were taken out and the values stayed. The row ends in `…`, so the cut is told.
-  - Needs the user's decision: a smaller budget for a name inside a metric text, or one wrapped line per metric in describe (`long_fact`)
+  - Decided (user, 2026-12-30): one wrapped line per metric in describe (`long_fact`). The fact `Metrics` of the box under the table is one line; what it needs is found while building this and reported
   - Acceptance: a failing test first: such an HPA still shows the value of the metric and that there are more; `docs/screens.md` says it
 
 - [x] The certificate of a listener says its namespace when it is not the Gateway's
@@ -4192,12 +4192,12 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
 
 - [ ] A certificate or a target of another API group says so
   - Why: found by the code-review of the box above: `target_text` (`src/k8s/gateway.rs`) reads `kind` and never `group`, so the certificate `web-tls` with the group `example.io` and the kind `Secret` reads as the core Secret `web-tls`, and a route target of a foreign group with the kind `Service` as the Service. The API server takes such a certificate (server dry-run on `kind-k8rs`, 2026-12-30); a route target was not tried.
-  - Needs the user's decision: how the group is written (`Secret.example.io web-tls`, as kubectl names a kind of a group, or another form)
+  - Decided (user, 2026-12-30): `Secret.example.io web-tls`, as kubectl names a kind of a group
   - Acceptance: a failing test first; a reference with no group, an empty one or the usual kind's own stays as it is; `docs/screens.md` says it
 
 - [ ] The dialog of going back shows the start of an image name that is too long
   - Why: seen on `kind-k8rs`, 2026-12-30: an image with 60 hidden characters reads `…u{200b}\u{200b}\u{200b}…` in the `Image` row of the dialog, cut at both ends, so the row does not say which image the workload goes back to. The change itself is told (`→`, not `in both`).
-  - Needs the user's decision: which end is kept (the name and tag at the start, or the end where two long names usually differ)
+  - Decided (user, 2026-12-30): the start is kept, the name and the tag
   - Also, from the security review of the box above (read in the code, not tried): two images that differ only after the cut at 400 characters show the same text on both sides of `→`
   - Acceptance: a failing test first, through the dialog at 80 columns; `docs/screens.md` says it
 
@@ -4207,10 +4207,11 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: the row ends in `…` whenever anything was cut; `docs/screens.md` says it
   - Done 2026-12-30: the claim held (`a_row_cut_after_other_text_says_that_it_was_cut` failed for the row of a pod, the pod template and a rule of an Ingress). `row` (`src/describe.rs`) now cuts with `cut_text`, so a row that `row` itself cuts ends in `…`, not only these three. A value cut before `row` sees it (`pairs`, `external_ip_text`) still has no mark; the box below has it.
 
-- [ ] Cleaning a text twice gives the same as cleaning it once
+- [x] Cleaning a text twice gives the same as cleaning it once
   - Why: from the security review of the box above, read in the code and not tried: `strip_control` (`src/k8s.rs`) does not always give the same result a second time. In `가` U+200D U+11A8 U+200D `a` the first pass drops the first joiner and the Hangul parts merge; only a second pass drops the other. `bounded` cleaned twice and `cut_text` once, so the two disagree on such a text (`각a` and `각` U+200D `a`). No name is told wrongly by it (`told_name` writes the joiner out), but two helpers that should clean alike do not.
   - First: a failing test, `strip_control(strip_control(x)) == strip_control(x)` for that text; if it does not fail, the box is closed with that
   - Acceptance: the test passes; `bounded` and `cut_text` give the same for every text that is not cut
+  - Done: the claim held (`각a` after two passes, `각` U+200D `a` after one). `redraw_emoji` judged each part as the text was cut before any joiner went; without the joiner at its end a part grows into the next one (Hangul parts, a sign such as U+0600 before an emoji), and the second pass judged the two as one. Now the part after such a joiner loses its joiners too when the two grow together (`grows`), in the same pass. Every text of up to four of eleven such characters is tried. No live run: a pure function.
 
 - [ ] A rule cannot imitate the words for a wildcard
   - Why: `rule_text` and `resource_text` (`src/k8s/summary.rs`) put names into the sentence as they are, so a rule with the verb `every action` on the resource `every resource`, which allows nothing real, reads as the full wildcard rule. The API server takes both (server dry-run on `kind-k8rs`, 2026-12-30). A name with `, ` or ` named ` can imitate a list or a limit in the same way. Found by the same code-review.
