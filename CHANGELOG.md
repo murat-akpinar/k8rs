@@ -330,6 +330,7 @@
 - End a describe row in … when it is cut after other text
 - Clean a text the same a second time when a dropped joiner lets two parts grow together
 - Keep the value and the other metrics of an HPA when a metric name is long
+- Write the API group of a certificate or a route target that is not of the core group
 
 ### Maintenance
 

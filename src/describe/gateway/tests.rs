@@ -105,7 +105,40 @@ fn a_certificate_of_another_namespace_or_kind_says_so() {
     assert_eq!(
         all.join(" "),
         "s · HTTPS on port 443 · any host · routes from its own namespace · \
-         certificate own, same, infra/web-tls, Cert issued"
+         certificate own, same, infra/web-tls, Cert.example.io issued"
+    );
+}
+
+#[test]
+fn a_certificate_of_another_group_says_so() {
+    let refs = json!([{"group": "example.io", "kind": "Secret", "name": "web-tls"},
+        {"group": "example.io", "name": "bare", "namespace": "infra"},
+        {"group": "", "kind": "Secret", "name": "core"}, {"name": "plain"}]);
+    let spec = json!({"listeners": [{"name": "s", "protocol": "HTTPS", "port": 443,
+        "tls": {"certificateRefs": refs}}]});
+    let d = describe_gateway_api(GatewayKind::Gateway, &object(spec, json!({})), &[], now());
+    let rows = section_of(&d, "Listeners");
+    let all: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+    assert_eq!(
+        all.join(" "),
+        "s · HTTPS on port 443 · any host · routes from its own namespace · \
+         certificate Secret.example.io web-tls, Secret.example.io infra/bare, core, plain"
+    );
+}
+
+#[test]
+fn a_target_of_another_group_says_so_in_its_rule() {
+    let targets = json!([{"group": "example.io", "kind": "Service", "name": "web", "port": 80},
+        {"group": "example.io", "name": "bare", "namespace": "lab", "port": 80},
+        {"group": "", "kind": "Service", "name": "core", "port": 80}]);
+    let spec = json!({"rules": [{"backendRefs": targets}]});
+    let d = describe_gateway_api(GatewayKind::Route, &object(spec, json!({})), &[], now());
+    let rows = section_of(&d, "Rules");
+    let all: Vec<&str> = rows.iter().map(|r| r.trim()).collect();
+    assert_eq!(
+        all.join(" "),
+        "/ and below → Service.example.io web:80 (weight 1), \
+         Service.example.io lab/bare:80 (weight 1), core:80 (weight 1)"
     );
 }
 

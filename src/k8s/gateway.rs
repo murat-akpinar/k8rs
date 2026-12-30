@@ -284,13 +284,18 @@ pub(crate) fn parents(obj: &DynamicObject) -> Vec<Parent> {
 }
 
 // `web:80`; with its namespace when it is not the namespace of the object that names it, with its
-// kind when it is not the usual one (a Service for a route, a Secret for a certificate).
+// kind when it is not the usual one (a Service for a route, a Secret for a certificate). Both usual
+// kinds are of the core group, so any group makes it another kind: `Service.example.io web:80`.
 pub(crate) fn target_text(target: &Value, namespace: &str, usual: &str) -> String {
     let name = text_at(target, "/name").unwrap_or(NONE);
     let elsewhere = text_at(target, "/namespace").filter(|&ns| ns != namespace);
     let elsewhere = elsewhere.map(|ns| format!("{ns}/")).unwrap_or_default();
-    let kind = text_at(target, "/kind").filter(|&k| k != usual);
-    let kind = kind.map(|k| format!("{k} ")).unwrap_or_default();
+    let kind = text_at(target, "/kind").unwrap_or(usual);
+    let kind = match text_at(target, "/group") {
+        Some(group) => format!("{kind}.{group} "),
+        None if kind == usual => String::new(),
+        None => format!("{kind} "),
+    };
     let port = target.get("port").and_then(Value::as_i64);
     let port = port.map(|p| format!(":{p}")).unwrap_or_default();
     format!("{kind}{elsewhere}{name}{port}")

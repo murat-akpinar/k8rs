@@ -337,6 +337,20 @@ fn a_route_lists_its_hosts_as_kubectl_and_each_target_once() {
 }
 
 #[test]
+fn a_target_of_another_group_is_not_told_as_the_service() {
+    let target =
+        |group: &str| json!({"group": group, "kind": "Service", "name": "web", "port": 80});
+    let targets = json!([target("example.io"), target(""), {"name": "web", "port": 80},
+        {"group": "example.io", "name": "bare"},
+        {"group": "example.io", "kind": "Bucket", "name": "b"}]);
+    let obj = object(json!({"rules": [{"backendRefs": targets}]}), json!({}));
+    assert_eq!(
+        facts(GatewayKind::Route, &obj)[2],
+        "Sends to: Service.example.io web:80, web:80, Service.example.io bare, Bucket.example.io b"
+    );
+}
+
+#[test]
 fn an_object_being_deleted_and_one_of_the_wrong_shape_are_still_rows() {
     for kind in [GatewayKind::Class, GatewayKind::Gateway, GatewayKind::Route] {
         let mut obj = fixture("gateway-front");
