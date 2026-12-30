@@ -95,6 +95,8 @@ fn title(tab: Tab) -> &'static str {
 fn dialog_command(op: &Op) -> ShellCommand {
     match op {
         Op::ApproveCsr { name, .. } if told_name(name) != *name => "kubectl get csr".into(),
+        // kubectl refuses to create a Job without a name.
+        Op::RunNow { run: None, .. } => ShellCommand::default(),
         _ => op.kubectl(),
     }
 }
@@ -960,6 +962,9 @@ fn height(lines: &[Line]) -> u16 {
 }
 
 fn draw_command(frame: &mut Frame, area: Rect, cmd: &ShellCommand, t: &Theme) {
+    if cmd.as_ref().is_empty() {
+        return;
+    }
     let area = inset(area);
     let line = Line::from(vec![
         Span::styled("$ ", t.muted),

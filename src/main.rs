@@ -1098,6 +1098,18 @@ fn refused_text(logged: &Result<(), String>, op: &Op) -> String {
     format!("the {} of {}: {why}", op.what(), op.object().label())
 }
 
+// Nothing else names the Job by now; what follows the first line is that the audit line is missing.
+fn late_message(outcome: &ops::Outcome, op: &Op) -> String {
+    let message = &outcome.message;
+    match op.created_job().filter(|_| outcome.ok) {
+        Some(created) => {
+            let more = message.find('\n').map_or("", |at| &message[at..]);
+            created + more
+        }
+        None => message.clone(),
+    }
+}
+
 // Of a cancel only the reason: `finish_op` counts them.
 fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
     let name = op.object().label();
@@ -1114,7 +1126,7 @@ fn unseen(answer: &OpAnswer, op: &Op) -> Option<String> {
         }
         OpAnswer::Cancelled(Err(why)) => Some(why.clone()),
         OpAnswer::Sent(Ok(outcome)) | OpAnswer::NotDrained(_, outcome) => {
-            let message = outcome.message.replace('\n', " ");
+            let message = late_message(outcome, op).replace('\n', " ");
             Some(format!("the {} of {name}: {message}", op.what()))
         }
         OpAnswer::Sent(Err(why)) => Some(format!(
@@ -1182,9 +1194,18 @@ fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
 // end.
 fn say_late(app: &mut App, task: &OpTask) {
     if let Some(Some((mark, text))) = &task.answered {
-        let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
-        say(app, *mark, &format!("In {context}: {text}"));
+        say(app, *mark, &format!("{}{text}", in_context(task)));
     }
+}
+
+fn in_context(task: &OpTask) -> String {
+    let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
+    format!("In {context}: ")
+}
+
+fn is_left_run(session: &Session, task: &OpTask) -> bool {
+    let is_run = task.step == Step::Send && task.asked.0.created_job().is_some();
+    is_run && is_left(session, task.id)
 }
 
 // Ends off the event loop, because the pod and the audit log may be slow; `ShellOver` brings the end.
@@ -1243,11 +1264,13 @@ fn on_shell_over(
 }
 
 // After every draw: what the screen has said is not said again on leaving.
+// Except of a manual run that was left: one row cuts off the end, and nothing else names its Job.
 fn forget_shown_op(session: &Session) {
-    session
-        .op_tasks
-        .borrow_mut()
-        .retain(|t| t.answered.is_none());
+    let mut tasks = session.op_tasks.borrow_mut();
+    for task in tasks.iter_mut().filter(|t| is_left_run(session, t)) {
+        task.answered.take_if(|late| late.is_some());
+    }
+    tasks.retain(|t| t.answered.is_none());
 }
 
 fn start_ops(app: &mut App, session: &Session) {
@@ -1301,6 +1324,8 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
     session.runtime.block_on(async {
         let end = tokio::time::Instant::now() + limit;
         for mut task in tasks {
+            let run = is_left_run(session, &task).then(|| in_context(&task));
+            let place = run.unwrap_or_default();
             let done = tokio::time::timeout_at(end, &mut task.handle).await;
             let text = done.map(|done| done.ok().flatten());
             match (task.step, text) {
@@ -1314,11 +1339,11 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                     ));
                 }
                 (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
-                (_, Ok(text)) => told.extend(text),
+                (_, Ok(text)) => told.extend(text.map(|text| place + &text)),
                 (_, Err(_)) if task.ends => told.extend(shell_line(&task.asked.0, None)),
                 (Step::Send, Err(_)) => {
                     let op = &task.asked.0;
-                    let says = no_answer_yet(op);
+                    let says = place + &no_answer_yet(op);
                     let says = if matches!(op, Op::Exec { .. }) {
                         Some(says)
                     } else {
@@ -1345,7 +1370,9 @@ fn no_answer_yet(op: &Op) -> String {
             "A sh may be left in the container {}: it runs no command and ends with the container",
             bounded(container)
         ),
-        _ => "It may have been done; check it before you try again".into(),
+        _ => op
+            .maybe_created_job()
+            .unwrap_or_else(|| "It may have been done; check it before you try again".into()),
     };
     let name = op.object().label();
     format!("no answer yet about the {} of {name}. {then}", op.what())
@@ -5118,6 +5145,135 @@ mod tests {
         let text = no_answer_yet(&op);
         assert!(text.contains(" in the container c"), "{text}");
         assert!(!text.contains(char::is_control), "{text:?}");
+    }
+
+    fn run_tick() -> Op {
+        Op::RunNow {
+            namespace: "lab".into(),
+            name: "tick".into(),
+            uid: "u".into(),
+            run: Some(Box::new(cronjob::JobRun {
+                name: "tick-manual-101503".into(),
+                generation: Some(3),
+                warnings: vec![],
+            })),
+        }
+    }
+
+    const NOT_LOGGED: &str = "Done.\nThe audit log has no line for this result: disk full";
+    const RUN_IS_DONE: &str = "the manual run of lab/tick: Created the Job lab/tick-manual-101503.";
+
+    #[test]
+    fn a_manual_run_without_an_answer_on_leaving_names_its_job() {
+        let session = session();
+        running(&session, Step::Send, std::future::pending());
+        session.op_tasks.borrow_mut()[0].asked.0 = run_tick();
+        let told = finish_op(&session, Duration::from_millis(50));
+        let says = "no answer yet about the manual run of lab/tick. The Job \
+            lab/tick-manual-101503 may have been created; look for it before you try again";
+        assert_eq!(told.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_manual_run_that_is_answered_on_leaving_names_its_job() {
+        let logged = |more: &str| format!("{RUN_IS_DONE}{more}");
+        for (message, says) in [
+            ("Done.", logged("")),
+            (
+                NOT_LOGGED,
+                logged(" The audit log has no line for this result: disk full"),
+            ),
+        ] {
+            let session = session();
+            let (tx, _rx) = mpsc::channel();
+            running(&session, Step::Send, async move {
+                tell_op(&tx, 1, answer(true, message), &run_tick())
+            });
+            let told = finish_op(&session, Duration::from_secs(5));
+            assert_eq!(told, Some(says));
+        }
+        let refused = unseen(&answer(false, "Not done.\nquota"), &run_tick());
+        let says = "the manual run of lab/tick: Not done. quota";
+        assert_eq!(refused.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_manual_run_whose_context_was_left_names_its_job() {
+        for (message, mark, more) in [
+            ("Done.", Mark::Ok, ""),
+            (
+                NOT_LOGGED,
+                Mark::Warn,
+                " The audit log has no line for this result: disk full",
+            ),
+        ] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            app.confirm_ids = 1;
+            running(&session, Step::Send, std::future::pending());
+            session.op_tasks.borrow_mut()[0].asked.0 = run_tick();
+            leave_context(&mut app, &session, "other");
+            let done = Msg::Op(1, Box::new(answer(true, message)));
+            apply_msg(&mut app, &session, done);
+            let status = app.status.as_ref().map(|s| (s.mark, s.text.clone()));
+            let says = format!("In dev: {RUN_IS_DONE}{more}");
+            assert_eq!(status, Some((Some(mark), says)));
+        }
+    }
+
+    // One row cuts off the end of so long a text: the name of the Job, or that a line is missing.
+    #[test]
+    fn a_manual_run_whose_context_was_left_is_said_whole_on_leaving_k8rs() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        let (tx, rx) = mpsc::channel();
+        running(&session, Step::Send, async move {
+            tell_op(&tx, 1, answer(true, NOT_LOGGED), &run_tick())
+        });
+        session.op_tasks.borrow_mut()[0].asked.0 = run_tick();
+        leave_context(&mut app, &session, "other");
+        let done = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        apply_msg(&mut app, &session, done);
+        assert!(app.status.is_some());
+        forget_shown_op(&session);
+        leave_context(&mut app, &session, "third");
+        assert_eq!(told(&app), None, "it was on the screen");
+        forget_shown_op(&session);
+        let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+        let lost = "The audit log has no line for this result: disk full";
+        assert_eq!(told, Some(format!("In dev: {RUN_IS_DONE} {lost}")));
+    }
+
+    // Another cluster may have a CronJob of the same name.
+    #[test]
+    fn a_manual_run_without_an_answer_names_the_context_that_was_left() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        running(&session, Step::Send, std::future::pending());
+        session.op_tasks.borrow_mut()[0].asked.0 = run_tick();
+        leave_context(&mut app, &session, "other");
+        let told = leave_ops(&mut app, &session, Duration::from_millis(50));
+        let says = "In dev: no answer yet about the manual run of lab/tick. The Job \
+            lab/tick-manual-101503 may have been created; look for it before you try again";
+        assert_eq!(told.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_shown_cancel_of_a_manual_run_that_was_left_is_not_said_again() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.confirm_ids = 1;
+        running(&session, Step::Cancel, async { Some("disk full".into()) });
+        session.op_tasks.borrow_mut()[0].asked.0 = run_tick();
+        leave_context(&mut app, &session, "other");
+        let lost = OpAnswer::Cancelled(Err("disk full".into()));
+        apply_msg(&mut app, &session, Msg::Op(1, Box::new(lost)));
+        assert!(app.status.is_some());
+        forget_shown_op(&session);
+        let told = leave_ops(&mut app, &session, Duration::from_secs(5));
+        assert_eq!(told, None);
     }
 
     #[test]

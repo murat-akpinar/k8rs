@@ -4319,11 +4319,17 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Done 2026-12-30: also STATUS and WHY of Problems and WHY of Waste, which are cells too; `bounded_message` (`src/k8s.rs`) now cuts with the mark, so the text is marked wherever it is shown. The stores of events, Jobs, HPAs, claims and Ingresses cut with the mark as well, or it would be lost before a row is made. From the two reviews: a text that gets shorter when it is cleaned after the cut (a joined emoji, hidden characters in the class annotation of a claim) has the mark too. An event, a Job or an HPA whose message is cut exactly inside the port of an address shows `http://…`, because the text is cleaned again and `80…` may be a password; taking the mark for the end of a port showed digits of a password, so that was not kept. NODE and the account of a pod stay without the mark: `P` compares them.
   - security-reviewer
 
-- [ ] A manual run whose answer comes late or not at all names its Job
+- [x] A manual run whose answer comes late or not at all names its Job
   - Why: `no_answer_yet` and `unseen` (`src/main.rs`) say only "the manual run of lab/tick … check it" after a quit or a context switch, while the dialog names the Job and `:jobs` (`accepted`, `no_answer` in `src/ops.rs`). Second reading, read in the code.
   - Also: until the Job has a name, the `$` line, `C` and the audit line give `kubectl create job --from=cronjob/tick -n lab`, which kubectl refuses. `docs/screens.md` says "until the name is known it is left out", which does not say whether the name or the line is. Proposed, ask before the code: no `$` line and nothing for `C` until then; the audit line keeps its text. `a_run_now_is_named_before_and_after_its_job_is_known` pins the old text, so its change needs the user's approval.
   - Acceptance: a failing test first for a quit and for a context switch during the send, with and without an answer; the other writes keep their sentences
   - Acceptance: `docs/screens.md` says which of the two is left out
+  - Taken (user, 2026-12-30): the whole `$` line is left out and `C` copies nothing; the audit line keeps its text, so the test named above did not change. A late answer says `Created the Job lab/tick-manual-101503.`, and one that never came `The Job … may have been created; look for it before you try again`, in the dialog too: `:jobs` would open the Jobs of another cluster after a context switch.
+
+- [ ] What is said on leaving k8rs names the context of a write that was left
+  - Why: the status line says `In dev: the restart of lab/web: …`, but the terminal says it without `In dev:` (`finish_op`, `src/main.rs`), so with the same names in two clusters it is not clear which one was changed. A manual run has it already. From the reviews of the box above, read in the code.
+  - Proposed, ask before the code: `In dev: ` before each line about any write whose context was left (`in_context`), as in the status line; the lines of the open context stay as they are
+  - Acceptance: a failing test first for a write with an answer, one without, and a write of the open context
 
 - [ ] Log view: `p` and `r` fit the pod as it is now
   - Why (second reading, read in the code): `offers_previous` (`src/app/logs.rs`) still offers `p` when the pod is gone, though `S` and `r` are not offered then. And a view opened on a container in back-off or ended is not followed, so when the container starts again `can_reread` stays false: `p` goes away "until the log is read again" (user, 2026-12-29), but no `r` is there to read it.

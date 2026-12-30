@@ -414,8 +414,33 @@ impl Op {
         }
     }
 
+    // The Job of a manual run, once it has a name.
+    fn job(&self) -> Option<String> {
+        match self {
+            Self::RunNow {
+                namespace,
+                run: Some(run),
+                ..
+            } => Some(job_label(namespace, &run.name)),
+            _ => None,
+        }
+    }
+
+    pub fn created_job(&self) -> Option<String> {
+        self.job().map(|job| format!("Created the Job {job}."))
+    }
+
+    // Said without an answer, also after k8rs or the context was left, so it names no key or view.
+    pub fn maybe_created_job(&self) -> Option<String> {
+        let then = "may have been created; look for it before you try again";
+        self.job().map(|job| format!("The Job {job} {then}"))
+    }
+
     // For the status line, once the API server took it.
     pub fn accepted(&self) -> String {
+        if let Some(created) = self.created_job() {
+            return format!("{created} :jobs shows it.");
+        }
         let name = self.object().label();
         match self {
             Self::RolloutUndo { to: Some(to), .. } => {
@@ -427,14 +452,6 @@ impl Op {
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
             Self::Suspend { suspend: true, .. } => format!("{name} is suspended."),
             Self::Suspend { suspend: false, .. } => format!("{name} starts Jobs again."),
-            Self::RunNow {
-                namespace,
-                run: Some(run),
-                ..
-            } => format!(
-                "Created the Job {}. :jobs shows it.",
-                job_label(namespace, &run.name)
-            ),
             Self::PortForward { remote, local, .. } => {
                 format!("127.0.0.1:{local} now leads to port {remote} of {name}")
             }
@@ -1955,19 +1972,14 @@ fn verdict(op: &Op, result: kube::Result<()>) -> Verdict {
 
 // No list shows a shell, and the one of the CronJobs no Job that was started by hand.
 fn no_answer(op: &Op) -> String {
+    if let Some(job) = op.maybe_created_job() {
+        return format!("No answer. {job}.");
+    }
     match op {
         Op::Exec { container, .. } => format!(
             "No answer. It may have been done; then a sh is left in the container {}: \
              it runs no command and ends with the container.",
             bounded(container)
-        ),
-        Op::RunNow {
-            namespace,
-            run: Some(run),
-            ..
-        } => format!(
-            "No answer. The Job {} may have been created; look at :jobs before you try again.",
-            job_label(namespace, &run.name)
         ),
         _ => NO_ANSWER.into(),
     }
@@ -4319,7 +4331,7 @@ pub mod tests {
         let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
         let outcome = runtime.block_on(ops.apply(&asked_to_run(3))).unwrap();
         let says = "No answer. The Job lab/tick-manual-101503 may have been created; \
-                    look at :jobs before you try again.";
+                    look for it before you try again.";
         let first = outcome.message.lines().next();
         assert_eq!((outcome.ok, first), (false, Some(says)));
         let posts = requests

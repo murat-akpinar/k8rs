@@ -344,6 +344,7 @@
 - Keep a long value in the popup of an event from reading as its next line
 - Say where the message starts in the popup of an event
 - End every cut value of a describe view and every cut cell with a mark
+- Name the Job of a manual run whose answer comes late or not at all
 
 ### Maintenance
 

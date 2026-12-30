@@ -2048,6 +2048,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_command_of_a_run_now_waits_for_the_name_of_its_job() {
+        let named = "kubectl create job tick-manual-101503 --from=cronjob/tick -n lab";
+        let mut a = on_run("", &[]);
+        let copied = |a: &mut App| {
+            handle_key(a, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE));
+            a.copy_request.take()
+        };
+        assert_eq!(copied(&mut a).as_deref(), Some(named));
+        let row = |a: &App| screen(120, 36, a)[34].clone();
+        assert!(row(&a).contains(&format!("$ {named}")), "{}", row(&a));
+
+        // While Kubernetes is asked, and when it was refused before the name was read.
+        for stage in [Stage::Asking, answered(false, "Not done.")] {
+            let c = a.confirm.as_mut().unwrap();
+            c.stage = stage;
+            if let Op::RunNow { run, .. } = &mut c.op {
+                *run = None;
+            }
+            assert_eq!(copied(&mut a), None);
+            assert_eq!(row(&a).trim(), "");
+        }
+    }
+
+    #[test]
     fn a_run_now_is_drawn_as_in_the_mockup() {
         let drawn = [
             "╭─ Run now · CronJob · lab/tick ───────────────────────────────────────╮",
