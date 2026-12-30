@@ -147,6 +147,11 @@ impl Shell {
         }
     }
 
+    // As the kubeconfig names it, not cleaned.
+    pub fn context(&self) -> &str {
+        self.ops.context()
+    }
+
     // Until it ends, the terminal is gone, or `stop` turns true. The terminal is in raw mode.
     pub async fn run(
         &mut self,

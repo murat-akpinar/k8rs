@@ -314,6 +314,8 @@ struct Session {
 
 struct ForwardTask {
     id: u64,
+    // As the kubeconfig names it.
+    context: String,
     stop: watch::Sender<Option<ForwardEnd>>,
     // Gives what to say on leaving: only that the audit log took no line.
     handle: JoinHandle<Option<String>>,
@@ -344,6 +346,8 @@ type Late = Option<(Mark, String)>;
 
 struct Unanswered {
     handle: JoinHandle<Option<String>>,
+    // See `place_of`.
+    place: String,
     // Of a shell what to say when it is cut: it may still connect, and is ended then.
     says: Option<String>,
 }
@@ -929,6 +933,7 @@ fn serve_forward(
     id: u64,
     (tasks, left, tx): (&ForwardTasks, &AtomicU64, &mpsc::Sender<Msg>),
 ) -> Option<watch::Sender<Option<ForwardEnd>>> {
+    let context = forward.context().to_owned();
     // Held until the forward is in the list, so leaving the context or k8rs meanwhile misses none.
     let mut tasks = lock(tasks);
     let opened = OpAnswer::Sent(Ok(ops::Outcome::done()));
@@ -946,7 +951,12 @@ fn serve_forward(
         let _ = tx.send(Msg::ForwardOver(id, mark, text.clone()));
         (mark == Mark::Warn).then_some(text)
     });
-    tasks.push(ForwardTask { id, stop, handle });
+    tasks.push(ForwardTask {
+        id,
+        context,
+        stop,
+        handle,
+    });
     over
 }
 
@@ -970,8 +980,10 @@ fn finish_forwards(session: &Session, limit: Duration) -> Option<String> {
     session.runtime.block_on(async {
         let end = tokio::time::Instant::now() + limit;
         for task in tasks {
+            let place = place_of(session, task.id, &task.context);
             match tokio::time::timeout_at(end, task.handle).await {
-                Ok(done) => told.extend(done.ok().flatten()),
+                Ok(done) => told.extend(done.ok().flatten().map(|text| placed(&place, &text))),
+                // It names no object.
                 Err(_) => told.push(NO_FORWARD_LINE.to_owned()),
             }
         }
@@ -1194,13 +1206,24 @@ fn late_answer(answer: &OpAnswer, op: &Op) -> Late {
 // end.
 fn say_late(app: &mut App, task: &OpTask) {
     if let Some(Some((mark, text))) = &task.answered {
-        say(app, *mark, &format!("{}{text}", in_context(task)));
+        let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
+        say(app, *mark, &format!("In {context}: {text}"));
     }
 }
 
-fn in_context(task: &OpTask) -> String {
-    let context = ui::fit_start(&shown_name(&task.asked.1), LATE_CONTEXT_MAX);
-    format!("In {context}: ")
+// What goes before a line about a write on leaving k8rs: nothing when its context is still open.
+// The name is whole, because two clusters may differ only at its start.
+fn place_of(session: &Session, id: u64, raw_context: &str) -> String {
+    if is_left(session, id) {
+        format!("In {}: ", shown_name(raw_context))
+    } else {
+        String::new()
+    }
+}
+
+fn placed(place: &str, text: &str) -> String {
+    let lines: Vec<_> = text.lines().map(|line| format!("{place}{line}")).collect();
+    lines.join("\n")
 }
 
 fn is_left_run(session: &Session, task: &OpTask) -> bool {
@@ -1298,18 +1321,20 @@ fn leave_ops(app: &mut App, session: &Session, limit: Duration) -> Option<String
 fn finish_shells(session: &Session, limit: Duration) -> Vec<String> {
     let shells = std::mem::take(&mut *lock(&session.shells));
     // On tasks of their own: a disk that hangs would hold up the timeout too.
-    let give_up = |(_, shell): (u64, Shell)| {
+    let give_up = |(id, shell): (u64, Shell)| {
+        let place = place_of(session, id, shell.context());
         let op = shell.op.clone();
         let end = async { shell.give_up(&End::NotOpened).await };
-        (op, session.runtime.spawn(end))
+        (place, op, session.runtime.spawn(end))
     };
     let ends: Vec<_> = shells.into_iter().map(give_up).collect();
     let mut told = Vec::new();
     session.runtime.block_on(async {
         let by = tokio::time::Instant::now() + limit;
-        for (op, end) in ends {
+        for (place, op, end) in ends {
             let over = tokio::time::timeout_at(by, end).await;
-            told.extend(shell_line(&op, over.ok().and_then(Result::ok).as_ref()));
+            let line = shell_line(&op, over.ok().and_then(Result::ok).as_ref());
+            told.extend(line.map(|line| placed(&place, &line)));
         }
     });
     told
@@ -1319,13 +1344,11 @@ fn finish_shells(session: &Session, limit: Duration) -> Vec<String> {
 fn finish_op(session: &Session, limit: Duration) -> Option<String> {
     let tasks = session.op_tasks.take();
     let mut told = Vec::new();
-    // The cancels without a line, by the reason; one that is not over yet has none.
-    let mut lost: Vec<(Option<String>, usize)> = Vec::new();
+    let mut lost: Vec<(LostCancel, usize)> = Vec::new();
     session.runtime.block_on(async {
         let end = tokio::time::Instant::now() + limit;
         for mut task in tasks {
-            let run = is_left_run(session, &task).then(|| in_context(&task));
-            let place = run.unwrap_or_default();
+            let place = place_of(session, task.id, &task.asked.1);
             let done = tokio::time::timeout_at(end, &mut task.handle).await;
             let text = done.map(|done| done.ok().flatten());
             match (task.step, text) {
@@ -1333,33 +1356,38 @@ fn finish_op(session: &Session, limit: Duration) -> Option<String> {
                 (Step::Refuse, Err(_)) => {
                     let op = &task.asked.0;
                     told.push(format!(
-                        "the audit log may have no line for the refused {} of {}",
+                        "{place}the audit log may have no line for the refused {} of {}",
                         op.what(),
                         op.object().label()
                     ));
                 }
-                (Step::Cancel, why) => count(&mut lost, why.ok().flatten()),
-                (_, Ok(text)) => told.extend(text.map(|text| place + &text)),
-                (_, Err(_)) if task.ends => told.extend(shell_line(&task.asked.0, None)),
+                (Step::Cancel, why) => count(&mut lost, (place, why.ok().flatten())),
+                (_, Ok(text)) => told.extend(text.map(|text| placed(&place, &text))),
+                (_, Err(_)) if task.ends => {
+                    let line = shell_line(&task.asked.0, None);
+                    told.extend(line.map(|line| placed(&place, &line)));
+                }
                 (Step::Send, Err(_)) => {
                     let op = &task.asked.0;
-                    let says = place + &no_answer_yet(op);
+                    let says = no_answer_yet(op);
                     let says = if matches!(op, Op::Exec { .. }) {
                         Some(says)
                     } else {
-                        told.push(says);
+                        told.push(placed(&place, &says));
                         None
                     };
                     let handle = task.handle;
-                    session
-                        .unanswered
-                        .borrow_mut()
-                        .push(Unanswered { handle, says });
+                    session.unanswered.borrow_mut().push(Unanswered {
+                        handle,
+                        place,
+                        says,
+                    });
                 }
             }
         }
     });
-    told.extend(lost.into_iter().map(|(why, n)| lost_cancels(why, n)));
+    let cancels = |((place, why), n): (LostCancel, usize)| placed(&place, &lost_cancels(why, n));
+    told.extend(lost.into_iter().map(cancels));
     (!told.is_empty()).then(|| told.join("\n"))
 }
 
@@ -1378,10 +1406,13 @@ fn no_answer_yet(op: &Op) -> String {
     format!("no answer yet about the {} of {name}. {then}", op.what())
 }
 
-fn count(lost: &mut Vec<(Option<String>, usize)>, why: Option<String>) {
-    match lost.iter_mut().find(|(known, _)| *known == why) {
+// Its place and why the audit log has no line for it; of one that is not over yet that is not known.
+type LostCancel = (String, Option<String>);
+
+fn count(lost: &mut Vec<(LostCancel, usize)>, cancel: LostCancel) {
+    match lost.iter_mut().find(|(known, _)| *known == cancel) {
         Some((_, n)) => *n += 1,
-        None => lost.push((why, 1)),
+        None => lost.push((cancel, 1)),
     }
 }
 
@@ -2244,13 +2275,19 @@ fn cut_unanswered(session: &Session) -> Vec<String> {
     session.runtime.block_on(async {
         let by = tokio::time::Instant::now() + RUNTIME_EXIT_LIMIT;
         let mut told = Vec::new();
-        for Unanswered { handle, says } in tasks {
+        for Unanswered {
+            handle,
+            place,
+            says,
+        } in tasks
+        {
             // One that is held up by a disk stops when the runtime does.
             let over = tokio::time::timeout_at(by, handle).await;
-            told.extend(says.and_then(|says| match over {
+            let text = says.and_then(|says| match over {
                 Ok(Ok(answer)) => answer,
                 _ => Some(says),
-            }));
+            });
+            told.extend(text.map(|text| placed(&place, &text)));
         }
         told
     })
@@ -4327,7 +4364,12 @@ mod tests {
             let _ = tx.send(Msg::ForwardOver(id, Mark::Ok, text));
             lost.map(str::to_owned)
         });
-        lock(&session.forwards).push(ForwardTask { id, stop, handle });
+        lock(&session.forwards).push(ForwardTask {
+            id,
+            context: "dev".into(),
+            stop,
+            handle,
+        });
     }
 
     #[test]
@@ -4532,12 +4574,25 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_forward_names_the_context_only_when_it_was_left() {
+        let says = "The forward to lab/web-1 is closed: the context was left. No line.";
+        for (left, place) in [(0, ""), (1, "In dev: ")] {
+            let session = session();
+            forwarding(&session, 1, Some(says));
+            session.left_dialog.store(left, Ordering::SeqCst);
+            let told = finish_forwards(&session, Duration::from_secs(5));
+            assert_eq!(told, Some(format!("{place}{says}")));
+        }
+    }
+
+    #[test]
     fn leaving_does_not_wait_for_ever_for_the_line_of_a_forward() {
         let session = session();
         let (stop, _) = watch::channel(None);
         let handle = session.runtime.spawn(std::future::pending());
         lock(&session.forwards).push(ForwardTask {
             id: 1,
+            context: "dev".into(),
             stop,
             handle,
         });
@@ -5258,6 +5313,138 @@ mod tests {
         let says = "In dev: no answer yet about the manual run of lab/tick. The Job \
             lab/tick-manual-101503 may have been created; look for it before you try again";
         assert_eq!(told.as_deref(), Some(says));
+    }
+
+    // Another cluster may have a workload of the same name.
+    #[test]
+    fn what_is_said_on_leaving_names_the_context_of_a_write_only_when_it_was_left() {
+        type Run = std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>;
+        type Case = (Step, fn() -> Run, &'static str);
+        let cases: [Case; 5] = [
+            (
+                Step::Send,
+                || Box::pin(async { Some("the restart of lab/web: Done.".into()) }),
+                "the restart of lab/web: Done.",
+            ),
+            (
+                Step::Send,
+                || Box::pin(std::future::pending()),
+                "no answer yet about the restart of lab/web. \
+                 It may have been done; check it before you try again",
+            ),
+            (
+                Step::Refuse,
+                || Box::pin(std::future::pending()),
+                "the audit log may have no line for the refused restart of lab/web",
+            ),
+            (
+                Step::Cancel,
+                || Box::pin(async { Some("disk full".into()) }),
+                "the audit log has no line for the cancel: disk full",
+            ),
+            (
+                Step::Cancel,
+                || Box::pin(std::future::pending()),
+                "the audit log may have no line for the cancel",
+            ),
+        ];
+        for (step, run, says) in cases {
+            for (left, place) in [(0, ""), (1, "In dev: ")] {
+                let session = session();
+                running(&session, step, run());
+                session.left_dialog.store(left, Ordering::SeqCst);
+                let told = finish_op(&session, Duration::from_millis(50));
+                assert_eq!(told, Some(format!("{place}{says}")));
+            }
+        }
+    }
+
+    #[test]
+    fn cancels_without_a_line_are_counted_for_each_context_that_was_left() {
+        let session = session();
+        for (id, context) in [
+            (1, "dev"),
+            (2, "dev"),
+            (3, "prod"),
+            (4, "open"),
+            (5, "open"),
+        ] {
+            running(&session, Step::Cancel, async { Some("disk full".into()) });
+            let mut tasks = session.op_tasks.borrow_mut();
+            let task = tasks.last_mut().unwrap();
+            (task.id, task.asked.1) = (id, context.into());
+        }
+        session.left_dialog.store(3, Ordering::SeqCst);
+        let told = finish_op(&session, Duration::from_secs(5));
+        let says = "In dev: the audit log has no line for 2 cancels: disk full\n\
+            In prod: the audit log has no line for the cancel: disk full\n\
+            the audit log has no line for 2 cancels: disk full";
+        assert_eq!(told.as_deref(), Some(says));
+    }
+
+    // The status line cuts them to one row, where these two look the same.
+    #[test]
+    fn long_context_names_that_differ_at_the_start_are_told_apart_on_leaving() {
+        let session = session();
+        let names = ["eu-west-1", "us-east-1\u{1b}\n"]
+            .map(|region| format!("arn:aws:eks:{region}:123456789012:cluster/prod"));
+        for name in names {
+            running(&session, Step::Cancel, async { Some("disk full".into()) });
+            session.op_tasks.borrow_mut().last_mut().unwrap().asked.1 = name;
+        }
+        session.left_dialog.store(1, Ordering::SeqCst);
+        let told = finish_op(&session, Duration::from_secs(5));
+        let line = |region| {
+            format!(
+                "In arn:aws:eks:{region}:123456789012:cluster/prod: \
+                 the audit log has no line for the cancel: disk full"
+            )
+        };
+        let says = format!("{}\n{}", line("eu-west-1"), line("us-east-1"));
+        assert_eq!(told, Some(says));
+    }
+
+    // The answer comes before k8rs ends, or not at all.
+    #[test]
+    fn a_shell_without_an_answer_names_the_context_that_was_left() {
+        let refused = "the shell of lab/web-1: Not done. no node";
+        for (wait, says) in [(200, refused), (60_000, NO_ANSWER_OF_SHELL)] {
+            let session = session();
+            running(&session, Step::Send, async move {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                Some(refused.to_owned())
+            });
+            session.op_tasks.borrow_mut()[0].asked.0 = shell_op();
+            session.left_dialog.store(1, Ordering::SeqCst);
+            assert_eq!(finish_op(&session, Duration::from_millis(50)), None);
+            thread::sleep(Duration::from_millis(400));
+            let told = end_session(session, Duration::from_secs(5));
+            assert_eq!(told, Some(format!("In dev: {says}")));
+        }
+    }
+
+    #[test]
+    fn a_shell_that_may_be_left_names_the_context_that_was_left() {
+        let left = "a sh may be left in the container c of lab/web-1";
+        let limit = Duration::from_secs(5);
+
+        // Its end was begun, and is not over in time.
+        let session_of_end = session();
+        running_shell(&session_of_end);
+        begin_end(&session_of_end, (1, shell_op()), std::future::pending());
+        session_of_end.left_dialog.store(1, Ordering::SeqCst);
+        let told = finish_op(&session_of_end, Duration::from_millis(50));
+        let says = format!("In dev: {left}\nIn dev: {NO_SHELL_LINE}");
+        assert_eq!(told, Some(says));
+
+        // It connected after the last look, so only the shell itself knows its context.
+        let session = session();
+        let t = open_deaf("deaf-left-context");
+        lock(&session.shells).push((1, t.shell));
+        session.left_dialog.store(1, Ordering::SeqCst);
+        let told = end_session(session, limit);
+        assert_eq!(told, Some(format!("In kind: {left}")));
+        clean(&t.log);
     }
 
     #[test]

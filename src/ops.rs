@@ -716,6 +716,10 @@ impl Ops {
         }
     }
 
+    pub fn context(&self) -> &str {
+        &self.context
+    }
+
     // `client` has to notice a connection that went silent, as `Cluster.shell_client` does.
     pub fn with_shells(self, client: Client) -> Self {
         Self {

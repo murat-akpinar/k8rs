@@ -4326,10 +4326,11 @@ The first three boxes come from the recurring kinds of the Phase 8 closure (deci
   - Acceptance: `docs/screens.md` says which of the two is left out
   - Taken (user, 2026-12-30): the whole `$` line is left out and `C` copies nothing; the audit line keeps its text, so the test named above did not change. A late answer says `Created the Job lab/tick-manual-101503.`, and one that never came `The Job … may have been created; look for it before you try again`, in the dialog too: `:jobs` would open the Jobs of another cluster after a context switch.
 
-- [ ] What is said on leaving k8rs names the context of a write that was left
+- [x] What is said on leaving k8rs names the context of a write that was left
   - Why: the status line says `In dev: the restart of lab/web: …`, but the terminal says it without `In dev:` (`finish_op`, `src/main.rs`), so with the same names in two clusters it is not clear which one was changed. A manual run has it already. From the reviews of the box above, read in the code.
   - Proposed, ask before the code: `In dev: ` before each line about any write whose context was left (`in_context`), as in the status line; the lines of the open context stay as they are
   - Acceptance: a failing test first for a write with an answer, one without, and a write of the open context
+  - Taken (user, 2026-12-30): every line has it, also a lost cancel (counted for each context) and a shell that may be left; not `the audit log may have no line for the end of a forward`, which names no object; the refused line of a forward names its pod and has it (from the code-review). The name of the context is whole there: cut as in the status line, two EKS or GKE names that differ only at the start looked the same (both reviews)
 
 - [ ] Log view: `p` and `r` fit the pod as it is now
   - Why (second reading, read in the code): `offers_previous` (`src/app/logs.rs`) still offers `p` when the pod is gone, though `S` and `r` are not offered then. And a view opened on a container in back-off or ended is not followed, so when the container starts again `can_reread` stays false: `p` goes away "until the log is read again" (user, 2026-12-29), but no `r` is there to read it.

@@ -102,6 +102,11 @@ impl Forward {
         Self { ops, op, listener }
     }
 
+    // As the kubeconfig names it, not cleaned.
+    pub fn context(&self) -> &str {
+        self.ops.context()
+    }
+
     // Until `stop` has an end or the pod is gone. The port is closed before the audit log gets its
     // line. What `tell` gets is why a connection failed; the forward goes on.
     pub async fn run(
