@@ -367,6 +367,7 @@
 - End the connecting with a reason when a token cannot be sent
 - Run a login program whose answer cannot be used only when asked again
 - Run a login program whose login is refused only when asked again
+- End the watches of a refused login instead of running its program again
 
 ### Maintenance
 

@@ -80,7 +80,7 @@ A tab's number never changes. The final bar has six tabs:
 | `read-only` (muted), left of the state | `--read-only` was given |
 | `name clash` (warn), left of the state; `name clash · read-only` with `--read-only` | another kubeconfig file defines the same name differently, so this context may not be the one meant (section "Context picker") |
 | `PROTECTED · writes off` / `writes ON` / `read-only` / `name clash` / `name clash · read-only`, left of the state, the whole row red | the context is marked (section "Write dialogs") |
-| `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403). At the first load it is tried again every 30 s, but only with `r` when the user is a login program (section "Login program") |
+| `× login expired` (error) | the API server answered 401; same layout as the 403 block, it says to log in again (REQUIREMENTS: a 401 is not a 403). It is tried again by itself, but only with `r` when the user is a login program (section "Login program") |
 
 ## Palette
 
@@ -2480,7 +2480,7 @@ Loading and empty keep the table's title. The error states replace the title wit
 | loading | `◌ loading` | – | the kind's keys |
 | empty | `● connected` | – | the kind's keys |
 | denied (403) | `● connected` (one kind is denied, not the tool) | none on its own; `r`, or `n` to try one namespace | `n` `r` |
-| login expired (401) | `× login expired` | every 30 s, and `r` | `r` |
+| login expired (401) | `× login expired` | every 30 s, and `r`; with a login program only `r` | `r` |
 | not installed | `● connected` | none on its own; `r` checks again | `r` |
 | failed | `× error` | every 30 s, and `r` | `n` `r` |
 | one object unreadable | `◌ data incomplete` | none on its own; `r` asks for a new full list beside the running watch | `r` first, then the kind's keys |
@@ -6449,7 +6449,8 @@ A kubeconfig user can be a program (`exec:`). At start it has the terminal, befo
 - **While it runs** after a context switch or `r`, the tab body says `Waiting for the login program…`; the header says `◌ loading`. Every key works, also `q`.
 - **When it gave no login**, the body is a block titled `The login program gave no login` with one wrapped sentence: `Login needed. Run "kubectl get ns --context <name>" in another terminal, then press r.` and under it `Press r to try again`. The header says `× login expired`. k8rs does not try again by itself, because each try may open a browser.
 - **When the server refuses the login it gave** (401) at the first load, the body is the block `Your login has expired`, as for any refused login, but its last line is `Press r to try again` instead of `Retrying every 30 s`: kube may run the program for each request, and each run may open a browser. A tab that is opened meanwhile reads nothing. After `r` the body says `Waiting for the login program…` until the answer. A refused token of the kubeconfig itself is still tried every 30 s.
-- **When a login runs out later** and the program gives no new one, the data stays, the lists stop as their connections end, and the same sentence stands above the body on every tab, in the error colour, wrapped and never cut. `r` starts them again, also over an open view or detail; a kind on Resources says `This list is read once you are logged in again.` Until the answer the row says `Waiting for the login program…`.
+- **When a login runs out later** and the program gives no new one, the data stays, the lists stop as their connections end, and the sentence `Login needed. …` stands above the body on every tab, in the error colour, wrapped and never cut. `r` starts them again, also over an open view or detail; a kind on Resources says `This list is read once you are logged in again.` Until the answer the row says `Waiting for the login program…`.
+- **When the server begins to refuse the login later** (401), the same notice stands above the body and k8rs waits for `r`. Each watch, list, report, open view or log that got the 401 ends, and what was read stays. A kind on Resources keeps the block `Your login has expired`, with `This list is read once you are logged in again.` in place of `Retrying every 30 s`; when another watch got its 401 first, the program is not run for this list and its block is `The login program gave no login`. `r` also reads a log again that has no line; one with lines keeps them, and the next `r` reads it again. A log that only the kubelet of its node refuses (`the server has asked for the client to provide credentials`) fails alone, without the notice. A refused token of the kubeconfig itself has no notice and is tried again by itself.
 
 ### API server unreachable
 

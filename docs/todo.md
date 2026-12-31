@@ -4778,18 +4778,40 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - "Safety" also says that the name of a context is kept once its protection is taken off, because `unprotected-contexts` has it. The box asked for "only their path", which is not the whole of it
   - Also: a link is judged by the file it leads to; a directory gets no line
 
-- [ ] A refused login does not make the open watches run the login program without an end
+- [x] A refused login does not make the open watches run the login program without an end
   - Why: once k8rs is connected, a 401 of a watch is `LoginExpired`, which goes on (`step`, `src/k8s/watch.rs`), and kube runs the program for each new request when its login is over. Tried live with a server that begins to refuse (2026-12-31): 144 runs in 36 s, about 4 in a second, on Overview and on Resources; each may open a browser. The header says `◌ reconnecting`. A list on Resources is also asked for again every 30 s (`apply_kind`, `src/app/resources.rs`). Found while building the box above; older than it
   - Uses: `Failure::with_login_program`, `take_msg`, `lose_login`, `close_login` (`src/main.rs`, `src/app/login.rs`)
   - Produces: a 401 of a watch, a list of Resources, a report, a view or a log in a context with a login program ends in the notice of a lost login and waits for `r`; without a login program everything stays as today
   - Acceptance: a failing test first: a program with a login that is over and a server that begins to answer 401 give the notice, and its runs do not grow; `r` starts the watches again; a refused token of the kubeconfig is still tried again; `docs/screens.md` says so, also in the table of the kind states
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - Only the watch that got the 401 ends; one whose connection is still open goes on until it asks again, as when the program gives no login. The other way: stop all at the first 401, and lists that had not answered yet stay at `◌ reading` or `◌ loading`
+    - The notice is the one of a login that ran out (`Login needed. Run …`), also when the server refused it. The other way: a sentence of its own, which would tell the user to do the same
+    - A kind on Resources keeps the block `Your login has expired`, with `This list is read once you are logged in again.` for `Retrying every 30 s`. The other way: the block `The login program gave no login`, which is not true when it gave one
+    - After `r` a log without a line that ended for the login is read again; one with lines keeps them until the next `r`, because the new login may be refused too (code review). The other way: read every log again, and the lines are gone
+    - The progress of a restart or scale waits for the new login, and the pods read before still count, also when the program gave no login (code review). The other way: the progress ends for good at the first 401
+    - A 401 of a log that comes from the kubelet of the node and not from the API server is told by its words and does not lose the login (code review; the words are from the source of Kubernetes, not tried live). The other way: every tab says `Login needed` because of one broken node
+  - Also: `Failure::with_login_program` is `Failure::of_login(has_program)` now. A 401 of an old watch between `r` and the new watches does not close the gate again (code review)
 
 - [ ] `r` after a refused login asks the login program for a new one
   - Why: the block says to log in again and press `r`, but kube keeps a login until it is over, so `r` sends the refused one again. Tried live with a login that is good until 2099 (2026-12-31): 9 runs at start, still 9 after `r`, 5 more requests. A login without an `expirationTimestamp` is never asked for again (`kube-client-5.3.0/src/client/auth/mod.rs`, read, not tried). Today only another context or a new start helps
   - Uses: `begin_attempt`, `Attempt::Connect` (`src/main.rs`), `ApiFailure::LoginRefused`
   - Produces: `r` after `LoginRefused` connects anew, so the program runs
   - Acceptance: a failing test first: a program that gives a refused login and then a good one is connected after one `r`; a refused token that was changed in the kubeconfig is read again after `r` or the box says why not; `docs/screens.md` says so
+  - security-reviewer
+
+- [ ] A 401 of a write, a drain or a port-forward closes the gate of the login program
+  - Why: only a watch or a log closes it (`take_msg`, `src/main.rs`). A write check opens it (`open_for_check`), and when the server refuses the check it stays open: then each connection to an open port-forward runs the program up to twice (`carry`, `src/forward.rs`), and a drain that waits for a pod asks about 17 times (`Run::wait`, `src/evict.rs`). Older than the box of the watches; found by its security review, read and not tried
+  - Uses: `Gate::close` (`src/login.rs`), `Ops` (`src/ops.rs`), `Failure::waits_for_login`
+  - Produces: with a login program, a 401 that `Ops` gets closes the gate, in one place for check, send, tunnel and drain; the next write key opens it as today
+  - Acceptance: a failing test first: after a refused check, connections to an open forward and the polls of a drain do not grow the runs of the program; without a login program nothing changes
+  - security-reviewer
+
+- [ ] A watch behind a login program that fails in another way does not run it without an end
+  - Why: a 401 whose body has no `code` (some proxies) is `Other`, and a 5xx or a server that is gone while the login is over makes kube ask for the login before it connects; both go on with a wait of up to 30 s for each of 5 to 11 watches. For the first load this was dropped as one run in 30 s; for the watches it is more. Older than the box of the watches; found by its security review, read and not tried
+  - Uses: `step`, `watch_with_relist` (`src/k8s/watch.rs`), `forward` (`src/main.rs`), `ApiFailure`
+  - Produces: with a login program the runs of failing watches have an end. To decide first: stop after a few failures in a row and wait for `r` (recommended), or leave it and say so here
+  - Acceptance: try it live first and count the runs; then a failing test with a server that answers 503 and one that answers 401 without a `code`; without a login program the watches go on as today
   - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection

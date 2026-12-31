@@ -6,6 +6,7 @@ use super::add_file::{AddFile, is_enter_of_adding};
 use super::confirm::say;
 use super::describe::resume_describe;
 use super::guard::{apply_marks, mark_key};
+use super::logs::resume_log;
 use super::reports::ask_for_reports;
 use super::resources::ask_for_kind;
 use super::yaml::restart as restart_yaml;
@@ -367,11 +368,12 @@ pub fn resume_view(app: &mut App) {
     }
 }
 
-// The same after a new login, also for an open describe or YAML view. It is the same cluster, so
-// what is on screen stays until the answers come.
+// The same after a new login, also for an open describe or YAML view and a log that ended for it.
+// It is the same cluster, so what is on screen stays until the answers come.
 pub fn renew_view(app: &mut App) {
     resume_describe(app);
     restart_yaml(app);
+    resume_log(app);
     match app.tab {
         Tab::Resources => ask_for_kind(app),
         Tab::Analysis => ask_for_reports(app),

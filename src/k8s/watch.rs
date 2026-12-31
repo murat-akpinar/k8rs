@@ -89,6 +89,9 @@ where
         while watch_once(&open, &to_row, &tx, &mut broke, &mut again).await == After::Restart {
             let Some(wait) = restarts.next() else { return };
             tokio::time::sleep(wait).await;
+            if tx.is_closed() {
+                return;
+            }
         }
     })
 }
@@ -116,6 +119,8 @@ async fn watch_once<K: Resource, R>(
     let mut fresh = pin!(Fuse::terminated());
     loop {
         let next = tokio::select! {
+            // Nobody waits for it any more, so no request is sent for it.
+            () = tx.closed() => return After::Stop,
             event = events.next() => event,
             listed = &mut fresh => {
                 let Some((stream, rows)) = listed else { continue };

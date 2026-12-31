@@ -152,9 +152,24 @@ impl Failure {
         failure
     }
 
-    // Of a load in a context with a login program: kube may run it again for every request.
-    pub fn with_login_program(mut self) -> Self {
-        if self.kind == ApiFailure::LoginExpired {
+    // Only `r` lets the login program run again.
+    pub fn waits_for_login(&self) -> bool {
+        matches!(
+            self.kind,
+            ApiFailure::LoginNeeded | ApiFailure::LoginRefused
+        )
+    }
+
+    // Of a log: the API server took the login, and the kubelet refused the API server. The words are
+    // those of `NewGenericServerResponse` (k8s.io/apimachinery); its own 401 says `Unauthorized`.
+    pub fn is_of_the_node(&self) -> bool {
+        self.text
+            .starts_with("the server has asked for the client to provide credentials")
+    }
+
+    // In a context with a login program kube may run it again for every request.
+    pub fn of_login(mut self, has_program: bool) -> Self {
+        if has_program && self.kind == ApiFailure::LoginExpired {
             self.kind = ApiFailure::LoginRefused;
         }
         self
@@ -332,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_login_program_changes_only_what_a_401_does() {
-        let of = |code| Failure::from_error(&api(code, "x").into()).with_login_program();
+        let of = |code| Failure::from_error(&api(code, "x").into()).of_login(true);
         let refused = of(401);
         assert_eq!(refused.kind, ApiFailure::LoginRefused);
         assert!(!refused.kind.retries_on_its_own() && refused.text == "x");
@@ -340,6 +355,8 @@ mod tests {
             loaded_failure::<()>(&refused, "list", "pods"),
             Loaded::LoginExpired
         );
+        let token = Failure::from_error(&api(401, "x").into()).of_login(false);
+        assert_eq!(token.kind, ApiFailure::LoginExpired);
         assert_eq!(of(403).kind, ApiFailure::Denied);
         assert_eq!(of(500).kind, ApiFailure::Other("x".into()));
     }

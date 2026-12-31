@@ -3,6 +3,8 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -413,6 +415,9 @@ const TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","ki
 // Asked for again before every request.
 const OLD_TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"made-up","expirationTimestamp":"2020-01-01T00:00:00Z"}}'"#;
 
+const REFUSED: &[u8] =
+    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
 // An API server that takes no login, so each load ends at once.
 fn refusing_server() -> String {
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -420,9 +425,7 @@ fn refusing_server() -> String {
     thread::spawn(move || {
         for mut stream in server.incoming().flatten() {
             let _ = stream.read(&mut [0; 4096]);
-            let _ = stream.write_all(
-                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
+            let _ = stream.write_all(REFUSED);
         }
     });
     format!("http://{address}")
@@ -430,6 +433,10 @@ fn refusing_server() -> String {
 
 impl Login {
     fn new(name: &str, first: &str, second: &str) -> Self {
+        Self::on(&refusing_server(), name, first, second)
+    }
+
+    fn on(server: &str, name: &str, first: &str, second: &str) -> Self {
         let own = format!("login-{name}-{}", std::process::id());
         let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(own);
         std::fs::create_dir(&dir).expect("a directory of its own");
@@ -452,7 +459,7 @@ impl Login {
         };
         let config = format!(
             "apiVersion: v1\nkind: Config\ncurrent-context: first\nclusters:\n  - name: none\n    cluster: {{server: '{}'}}\ncontexts:\n{}{}users:\n{}{}",
-            refusing_server(),
+            server,
             context("first"),
             context("second"),
             user("first", first),
@@ -734,6 +741,68 @@ fn a_tab_opened_before_a_login_is_refused_does_not_run_the_program_after_it() {
     }
 }
 
+// Every watch would ask again, and each time run the program, whose login is over at once.
+fn ends_in_the_notice_and_waits_for_r(name: &str, keys: &[&str]) {
+    let refuses = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_until(refuses.clone());
+    let login = Login::on(&server, &format!("begins-{name}"), OLD_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    for key in keys {
+        screen.press(key);
+        thread::sleep(SETTLED);
+    }
+    refuses.store(true, Relaxed);
+    screen.until("Login needed.");
+    let runs = login.settled_runs("first");
+    refuses.store(false, Relaxed);
+    thread::sleep(SETTLED);
+    assert_eq!(login.runs("first").len(), runs, "nothing asks before r");
+    screen.press("r");
+    screen.until("● connected");
+    assert!(login.runs("first").len() > runs, "r runs it");
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_ends_the_watches_of_overview() {
+    ends_in_the_notice_and_waits_for_r("overview", &[]);
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_ends_the_list_of_resources() {
+    ends_in_the_notice_and_waits_for_r("list", &["6"]);
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_ends_the_lists_of_the_reports() {
+    ends_in_the_notice_and_waits_for_r("reports", &["5"]);
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_ends_an_open_describe_view() {
+    ends_in_the_notice_and_waits_for_r("describe", &["6", "d"]);
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_ends_an_open_yaml_view() {
+    ends_in_the_notice_and_waits_for_r("yaml", &["6", "y"]);
+}
+
+#[test]
+fn a_server_that_begins_to_refuse_a_token_is_asked_again_without_a_key() {
+    let refuses = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_until(refuses.clone());
+    let login = Login::on(&server, "begins-token", TOKEN, TOKEN);
+    give_broken_user(&login, "first", "{token: made-up}");
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    refuses.store(true, Relaxed);
+    screen.until("reconnecting");
+    refuses.store(false, Relaxed);
+    screen.until("● connected");
+    assert!(login.runs("first").is_empty(), "it has no program");
+}
+
 #[test]
 fn a_refused_token_without_a_login_program_is_tried_again_by_itself() {
     let login = Login::new("refused-token", TOKEN, TOKEN);
@@ -821,8 +890,34 @@ fn leaving_does_not_wait_for_a_login_program_and_ends_it() {
     let _ = std::fs::remove_file(&file);
 }
 
-// An API server with one Deployment, lab/web, which has a value k8rs hides. A watch stays silent.
+// What was sent is taken as it is; it may come after its head.
+fn sent_body(stream: &mut std::net::TcpStream, mut request: String) -> String {
+    while !request.ends_with('}') {
+        let mut more = [0; 8192];
+        let read = stream.read(&mut more).unwrap_or(0);
+        request += &String::from_utf8_lossy(&more[..read]);
+    }
+    let (_, sent) = request.split_once("\r\n\r\n").expect("a body");
+    sent.to_owned()
+}
+
+// A silent watch, which ends when its stream is dropped.
+fn hold(stream: std::net::TcpStream, until: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        while !until.load(Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(stream);
+    });
+}
+
 fn small_cluster() -> String {
+    small_cluster_until(Arc::default())
+}
+
+// An API server with one Deployment, lab/web, which has a value k8rs hides. A watch stays silent.
+// While `refuses` is set, the watches end and every request gets a 401.
+fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
     const WEB: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-web","resourceVersion":"7"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"busybox","env":[{"name":"A","value":"made-up-value"}]}]}}},"status":{"readyReplicas":2}}"#;
     const VERSION: &str = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
     let list = |items: &str| {
@@ -846,24 +941,20 @@ fn small_cluster() -> String {
         for mut stream in server.incoming().flatten() {
             let mut request = [0; 8192];
             let read = stream.read(&mut request).unwrap_or(0);
-            let mut request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
             let target = request.split(' ').nth(1).unwrap_or_default();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if refuses.load(Relaxed) {
+                let _ = stream.write_all(REFUSED);
+                continue;
+            }
             if query.contains("watch=true") {
-                // Kept open: dropping it would end the watch.
-                std::mem::forget(stream);
+                hold(stream, refuses.clone());
                 continue;
             }
             let mut body = answer(path);
             if request.starts_with("PUT") {
-                // What was sent is taken as it is; it may come after its head.
-                while !request.ends_with('}') {
-                    let mut more = [0; 8192];
-                    let read = stream.read(&mut more).unwrap_or(0);
-                    request += &String::from_utf8_lossy(&more[..read]);
-                }
-                let (_, sent) = request.split_once("\r\n\r\n").expect("a body");
-                body = sent.to_owned();
+                body = sent_body(&mut stream, request);
             }
             let _ = write!(
                 stream,

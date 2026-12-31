@@ -121,7 +121,7 @@ fn not_followed(app: &mut App, failure: &Failure) {
         return;
     };
     // A new login starts its watch again.
-    if failure.kind.retries_on_its_own() || failure.kind == ApiFailure::LoginNeeded {
+    if failure.kind.retries_on_its_own() || failure.waits_for_login() {
         return;
     }
     let why = match failure.kind {
@@ -825,14 +825,16 @@ mod tests {
 
     #[test]
     fn a_login_that_ran_out_does_not_end_the_progress() {
-        let mut a = followed();
-        let failure = Failure {
-            kind: ApiFailure::LoginNeeded,
-            text: "x".into(),
-        };
-        told(&mut a, KindUpdate::Failed(failure));
-        assert_eq!(line(&a), Some((None, "lab/web: 0 of 2 new pods ready")));
-        assert!(!a.follow.as_ref().unwrap().over);
+        for kind in [ApiFailure::LoginNeeded, ApiFailure::LoginRefused] {
+            let mut a = followed();
+            let text = "x".into();
+            let failure = Failure { kind, text };
+            told(&mut a, KindUpdate::Failed(failure.clone()));
+            a.pods_error = Some(failure);
+            refresh_follow(&mut a);
+            assert_eq!(line(&a), Some((None, "lab/web: 0 of 2 new pods ready")));
+            assert!(!a.follow.as_ref().unwrap().over);
+        }
     }
 
     #[test]

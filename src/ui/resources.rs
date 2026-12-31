@@ -19,8 +19,8 @@ use crate::app::{
     visible_rows,
 };
 use crate::k8s::{
-    Fact, KindEntry, KindId, KindLoaded, Mark, RowFilter, ShellCommand, TableRow, columns,
-    filtered_list, has_describe, has_yaml, pods_mark, with_pods,
+    ApiFailure, Fact, KindEntry, KindId, KindLoaded, Mark, RowFilter, ShellCommand, TableRow,
+    columns, filtered_list, has_describe, has_yaml, pods_mark, with_pods,
 };
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -311,11 +311,16 @@ fn denied_block(kind: &KindEntry, scope: Option<&str>, quoted: String) -> Block 
 }
 
 fn login_block(app: &App) -> Block {
-    let needed = |f: &crate::k8s::Failure| f.kind == crate::k8s::ApiFailure::LoginNeeded;
-    if app.resources.error.as_ref().is_some_and(needed) {
-        let text = "This list is read once you are logged in again.";
-        return (NO_LOGIN.into(), vec![text.into()]);
+    let kind = app.resources.error.as_ref().map(|f| &f.kind);
+    let waits = "This list is read once you are logged in again.";
+    if kind == Some(&ApiFailure::LoginNeeded) {
+        return (NO_LOGIN.into(), vec![waits.into()]);
     }
+    let again = if kind == Some(&ApiFailure::LoginRefused) {
+        waits.into()
+    } else {
+        retrying()
+    };
     let credentials = format!(
         "{} did not accept the credentials of context {}.",
         app.server, app.context
@@ -327,7 +332,7 @@ fn login_block(app: &App) -> Block {
         blank(),
         "Check it yourself:  kubectl get nodes".into(),
         blank(),
-        retrying(),
+        again,
     ];
     ("Your login has expired".into(), lines)
 }
@@ -1353,6 +1358,16 @@ mod tests {
         assert!(text.contains("This list is read once you are logged in again."));
         assert!(text.contains("The login program gave no login"));
         assert!(!text.contains("Retrying"), "{text}");
+    }
+
+    #[test]
+    fn a_refused_login_of_a_login_program_promises_no_retry() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let text = screen(width, height, &failed(ApiFailure::LoginRefused, "")).join("\n");
+            assert!(text.contains("Your login has expired"));
+            assert!(text.contains("This list is read once you are logged in again."));
+            assert!(!text.contains("Retrying"), "{text}");
+        }
     }
 
     #[test]

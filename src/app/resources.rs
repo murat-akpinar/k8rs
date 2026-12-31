@@ -58,7 +58,8 @@ pub fn entry(id: KindId) -> &'static KindEntry {
 // False when the pod list cannot speak for `namespace`: not read yet, refused, or of another one.
 pub fn pods_known(app: &App, namespace: &str) -> bool {
     let failure = app.pods_error.as_ref();
-    let stopped = failure.is_some_and(|f| !f.kind.retries_on_its_own());
+    // After a new login the same list goes on, so its rows are only out of date.
+    let stopped = failure.is_some_and(|f| !f.kind.retries_on_its_own() && !f.waits_for_login());
     let fallback = app.fallback.as_ref();
     app.pods_listed && !stopped && fallback.is_none_or(|f| f.namespace == namespace)
 }

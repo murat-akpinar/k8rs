@@ -699,6 +699,15 @@ fn restart(app: &mut App, change: impl FnOnce(&mut LogView)) {
     }
 }
 
+// After a new login. A log with lines keeps them until `r`: the new login may be refused too.
+pub(super) fn resume_log(app: &mut App) {
+    let of_login = |v: &LogView| matches!(&v.state, LogState::Failed(f) if f.waits_for_login());
+    if app.log.as_ref().is_some_and(of_login) {
+        // The containers may be others by now.
+        restart(app, |view| view.picker = None);
+    }
+}
+
 pub fn log_key(app: &mut App, code: KeyCode) {
     let rows = log_rows(app);
     let can_reread = app.log.as_ref().is_some_and(|v| can_reread(app, v));

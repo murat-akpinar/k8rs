@@ -325,6 +325,8 @@ struct Session {
     alone: Arc<AtomicBool>,
     // The port-forwards that are open, each until its end was read; a context switch ends them.
     forwards: Arc<ForwardTasks>,
+    // The epoch in which `r` asked for a login whose watches have not begun yet.
+    login_opening: Cell<Option<u64>>,
 }
 
 struct ForwardTask {
@@ -463,7 +465,12 @@ fn begin_log(session: &Session, request: LogRequest) {
             let (read, result) = done.unwrap_or_else(|err| (err.id(), Err(err.into())));
             let source = sources[&read];
             let refused = result.as_ref().is_err_and(Failure::is_refusal);
-            let result = result.map_err(|err| Failure::from_error(&err));
+            let has_program = cluster.login.is_some();
+            let result = result.map_err(|err| {
+                let failure = Failure::from_error(&err);
+                let of_user = has_program && !failure.is_of_the_node();
+                failure.of_login(of_user)
+            });
             if let Err(failure) = &result {
                 failures.insert(source, (failure.clone(), refused));
             }
@@ -549,11 +556,10 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
     let api = Api::<CoreEvent>::namespaced(client, subject.event_namespace());
     let selector = watcher::Config::default().fields(&subject.event_selector(&uid));
     let events = watch_kind(api, selector, slim_event_saying_cut, event_tx);
-    let tx = &session.tx;
-    forward(runtime, object_rx, tx.clone(), move |u| {
+    forward(session, object_rx, move |u| {
         Msg::Describe(id, DescribeEvent::Object(Box::new(u)))
     });
-    forward(runtime, event_rx, tx.clone(), move |u| {
+    forward(session, event_rx, move |u| {
         Msg::Describe(id, DescribeEvent::Events(Box::new(u)))
     });
     let mut handles = vec![object, events];
@@ -567,7 +573,7 @@ fn begin_describe(session: &Session, request: DescribeRequest) {
 fn watch_policies(session: &Session, id: u64, namespace: &str) -> JoinHandle<()> {
     let client = session.cluster().watch_client.clone();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    forward(&session.runtime, rx, session.tx.clone(), move |u| {
+    forward(session, rx, move |u| {
         Msg::Describe(id, DescribeEvent::Policies(Box::new(u)))
     });
     let config = watcher::Config::default().page_size(ROW_PAGE);
@@ -686,9 +692,7 @@ fn begin_yaml(session: &Session, request: YamlRequest) {
             kind, namespace, ..
         } => watch_kind_yaml(&client, *kind, namespace.as_deref(), watch),
     };
-    forward(runtime, rx, session.tx.clone(), move |u| {
-        Msg::Yaml(id, Box::new(u))
-    });
+    forward(session, rx, move |u| Msg::Yaml(id, Box::new(u)));
     *session.yaml_task.borrow_mut() = Some((id, handle));
 }
 
@@ -1528,9 +1532,7 @@ fn begin_kind(session: &Session, request: KindRequest) {
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX (10000 events: 37 MB); cap it in the watch if a cluster has far more.
         KindId::Event => watch_event_rows(scoped_api(&client, ns), out),
     };
-    forward(runtime, rx, session.tx.clone(), move |u| {
-        Msg::Kind(id, Box::new(u))
-    });
+    forward(session, rx, move |u| Msg::Kind(id, Box::new(u)));
     *session.kind_task.borrow_mut() = Some((id, handle));
 }
 
@@ -1551,9 +1553,7 @@ fn sync_follow(app: &App, session: &Session) {
     let config = watcher::Config::default().fields(&format!("metadata.name={}", target.name));
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
     let handle = watch_kind(api, config, move |o| rollout(kind, o), tx);
-    forward(&session.runtime, rx, session.tx.clone(), move |u| {
-        Msg::Follow(id, Box::new(u))
-    });
+    forward(session, rx, move |u| Msg::Follow(id, Box::new(u)));
     *session.follow_task.borrow_mut() = Some((id, handle));
 }
 
@@ -1621,9 +1621,7 @@ where
     K: kube::Resource + Clone + DeserializeOwned + Debug + Send + 'static,
 {
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    forward(&session.runtime, rx, session.tx.clone(), move |u| {
-        Msg::Report(id, wrap(Box::new(u)))
-    });
+    forward(session, rx, move |u| Msg::Report(id, wrap(Box::new(u))));
     let config = watcher::Config::default().page_size(ROW_PAGE);
     watch_with_relist(api, config, slim, tx, session.relist.subscribe())
 }
@@ -1677,10 +1675,7 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
             resume_view(app);
         }
         Err(failure) => {
-            let failure = match session.cluster().login {
-                Some(_) => failure.with_login_program(),
-                None => failure,
-            };
+            let failure = failure.of_login(session.cluster().login.is_some());
             if failure.kind == k8s::ApiFailure::LoginRefused {
                 // Of a tab that was opened while this load ran; `resume_view` asks again.
                 stop_kind(session);
@@ -1733,9 +1728,7 @@ where
 {
     let epoch = session.epoch.get();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    forward(&session.runtime, rx, session.tx.clone(), move |u| {
-        msg(epoch, Box::new(u))
-    });
+    forward(session, rx, move |u| msg(epoch, Box::new(u)));
     watch_with_relist(api, config, to_row, tx, session.relist.subscribe())
 }
 
@@ -1881,15 +1874,22 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
 }
 // --- END FEATURE: switch-context ---
 
+// kube may run the login program for every request, so a watch whose login was refused is not left to
+// try again: it ends when `rx` is gone. `r` starts it anew.
 fn forward<K: Send + 'static>(
-    runtime: &Runtime,
+    session: &Session,
     mut rx: async_mpsc::Receiver<KindUpdate<K>>,
-    tx: mpsc::Sender<Msg>,
     wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
 ) {
-    runtime.spawn(async move {
-        while let Some(update) = rx.recv().await {
-            if tx.send(wrap(update)).is_err() {
+    let (has_program, tx) = (session.cluster().login.is_some(), session.tx.clone());
+    session.runtime.spawn(async move {
+        while let Some(mut update) = rx.recv().await {
+            if let KindUpdate::Failed(failure) = update {
+                update = KindUpdate::Failed(failure.of_login(has_program));
+            }
+            let refused = |f: &Failure| f.kind == k8s::ApiFailure::LoginRefused;
+            let is_over = update.failure().is_some_and(refused);
+            if tx.send(wrap(update)).is_err() || is_over {
                 return;
             }
         }
@@ -1995,6 +1995,7 @@ fn new_session(
         draft: RefCell::default(),
         alone: Arc::new(AtomicBool::new(true)),
         forwards: Arc::default(),
+        login_opening: Cell::new(None),
     }
 }
 
@@ -2612,13 +2613,14 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
 }
 
 fn no_login(app: &App, session: &Session, msg: &Msg) -> bool {
-    watch_failure(app, session, msg).is_some_and(|f| f.kind == k8s::ApiFailure::LoginNeeded)
+    watch_failure(app, session, msg).is_some_and(Failure::waits_for_login)
 }
 
 // Lets the login program run again; `Msg::LoginOpened` then starts the watches. When that cannot be
 // done, only a new connection has a directory that works.
 fn begin_login(session: &Session) {
     let (cluster, tx, epoch) = (session.cluster(), session.tx.clone(), session.epoch.get());
+    session.login_opening.set(Some(epoch));
     session.runtime.spawn_blocking(move || {
         let opened = open_login(&cluster);
         let _ = tx.send(if opened {
@@ -2652,7 +2654,7 @@ fn close_login(session: &Session) {
 }
 
 fn watch_again(app: &mut App, session: &Session) {
-    // Also a failure of the old watches since `r`.
+    session.login_opening.set(None);
     app.login_lost = false;
     app.login_wait = true;
     let namespace = app.fallback.as_ref().map(|f| f.namespace.as_str());
@@ -2663,7 +2665,9 @@ fn watch_again(app: &mut App, session: &Session) {
 
 // `apply_msg`, and whether it says that a login is needed.
 fn take_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
-    let lost = no_login(app, session, &msg);
+    // One of the old watches since `r` must not close what `r` opens.
+    let is_old = session.login_opening.get() == Some(session.epoch.get());
+    let lost = !is_old && no_login(app, session, &msg);
     let stale = apply_msg(app, session, msg);
     if lost {
         lose_login(app);
@@ -3252,6 +3256,7 @@ mod tests {
             draft: RefCell::default(),
             alone: Arc::new(AtomicBool::new(true)),
             forwards: Arc::default(),
+            login_opening: Cell::new(None),
         }
     }
 
@@ -3597,6 +3602,153 @@ mod tests {
         assert!(!app.login_lost, "of an older read");
         take_msg(&mut app, &session, lost(id));
         assert!(app.login_lost);
+    }
+
+    fn refusing_with_program(
+        message: &'static str,
+    ) -> (Session, mpsc::Receiver<Msg>, mpsc::Receiver<String>) {
+        let (url, asked) = log_server(move |_, stream| {
+            let body = format!(
+                r#"{{"kind":"Status","apiVersion":"v1","status":"Failure","message":"{message}","reason":"Unauthorized","code":401}}"#
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let mut session = session();
+        let (tx, rx) = mpsc::channel();
+        session.tx = tx;
+        let client = {
+            let _guard = session.runtime.enter();
+            kube::Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap()
+        };
+        let mut user: kube::config::AuthInfo =
+            k8s_openapi::serde_json::from_str(r#"{"exec":{"command":"false"}}"#).unwrap();
+        let mut to = cluster(&session, false);
+        (to.client, to.watch_client) = (client.clone(), client);
+        to.login = login::without_terminal(&mut user).unwrap().map(Arc::new);
+        assert!(to.login.is_some());
+        session.cluster.replace(Arc::new(to));
+        (session, rx, asked)
+    }
+
+    // The login is not over, so no run of the program would show these requests.
+    #[test]
+    fn a_watch_whose_login_is_refused_asks_once_and_not_again_by_itself() {
+        let (session, rx, asked) = refusing_with_program("Unauthorized");
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        start_watchers(&session, None);
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(asked.try_iter().count(), 5, "one for each watch");
+        for msg in rx.try_iter() {
+            take_msg(&mut app, &session, msg);
+        }
+        assert!(app.login_lost);
+        let kind = app.pods_error.map(|f| f.kind);
+        assert_eq!(kind, Some(k8s::ApiFailure::LoginRefused));
+    }
+
+    // The app and its session after the one log it follows was refused with `message`.
+    fn refused_log(message: &'static str) -> (App, Session) {
+        let (session, rx, _asked) = refusing_with_program(message);
+        let (mut app, ..) = all_logs("http://127.0.0.1:1", &FOLLOWED[1..2]);
+        let id = app.log.as_ref().unwrap().id;
+        let spec = LogSpec {
+            namespace: "lab".into(),
+            pod: "web".into(),
+            container: "web".into(),
+            previous: false,
+            follow: true,
+            since: None,
+            tail: 1,
+            source: 0,
+            run: None,
+        };
+        let others = Vec::new();
+        begin_log(&session, LogRequest { id, spec, others });
+        for _ in 0..2 {
+            let msg = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(msg, Msg::LogOver(..) | Msg::LogEnd(..)));
+            take_msg(&mut app, &session, msg);
+        }
+        (app, session)
+    }
+
+    #[test]
+    fn a_log_whose_login_is_refused_ends_in_the_notice_and_is_read_again_after_r() {
+        let (mut app, session) = refused_log("Unauthorized");
+        assert!(app.login_lost && app.log_request.is_none());
+        let old = app.log.as_ref().unwrap().id;
+        handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
+        assert!(app.login_request);
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        let asked = app.log_request.as_ref().map(|r| r.id);
+        assert_eq!(asked, app.log.as_ref().map(|v| v.id));
+        assert!(asked > Some(old));
+    }
+
+    #[test]
+    fn a_log_with_lines_keeps_them_after_a_new_login_and_an_open_list_closes() {
+        let (mut app, session) = refused_log("Unauthorized");
+        app.log.as_mut().unwrap().picker = Some(2);
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        assert_eq!(app.log.as_ref().unwrap().picker, None);
+        let (mut app, session) = refused_log("Unauthorized");
+        let view = app.log.as_mut().unwrap();
+        let failure = match std::mem::replace(&mut view.state, app::LogState::Reading) {
+            app::LogState::Failed(failure) => failure,
+            _ => panic!("no line was read"),
+        };
+        let mut lines = LogBuffer::default();
+        lines.push("kept");
+        (view.state, view.refused) = (app::LogState::Ready(lines), Some(failure));
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        assert!(app.log_request.is_none(), "r reads it again");
+        assert!(app.log.as_ref().unwrap().has_lines());
+    }
+
+    // The API server passes on what the kubelet of the node answered.
+    #[test]
+    fn a_log_that_only_its_node_refuses_does_not_lose_the_login() {
+        let (app, _session) = refused_log(
+            "the server has asked for the client to provide credentials ( pods/log web)",
+        );
+        assert!(!app.login_lost);
+        assert!(app.log.as_ref().unwrap().can_retry());
+    }
+
+    #[test]
+    fn a_log_that_did_not_end_for_the_login_is_left_alone_by_a_new_one() {
+        let (mut app, session, _rx) = all_logs("http://127.0.0.1:1", &FOLLOWED[1..2]);
+        let id = app.log.as_ref().unwrap().id;
+        app.login_lost = true;
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        assert!(app.log_request.is_none() && app.log.as_ref().unwrap().id == id);
+    }
+
+    #[test]
+    fn a_late_failure_does_not_undo_the_login_that_was_just_asked_for() {
+        let (session, _rx, _asked) = refusing_with_program("Unauthorized");
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let refused = |epoch| {
+            let (kind, text) = (k8s::ApiFailure::LoginRefused, String::new());
+            Msg::Jobs(epoch, Box::new(KindUpdate::Failed(Failure { kind, text })))
+        };
+        app.login_lost = true;
+        begin_login(&session);
+        app.login_lost = false;
+        take_msg(&mut app, &session, refused(0));
+        assert!(!app.login_lost, "of the watches before r");
+        take_msg(&mut app, &session, Msg::LoginOpened(0));
+        take_msg(&mut app, &session, refused(0));
+        assert!(app.login_lost, "of the new ones it counts");
+        begin_login(&session);
+        leave_context(&mut app, &session, "other");
+        app.login_lost = false;
+        take_msg(&mut app, &session, refused(1));
+        assert!(app.login_lost, "nothing was asked for in this context");
     }
 
     #[test]
