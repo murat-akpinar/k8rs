@@ -5,6 +5,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::{Cell, Row, TableState};
 
+use super::failure::command_rows;
 use super::problems::draw_notes;
 use super::resources::{
     MARK_WIDTH, SPACING, TITLE_FRAME, draw_note_row, draw_state_block, draw_summary,
@@ -15,7 +16,7 @@ use super::{
     titled_block, view_block,
 };
 use crate::app::{
-    App, REPORTS, Report, ReportState, api_version, certificates_unread, judged_ingresses,
+    App, REPORTS, Report, ReportState, aim, api_version, certificates_unread, judged_ingresses,
     no_cert_manager, open_rows, out_of_date, report_state, unchecked, waste_unread,
 };
 use crate::capacity::CapacityRow;
@@ -703,7 +704,13 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason:
     frame.render_widget(block, area);
     let missing = format!("{resource} (core), {scope}");
     let reason = fit_text(reason, state_room(inner));
-    let lines = denied_lines(reason, &missing, why, &can_i(app, resource));
+    let can_i = aim(app, can_i(app, resource));
+    let lines = denied_lines(
+        reason,
+        &missing,
+        why,
+        command_rows("  ", &can_i, state_room(inner)),
+    );
     draw_state_block(frame, inner, &lines, app);
 }
 
@@ -711,9 +718,9 @@ pub(super) fn denied_lines(
     reason: String,
     missing: &str,
     why: &str,
-    can_i: &ShellCommand,
-) -> [String; 8] {
-    [
+    can_i: Vec<String>,
+) -> Vec<String> {
+    let mut lines = vec![
         "Kubernetes answered 403 Forbidden:".into(),
         reason,
         String::new(),
@@ -721,8 +728,9 @@ pub(super) fn denied_lines(
         why.into(),
         String::new(),
         "Check it yourself:".into(),
-        format!("  {can_i}"),
-    ]
+    ];
+    lines.extend(can_i);
+    lines
 }
 
 fn draw_note(frame: &mut Frame, area: Rect, main: String, more: String, app: &App) {

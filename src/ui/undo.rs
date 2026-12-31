@@ -40,6 +40,15 @@ pub fn fit_start(text: &str, room: usize) -> String {
     format!("…{}", &text[from..])
 }
 
+// Cut at its end, and measured in cells as the screen is: a wide letter takes two.
+pub(super) fn fit_end(text: &str, room: usize) -> String {
+    if cells(text) <= room {
+        return text.to_owned();
+    }
+    let kept = room.saturating_sub(1);
+    format!("{}…", hard_wrap(text, kept, kept)[0])
+}
+
 // `place_name` in one row. Name and path each keep their end: one file holds several contexts, and one
 // name is in several files.
 pub fn fit_place(id: &ContextId, room: usize) -> String {

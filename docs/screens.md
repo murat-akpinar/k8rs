@@ -3774,6 +3774,19 @@ The row `Context` of the Cluster block on Overview has the same name, cut at its
 
 The `$` line names the file and the context right after `kubectl`: `kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get pods -A`. It is cut on the right as before, and `C` copies all of it. The login sentence has the same two: `Login needed. Run "kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get ns" in another terminal, then press r.`
 
+A `Check it yourself` line has them too, whenever the `$` line does (added 2026-12-31, decision 032): without them it would ask another cluster and could answer `yes` under a 403. A long one goes on in the next row, with a `\` at the end; no row starts with a name, and a name longer than a row is broken inside quotes, so a pasted row never runs a name. Only a long name with `'` or `\` in it is cut with `…`, and the command ends there. The notice over the Pods table grows with the command, and the popups of the tab are drawn over it. `Next step to learn` has none. Over the Pods table at 80×24:
+
+```text
+╭─ You may not list pods in all namespaces ────────────────────────────────────╮
+│ Kubernetes answered 403 Forbidden: pods is forbidden: User "dev" cannot li… │
+│ Showing namespace shop instead (from your kubeconfig context).               │
+│ Missing permission: list + watch on pods, all namespaces (a ClusterRole).    │
+│ Check it yourself:  kubectl --kubeconfig /home/me/clusters/izmir.yaml \      │
+│     --context kubernetes-admin@kubernetes auth can-i list pods \             │
+│     --all-namespaces                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
 **Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long for its rows, the name and the path are each cut at their start and the name keeps at least a third of the room, so both stay readable (2026-12-31). The two prompts for a name have a row `File` instead, because the name alone is typed:
 
 ```text

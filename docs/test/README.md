@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | `Check it yourself` asks the cluster on the screen | [2026-12-31-check-this-cluster.md](2026-12-31-check-this-cluster.md) |
 | 2026-12-31 | A user of one namespace whose context does not name it is told what helps | [2026-12-31-namespace-not-named.md](2026-12-31-namespace-not-named.md) |
 | 2026-12-31 | `r` on a failed first load reads the kubeconfig again | [2026-12-31-r-reads-kubeconfig.md](2026-12-31-r-reads-kubeconfig.md) |
 | 2026-12-31 | A drain waits and tries again when a budget is full | [2026-12-31-drain-budget.md](2026-12-31-drain-budget.md) |

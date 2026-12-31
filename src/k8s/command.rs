@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 
 // --- START FEATURE: shell-command ---
 // A command for the `$` line, which people paste into a shell: a CSR may be called `a; rm b`.
@@ -9,6 +10,8 @@ pub struct ShellCommand {
     // Where each `kubectl` of the fixed text ends. The finished text is never searched for them: a
     // name or a filter may hold the word too.
     programs: Vec<usize>,
+    // Where each part of `word` stands: a name that others chose.
+    names: Vec<Range<usize>>,
 }
 
 const PROGRAM: &str = "kubectl";
@@ -29,7 +32,9 @@ impl ShellCommand {
 
     pub fn word(mut self, text: &str) -> Self {
         self.text.push(' ');
+        let start = self.text.len();
         self.text.push_str(&shell_word(text));
+        self.names.push(start..self.text.len());
         self
     }
 
@@ -37,6 +42,9 @@ impl ShellCommand {
         let start = self.text.len();
         self.programs
             .extend(flags.programs.iter().map(|end| start + end));
+        let names = flags.names.iter();
+        self.names
+            .extend(names.map(|at| start + at.start..start + at.end));
         self.text.push_str(&flags.text);
         self
     }
@@ -47,13 +55,43 @@ impl ShellCommand {
         let mut aimed = Self::default();
         let mut from = 0;
         for &end in &self.programs {
-            aimed.text.push_str(&self.text[from..end]);
-            aimed.programs.push(aimed.text.len());
-            aimed = aimed.join(flags);
+            aimed = aimed.join(&self.part(from..end)).join(flags);
             from = end;
         }
-        aimed.text.push_str(&self.text[from..]);
-        aimed
+        aimed.join(&self.part(from..self.text.len()))
+    }
+
+    // Only the names and programs that lie in it; a program ends a part, so none is split.
+    fn part(&self, range: Range<usize>) -> Self {
+        let from = range.start;
+        let inside = |at: &&Range<usize>| range.contains(&at.start);
+        let names = self.names.iter().filter(inside);
+        let ends = self.programs.iter();
+        Self {
+            text: self.text[range.clone()].to_owned(),
+            programs: ends
+                .filter(|&&end| from < end && end <= range.end)
+                .map(|end| end - from)
+                .collect(),
+            names: names.map(|at| at.start - from..at.end - from).collect(),
+        }
+    }
+
+    // Each fixed word with the names that follow it: a row on the screen may start with any of these.
+    pub fn units(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut units: Vec<(&str, Vec<&str>)> = Vec::new();
+        let mut from = 0;
+        for at in &self.names {
+            let fixed = self.text[from..at.start].split_whitespace();
+            units.extend(fixed.map(|word| (word, Vec::new())));
+            if let Some((_, names)) = units.last_mut() {
+                names.push(&self.text[at.clone()]);
+            }
+            from = at.end;
+        }
+        let fixed = self.text[from..].split_whitespace();
+        units.extend(fixed.map(|word| (word, Vec::new())));
+        units
     }
 
     pub fn namespace(self, namespace: Option<&str>) -> Self {

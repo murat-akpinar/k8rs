@@ -5,12 +5,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, TableState};
 
 use super::analysis::denied_lines;
+use super::failure::command_rows;
 use super::resources::{draw_state_block, state_room};
 use super::{
     MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
     fit_popup, fit_text, format_age, no_match_lines, popup_chrome, selectable_table, titled_block,
 };
-use crate::app::{App, unread_nodes, visible_nodes};
+use crate::app::{App, aim, unread_nodes, visible_nodes};
 use crate::k8s::{ApiFailure, Failure, NodeRow};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -168,9 +169,8 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, failure: &Failure) {
         fit_text(&failure.text, state_room(inner)),
         "nodes (core), the whole cluster",
         "Nodes belong to no namespace; a role in one namespace does not allow it.",
-        &CAN_I_LIST_NODES.into(),
-    )
-    .to_vec();
+        command_rows("  ", &aim(app, CAN_I_LIST_NODES.into()), state_room(inner)),
+    );
     lines.extend([String::new(), "r  try again".into()]);
     draw_state_block(frame, inner, &lines, app);
 }

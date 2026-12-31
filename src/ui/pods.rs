@@ -1,5 +1,5 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::{Constraint, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::TableState;
@@ -175,7 +175,8 @@ fn border_hint(app: &App) -> String {
     format!(" / filter · {other} ")
 }
 
-pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp) {
+// `area` can lie under a notice; the popups take the whole `tab`.
+pub(super) fn draw_pods(frame: &mut Frame, area: Rect, tab: Rect, app: &App, now: Timestamp) {
     let t = &app.theme;
     let pods = visible_pods(app);
     let hint = (area.width >= WIDE).then(|| border_hint(app));
@@ -206,11 +207,12 @@ pub(super) fn draw_pods(frame: &mut Frame, area: Rect, app: &App, now: Timestamp
     if pods.is_empty() {
         draw_empty(frame, body, app);
     }
+    let over = tab.inner(Margin::new(1, 1));
     if let Some(pod) = app.detail.then(|| pods.get(app.selected)).flatten() {
-        draw_detail(frame, inner, app, pod);
+        draw_detail(frame, over, app, pod);
     }
     if let Some(p) = &app.picker {
-        draw_picker(frame, inner, app, p);
+        draw_picker(frame, over, app, p);
     }
 }
 

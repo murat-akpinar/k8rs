@@ -402,6 +402,7 @@
 - Wait as long as a pod may take to stop in a drain
 - Read the kubeconfig again with r on a failed first load
 - Tell a user of one namespace how to name it in the kubeconfig
+- Ask the cluster on the screen in every line to check with
 
 ### Maintenance
 

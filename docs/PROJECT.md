@@ -107,6 +107,7 @@ Kept under `docs/decisions/`. Current list:
 - 029-question-read-to-its-end.md — the question before a kubeconfig file is added names everything and is added only once all of it was on the screen; supersedes the limit of 5 names in 027 (by recommendation 2026-12-31, user to review)
 - 030-second-event-watch.md — a second watch that is always on, `reason=FailedCreate`, so that a workload whose pods are refused has a row in Problems (by recommendation 2026-12-31, user to review)
 - 031-drain-waits-for-a-budget.md — a drain waits up to 5 minutes for a full budget and tries again at most 3 times; supersedes one sentence of 014 (by recommendation 2026-12-31, user to review)
+- 032-check-asks-this-cluster.md — a `Check it yourself` line names the kubeconfig and the context when the `$` line does; adds to 026 and supersedes one sentence of it (left to Claude, 2026-12-31)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

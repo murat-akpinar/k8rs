@@ -51,7 +51,7 @@ use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
 use contexts::draw_contexts;
 use describe::draw_describe;
-use failure::{FALLBACK_HEIGHT, draw_failure, draw_fallback, stale_notice, state};
+use failure::{draw_failure, draw_fallback, fallback_lines, stale_notice, state};
 use guard::draw_name_prompt;
 use help::draw_help;
 use jump::draw_jump;
@@ -335,12 +335,14 @@ fn draw_key_line(frame: &mut Frame, keys: Rect, app: &App) {
 
 fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
     let Some(fallback) = &app.fallback else {
-        return draw_pods(frame, body, app, now);
+        return draw_pods(frame, body, body, app, now);
     };
+    let lines = fallback_lines(app, fallback, body.width);
+    let height = u16::try_from(lines.len() + usize::from(POPUP_BORDERS)).unwrap_or(u16::MAX);
     let [notice, table] =
-        Layout::vertical([Constraint::Length(FALLBACK_HEIGHT), Constraint::Min(0)]).areas(body);
-    draw_fallback(frame, notice, fallback, &app.theme);
-    draw_pods(frame, table, app, now);
+        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
+    draw_fallback(frame, notice, &lines, &app.theme);
+    draw_pods(frame, table, body, app, now);
 }
 
 fn scope(app: &App) -> Option<&str> {
@@ -6294,6 +6296,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_check_of_a_denied_log_keeps_off_the_frame() {
+        let mut app = on_logs(&["crash"], 24);
+        press(&mut app, 'l');
+        let denied = broken(ApiFailure::Denied, "no");
+        app.log.as_mut().unwrap().state = crate::app::LogState::Failed(denied);
+        app.kubeconfig = Some(format!("/{}", "d".repeat(200)).into());
+        app.raw_context = "dev".into();
+        let rows = screen(80, 24, &app);
+        let path: Vec<_> = rows[..21].iter().filter(|r| r.contains("ddd")).collect();
+        assert!(path.len() > 2, "{rows:#?}");
+        for row in path {
+            assert!(row.starts_with("│ ") && row.ends_with(" │"), "{row}");
+        }
+    }
+
+    #[test]
     fn l_opens_the_log_of_the_default_container_and_asks_for_it_once() {
         let mut app = on_logs(&["crash"], 36);
         press(&mut app, 'l');
@@ -9113,6 +9131,231 @@ mod tests {
             }
             app.off_current = false;
             assert_eq!(dollar(&app), want.replace('@', ""), "the current one");
+        }
+    }
+
+    // Every view with a line to check a refusal with, and that line, with `@` for the flags.
+    fn views_with_a_check() -> Vec<(App, &'static str)> {
+        let refused = || Some(broken(ApiFailure::Denied, "it is forbidden"));
+        let kind = |failure| {
+            let mut app = connected();
+            app.tab = Tab::Resources;
+            app.resources.error = Some(broken(failure, "no"));
+            app
+        };
+        let mut fallback = on_pods();
+        fallback.fallback = Some(Fallback {
+            namespace: "shop".into(),
+            reason: "pods is forbidden".into(),
+        });
+        let mut nodes = connected();
+        (nodes.tab, nodes.nodes_error) = (Tab::Nodes, refused());
+        let mut report = on_drain();
+        report.pods_error = refused();
+        report.drain.stale = true;
+        refresh_reports(&mut report);
+        let mut log = on_logs(&["crash"], 24);
+        press(&mut log, 'l');
+        let view = log.log.as_mut().unwrap();
+        view.namespace = "lab".into();
+        view.state = crate::app::LogState::Failed(broken(ApiFailure::Denied, "no"));
+        let expired = "kubectl@ get nodes";
+        vec![
+            (failed(ApiFailure::LoginExpired, "no"), expired),
+            (failed(ApiFailure::LoginRefused, "no"), expired),
+            (
+                failed(ApiFailure::Denied, "no"),
+                "kubectl@ auth can-i --list",
+            ),
+            (failed(ApiFailure::NotFound, "no"), "kubectl@ cluster-info"),
+            (fallback, "kubectl@ auth can-i list pods --all-namespaces"),
+            (nodes, "kubectl@ auth can-i list nodes"),
+            (report, "kubectl@ auth can-i list pods --all-namespaces"),
+            (log, "kubectl@ auth can-i get pods/log -n lab"),
+            (
+                kind(ApiFailure::Denied),
+                "kubectl@ auth can-i list deployments -A",
+            ),
+            (kind(ApiFailure::LoginExpired), expired),
+            (
+                kind(ApiFailure::NotFound),
+                "kubectl@ api-resources --api-group=apps",
+            ),
+        ]
+    }
+
+    // What the view says, without its frame and with its rows joined; not the `$` line.
+    fn said(width: u16, height: u16, app: &App) -> String {
+        let rows = screen(width, height, app);
+        let body = rows[3..usize::from(height) - 3].join(" ");
+        let words = body.split(|c: char| c.is_whitespace() || c == '│');
+        words
+            .filter(|w| !matches!(*w, "" | "\\"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn a_line_to_check_with_asks_the_cluster_on_the_screen() {
+        let file = "/home/me/clusters/izmir.yaml";
+        let name = "kubernetes-admin@kubernetes";
+        for (mut app, want) in views_with_a_check() {
+            for (width, height) in [(80, 24), (120, 36)] {
+                (app.width, app.height) = (width, height);
+                let shows = |app: &App, flags: &str| {
+                    let text = said(width, height, app);
+                    let want = format!("Check it yourself: {}", want.replace('@', flags));
+                    assert!(
+                        text.contains(&want),
+                        "{want}: {:#?}",
+                        screen(width, height, app)
+                    );
+                };
+                app.raw_context = name.into();
+                (app.kubeconfig, app.off_current) = (None, false);
+                shows(&app, "");
+                app.off_current = true;
+                shows(&app, &format!(" --context {name}"));
+                app.kubeconfig = Some(file.into());
+                shows(&app, &format!(" --kubeconfig {file} --context {name}"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_notice_over_the_pods_grows_with_its_command_and_leaves_the_table() {
+        let mut app = on_pods();
+        app.fallback = Some(Fallback {
+            namespace: "shop".into(),
+            reason: "pods is forbidden".into(),
+        });
+        app.raw_context = "c".repeat(50);
+        app.kubeconfig = Some(format!("/srv/{}/izmir.yaml", "d".repeat(85)).into());
+        let text = said(80, 24, &app);
+        assert!(text.contains("list pods --all-namespaces"), "{text}");
+        assert!(text.contains("─ Pods"), "{text}");
+        assert!(text.contains("NAMESPACE "), "{text}");
+    }
+
+    // Every place where a row can end, pasted into a shell where `pwned` is a command: the bare rows,
+    // and with the padding and the frame of the screen.
+    #[test]
+    fn a_command_that_goes_on_in_the_next_row_never_runs_a_name() {
+        use super::failure::command_rows;
+        for (room, n) in [60, 76]
+            .iter()
+            .flat_map(|&r| (0..2 * r).map(move |n| (r, n)))
+        {
+            let mut script = String::from("kubectl() { :; }; pwned() { echo PWNED; }\n");
+            for end in [
+                "';pwned;'",
+                "pwned",
+                " pwned",
+                "\\';pwned;'",
+                "界界界界界界界界界界';pwned;'",
+            ] {
+                let letter = if n % 2 == 0 { "c" } else { "界" };
+                let flags =
+                    ShellCommand::from(" --context").word(&format!("{}{end}", letter.repeat(n)));
+                let check = ShellCommand::from("kubectl auth can-i get pods/log");
+                let check = check.namespace(Some("pwned")).to_cluster(&flags);
+                let rows = command_rows("  ", &check, room);
+                assert!(rows.iter().all(|r| undo::cells(r) <= room), "{rows:#?}");
+                let framed = |edge: &str| -> Vec<String> {
+                    let row = |r| format!("{edge} {r:room$} {edge}");
+                    rows.iter().map(row).collect()
+                };
+                for text in [
+                    rows.join("\n"),
+                    framed("").join("\n"),
+                    framed("│").join("\n"),
+                ] {
+                    let quoted = text.replace('\'', r"'\''");
+                    script.push_str(&format!("( eval '{quoted}' ) 2>/dev/null\n"));
+                }
+            }
+            script.push_str("echo done; pwned\n");
+            let run = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output();
+            let out = String::from_utf8(run.unwrap().stdout).unwrap();
+            assert_eq!(out, "done\nPWNED\n", "a paste ran the name");
+        }
+    }
+
+    // Two views that wrap text themselves: they must not break such a row again.
+    #[test]
+    fn a_view_draws_the_rows_of_a_command_as_they_are() {
+        for (n, letter) in (20..60).flat_map(|n| [(n, "界"), (n, "e\u{301}")]) {
+            let mut first = failed(ApiFailure::DeniedIn("lab".into()), "no");
+            let mut table = connected();
+            table.tab = Tab::Resources;
+            table.resources.error = Some(broken(ApiFailure::Denied, "no"));
+            for app in [&mut first, &mut table] {
+                app.off_current = true;
+                app.raw_context = format!("{}a';pwned;'", letter.repeat(n));
+                let rows = screen(80, 24, app);
+                let bad = |r: &&String| r.trim_matches(['│', ' ']).starts_with("'");
+                assert!(!rows.iter().any(|r| bad(&r)), "{n}: {rows:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_of_a_long_command_start_with_a_flag_or_a_fixed_word() {
+        use super::failure::command_rows;
+        let command = |name: &str| {
+            let flags = ShellCommand::from(" --context").word(name);
+            ShellCommand::from("kubectl auth can-i list pods -A").to_cluster(&flags)
+        };
+        let rows = |name: &str| command_rows("  ", &command(name), 30);
+        assert_eq!(
+            rows("dev-cluster-1"),
+            [
+                "  kubectl \\",
+                "    --context dev-cluster-1 \\",
+                "    auth can-i list pods -A"
+            ]
+        );
+        assert_eq!(
+            rows(&"c".repeat(28)),
+            [
+                "  kubectl --context 'cccccc",
+                "    cccccccccccccccccccccc' \\",
+                "    auth can-i list pods -A"
+            ]
+        );
+        assert_eq!(
+            rows(&format!("{}'x", "c".repeat(30))),
+            ["  kubectl --context 'cccccccc…"]
+        );
+        assert_eq!(
+            command_rows("", &command("a b"), 80),
+            [command("a b").to_string()]
+        );
+    }
+
+    #[test]
+    fn the_notice_over_the_pods_takes_no_room_from_a_popup() {
+        let popup = |app: &App| {
+            let rows = screen(80, 24, app).join("\n");
+            let at = rows.find("esc close").unwrap_or_default();
+            (rows[..at].lines().count(), rows)
+        };
+        let mut app = on_logs(&["crash"], 24);
+        app.width = 80;
+        app.detail = true;
+        let (free, _) = popup(&app);
+        app.fallback = Some(Fallback {
+            namespace: "lab".into(),
+            reason: "pods is forbidden".into(),
+        });
+        app.kubeconfig = Some("/home/me/clusters/izmir.yaml".into());
+        app.raw_context = "kubernetes-admin@kubernetes".into();
+        let (under, rows) = popup(&app);
+        assert_eq!(under, free, "{rows}");
+        for label in ["Status", "What it means", "Where", "Owner"] {
+            assert!(rows.contains(label), "{label}: {rows}");
         }
     }
 

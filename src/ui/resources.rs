@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, LineGauge, Paragraph, Row, TableState, Wrap};
 
-use super::failure::{NO_LOGIN, retrying};
+use super::failure::{NO_LOGIN, check_rows, command_rows, retrying};
 use super::pods::draw_picker;
 use super::{
     MARKER_WIDTH, NAMESPACE_HINT, PODS_HINT, WIDE, draw_filter_prompt, draw_message,
@@ -15,8 +15,8 @@ use super::{
     tab_row, titled_block,
 };
 use crate::app::{
-    App, Resources, entry, groups, hard_wrap, kind_state, kinds_of, offers_pods_of, pods_behind,
-    visible_rows,
+    App, Resources, aim, entry, groups, hard_wrap, kind_state, kinds_of, offers_pods_of,
+    pods_behind, visible_rows,
 };
 use crate::k8s::{
     ApiFailure, Fact, KindEntry, KindId, KindLoaded, Mark, RowFilter, ShellCommand, TableRow,
@@ -287,30 +287,30 @@ pub(super) fn hints(app: &App) -> Vec<&'static str> {
     keys
 }
 
-fn denied_block(kind: &KindEntry, scope: Option<&str>, quoted: String) -> Block {
+fn denied_block(app: &App, kind: &KindEntry, quoted: String, room: usize) -> Block {
+    let scope = app.scope.as_deref();
     let (resource, where_) = (kind.kubectl, scope_phrase(kind, scope));
     let group = group_label(kind.api_group);
-    let can_i = can_i_command(kind, scope);
+    let can_i = aim(app, can_i_command(kind, scope));
     let keys = if kind.namespaced {
         "n  try one namespace   r  try again"
     } else {
         "r  try again"
     };
-    let lines = vec![
+    let mut lines = vec![
         "Kubernetes answered 403 Forbidden:".into(),
         quoted,
         blank(),
         format!("Missing permission: list + watch on {resource} ({group}), {where_}."),
         blank(),
         "Check it yourself:".into(),
-        format!("  {can_i}"),
-        blank(),
-        keys.into(),
     ];
+    lines.extend(command_rows("  ", &can_i, room));
+    lines.extend([blank(), keys.into()]);
     (format!("You may not list {resource} in {where_}"), lines)
 }
 
-fn login_block(app: &App) -> Block {
+fn login_block(app: &App, room: usize) -> Block {
     let kind = app.resources.error.as_ref().map(|f| &f.kind);
     let waits = "This list is read once you are logged in again.";
     if kind == Some(&ApiFailure::LoginNeeded) {
@@ -325,30 +325,29 @@ fn login_block(app: &App) -> Block {
         "{} did not accept the credentials of context {}.",
         app.server, app.context
     );
-    let lines = vec![
+    let mut lines = vec![
         credentials,
         blank(),
         "Log in again the way you normally do for this cluster (your cloud CLI or kubelogin), then press r.".into(),
         blank(),
-        "Check it yourself:  kubectl get nodes".into(),
-        blank(),
-        again,
     ];
+    lines.extend(check_rows(app, "kubectl get nodes", room));
+    lines.extend([blank(), again]);
     ("Your login has expired".into(), lines)
 }
 
-fn not_installed_block(kind: &KindEntry) -> Block {
+fn not_installed_block(app: &App, kind: &KindEntry, room: usize) -> Block {
     let (group, resource) = (group_label(kind.api_group), kind.kubectl);
-    let lines = vec![
+    let check = ShellCommand::from("kubectl api-resources --api-group=").then(group);
+    let mut lines = vec![
         format!(
             "This cluster does not serve the API group {group}, so there are no {resource} to list. Nothing is wrong."
         ),
         blank(),
         "Check it yourself:".into(),
-        format!("  kubectl api-resources --api-group={group}"),
-        blank(),
-        "Installed it just now?  r checks again.".into(),
     ];
+    lines.extend(command_rows("  ", &aim(app, check), room));
+    lines.extend([blank(), "Installed it just now?  r checks again.".into()]);
     (
         format!("{} is not served by this cluster", kind.title),
         lines,
@@ -378,9 +377,9 @@ fn state_block(app: &App, room: usize) -> Option<Block> {
         .map_or_else(blank, |f| fit_text(&f.text, room));
     Some(match kind_state(r)? {
         KindLoaded::Ready(_) => return None,
-        KindLoaded::Denied { .. } => denied_block(kind, app.scope.as_deref(), quoted),
-        KindLoaded::LoginExpired => login_block(app),
-        KindLoaded::NotInstalled => not_installed_block(kind),
+        KindLoaded::Denied { .. } => denied_block(app, kind, quoted, room),
+        KindLoaded::LoginExpired => login_block(app, room),
+        KindLoaded::NotInstalled => not_installed_block(app, kind, room),
         KindLoaded::Failed(_) => failed_block(kind, quoted),
     })
 }

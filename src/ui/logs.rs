@@ -5,6 +5,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Clear, Padding, Paragraph, Row};
 
+use super::failure::check_rows;
 use super::{
     SEARCH_HINTS, draw_current, draw_message, draw_prompt, draw_scrollbar, esc_label, fit_text,
     marked_line, popup_block, search_note, selectable_table, titled_block,
@@ -14,7 +15,7 @@ use crate::app::{
     offers_previous, offers_window, pod_object, shown_run,
 };
 use crate::k8s::{
-    ApiFailure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, log_targets,
+    ApiFailure, Failure, LOG_STREAMS_MAX, LogTarget, Origin, RunState, ShellCommand, log_targets,
     named_command,
 };
 use crate::theme::Theme;
@@ -268,12 +269,12 @@ fn not_started_text(app: &App, view: &LogView) -> Vec<(String, bool)> {
     ]
 }
 
-fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, bool)> {
+fn failure_text(app: &App, view: &LogView, failure: &Failure, room: usize) -> Vec<(String, bool)> {
     let at = format!("{}/{}", view.namespace, view.pod);
     if failure.kind == ApiFailure::Denied {
         let check = ShellCommand::from("kubectl auth can-i get pods/log");
         let check = check.namespace(Some(&view.namespace));
-        return vec![
+        let mut lines = vec![
             (format!("× You may not read the log of {at}"), true),
             ("Kubernetes answered 403 Forbidden.".into(), false),
             (
@@ -283,8 +284,10 @@ fn failure_text(view: &LogView, failure: &crate::k8s::Failure) -> Vec<(String, b
                 ),
                 false,
             ),
-            (format!("Check it yourself:  {check}"), false),
         ];
+        let check = check_rows(app, check, room);
+        lines.extend(check.into_iter().map(|row| (row, false)));
+        return lines;
     }
     vec![
         (format!("× Could not read the log: {}", failure.text), true),
@@ -436,7 +439,12 @@ pub(super) fn draw_logs(frame: &mut Frame, body: Rect, app: &App, view: &LogView
     let message = match &view.state {
         LogState::Reading => Some(vec![(reading_text(view), false)]),
         LogState::NotStarted => Some(not_started_text(app, view)),
-        LogState::Failed(failure) => Some(failure_text(view, failure)),
+        LogState::Failed(failure) => Some(failure_text(
+            app,
+            view,
+            failure,
+            usize::from(lines.width.saturating_sub(2)),
+        )),
         LogState::Ready(b)
             if b.lines().is_empty() && (view.previous && !view.broke || !view.has_note()) =>
         {
