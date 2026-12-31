@@ -1890,7 +1890,7 @@ Waste, 120×36:
 ╭─ Service · lab/orphan ───────────────────────────────────────────────────────────────────────────────────────────────╮
 │  × No pod matches it, so traffic sent to it goes nowhere.                                                            │
 │                                                                                                                      │
-│  What to do  Correct its selector, or remove the Service if nothing uses it.                                         │
+│  What to do  Nothing if scaled to 0. Else fix its selector, or remove it.                                            │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -2437,9 +2437,9 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 | CronJobs | `✓` Last started a Job 5m ago. · `·` It has not started a Job yet. · `◷` Suspended: it starts no new Jobs. | Schedule, Time zone, Running now, Image |
 | HorizontalPodAutoscalers | `✓` Scaling works: 2 pods now, between 1 and 10. · `◷` the `why` text its Problems row has · `·` Scaling is off: its target is scaled to zero. · `·` Cannot tell whether scaling works; d shows its conditions. | Target, Metrics, Pods |
 | Services | `✓` 2 ready pods answer for it. (one pod: 1 ready pod answers for it.) · `◷` 1 of 2 matching pods is ready. (2 of 3 matching pods are ready.) · `×` 2 pods match, but none is ready. (one pod: 1 pod matches, but it is not ready.) · `×` 2 ready pods match, but none has a TCP port named web. (its target port is a name; one pod: 1 ready pod matches, but it has no TCP port named web. `◷` when another port of the Service leads to a pod; not said of a headless Service, whose name leads to the pods themselves) · `×` No pod matches this Service, so traffic sent to it goes nowhere. · `✓` 3 pods answer for it, ready or not. (`publishNotReadyAddresses`; one pod: 1 pod answers for it, ready or not.) · `·` It has no selector: something else decides where its traffic goes. · `·` Another name for db.example.com. (ExternalName) · `·` Cannot tell which pods answer: k8rs has no pod list for this namespace. (also when nothing matches while the pod watch is reconnecting) · `·` Cannot tell which pods answer: its selector is too long to check. (more than 64 labels) | Selector, Pods, Ports, Type |
-| Ingresses | `✓` Reachable at 10.0.0.5. · `◷` No address yet: no controller has taken it. | Class, Hosts, Sends to, TLS |
+| Ingresses | `✓` Reachable at 10.0.0.5. · `◷` No address yet. | Class, Hosts, Sends to, TLS |
 | IngressClasses | `·` Ingresses of this class are handled by k8s.io/ingress-nginx. | Controller, Parameters, Default |
-| NetworkPolicies | `·` Applies to pods with app=web. · `·` Applies to every pod in its namespace. | Incoming, Outgoing (each: not limited / nothing allowed / 1 rule) |
+| NetworkPolicies | `·` Applies to pods with app=web. · `·` Applies to every pod in its namespace. | Incoming, Outgoing (each: not limited by this policy / this policy allows nothing / 1 rule) |
 | GatewayClasses | `✓` Gateways of this class are handled by example.com/gateway. · `◷` No controller has taken it yet, so its Gateways do nothing. · `×` Its controller refused it: <message>. · `◷` Changed since its controller last answered. (all three kinds) | Controller, Parameters, Description (`none` when missing) |
 | Gateways | `✓` Takes traffic at 10.0.0.5. (without an address: Ready for traffic.) · `◷` Takes traffic at 10.0.0.5, but 1 of its 2 listeners has a problem. (one listener: but its only listener has a problem.) · `◷` Something it points to does not work: <message>. · `◷` No controller has taken it yet. · `◷` Accepted, but not set up yet. · `◷` Waiting for an address: <message>. · `×` Its controller refused it: <message>. · `×` Not ready for traffic: <message>. | Class, Address, Listeners (`http · HTTP on port 80`) |
 | HTTPRoutes | `✓` Accepted by Gateway lab/front. (several: Accepted by Gateway lab/front and 1 more.) · `◷` Gateway lab/front has not taken it yet. · `×` Gateway lab/front refused it: <message>. · `×` Something it points to does not work: <message>. · `◷` Part of it is not valid: <message>. · `·` It names no Gateway, so it gets no traffic. | Hostnames (`any` when none), Attached to, Sends to |
@@ -5262,7 +5262,7 @@ What will happen, per operation. `N` is the number of pods wanted:
 | Restart, RollingUpdate Deployment | Kubernetes replaces the N pods of lab/web with new ones, a few at a time. |
 | Restart, Recreate Deployment | Kubernetes stops all N pods of lab/web first and then starts new ones. In between the app is down. |
 | Restart, StatefulSet | Kubernetes replaces the N pods of lab/db one after the other, the last one first. |
-| Restart, DaemonSet | Kubernetes replaces the pod of kube-system/kindnet on every node, a few nodes at a time. |
+| Restart, DaemonSet | Kubernetes replaces the pod of kube-system/kindnet on every node, one node at a time. (`a few nodes at a time` when `maxUnavailable` allows more than one; `maybe on all of them at once` when it allows all) |
 | Restart, one pod wanted | Kubernetes replaces the pod of lab/web with a new one. · Recreate, or a StatefulSet: Kubernetes stops the pod of lab/web first and then starts a new one. In between the app is down. |
 | Restart, a Deployment or a StatefulSet whose `maxUnavailable` lets every pod go | Kubernetes may stop all 3 pods of lab/web before the new ones are ready. In between the app can be down. · one pod: Kubernetes may stop the pod of lab/web before the new one is ready. In between the app can be down. |
 | Restart, a StatefulSet with `maxUnavailable` above 1 | Kubernetes replaces the 5 pods of lab/db, up to 3 at a time, the last ones first. |
@@ -5353,6 +5353,8 @@ The row under the number:
 | an HPA sets it too | `◷ The HPA lab/web also sets this number (1 to 10) and may change it back.` · for 0, unless its own minimum is 0: `◷ The HPA lab/web also sets this number, but does nothing while it is 0.` |
 | the HPAs of this namespace are not readable | `◷ k8rs cannot read the HPAs here. If one sets this number, it may change it back.` |
 | the HPAs are not listed yet | `◷ k8rs is still reading the HPAs. If one sets this number, it may change it back.` |
+
+These three lines stand in the check step too, below the sentence, because the number is sent from there. Where a long name leaves no room for all, the line gives way to the name.
 
 The `$` line shows `kubectl scale deployment web --replicas=3 -n lab` once the number can be checked, and the command of the tab until then.
 
@@ -6034,7 +6036,7 @@ It takes the rule above the `$` line, so nothing moves and no row is lost. It ne
 | on the terminal, when k8rs is left before the audit line of a refused write is known (user, 2026-12-29) | `the audit log may have no line for the refused restart of lab/web` |
 | a cancel that could not be recorded | `◷ The audit log has no line for the cancel: <reason>` |
 | the answer of a write whose context was left before the answer was on the screen (added 2026-12-29 in an unattended run, user to review) | `× In dev: the restart of lab/web: Not allowed: …` · `◷ In dev: the restart of lab/web: Done. The audit log has no line for this result: <reason>` · `✓ In dev: the restart of lab/web: Done.` · `✓ In dev: the manual run of lab/tick: Created the Job lab/tick-manual-101503.` (user, 2026-12-30) · `× In dev: the restart of lab/web was not sent: the audit log cannot be written: <reason>` · `◷ In dev: the drain of worker-2: Stopped after 1 of 2 pods: its connection was left. …` · `◷ In dev: the audit log has no line for the cancel: <reason>` |
-| other operations | `✓ lab/crash was deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.` · `✓ Created the Job lab/tick-manual-101503. :jobs shows it.` |
+| other operations | `✓ lab/crash is being deleted` · `✓ worker-2 is closed to new pods` · `✓ worker-2 takes new pods again` · `✓ k8rs-pending was approved` · `✓ lab/tick is suspended.` · `✓ lab/tick starts Jobs again.` · `✓ Created the Job lab/tick-manual-101503. :jobs shows it.` |
 | the object is gone | `× lab/web was deleted, so there is nothing left to follow` |
 | `C`, `Y` | `· Sent to your terminal to copy: kubectl get pods -A` · longer than 4096 bytes: `· Not copied: the text is longer than 4096 bytes.` · a name of 400 characters or more, which may be cut: `· Not copied: the name is too long.` · a name with anything but ASCII letters, digits and `. _ : @ + = , -`, or with a first `-` or `=`, because it is pasted behind a command (requests and roles take nearly any character): `· Not copied: this name is not safe to paste.` · the terminal cannot be written to: `× Not copied: <reason>` |
 
@@ -6058,7 +6060,7 @@ The pod popup gets the owner and, under a rule, the keys that work on this pod. 
   |---|---|
   | has a Deployment, StatefulSet or DaemonSet | `Deployment lab/web` |
   | has another owner: a Job, a custom resource, a Node, a ReplicaSet without a Deployment | `Job broken-job`, without a namespace: the pod does not say whether that kind has one |
-  | has no owner | `none · nothing starts it again` |
+  | has no owner | `none · nothing replaces it` |
   | its ReplicaSet is being read | `◌ reading…` |
   | 403 | `not known: you may not get replicasets (403)`; everything else in the popup stays |
   | its ReplicaSet is gone | `not known: its ReplicaSet was deleted` |
@@ -6124,7 +6126,7 @@ A pod without one, 80×24:
 │ la│    restarts 284   last run Terminated · Error · exit code 1          │) …│
 │ la│    ready    no                                                       │o)…│
 │▶la│  Where      node k8rs-control-plane   pod IP 10.244.0.8              │o)…│
-│ la│  Owner      none · nothing starts it again                           │) …│
+│ la│  Owner      none · nothing replaces it                               │) …│
 │ la│  Next step to learn                                                  │) …│
 │ la│    $ kubectl logs crash -n lab --previous                            │o)…│
 │ la│    shows why the last run crashed                                    │o)…│

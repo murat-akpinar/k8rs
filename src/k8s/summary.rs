@@ -428,7 +428,7 @@ pub(super) fn ingress(obj: &Ingress, row: &IngressRow) -> Summary {
         (false, false) => format!("certificate from Secret {}", secrets.join(", ")),
     };
     let text = if row.address.is_empty() {
-        "No address yet: no controller has taken it.".into()
+        "No address yet.".into()
     } else {
         format!("Reachable at {}.", row.address)
     };
@@ -459,8 +459,8 @@ pub(super) fn ingress_class(obj: &IngressClass, row: &IngressClassRow) -> Summar
 
 fn traffic(affected: bool, rules: usize) -> String {
     match (affected, rules) {
-        (false, _) => "not limited".into(),
-        (true, 0) => "nothing allowed".into(),
+        (false, _) => "not limited by this policy".into(),
+        (true, 0) => "this policy allows nothing".into(),
         (true, 1) => "1 rule".into(),
         (true, n) => format!("{n} rules"),
     }
@@ -1186,10 +1186,7 @@ mod tests {
                 "TLS: certificate from Secret cert"
             ]
         );
-        assert_eq!(
-            says::<IngressRow>(json!({})),
-            "No address yet: no controller has taken it."
-        );
+        assert_eq!(says::<IngressRow>(json!({})), "No address yet.");
         assert_eq!(
             lines::<IngressClassRow>(json!({"spec": {"controller": "k8s.io/ingress-nginx"}})),
             [
@@ -1206,7 +1203,7 @@ mod tests {
             [
                 "Applies to pods with app=web.",
                 "Incoming: 1 rule",
-                "Outgoing: nothing allowed"
+                "Outgoing: this policy allows nothing"
             ]
         );
         assert_eq!(
@@ -1214,7 +1211,7 @@ mod tests {
             [
                 "Applies to every pod in its namespace.",
                 "Incoming: 2 rules",
-                "Outgoing: not limited"
+                "Outgoing: not limited by this policy"
             ]
         );
     }

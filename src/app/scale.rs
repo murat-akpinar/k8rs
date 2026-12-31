@@ -124,9 +124,9 @@ pub fn scale_key(app: &mut App, code: KeyCode) {
     }
 }
 
-pub fn scale_warning(app: &App, input: &ScaleInput) -> Option<String> {
-    let known = hpa_warning(&app.hpa_objs, &input.target, input.wanted());
-    let elsewhere = |f: &Fallback| f.namespace != input.target.namespace;
+pub fn scale_warning(app: &App, target: &Target, wanted: Option<i32>) -> Option<String> {
+    let known = hpa_warning(&app.hpa_objs, target, wanted);
+    let elsewhere = |f: &Fallback| f.namespace != target.namespace;
     let unread = app.hpas_error.is_some() || app.fallback.as_ref().is_some_and(elsewhere);
     let unknown = match () {
         () if unread => Some(HPAS_UNREAD),
@@ -559,16 +559,20 @@ mod tests {
         assert_eq!(a.confirm_ids, ids, "an old answer must stay old");
     }
 
+    fn warning(a: &App) -> Option<String> {
+        scale_warning(a, &input(a).target, input(a).wanted())
+    }
+
     #[test]
     fn the_warning_follows_the_hpa_store_and_says_when_it_cannot_know() {
         let mut a = asked(2);
-        assert_eq!(scale_warning(&a, input(&a)), None);
+        assert_eq!(warning(&a), None);
         let hpa = json!({"metadata": {"name": "web", "namespace": "lab"},
             "spec": {"scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment",
                 "name": "web"}, "minReplicas": 1, "maxReplicas": 10}});
         apply_hpas(&mut a, KindUpdate::Applied(from_value(hpa).unwrap()));
         let says = "The HPA lab/web also sets this number (1 to 10) and may change it back.";
-        assert_eq!(scale_warning(&a, input(&a)).as_deref(), Some(says));
+        assert_eq!(warning(&a).as_deref(), Some(says));
 
         let unknown = "k8rs cannot read the HPAs here. If one sets this number, it may change \
                        it back.";
@@ -576,20 +580,20 @@ mod tests {
         press(&mut a, KeyCode::Char('s'));
         let loading = "k8rs is still reading the HPAs. If one sets this number, it may change it \
                        back.";
-        assert_eq!(scale_warning(&a, input(&a)).as_deref(), Some(loading));
+        assert_eq!(warning(&a).as_deref(), Some(loading));
         apply_hpas(&mut a, KindUpdate::Listed(vec![]));
-        assert_eq!(scale_warning(&a, input(&a)), None);
+        assert_eq!(warning(&a), None);
         let mut a = asked(2);
         let failure = Failure::from_error(&anyhow::anyhow!("x"));
         apply_hpas(&mut a, KindUpdate::Failed(failure));
-        assert_eq!(scale_warning(&a, input(&a)).as_deref(), Some(unknown));
+        assert_eq!(warning(&a).as_deref(), Some(unknown));
         let mut a = asked(2);
         for (namespace, says) in [("lab", None), ("demo", Some(unknown))] {
             a.fallback = Some(Fallback {
                 namespace: namespace.into(),
                 reason: "403".into(),
             });
-            assert_eq!(scale_warning(&a, input(&a)).as_deref(), says);
+            assert_eq!(warning(&a).as_deref(), says);
         }
     }
 }

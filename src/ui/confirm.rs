@@ -11,6 +11,7 @@ use super::{drain, edit, forward};
 use super::{fit_text, height, popup_block, undo};
 use crate::app::{
     App, Confirm, Stage, Status, delete_warnings, drain_warnings, hard_wrap, place_name,
+    scale_warning,
 };
 use crate::approve::{NAME_ROOM, NAME_ROWS};
 use crate::audit::told_name;
@@ -316,7 +317,7 @@ fn add_part(lines: &mut Vec<Line<'static>>, part: Vec<Line<'static>>) {
     }
 }
 
-fn warnings(app: &App, c: &Confirm) -> Vec<String> {
+fn warnings(app: &App, c: &Confirm, object_most: usize) -> Vec<String> {
     let shell = matches!(c.op, Op::Exec { .. }).then(|| SHELL_WARNING.into());
     let mut all = delete_warnings(app, c);
     all.extend(drain_warnings(app, c));
@@ -324,6 +325,13 @@ fn warnings(app: &App, c: &Confirm) -> Vec<String> {
     // It belongs to the sentence above it, so it comes and goes with that.
     let resumes = matches!(c.op, Op::Suspend { suspend: false, .. }) && c.consequence.is_some();
     all.extend(resumes.then(|| MISSED_START.into()));
+    // Where there is no room for all, the name of the object needs it more: the user has read this
+    // line above the number already.
+    if let Op::Scale { target, to, .. } = &c.op
+        && object_most == usize::MAX
+    {
+        all.extend(scale_warning(app, target, Some(*to)));
+    }
     if let Op::RunNow { run: Some(run), .. } = &c.op {
         all.extend(run.warnings.iter().cloned());
     }
@@ -372,6 +380,19 @@ fn asked(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     lines
 }
 
+fn warning_rows(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
+    // Those of a drain name budgets; what is typed must stay in sight below them.
+    let most = match c.plan {
+        Some(_) => object_most
+            .saturating_add(1)
+            .clamp(WARNING_ROWS, SENTENCE_ROWS),
+        None => SENTENCE_ROWS,
+    };
+    let rows = |text: &String| marked_rows(Some(Mark::Warn), text, most, &app.theme);
+    let told = warnings(app, c, object_most);
+    told.iter().flat_map(rows).collect()
+}
+
 fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let object = object_rows(verb(c), &c.op.object(), object_most, t);
@@ -409,16 +430,7 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
         lines.extend(undo::images(to, most, t));
         lines.push(Line::default());
     }
-    // Those of a drain name budgets; what is typed must stay in sight below them.
-    let most = match c.plan {
-        Some(_) => object_most
-            .saturating_add(1)
-            .clamp(WARNING_ROWS, SENTENCE_ROWS),
-        None => SENTENCE_ROWS,
-    };
-    let rows = |text: &String| marked_rows(Some(Mark::Warn), text, most, t);
-    let warnings = warnings(app, c).iter().flat_map(rows).collect();
-    add_part(&mut lines, warnings);
+    add_part(&mut lines, warning_rows(app, c, object_most));
     lines.extend(approval_rows(&c.op, t));
     lines.extend(object);
     lines.extend(asked(app, c, object_most));
@@ -451,8 +463,8 @@ fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Li
         kept.retain(|line| line.width() > 0);
         kept
     };
-    let most = (1..=OBJECT_ROWS)
-        .rev()
+    let most = std::iter::once(usize::MAX)
+        .chain((1..=OBJECT_ROWS).rev())
         .find(|most| full(*most).len() <= room);
     full(most.unwrap_or(TIGHTEST))
 }

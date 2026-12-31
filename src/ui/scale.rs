@@ -36,7 +36,9 @@ fn message(app: &App, input: &ScaleInput) -> Option<(Option<Mark>, String)> {
             let text = format!("Only a number from 0 to {SCALE_MAX}.");
             Some((Some(Mark::Error), text))
         }
-        Some(Ok(_)) => scale_warning(app, input).map(|text| (Some(Mark::Warn), text)),
+        Some(Ok(_)) => {
+            scale_warning(app, &input.target, input.wanted()).map(|text| (Some(Mark::Warn), text))
+        }
     }
 }
 
@@ -315,6 +317,9 @@ mod tests {
                 "│                                                                      │",
                 "│  2 → 3: one more pod is started.                                     │",
                 "│                                                                      │",
+                "│  ◷ The HPA lab/web also sets this number (1 to 10) and may change it │",
+                "│    back.                                                             │",
+                "│                                                                      │",
                 "│  Context  kind-k8rs                                                  │",
                 "│                                                                      │",
                 "│  ✓ Dry-run passed: Kubernetes would accept this.                     │",
@@ -333,6 +338,7 @@ mod tests {
 
     fn disks_dialog(typed: &str) -> App {
         let mut a = asked("1");
+        apply_hpas(&mut a, KindUpdate::Listed(vec![]));
         a.confirm = Some(Confirm {
             plan: None,
             ports: None,
@@ -424,6 +430,30 @@ mod tests {
     }
 
     #[test]
+    fn the_check_of_a_scale_repeats_what_the_hpa_does() {
+        let mut a = disks_dialog("");
+        let Op::Scale { target, .. } = &a.confirm.as_ref().unwrap().op else {
+            panic!("not a scale");
+        };
+        let hpa = json!({"metadata": {"name": "it", "namespace": target.namespace},
+            "spec": {"scaleTargetRef": {"apiVersion": "apps/v1", "kind": target.kind.kind(),
+                "name": target.name}, "minReplicas": 1, "maxReplicas": 10}});
+        a.hpa_objs = vec![from_value(hpa).unwrap()];
+        for (width, height) in [(80, 24), (120, 36)] {
+            let all = screen(width, height, &a).join("\n");
+            assert!(
+                all.contains("◷ The HPA lab/it also sets this number (1 to 10)"),
+                "{all}"
+            );
+        }
+        // It fits without the empty rows.
+        a.raw_context = "c".repeat(100);
+        a.confirm.as_mut().unwrap().pod = Some("p".repeat(253));
+        let all = screen(80, 24, &a).join("\n");
+        assert!(all.contains("◷ The HPA lab/it"), "{all}");
+    }
+
+    #[test]
     fn a_scale_and_its_number_show_a_name_whole_that_the_title_cuts() {
         let ns = "n".repeat(63);
         for end in ["a", "b"] {
@@ -443,6 +473,8 @@ mod tests {
 
             for (typed, to) in [("", 1), (&name[..252], 1), (&name[..252], 0)] {
                 let mut a = disks_dialog(typed);
+                // The longest warning takes its rows too.
+                a.hpas_error = Some(crate::k8s::Failure::from_error(&anyhow::anyhow!("x")));
                 a.raw_context = "c".repeat(253);
                 let c = a.confirm.as_mut().unwrap();
                 c.pod = Some("p".repeat(253));

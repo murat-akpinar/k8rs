@@ -4968,7 +4968,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
 
 The next six were questions of "The owner's decisions" in the document. Decided 2026-12-31: the user had an agent on Fable answer them and left the decision to Claude, who took yes for all with the changes below.
 
-- [ ] Eight texts that are not quite true (finding 17, decision 7)
+- [x] Eight texts that are not quite true (finding 17, decision 7)
   - As in the table of the document, except: owner `none · nothing replaces it`; a policy says `not limited by this policy` and `this policy allows nothing`; Waste says first that a workload scaled to 0 on purpose is no problem
   - Not changed: `it was killed; the code does not say by whom` is true, and naming the probe there would be a guess
 - [ ] A pod that only started slowly is no problem (finding 13, decision 2)

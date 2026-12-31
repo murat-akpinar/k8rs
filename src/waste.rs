@@ -226,9 +226,7 @@ impl WasteKind {
 
     fn advice(self) -> &'static str {
         match self {
-            Self::OrphanService => {
-                "Correct its selector, or remove the Service if nothing uses it."
-            }
+            Self::OrphanService => "Nothing if scaled to 0. Else fix its selector, or remove it.",
             Self::DeadIngressBackend => {
                 "Point it at a Service that has pods, or remove it if nothing uses it."
             }
@@ -556,7 +554,7 @@ mod tests {
                 "No pod matches it, so traffic sent to it goes nowhere.",
                 &[(
                     "What to do",
-                    "Correct its selector, or remove the Service if nothing uses it.".into()
+                    "Nothing if scaled to 0. Else fix its selector, or remove it.".into()
                 )]
             )
         );

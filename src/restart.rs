@@ -172,9 +172,12 @@ fn daemonset(name: &str, object: &Value) -> String {
     let limit = object.pointer("/spec/updateStrategy/rollingUpdate/maxUnavailable");
     // Rounded up: more than all but one node is all of them.
     let all = limit.is_some_and(|value| hundredths(value, nodes) > (nodes - 1) * 100);
-    let pace = match all && nodes > 1 {
-        true => "maybe on all of them at once",
-        false => "a few nodes at a time",
+    // One is the default, and a part is rounded up to it.
+    let one = limit.is_none_or(|value| (1..=100).contains(&hundredths(value, nodes)));
+    let pace = match () {
+        () if all && nodes > 1 => "maybe on all of them at once",
+        () if one => "one node at a time",
+        () => "a few nodes at a time",
     };
     and_no_more(
         name,
@@ -305,7 +308,7 @@ mod tests {
         assert_eq!(
             says(Workload::DaemonSet, json!({})),
             ok(
-                "Kubernetes replaces the pod of lab/web on every node, a few nodes at a time. \
+                "Kubernetes replaces the pod of lab/web on every node, one node at a time. \
                 Nothing else about lab/web changes."
             )
         );
@@ -382,7 +385,15 @@ mod tests {
             "Kubernetes replaces the pod of lab/web on every node, maybe on all of them at once. \
             Nothing else about lab/web changes."
         );
-        assert!(on(3, json!(1)).contains("a few nodes at a time"));
+        for (nodes, most, says) in [
+            (3, json!(1), "one node at a time"),
+            (3, json!("10%"), "one node at a time"),
+            (30, json!("10%"), "a few nodes at a time"),
+            (5, json!(2), "a few nodes at a time"),
+        ] {
+            let told = on(nodes, most.clone());
+            assert!(told.contains(says), "{nodes} {most}: {told}");
+        }
     }
 
     #[test]

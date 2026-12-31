@@ -115,7 +115,7 @@ pub fn owner_text(app: &App, namespace: &str, name: &str) -> String {
     let text = match owner_now(app, namespace, name) {
         None => "◌ reading…".into(),
         Some(Err(why)) => format!("not known: {why}"),
-        Some(Ok(Owner::None)) => "none · nothing starts it again".into(),
+        Some(Ok(Owner::None)) => "none · nothing replaces it".into(),
         Some(Ok(Owner::Workload(t))) => {
             let version = version_text(app, namespace, name).unwrap_or_default();
             format!("{} {}/{}{version}", t.kind.kind(), t.namespace, t.name)

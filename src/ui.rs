@@ -3334,9 +3334,11 @@ mod tests {
                 "←/→ report",
             ],
         );
-        let advice = "What to do  Correct its selector, or remove the Service";
-        let wide = screen(120, 36, &app).join("\n");
-        assert!(wide.contains(advice), "{wide}");
+        let advice = "What to do  Nothing if scaled to 0. Else fix its selector, or remove it.";
+        for width in [80, 120] {
+            let high = screen(width, 36, &app).join("\n");
+            assert!(high.contains(advice), "{high}");
+        }
         press(&mut app, 'j');
         both_show(
             &app,

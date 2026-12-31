@@ -1917,7 +1917,7 @@ mod tests {
         type_text(&mut a, "web-1-x");
         press(&mut a, KeyCode::Enter);
         apply_op(&mut a, 2, sent(true, "Done."));
-        let says = "lab/web-1-x was deleted";
+        let says = "lab/web-1-x is being deleted";
         assert_eq!(status(&a), Some((Some(Mark::Ok), says)));
         assert!(a.follow.is_none() && a.confirm.is_none());
     }

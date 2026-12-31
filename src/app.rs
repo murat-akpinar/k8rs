@@ -2927,7 +2927,7 @@ mod tests {
             let mut a = with_popup(tab, crate::rules::Kind::Pod);
             let of = |rs: &str| KindUpdate::Applied(owned_pod("b", "apps/v1", "ReplicaSet", rs));
             assert_eq!(asked(&mut a), None, "a pod without an owner");
-            assert_eq!(owner_text(&a, "lab", "b"), "none · nothing starts it again");
+            assert_eq!(owner_text(&a, "lab", "b"), "none · nothing replaces it");
             apply_pods(&mut a, of("web-1"));
             assert_eq!(asked(&mut a), Some((1, "web-1".into())));
             assert_eq!(asked(&mut a), None, "one read for one ReplicaSet");

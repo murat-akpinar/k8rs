@@ -393,6 +393,7 @@
 - Do not mark a Service as good when no pod has its named port
 - Leave a failed pod out of Problems once its replacement runs
 - Do not mark a condition as good when its type is not known
+- Correct eight texts that were not quite true
 
 ### Maintenance
 

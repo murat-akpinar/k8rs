@@ -447,7 +447,7 @@ impl Op {
             Self::RolloutUndo { to: Some(to), .. } => {
                 format!("{name} goes back to revision {}", to.revision)
             }
-            Self::DeletePod { .. } => format!("{name} was deleted"),
+            Self::DeletePod { .. } => format!("{name} is being deleted"),
             Self::ApproveCsr { .. } => format!("{name} was approved"),
             Self::Cordon { cordon: true, .. } => format!("{name} is closed to new pods"),
             Self::Cordon { cordon: false, .. } => format!("{name} takes new pods again"),
@@ -1468,8 +1468,9 @@ fn scaling(target: &Target, (from, to): (i32, i32), object: &Value) -> Result<To
     let now = pods(object);
     if now != i64::from(from) {
         return Err(format!(
-            "{} has {now} pods set now, not {from}. Close this and choose the number again.",
-            target.label()
+            "{} has {now} {} set now, not {from}. Close this and choose the number again.",
+            target.label(),
+            if now == 1 { "pod" } else { "pods" }
         ));
     }
     let mut text = scale_consequence(&bounded(&target.name), from, to);
@@ -3639,6 +3640,23 @@ pub mod tests {
             assert_eq!(requests.try_iter().count(), if passes { 2 } else { 1 });
             clean(&path);
         }
+    }
+
+    #[test]
+    fn a_number_that_is_one_now_is_told_in_the_singular() {
+        let web = Target {
+            kind: Workload::Deployment,
+            namespace: "lab".into(),
+            name: "web".into(),
+            uid: "u-1".into(),
+        };
+        let told = scaling(
+            &web,
+            (5, 0),
+            &k8s_openapi::serde_json::json!({"spec": {"replicas": 1}}),
+        );
+        let says = "lab/web has 1 pod set now, not 5. Close this and choose the number again.";
+        assert_eq!(told.err().as_deref(), Some(says));
     }
 
     #[test]
