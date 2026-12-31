@@ -4926,7 +4926,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - The message of the server goes through the usual cleaning and cut
   - Acceptance (live): a pod with `nodeName` set that asks for more CPU than is free is `OutOfcpu` with its reason
 
-- [ ] A container that could not be started is not told as one that ended
+- [x] A container that could not be started is not told as one that ended
   - Finding 5
   - The name of the program stays hidden (decision 5 of the document, recommended: keep)
   - Acceptance (live): a pod with `command: ["/nope"]`, looked at while it waits in `CrashLoopBackOff`
@@ -4949,6 +4949,11 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Found while trying finding 4: a pod with `activeDeadlineSeconds` ends as `DeadlineExceeded`, and Problems says "it was killed; the code does not say by whom", although the pod's own message says it
   - The pod's message goes with the container's row when the pod has a reason of its own; not for `Evicted`
   - Acceptance (live): a pod with `activeDeadlineSeconds: 5` and `sleep 3600`
+
+- [ ] A rejected pod whose replacement runs is no problem
+  - Found by the review of finding 5, in the fix of finding 4: a pod of a ReplicaSet that a node rejected (`NodeAffinity`, `OutOfcpu`) stays behind as `Failed` after its replacement runs, and its error row stays until somebody deletes it
+  - A pod with a controller gets the row only while the workload lacks a pod; a pod without one keeps it. First find out what the watched lists can tell: Problems has no ReplicaSets
+  - Acceptance (live): a Deployment whose pod was rejected once and is replaced leaves no row; a pod without a controller still has one
 
 - [ ] A Service whose named port no pod has is not marked as good
   - Finding 11

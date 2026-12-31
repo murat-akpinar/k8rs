@@ -384,6 +384,7 @@
 - Count the pods and namespaces of the Overview from the running cluster
 - Mark a failing condition as bad in describe
 - Show why a node rejected a pod in Problems
+- Say that a container could not be started instead of that it ended
 
 ### Maintenance
 

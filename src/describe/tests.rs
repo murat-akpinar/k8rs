@@ -69,6 +69,20 @@ fn a_crash_looping_pod_says_what_happened_and_why() {
 }
 
 #[test]
+fn a_container_that_could_not_be_started_ran_for_no_time_at_all() {
+    let mut v = serde_json::to_value(fixture("crash")).unwrap();
+    let cs = &mut v["status"]["containerStatuses"][0];
+    cs["state"] = json!({"waiting": {"reason": "CrashLoopBackOff"}});
+    cs["lastState"] = json!({"terminated": {"exitCode": 128, "reason": "StartError",
+        "startedAt": "1970-01-01T00:00:00Z", "finishedAt": "2026-12-31T12:02:03Z"}});
+    let d = describe_pod(&from_value(v).unwrap(), &[], now());
+    assert_eq!(
+        value(rows(&d, "Containers"), "    last run"),
+        "Terminated · StartError · exit code 128"
+    );
+}
+
+#[test]
 fn a_healthy_pod_has_no_what_it_means_section() {
     let d = describe_pod(&fixture("web"), &[], now());
     assert!(d.sections.iter().all(|(t, _)| t != "What it means"));

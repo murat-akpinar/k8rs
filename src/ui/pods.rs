@@ -332,7 +332,9 @@ fn next_step(pod: &PodRow) -> (ShellCommand, &'static str) {
     let flags = ShellCommand::default().namespace(Some(&pod.namespace));
     let logs = named_command("kubectl logs", &[&pod.name], flags.then(all));
     let crashed = pod.containers.iter().any(|c| c.last_run.is_some());
+    let not_started = pod.containers.iter().any(|c| c.cannot_start);
     match pod.health {
+        Health::Failing if not_started => (describe_command(pod), EVENTS_PURPOSE),
         Health::Failing if crashed => (logs.then(" --previous"), "shows why the last run crashed"),
         Health::Fine | Health::Done => (logs, "shows what the container printed"),
         _ => (describe_command(pod), EVENTS_PURPOSE),
@@ -523,6 +525,54 @@ mod tests {
         assert_eq!(
             next_step(&pod).0,
             "kubectl logs api -n demo --all-containers"
+        );
+    }
+
+    #[test]
+    fn a_container_that_never_started_has_no_previous_log_to_show() {
+        use k8s_openapi::serde_json::{from_value, json};
+        let step = |reason: &str| {
+            let run = json!({"terminated": {"exitCode": 128, "reason": reason}});
+            let pod = from_value(json!({
+                "metadata": {"name": "api", "namespace": "demo"},
+                "spec": {"containers": [{"name": "app"}]},
+                "status": {"phase": "Running", "containerStatuses": [{
+                    "name": "app", "image": "", "imageID": "", "ready": false, "restartCount": 2,
+                    "state": {"waiting": {"reason": "CrashLoopBackOff"}}, "lastState": run}]}
+            }));
+            next_step(&PodRow::from(&pod.unwrap())).0
+        };
+        assert_eq!(step("StartError"), "kubectl describe pod api -n demo");
+        assert_eq!(step("Error"), "kubectl logs api -n demo --previous");
+    }
+
+    #[test]
+    fn a_container_that_cannot_start_goes_before_one_that_restarted_once() {
+        use k8s_openapi::serde_json::{from_value, json};
+        let running = json!({"running": {}});
+        let failed = json!({"terminated": {"exitCode": 128, "reason": "StartError"}});
+        let waits = json!({"waiting": {"reason": "CrashLoopBackOff"}});
+        let step = |app: [&_; 2], proxy: &_| {
+            let old = json!({"terminated": {"exitCode": 1, "reason": "Error"}});
+            let status = |name: &str, state: &_, last: &_| {
+                json!({"name": name, "image": "", "imageID": "", "ready": false,
+                    "restartCount": 1, "state": state, "lastState": last})
+            };
+            let pod = from_value(json!({
+                "metadata": {"name": "api", "namespace": "demo"},
+                "spec": {"containers": [{"name": "app"}, {"name": "proxy"}]},
+                "status": {"phase": "Running", "containerStatuses": [
+                    status("app", app[0], app[1]), status("proxy", proxy, &old)]}
+            }));
+            next_step(&PodRow::from(&pod.unwrap())).0
+        };
+        let describe = "kubectl describe pod api -n demo";
+        assert_eq!(step([&waits, &failed], &running), describe);
+        assert_eq!(step([&failed, &json!({})], &running), describe);
+        // It started in the end, and the other one crashes.
+        assert_eq!(
+            step([&running, &failed], &waits),
+            "kubectl logs api -n demo --all-containers --previous"
         );
     }
 

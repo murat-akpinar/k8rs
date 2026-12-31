@@ -10,7 +10,8 @@ use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
 use crate::audit::told_name;
 use crate::k8s::{
-    PRESSURES, ShellCommand, bounded, bounded_message, cut_text, named_command, strip_control,
+    PRESSURES, ShellCommand, bounded, bounded_message, cut_text, message_text, named_command,
+    strip_control,
 };
 
 mod volumes;
@@ -21,7 +22,17 @@ pub const EVICTED: &str = "Evicted";
 // The kubelet's reason for a pod it stopped because its node shuts down.
 const NODE_SHUT_DOWN: &str = "Terminated";
 const OOM_KILLED: &str = "OOMKilled";
+// Before the cause runc writes who called whom, which fills a small popup.
+const RUNTIME_LEAD: &str = "unable to start container process: ";
 const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
+
+// The runtime could not run the program: there is no log, and the start time is 1970.
+pub fn never_started(t: &ContainerStateTerminated) -> bool {
+    matches!(
+        t.reason.as_deref(),
+        Some("StartError" | "ContainerCannotRun")
+    )
+}
 
 pub fn explain_exit(code: i32, reason: Option<&str>) -> Option<&'static str> {
     Some(match (code, reason) {
@@ -647,7 +658,7 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         severity: Severity::Error,
         status,
         why,
-        describe: false,
+        describe: run.is_some_and(never_started),
     })
 }
 
@@ -655,7 +666,7 @@ fn waiting_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref()?.waiting.as_ref()?;
     let reason = cut_text(waiting.reason.as_deref()?);
     let reason = reason.as_str();
-    let message = bounded_message(waiting.message.as_deref());
+    let message = start_failure(waiting.message.as_deref());
     let why = if IMAGE_REASONS.contains(&reason) {
         let image = told_name(
             spec_container(pod.spec.as_ref(), &cs.name)
@@ -704,7 +715,21 @@ fn missing_object(message: &str) -> Option<String> {
     Some(format!("the {kind} {name} does not exist"))
 }
 
+// Hidden before it is cut (hide-in-message).
+fn start_failure(message: Option<&str>) -> String {
+    let whole = message_text(message);
+    cut_text(whole.split_once(RUNTIME_LEAD).map_or(&*whole, |(_, c)| c))
+}
+
 fn run_sentence(t: &ContainerStateTerminated, limit: Option<String>) -> String {
+    if never_started(t) {
+        let message = start_failure(t.message.as_deref());
+        return if message.is_empty() {
+            "it could not be started".to_owned()
+        } else {
+            format!("it could not be started; kubelet says: {message}")
+        };
+    }
     let code = t.exit_code;
     let reason = t.reason.as_deref();
     let Some(meaning) = explain_exit(code, reason) else {
@@ -948,6 +973,56 @@ mod tests {
         );
     }
 
+    // The status as `kind-k8rs` (v1.37.0, containerd) gives it for `command: ["/nope"]`.
+    #[test]
+    fn a_container_that_could_not_be_started_is_not_told_as_one_that_ended() {
+        let finding = |looping: bool, reason: &str, message: &str| {
+            let mut v = serde_json::to_value(fixture("crash")).unwrap();
+            let run = serde_json::json!({"terminated": {
+                "exitCode": 128, "reason": reason, "message": message,
+                "startedAt": "1970-01-01T00:00:00Z", "finishedAt": "2026-12-31T12:02:03Z"}});
+            let cs = &mut v["status"]["containerStatuses"][0];
+            if looping {
+                cs["state"] = serde_json::json!({"waiting": {"reason": "CrashLoopBackOff"}});
+                cs["lastState"] = run;
+            } else {
+                cs["state"] = run;
+            }
+            findings(&serde_json::from_value(v).unwrap()).remove(0)
+        };
+        let message = "failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"/nope\": stat /nope: no such file or directory";
+        let told = "it could not be started; kubelet says: error during container init: \
+                    exec: \"…\": stat …: no such file or directory";
+        let f = finding(true, "StartError", message);
+        assert_eq!(f.status, "CrashLoopBackOff");
+        assert_eq!(
+            f.why,
+            format!("{told}; Kubernetes waits longer before each restart")
+        );
+        assert_eq!(f.commands, ["kubectl describe pod crash -n lab"]);
+        let f = finding(false, "StartError", message);
+        assert_eq!((f.status.as_str(), f.why.as_str()), ("StartError", told));
+        assert_eq!(f.commands, ["kubectl describe pod crash -n lab"]);
+        let f = finding(
+            false,
+            "StartError",
+            "failed to create containerd task: no space left",
+        );
+        assert!(
+            f.why
+                .ends_with("says: failed to create containerd task: no space left")
+        );
+        let f = finding(false, "ContainerCannotRun", "");
+        assert_eq!(f.why, "it could not be started");
+        let f = finding(
+            false,
+            "StartError",
+            &format!("\u{1b}[2J{}", "x".repeat(5000)),
+        );
+        assert!(!f.why.chars().any(char::is_control));
+        assert!(f.why.chars().count() < 500, "{}", f.why.chars().count());
+    }
+
     #[test]
     fn a_clean_exit_in_crash_loop_back_off_is_started_again_and_not_a_crash() {
         let mut v = serde_json::to_value(fixture("crash")).unwrap();
@@ -1050,6 +1125,23 @@ mod tests {
         );
         assert!(waiting("ContainerCreating").is_empty());
         assert!(waiting("PodInitializing").is_empty());
+    }
+
+    // Between two waits the kubelet says it this way.
+    #[test]
+    fn a_container_that_is_tried_again_and_does_not_start_names_the_cause_first() {
+        let mut v = serde_json::to_value(fixture("web")).unwrap();
+        v["status"]["containerStatuses"][0]["state"] = serde_json::json!({"waiting": {
+            "reason": "RunContainerError", "message": "failed to create containerd task: \
+             failed to create shim task: OCI runtime create failed: runc create failed: \
+             unable to start container process: error during container init: \
+             exec: \"/nope\": stat /nope: no such file or directory"}});
+        let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+        assert_eq!(
+            f.why,
+            "it cannot start (RunContainerError); kubelet says: error during container init: \
+             exec: \"…\": stat …: no such file or directory"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::label_filter::bounded_labels;
 use super::used_by::used_volumes;
 use super::{PodGroups, bounded, cut_text, for_each_page, pod_scope, scoped_api};
 use crate::audit::told_name;
+use crate::rules::never_started;
 
 pub const NONE: &str = "<none>";
 // The kubelet sets it on the API copy of a static pod.
@@ -45,6 +46,7 @@ pub struct ContainerRow {
     pub restarts: i32,
     pub ready: bool,
     pub last_run: Option<String>,
+    pub cannot_start: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -258,6 +260,14 @@ fn health(status: &str) -> Health {
     }
 }
 
+// Its newest run never began, and it does not run now.
+fn cannot_start(s: &ContainerStatus) -> bool {
+    let ended = |s: &Option<ContainerState>| s.as_ref().and_then(|s| s.terminated.clone());
+    let is_running = s.state.as_ref().is_some_and(|s| s.running.is_some());
+    let newest = ended(&s.state).or_else(|| ended(&s.last_state));
+    !is_running && newest.is_some_and(|t| never_started(&t))
+}
+
 fn last_run(s: &ContainerStatus) -> Option<String> {
     let t = s.last_state.as_ref()?.terminated.as_ref()?;
     let text = match non_empty(t.reason.as_deref()) {
@@ -277,6 +287,7 @@ fn containers(spec: &[Container], statuses: &[ContainerStatus]) -> Vec<Container
                 restarts: status.map_or(0, |s| s.restart_count),
                 ready: status.is_some_and(|s| s.ready),
                 last_run: status.and_then(last_run),
+                cannot_start: status.is_some_and(cannot_start),
             }
         })
         .collect()

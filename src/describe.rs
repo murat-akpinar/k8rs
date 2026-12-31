@@ -14,7 +14,7 @@ use crate::k8s::{
     BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, cut_text, event_time,
     message_text, selects_pod,
 };
-use crate::rules::explain_pod;
+use crate::rules::{explain_pod, never_started};
 use crate::ui::format_age;
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -348,7 +348,8 @@ fn last_run_text(status: &ContainerStatus) -> Option<String> {
         text.push_str(&format!(" · {r}"));
     }
     text.push_str(&format!(" · exit code {}", t.exit_code));
-    if let (Some(start), Some(end)) = (&t.started_at, &t.finished_at) {
+    let start = t.started_at.as_ref().filter(|_| !never_started(t));
+    if let (Some(start), Some(end)) = (start, &t.finished_at) {
         text.push_str(&format!(" · ran {}", format_age(start.0, end.0)));
     }
     Some(text)
