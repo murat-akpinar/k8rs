@@ -787,7 +787,7 @@ fn checked(app: &mut App, id: u64, checked: Checked) {
         c.needs_name = checked.needs_name;
         c.replica_sets = checked.replica_sets;
         c.owner = checked.owner;
-        c.plan = checked.plan;
+        c.plan = checked.plan.map(|plan| *plan);
         if let Some(edit) = &mut c.edit {
             edit.changes = checked.changes;
         }
@@ -2435,7 +2435,7 @@ mod tests {
         let mut answer = passed(true);
         if let OpAnswer::Checked(Ok(checked)) = &mut answer {
             checked.needs_name = true;
-            checked.plan = Some(plan());
+            checked.plan = Some(Box::new(plan()));
         }
         answer
     }

@@ -5580,6 +5580,28 @@ Refused, on the sample node. `Enter` is never offered:
 ╰────────────────────────────────────────────────────────── esc close ─╯
 ```
 
+With a budget that has too little room for the pods that leave:
+
+```text
+╭─ Drain · Node · worker-2 ────────────────────────────────────────────╮
+│                                                                      │
+│  worker-2 is closed to new pods, then its 8 pods are evicted one     │
+│  after the other. Their controllers start new ones on other nodes.   │
+│                                                                      │
+│  Stay     1 from DaemonSets                                          │
+│                                                                      │
+│  ◷ The drain stops if a new pod is not ready yet. The budget lab/web │
+│    allows 1 eviction right now and has 2 pods here.                  │
+│                                                                      │
+│  Context  kind-k8rs                                                  │
+│                                                                      │
+│  ✓ Dry-run passed: Kubernetes would close the node.                  │
+│                                                                      │
+│  Name     worker-2▏                                                  │
+│                                                                      │
+╰─────────────────────────────────────────────── ⏎ drain   esc cancel ─╯
+```
+
 Only pods without a controller and pods with emptyDir data refuse a drain. A budget alone does not, because it can change while the drain runs; it is a warning: `◷ The budget lab/web allows no eviction right now. The drain will probably stop there.` Without another node that takes pods: `◷ No other node can take its pods. The new ones will wait.`
 
 More sentences of the question (user, 2026-12-26):
@@ -5591,6 +5613,8 @@ More sentences of the question (user, 2026-12-26):
 | the node is closed already (user, 2026-12-26) | worker-2 is closed to new pods already. Its 8 pods are evicted one after the other. Their controllers start new ones on other nodes. · in place of the dry-run: `✓ The node is closed already. Each eviction gets its own dry-run.` |
 | the budgets cannot be read (user, 2026-12-26) | `◷` The budgets could not be checked: you may not list poddisruptionbudgets (403). The drain stops at the first pod that one of them holds. |
 | more than one budget | `◷` The budgets lab/web, lab/db allow no eviction right now. The drain will probably stop there. |
+| a budget that allows fewer evictions than it has ready pods on the node | `◷` The drain stops if a new pod is not ready yet. The budget lab/web allows 1 eviction right now and has 2 pods here. A pod that Kubernetes lets go without counting it is not counted here either. |
+| more than one of those | `◷` The drain stops if a new pod is not ready yet. These budgets have too little room for their pods right now: lab/db, lab/web. In a small terminal a long warning is cut at its end, down to 2 rows, so that the dry-run and the typed name stay in sight. |
 | pods that more than one budget matches, whatever they allow | `◷` 2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there. |
 | after `Enter`: a pod that would be lost came since | the refused dialog, with the pods as they are now |
 | the pods cannot be read | `×` You may not do this: 403, list pods. · `×` The pods of worker-2 could not be read, so nothing was changed. and the reason (no dry-run) |

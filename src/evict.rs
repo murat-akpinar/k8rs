@@ -5,7 +5,8 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::drain::{
-    NodeDrain, PodRef, SkipReason, budgets_in_the_way, listed, pods_text, shared_text,
+    NodeDrain, PodRef, ShortBudget, SkipReason, budgets_in_the_way, listed, pods_text, shared_text,
+    short_name,
 };
 use crate::k8s::{Mark, bounded};
 use crate::ops::{
@@ -94,6 +95,32 @@ fn finished_text(n: usize) -> String {
     format!("{n} finished {}", if n == 1 { "pod" } else { "pods" })
 }
 
+// The next pod of the budget is asked for as soon as the one before it is gone. The names go last,
+// because a small dialog cuts the end.
+fn short_text(short: &[ShortBudget]) -> Option<String> {
+    const STOPS: &str = "The drain stops if a new pod is not ready yet.";
+    let budgets = match short {
+        [] => return None,
+        [one] => {
+            let s = if one.allowed == 1 { "" } else { "s" };
+            format!(
+                "The budget {} allows {} eviction{s} right now and has {} here.",
+                short_name(one),
+                one.allowed,
+                pods_text(one.pods)
+            )
+        }
+        many => {
+            let names: Vec<String> = many.iter().map(short_name).collect();
+            format!(
+                "These budgets have too little room for their pods right now: {}.",
+                listed(&names)
+            )
+        }
+    };
+    Some(format!("{STOPS} {budgets}"))
+}
+
 impl Plan {
     // Why it is not drained at all: k8rs offers neither `--force` nor the deletion of local data.
     pub fn refusal(&self) -> Option<String> {
@@ -157,6 +184,7 @@ impl Plan {
         let waits =
             waits.then(|| "No other node can take its pods. The new ones will wait.".to_owned());
         held.into_iter()
+            .chain(short_text(&self.drain.report.short))
             .chain(shared)
             .chain(unread)
             .chain(waits)
@@ -1017,6 +1045,76 @@ mod tests {
             [
                 "The budget shop/c allows no eviction right now. The drain will probably stop there.",
                 "2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_budget_with_room_for_fewer_pods_than_leave_is_a_warning() {
+        let budget = |name: &str, allowed: i32, policy: Value| {
+            let budget = json!({"metadata": {"namespace": "shop", "name": name},
+                "spec": {"selector": {"matchLabels": {"app": name}},
+                    "unhealthyPodEvictionPolicy": policy},
+                "status": {"disruptionsAllowed": allowed, "currentHealthy": 3,
+                    "desiredHealthy": 2}});
+            k8s_openapi::serde_json::from_value(budget).unwrap()
+        };
+        let labelled = |name: &str, app: &str, ready: &str| {
+            let mut pod = pod(name);
+            pod["metadata"]["labels"] = json!({"app": app});
+            pod["status"]["conditions"] = json!([{"type": "Ready", "status": ready}]);
+            pod
+        };
+        let warned = |pods: &[Value], budgets: &[_]| {
+            let node = json!({"metadata": {"name": "worker-2"}});
+            let node = k8s_openapi::serde_json::from_value(node).unwrap();
+            let of = |p: &Value| k8s_openapi::serde_json::from_value(p.clone()).unwrap();
+            let all: Vec<_> = pods.iter().map(of).collect();
+            let mut plan = plan(pods, false);
+            plan.drain = NodeDrain::of(&node, &all, budgets, false);
+            plan.warnings(false)
+        };
+        let web = |n: usize, ready: &str| -> Vec<Value> {
+            let one = |i: usize| labelled(&format!("web-{i}"), "web", ready);
+            (0..n).map(one).collect()
+        };
+        let one = || budget("web", 1, Value::Null);
+        assert_eq!(
+            warned(&web(2, "True"), &[one()]),
+            [
+                "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+                 1 eviction right now and has 2 pods here."
+            ]
+        );
+        assert_eq!(
+            warned(&web(3, "True"), &[budget("web", 2, Value::Null)])[0],
+            "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+             2 evictions right now and has 3 pods here."
+        );
+        assert!(warned(&web(1, "True"), &[one()]).is_empty());
+        // The server lets these go without counting them.
+        assert!(warned(&web(3, "False"), &[one()]).is_empty());
+        let mut mixed = web(1, "True");
+        mixed.push(labelled("new", "web", "False"));
+        assert!(warned(&mixed, &[budget("web", 1, json!("AlwaysAllow"))]).is_empty());
+
+        let mut both = web(2, "True");
+        both.extend(["d1", "d2"].map(|n| labelled(n, "db", "True")));
+        assert_eq!(
+            warned(&both, &[budget("db", 1, Value::Null), one()]),
+            [
+                "The drain stops if a new pod is not ready yet. These budgets have too little \
+                 room for their pods right now: shop/db, shop/web."
+            ]
+        );
+        // One that is full says more, and is told once.
+        assert_eq!(
+            warned(&both, &[budget("db", 0, Value::Null), one()]),
+            [
+                "The budget shop/db allows no eviction right now. The drain will probably stop \
+                 there.",
+                "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+                 1 eviction right now and has 2 pods here."
             ]
         );
     }

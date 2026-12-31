@@ -385,6 +385,7 @@
 - Mark a failing condition as bad in describe
 - Show why a node rejected a pod in Problems
 - Say that a container could not be started instead of that it ended
+- Warn before a drain when a budget has room for fewer pods than leave
 
 ### Maintenance
 

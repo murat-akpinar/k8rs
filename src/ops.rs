@@ -583,7 +583,7 @@ pub struct Checked {
     // It cannot be undone, so `Enter` is not enough.
     pub needs_name: bool,
     // What a drain would do, also when it is refused.
-    pub plan: Option<Plan>,
+    pub plan: Option<Box<Plan>>,
     // Whose certificate an approval would sign.
     pub approval: Option<Box<Approval>>,
     // The Job that a run now would create.
@@ -951,7 +951,7 @@ impl Ops {
             owner: None,
             undo: None,
             needs_name: true,
-            plan,
+            plan: plan.map(Box::new),
             approval: None,
             run: None,
             changes: None,

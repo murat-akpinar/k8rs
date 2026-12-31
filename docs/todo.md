@@ -4931,7 +4931,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - The name of the program stays hidden (decision 5 of the document, recommended: keep)
   - Acceptance (live): a pod with `command: ["/nope"]`, looked at while it waits in `CrashLoopBackOff`
 
-- [ ] The drain plan warns when a budget has room for fewer pods than leave
+- [x] The drain plan warns when a budget has room for fewer pods than leave
   - Finding 6
   - New text, the proposal is in the document. It also has to fit what the box on 429 decides
   - Acceptance: the plan at 80×24 with the new line; `docs/screens.md` has it
@@ -4969,6 +4969,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
 The next six wait for the user: they are questions of "The owner's decisions" in the document. The answer is written here before the code.
 
 - [ ] Decide: a drain waits and tries again when a budget is full (finding 14, decision 3)
+  - Changes the end of the two warnings of the plan too: "The drain will probably stop there" and "The drain stops if a new pod is not ready yet". Put the first one before the names as well: with four long names a small terminal cuts it off
   - Recommended: after a 429 read the budget until it has room, then dry-run and send; at most 5 minutes for a pod, `Esc` stops. A new decision file that supersedes one sentence of 014
   - Needs a kind cluster with two or more nodes to try; ask before making one
   - security-reviewer

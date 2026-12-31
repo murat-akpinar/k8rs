@@ -44,6 +44,7 @@ const SENTENCE_ROOM: usize = TEXT_ROOM - 1;
 // Room for the longest sentence with a name of `LABEL_MAX` in it.
 const SENTENCE_ROWS: usize = 4;
 const REASON_ROWS: usize = 3;
+const WARNING_ROWS: usize = 2;
 const CONTEXT_ROWS: usize = 2;
 const IMAGES: usize = 3;
 const REQUEST: &str = "CertificateSigningRequest";
@@ -151,9 +152,18 @@ fn answer(c: &Confirm, t: &Theme) -> Vec<Line<'static>> {
 
 // The first line of a message is the sentence of docs/screens.md, the others are reasons.
 pub(super) fn marked_text(mark: Option<Mark>, message: &str, t: &Theme) -> Vec<Line<'static>> {
+    marked_rows(mark, message, SENTENCE_ROWS, t)
+}
+
+fn marked_rows(
+    mark: Option<Mark>,
+    message: &str,
+    sentence_most: usize,
+    t: &Theme,
+) -> Vec<Line<'static>> {
     let width = TEXT_ROOM - MARK_WIDTH;
     let rows = message.lines().enumerate().flat_map(|(i, line)| {
-        let most = if i == 0 { SENTENCE_ROWS } else { REASON_ROWS };
+        let most = if i == 0 { sentence_most } else { REASON_ROWS };
         let rows = cut_rows(line, width, most);
         rows.into_iter()
             .enumerate()
@@ -399,7 +409,14 @@ fn lines(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
         lines.extend(undo::images(to, most, t));
         lines.push(Line::default());
     }
-    let rows = |text: &String| marked_text(Some(Mark::Warn), text, t);
+    // Those of a drain name budgets; what is typed must stay in sight below them.
+    let most = match c.plan {
+        Some(_) => object_most
+            .saturating_add(1)
+            .clamp(WARNING_ROWS, SENTENCE_ROWS),
+        None => SENTENCE_ROWS,
+    };
+    let rows = |text: &String| marked_rows(Some(Mark::Warn), text, most, t);
     let warnings = warnings(app, c).iter().flat_map(rows).collect();
     add_part(&mut lines, warnings);
     lines.extend(approval_rows(&c.op, t));
@@ -423,7 +440,7 @@ pub fn draw_confirm(frame: &mut Frame, body: Rect, app: &App, c: &Confirm) {
 }
 
 // What does not fit gives up its empty rows first, then the start of the object's name, then those of
-// the context's and of what is typed.
+// the context's and of what is typed, and the end of a drain's warnings.
 fn fit_lines(lines: impl Fn(usize) -> Vec<Line<'static>>, room: usize) -> Vec<Line<'static>> {
     let all = lines(usize::MAX);
     if all.len() <= room {
@@ -2408,6 +2425,101 @@ pub(super) mod tests {
         a.confirm.as_mut().unwrap().typed.pop();
         let all = screen(80, 24, &a).join("\n");
         assert!(all.contains("Type the node's name to drain it.") && !all.contains("⏎ drain"));
+    }
+
+    #[test]
+    fn a_drain_past_a_budget_with_too_little_room_is_drawn_as_in_the_mockup() {
+        use k8s_openapi::serde_json::json;
+        let mut pods: Vec<_> = (0..6)
+            .map(|i| node_pod("shop", &format!("p{i}"), owned("ReplicaSet")))
+            .collect();
+        for name in ["web-1", "web-2"] {
+            let mut web = owned("ReplicaSet");
+            web["labels"] = json!({"app": "web"});
+            let mut web = node_pod("lab", name, web);
+            web["status"]["conditions"] = json!([{"type": "Ready", "status": "True"}]);
+            pods.push(web);
+        }
+        pods.push(node_pod("kube-system", "d1", owned("DaemonSet")));
+        let pdbs = json!([{"metadata": {"namespace": "lab", "name": "web"},
+            "spec": {"selector": {"matchLabels": {"app": "web"}}},
+            "status": {"disruptionsAllowed": 1, "currentHealthy": 2, "desiredHealthy": 1}}]);
+        let passed = answered(true, "Dry-run passed: Kubernetes would close the node.");
+        let mut a = drain(passed, Some(plan_of(pods, pdbs)));
+        a.confirm.as_mut().unwrap().typed = "worker-2".into();
+        let rows = screen(80, 24, &a);
+        assert_eq!(
+            inside(&rows),
+            [
+                "╭─ Drain · Node · worker-2 ────────────────────────────────────────────╮",
+                "",
+                "  worker-2 is closed to new pods, then its 8 pods are evicted one",
+                "  after the other. Their controllers start new ones on other nodes.",
+                "",
+                "  Stay     1 from DaemonSets",
+                "",
+                "  ◷ The drain stops if a new pod is not ready yet. The budget lab/web",
+                "    allows 1 eviction right now and has 2 pods here.",
+                "",
+                "  Context  kind-k8rs",
+                "",
+                "  ✓ Dry-run passed: Kubernetes would close the node.",
+                "",
+                "  Name     worker-2▏",
+                "",
+                "╰─────────────────────────────────────────────── ⏎ drain   esc cancel ─╯",
+            ],
+            "{}",
+            rows.join("\n")
+        );
+    }
+
+    // As many warnings as a drain can have at once, each with names of an ordinary Helm chart.
+    #[test]
+    fn a_drain_with_every_warning_shows_its_end_and_the_typed_name_at_80x24() {
+        use k8s_openapi::serde_json::{from_value, json};
+        let mut pods = vec![node_pod("kube-system", "d1", owned("DaemonSet"))];
+        let mut finished = node_pod("shop", "done", owned("Job"));
+        finished["status"]["phase"] = "Succeeded".into();
+        pods.push(finished);
+        let mut pdbs = Vec::new();
+        let mut covered = |app: &str, allowed: i32, budgets: &[String]| {
+            for i in 0..2 {
+                let mut of = owned("ReplicaSet");
+                of["labels"] = json!({"app": app});
+                let mut pod = node_pod("monitoring", &format!("{app}-{i}"), of);
+                pod["status"]["conditions"] = json!([{"type": "Ready", "status": "True"}]);
+                pods.push(pod);
+            }
+            pdbs.extend(budgets.iter().map(|name| {
+                json!({"metadata": {"namespace": "monitoring", "name": name},
+                    "spec": {"selector": {"matchLabels": {"app": app}}},
+                    "status": {"disruptionsAllowed": allowed}})
+            }));
+        };
+        for i in 0..4 {
+            let name = |what: &str| format!("kube-prometheus-stack-{what}-{i}-alertmanager");
+            covered(&format!("full{i}"), 0, &[name("full")]);
+            covered(&format!("short{i}"), 1, &[name("short")]);
+        }
+        covered("both", 1, &["a".into(), "b".into()]);
+        let passed = answered(true, "Dry-run passed: Kubernetes would close the node.");
+        let mut a = drain(passed, Some(plan_of(pods, json!(pdbs))));
+        let only = json!([{"metadata": {"name": "worker-2", "uid": "u"}}]);
+        let only = crate::k8s::KindUpdate::Listed(from_value(only).unwrap());
+        crate::app::apply_nodes(&mut a, only);
+        a.confirm.as_mut().unwrap().typed = "worker-2".into();
+        let all = screen(80, 24, &a).join("\n");
+        for part in [
+            "The drain stops if a new pod is not ready yet.",
+            "match more than one budget",
+            "No other node can take its pods.",
+            "Dry-run passed",
+            "Name     worker-2▏",
+            "⏎ drain",
+        ] {
+            assert!(all.contains(part), "no {part} in\n{all}");
+        }
     }
 
     #[test]

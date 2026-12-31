@@ -53,6 +53,16 @@ pub struct DrainReport {
     pub evicted: Vec<PodRef>,
     pub skipped: Vec<(PodRef, SkipReason)>,
     pub blockers: Vec<Blocker>,
+    pub short: Vec<ShortBudget>,
+}
+
+// A budget that lets some of its leaving pods go, but not all of them at once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShortBudget {
+    pub namespace: String,
+    pub name: String,
+    pub allowed: i32,
+    pub pods: usize,
 }
 
 fn pod_ref(pod: &Pod) -> PodRef {
@@ -110,10 +120,9 @@ fn budget_covers(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
     selector.is_some_and(|s| labels_match(s, labels.unwrap_or(&Default::default())))
 }
 
-// The rules of the API server's eviction call: a pod that is not ready may leave when the policy
-// says so or the healthy ones are enough, and a budget its controller has not caught up with
-// allows nothing.
-fn refuses(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
+// The rules of the API server's eviction call: a pod that is not ready may leave, without being
+// counted, when the policy says so or the healthy ones are enough.
+fn is_counted(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
     let status = pdb.status.clone().unwrap_or_default();
     let policy = pdb.spec.as_ref();
     let policy = policy.and_then(|s| s.unhealthy_pod_eviction_policy.as_deref());
@@ -123,11 +132,18 @@ fn refuses(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
     );
     let conditions = pod.status.as_ref().and_then(|s| s.conditions.as_deref());
     let ready = condition_true(conditions.unwrap_or_default(), "Ready");
-    if !ready && (policy == Some("AlwaysAllow") || (healthy >= wanted && wanted > 0)) {
-        return false;
-    }
-    status.disruptions_allowed.unwrap_or(0) <= 0
-        || status.observed_generation.unwrap_or(0) < pdb.metadata.generation.unwrap_or(0)
+    ready || !(policy == Some("AlwaysAllow") || (healthy >= wanted && wanted > 0))
+}
+
+fn allowed(pdb: &PodDisruptionBudget) -> i32 {
+    let status = pdb.status.as_ref();
+    status.and_then(|s| s.disruptions_allowed).unwrap_or(0)
+}
+
+// A budget its controller has not caught up with allows nothing.
+fn is_full(pdb: &PodDisruptionBudget) -> bool {
+    let seen = pdb.status.as_ref().and_then(|s| s.observed_generation);
+    allowed(pdb) <= 0 || seen.unwrap_or(0) < pdb.metadata.generation.unwrap_or(0)
 }
 
 // --- START FEATURE: drain-report ---
@@ -150,7 +166,7 @@ pub fn drain_report<'a>(
         }
     }
 
-    let budgets = budget_blockers(&leaving, pdbs);
+    let (budgets, short) = budget_blockers(&leaving, pdbs);
     let alone = leaving.iter().filter(|p| controller(&p.metadata).is_none());
     let local = leaving.iter().filter(|p| has_empty_dir(p));
     let blockers = budgets
@@ -163,13 +179,18 @@ pub fn drain_report<'a>(
         evicted: leaving.iter().map(|p| pod_ref(p)).collect(),
         skipped,
         blockers,
+        short,
     }
 }
 
-// The budgets that hold a leaving pod back, in the order they are given.
-fn budget_blockers(leaving: &[&Pod], pdbs: &[PodDisruptionBudget]) -> Vec<Blocker> {
+// The budgets that hold a leaving pod back and those with too little room, in the order they are given.
+fn budget_blockers(
+    leaving: &[&Pod],
+    pdbs: &[PodDisruptionBudget],
+) -> (Vec<Blocker>, Vec<ShortBudget>) {
     debug_assert!(pdbs.is_sorted_by_key(|b| &b.metadata.namespace));
     let mut held: BTreeMap<usize, Vec<PodRef>> = BTreeMap::new();
+    let mut let_go: BTreeMap<usize, usize> = BTreeMap::new();
     for pod in leaving.iter().filter(|p| asks_budget(p)) {
         let namespace = &pod.metadata.namespace;
         let first = pdbs.partition_point(|b| b.metadata.namespace < *namespace);
@@ -179,19 +200,42 @@ fn budget_blockers(leaving: &[&Pod], pdbs: &[PodDisruptionBudget]) -> Vec<Blocke
         let over = all.filter(|(_, b)| budget_covers(b, pod));
         let over: Vec<_> = over.take(NAMES_SHOWN + 1).collect();
         // The API server cannot evict a pod of two budgets, whatever they allow.
-        for (i, _) in over
-            .iter()
-            .filter(|(_, b)| over.len() > 1 || refuses(b, pod))
-        {
-            held.entry(*i).or_default().push(pod_ref(pod));
+        for (i, b) in &over {
+            if over.len() > 1 || (is_counted(b, pod) && is_full(b)) {
+                held.entry(*i).or_default().push(pod_ref(pod));
+            } else if is_counted(b, pod) {
+                *let_go.entry(*i).or_default() += 1;
+            }
         }
     }
-    let blocker = |(i, pods): (usize, Vec<PodRef>)| Blocker::Pdb {
-        namespace: pdbs[i].metadata.namespace.clone().unwrap_or_default(),
-        name: pdbs[i].metadata.name.clone().unwrap_or_default(),
-        pods,
+    let named = |i: usize| {
+        let meta = &pdbs[i].metadata;
+        let namespace = meta.namespace.clone().unwrap_or_default();
+        (namespace, meta.name.clone().unwrap_or_default())
     };
-    held.into_iter().map(blocker).collect()
+    let blocker = |(i, pods)| {
+        let (namespace, name) = named(i);
+        Blocker::Pdb {
+            namespace,
+            name,
+            pods,
+        }
+    };
+    let short = |(i, pods): (usize, usize)| {
+        let (namespace, name) = named(i);
+        let allowed = allowed(&pdbs[i]);
+        let is_short = usize::try_from(allowed).is_ok_and(|n| n < pods);
+        is_short.then_some(ShortBudget {
+            namespace,
+            name,
+            allowed,
+            pods,
+        })
+    };
+    (
+        held.into_iter().map(blocker).collect(),
+        let_go.into_iter().filter_map(short).collect(),
+    )
 }
 
 impl DrainReport {
@@ -423,6 +467,12 @@ fn in_the_way(rows: &[DrainRow]) -> (BTreeMap<String, usize>, usize) {
 pub fn budgets_in_the_way(node: &NodeDrain) -> (Vec<String>, usize) {
     let (full, shared) = in_the_way(&drain_rows(node, Unchecked::Nothing));
     (full.keys().map(|name| cut_text(name)).collect(), shared)
+}
+
+// Its name as the screen tells it.
+pub fn short_name(budget: &ShortBudget) -> String {
+    let name = told_name(&budget.name);
+    cut_text(&format!("{}/{name}", bounded(&budget.namespace)))
 }
 
 pub fn shared_text(n: usize) -> String {
