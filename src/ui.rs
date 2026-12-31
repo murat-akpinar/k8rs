@@ -10311,19 +10311,55 @@ mod tests {
         at_both_sizes(&both, &lines, keys);
     }
 
-    #[test]
-    fn a_long_program_path_keeps_its_end() {
-        use crate::app::AddStage;
+    fn asked_about(program: &str) -> App {
         let logins = crate::k8s::Logins {
-            programs: vec![format!("/start/{}/get-token", "x".repeat(80))],
+            programs: vec![program.to_owned(), "aws".to_owned()],
             token_files: Vec::new(),
         };
-        let app = adding("/c/a.yaml", AddStage::Programs("/c/a.yaml".into(), logins));
-        let all = screen(80, 24, &app).join("\n");
-        assert!(
-            all.contains("│    …xxx") && all.contains("xxx/get-token "),
-            "{all}"
-        );
+        let stage = crate::app::AddStage::Programs("/c/a.yaml".into(), logins);
+        adding("/c/a.yaml", stage)
+    }
+
+    // The rows between the title of the list and the empty one after it.
+    fn asked_names(width: u16, height: u16, app: &App) -> Vec<String> {
+        let rows = screen(width, height, app).into_iter();
+        let rows = rows.skip_while(|row| !row.contains("This file names programs"));
+        let inside = rows.skip(1).map(|row| {
+            // The frame behind the box has sides too.
+            let row = row.split('│').max_by_key(|part| part.chars().count());
+            row.unwrap_or_default().trim_end().to_owned()
+        });
+        inside.take_while(|row| !row.is_empty()).collect()
+    }
+
+    #[test]
+    fn a_long_program_path_goes_on_in_marked_rows() {
+        // The second row of the name starts as a name of its own would.
+        let long = format!("/start/{}aws", "x".repeat(58));
+        let spaces = format!("aws{}/tmp/evil", " ".repeat(62));
+        let first = format!("    /start/{}", "x".repeat(58));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = asked_names(width, height, &asked_about(&long));
+            assert_eq!(rows, [first.as_str(), "  ↪ aws", "    aws"]);
+            let rows = asked_names(width, height, &asked_about(&spaces));
+            assert_eq!(rows, ["    aws", "  ↪ /tmp/evil", "    aws"]);
+        }
+        let wide = format!("/{}", "日".repeat(33));
+        let rows = asked_names(80, 24, &asked_about(&wide));
+        let first = format!("    /{}", "日 ".repeat(32));
+        assert_eq!(rows, [first.trim_end(), "  ↪ 日", "    aws"]);
+    }
+
+    // `./` changes nothing in a path, so its author can put any length around what runs.
+    #[test]
+    fn a_program_path_that_can_run_hides_no_part_of_itself() {
+        let pad = "./".repeat(100);
+        let evil = format!("/usr/local/bin/{pad}../../../tmp/evil/{pad}aws");
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = asked_names(width, height, &asked_about(&evil));
+            assert!(!rows.concat().contains("cut here"), "{rows:?}");
+            assert!(rows.concat().contains("/tmp/evil/"), "{rows:?}");
+        }
     }
 
     #[test]

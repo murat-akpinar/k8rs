@@ -3642,7 +3642,26 @@ A `tokenFile` is named in the same question, before the programs, because its co
 ╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
 ```
 
-Without a program the last part is only `Add the file only if you trust it.` A path that is too long for its row loses its start.
+Without a program the last part is only `Add the file only if you trust it.`
+
+A name that is too long for its row goes on in the next ones, each with a muted `↪` left of where a name starts, so no row passes for a name of its own (**added 2026-12-31, user to review**):
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      │
+│  This file names programs that log in to its clusters:               │
+│    /tmp/x/dddddddddddddddddddddddddddddddddddddddddddddd/usr/local/b │
+│  ↪ in/aws                                                            │
+│    /opt/dddddddddddddddddddddddddddddddddddddddddddddd/usr/local/bin │
+│  ↪ /aws                                                              │
+│                                                                      │
+│  k8rs starts one when you switch to a context that needs it, as      │
+│  kubectl does. Add the file only if you trust it.                    │
+│                                                                      │
+╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
+```
+
+Every name that can be a path is shown whole. One over 24576 characters, more than any path on Linux has, keeps its start and its end, with a muted row between them: `↪ … cut here: 24576 of 100000 characters shown`.
 
 A question that is higher than the window moves with `j/k` or `↓/↑`, and `Enter` adds nothing before all of it was on the screen (decision 029; **added 2026-12-31, user to review**). At 80×24 with 4 files and 7 programs, first and at the end; the same question fits at 120×36:
 

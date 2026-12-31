@@ -158,12 +158,16 @@ pub fn shown_file(file: &Path) -> String {
     path_end(&tilde(file, std::env::home_dir().as_deref()))
 }
 
-// What hides something is written out.
 pub fn told_file(file: &Path) -> String {
+    path_end(&whole_file(file))
+}
+
+// Of any length. What hides something is written out.
+pub fn whole_file(file: &Path) -> String {
     let raw = file.display().to_string();
     match hides_something(&raw) {
-        true => path_end(&name_on_screen(&raw)),
-        false => shown_file(file),
+        true => name_on_screen(&raw),
+        false => tilde(file, std::env::home_dir().as_deref()),
     }
 }
 // --- END FEATURE: added-files ---

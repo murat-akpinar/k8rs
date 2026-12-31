@@ -4867,12 +4867,16 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - Words on the border: `j/k read to the end`, then `j/k scroll`
   - Also: the older test of the question expected `+2 more` and `+4 more`; it expects every name now
 
-- [ ] The question before a file is added shows a long name whole
+- [x] The question before a file is added shows a long name whole
   - Why: a program or path longer than its row keeps only its end (`fit_start` in `src/ui/add_file.rs`, before it `path_end`), and the author of the file chooses the length: `/tmp/x/…/usr/local/bin/aws` and `/opt/…/usr/local/bin/aws` read the same (code review of the box above, 2026-12-31). The question scrolls now, so there is room
   - Recommended: a long name goes on in the next rows, up to a fixed number of characters; what is cut beyond that is said. Changes "A long program or path keeps its end" of the box that adds a file, and its test `a_long_program_path_keeps_its_end`
   - Uses: `hard_wrap`, `login_programs`, `token_files` (`src/k8s/setup.rs`), `told_file` (`src/kubeconfigs.rs`)
   - Acceptance: failing tests first, at 80×24 and 120×36: two programs with the same last 64 characters can be told apart; no continued row passes for a name of its own; `docs/screens.md` has the box
   - security-reviewer
+  - Decided by recommendation, user to review:
+    - A name goes on in rows with a muted `↪` left of where names start, the mark of long YAML lines. The other way: only a deeper indentation, which a name that starts with spaces could copy
+    - Only a name over 24576 characters is cut, with `… cut here: 24576 of 100000 characters shown`: Linux opens no path over 4096 bytes, and one byte is written out as up to 6 characters, so nothing that can run is hidden. Built first with 400, which let `./` × 100 on both sides hide `../../../tmp/evil` in the part left out (code review). The price: a name of 4096 characters takes about 60 rows
+  - Also: `a_long_program_path_keeps_its_end` is `a_long_program_path_goes_on_in_marked_rows` now; the test of `login_programs` with a name of over 600 characters expects it whole, not its end after `…`
 
 - [ ] The pictures of both READMEs show the header as it is now
   - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.

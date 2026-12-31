@@ -4533,6 +4533,32 @@ mod tests {
         );
     }
 
+    // The author of the file chooses the length, so the start must not be lost.
+    #[test]
+    fn two_programs_with_the_same_last_64_characters_can_be_told_apart() {
+        let same = format!("{}/usr/local/bin/aws", "d".repeat(46));
+        assert_eq!(same.chars().count(), 64);
+        let user = |name: &str, start: &str| {
+            format!("- name: {name}\n  user: {{exec: {{command: {start}{same}}}}}\n")
+        };
+        let users = format!("users:\n{}{}", user("a", "/tmp/x/"), user("b", "/opt/"));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let (mut f, _) = with_new_file("add-long", &users);
+            f.press(KeyCode::Enter);
+            take_answer(&mut f);
+            let text = frame_of(&mut test_screen(width, height), &mut f.app);
+            let d = "d".repeat(46);
+            for row in [
+                format!("│    /tmp/x/{d}/usr/local/b │"),
+                "│  ↪ in/aws   ".to_owned(),
+                format!("│    /opt/{d}/usr/local/bin │"),
+                "│  ↪ /aws   ".to_owned(),
+            ] {
+                assert!(text.contains(&row), "{row}\n{text}");
+            }
+        }
+    }
+
     // A key that is held down can come many times between two draws.
     #[test]
     fn keys_between_two_draws_skip_no_row() {

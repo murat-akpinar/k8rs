@@ -12,9 +12,9 @@ use anyhow::{Context, anyhow};
 use kube::config::{AuthInfo, Kubeconfig, KubeconfigError};
 
 use super::clashes::{Clashes, KubeFile, name_clashes};
-use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, hides_something, path_end, strip_control};
+use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, hides_something, strip_control};
 use crate::audit::name_on_screen;
-use crate::kubeconfigs::{MAX_PATH_CHARS, told_file};
+use crate::kubeconfigs::{MAX_PATH_CHARS, whole_file};
 use crate::marks::reason;
 use crate::ui::fit_text;
 
@@ -252,11 +252,9 @@ pub fn login_programs(config: &Kubeconfig) -> Vec<String> {
         let provider = provider.and_then(|p| p.config.get("cmd-path"));
         exec.into_iter().chain(provider)
     });
-    // Told by its end, which says what runs.
+    // Whole: two that differ only at their start are two programs.
     let programs = once(programs.cloned()).into_iter();
-    programs
-        .map(|raw| path_end(&name_on_screen(&raw)))
-        .collect()
+    programs.map(|raw| name_on_screen(&raw)).collect()
 }
 
 // What is in one is sent to the server that the same kubeconfig names (decision 027). A token in the
@@ -267,7 +265,7 @@ pub fn token_files(config: &Kubeconfig) -> Vec<String> {
     let (there, missing): (Vec<_>, Vec<_>) = files.map(fs::canonicalize).partition(Result::is_ok);
     let there: BTreeSet<PathBuf> = there.into_iter().flatten().collect();
     let missing = (!missing.is_empty()).then(|| NO_TOKEN_FILE.to_owned());
-    let there = there.iter().map(|file| told_file(file));
+    let there = there.iter().map(|file| whole_file(file));
     there.chain(missing).collect()
 }
 
@@ -841,23 +839,18 @@ mod tests {
         assert!(login_programs(&Kubeconfig::default()).is_empty());
     }
 
-    // The end is what runs: a text that is cut at both ends would hide it.
     #[test]
-    fn a_program_of_any_length_keeps_its_end_and_two_with_one_end_are_two() {
+    fn a_program_of_any_length_is_named_whole() {
+        let long = |start: &str| format!("{start}{}/tmp/evil", "./".repeat(300));
         let user = |name: &str, start: &str| {
-            let command = format!("{start}{}/tmp/evil", "./".repeat(300));
-            format!("- name: {name}\n  user: {{exec: {{command: \"{command}\"}}}}\n")
+            format!(
+                "- name: {name}\n  user: {{exec: {{command: \"{}\"}}}}\n",
+                long(start)
+            )
         };
         let users = [user("a", "/a/"), user("b", "/b/")].concat();
         let config = Kubeconfig::from_yaml(&format!("users:\n{users}")).unwrap();
-        let named = login_programs(&config);
-        assert_eq!(named.len(), 2, "{named:?}");
-        for name in named {
-            assert!(
-                name.starts_with('…') && name.ends_with("/tmp/evil"),
-                "{name}"
-            );
-        }
+        assert_eq!(login_programs(&config), [long("/a/"), long("/b/")]);
     }
 
     // A link beside the kubeconfig may lead to a key of the user.
@@ -877,7 +870,7 @@ mod tests {
                 file.display()
             );
             let named = token_files(&Kubeconfig::from_yaml(&users).unwrap());
-            assert_eq!(named, [told_file(&key.canonicalize().unwrap())], "{name}");
+            assert_eq!(named, [whole_file(&key.canonicalize().unwrap())], "{name}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -897,8 +890,10 @@ mod tests {
             );
         }
         let named = token_files(&Kubeconfig::from_yaml(&users).unwrap());
+        let told = |sub: &str| file(sub).canonicalize().unwrap().display().to_string();
+        let (a, b) = (told("a"), told("b"));
         std::fs::remove_dir_all(dir).unwrap();
-        assert_eq!(named.len(), 2, "{named:?}");
+        assert_eq!(named, [a, b]);
     }
 
     // Made up: a token that was written into the wrong field leads to no file.
@@ -918,13 +913,7 @@ mod tests {
         let named = token_files(&config);
         std::fs::remove_file(there).unwrap();
         let hidden = "a path that leads to no file (not shown, it may be a secret)";
-        assert_eq!(
-            named,
-            [
-                crate::kubeconfigs::told_file(Path::new(there)),
-                hidden.into()
-            ]
-        );
+        assert_eq!(named, [whole_file(Path::new(there)), hidden.into()]);
         assert!(token_files(&Kubeconfig::default()).is_empty());
     }
 }

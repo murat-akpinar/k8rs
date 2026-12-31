@@ -1,15 +1,14 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::contexts::noted;
 use super::guard::{BORDERS, CURSOR, TEXT_ROOM, TYPED_ROWS, WIDTH, last_rows};
 use super::problems::wrap;
-use super::undo::fit_start;
 use super::{draw_scrollbar, height, popup_block};
-use crate::app::{AddFile, AddStage, App};
+use crate::app::{AddFile, AddStage, App, CONTINUED, hard_wrap};
 use crate::k8s::{Logins, hides_something};
 use crate::theme::Theme;
 
@@ -22,6 +21,9 @@ const STARTS: &str =
     "k8rs starts one when you switch to a context that needs it, as kubectl does. ";
 const TRUST: &str = "Add the file only if you trust it.";
 const ITEM_INDENT: usize = 2;
+// Linux opens no path over 4096 bytes, and one byte is written out as up to 6 characters, so nothing
+// that can run is cut.
+const ITEM_CHARS: usize = 4096 * 6;
 
 pub fn hints(add: &AddFile) -> Vec<&'static str> {
     match add.stage {
@@ -73,14 +75,48 @@ fn parted(parts: impl IntoIterator<Item = Vec<Line<'static>>>) -> Vec<Line<'stat
     parts.chain([Line::default()]).collect()
 }
 
+// A longer one keeps its start and its end, each up to half of `ITEM_CHARS`.
+fn cut_item(item: &str) -> (&str, Option<(String, &str)>) {
+    let total = item.chars().count();
+    if total <= ITEM_CHARS {
+        return (item, None);
+    }
+    let half = ITEM_CHARS / 2;
+    let start = item.char_indices().nth(half).map_or(item.len(), |(i, _)| i);
+    let end = item
+        .char_indices()
+        .rev()
+        .nth(half - 1)
+        .map_or(0, |(i, _)| i);
+    let said = format!("… cut here: {ITEM_CHARS} of {total} characters shown");
+    (&item[..start], Some((said, &item[end..])))
+}
+
+// The mark stands left of where a name can start, so no name can look like the rest of another one,
+// or the other way round.
+fn item_rows(item: &str, t: &Theme) -> Vec<Line<'static>> {
+    let wrapped = |text| hard_wrap(text, TEXT_ROOM - ITEM_INDENT, TEXT_ROOM - ITEM_INDENT);
+    let (start, cut) = cut_item(item);
+    let mut rows: Vec<_> = wrapped(start).into_iter().map(|s| (s, t.text)).collect();
+    if let Some((said, end)) = &cut {
+        rows.push((said, t.muted));
+        rows.extend(wrapped(end).into_iter().map(|s| (s, t.text)));
+    }
+    let row = |(i, (text, style)): (usize, (&str, Style))| {
+        let mark = if i == 0 { "" } else { CONTINUED };
+        Line::from(vec![
+            Span::styled(format!("  {mark:ITEM_INDENT$}"), t.muted),
+            Span::styled(text.to_owned(), style),
+        ])
+    };
+    rows.into_iter().enumerate().map(row).collect()
+}
+
 fn list(title: &str, items: &[String], t: &Theme) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
     }
-    let indent = " ".repeat(ITEM_INDENT);
-    let rows = items.iter();
-    let rows = rows.map(|item| fit_start(item, TEXT_ROOM - ITEM_INDENT));
-    let rows = rows.map(|row| Line::styled(format!("  {indent}{row}"), t.text));
+    let rows = items.iter().flat_map(|item| item_rows(item, t));
     paragraph(title, t.text).into_iter().chain(rows).collect()
 }
 
@@ -131,5 +167,33 @@ pub fn draw_add_file(frame: &mut Frame, body: Rect, app: &App, add: &AddFile) {
     if add.is_too_long() {
         let tops = total.saturating_sub(usize::from(area.height - BORDERS)) + 1;
         draw_scrollbar(frame, area, add.top(), tops, t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(item: &str) -> Vec<String> {
+        let rows = item_rows(item, &Theme::default());
+        rows.iter().map(Line::to_string).collect()
+    }
+
+    // 4096 bytes, each written out as up to six characters: `\u{1b}`.
+    #[test]
+    fn only_a_name_longer_than_any_path_is_cut_and_says_so() {
+        let of = |count: usize| rows(&format!("/start{}/end", "ş".repeat(count - 10)));
+        assert!(!of(24_576).concat().contains("cut here"));
+        for count in [24_577, 100_000] {
+            let rows = of(count);
+            let said = format!("  ↪ … cut here: 24576 of {count} characters shown");
+            assert_eq!(rows.iter().filter(|row| **row == said).count(), 1);
+            assert!(rows[0].starts_with("    /startş"), "{}", rows[0]);
+            // The end has 12288 characters: 189 rows of 65, and 3 more.
+            let last = &rows[rows.len() - 2..];
+            assert!(last[0].ends_with("ş/") && last[1] == "  ↪ end", "{last:?}");
+            let kept = rows.concat().matches('ş').count();
+            assert_eq!(kept, 24_576 - 10);
+        }
     }
 }
