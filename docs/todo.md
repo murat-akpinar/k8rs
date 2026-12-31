@@ -4998,9 +4998,16 @@ The next six were questions of "The owner's decisions" in the document. Decided 
 
 The boxes below come from `docs/last-control-2.md`; the numbers are those of its new findings, with the fix and the test to write first under "Fix now". Most useful first. After them comes the closure, no third control.
 
-- [ ] `r` on a failed first load reads the kubeconfig again
+- [x] `r` on a failed first load reads the kubeconfig again
   - Finding 6; the box on finding 1 needs it
   - Acceptance (live): a kubeconfig with a wrong port, corrected while k8rs runs, then `r`
+- [ ] A user of one namespace whose context does not name it is told what helps
+  - Finding 1, major. Decided 2026-12-31 (left to Claude by the user): the block says which namespaces were tried and the `kubectl config set-context` line that helps, then `r`. No option `--namespace`; only if such users turn out to be common
+  - New text, to `docs/screens.md`
+  - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view`, no namespace in the context; the line pasted, then `r`
+- [ ] `Check it yourself` asks the cluster on the screen
+  - Finding 13. Decided 2026-12-31 (left to Claude by the user): these lines carry `--kubeconfig` and `--context` when the `$` line does; `Next step to learn` stays as it is. A new decision that adds to 026
+  - Acceptance (live): an added file with a limited user; the pasted line answers `no`
 - [ ] `l` opens the log of the app that crashes, not of its running sidecar
   - Finding 2
   - Acceptance (live): a pod with a native sidecar and an app in `CrashLoopBackOff`
@@ -5023,10 +5030,6 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [ ] A crash of an init container is told as one
   - Finding 4; the texts of the mockups in `docs/screens.md`
   - Acceptance (live): `lab/init-crash`
-- [ ] Decide: a user of one namespace whose context does not name it (finding 1, major)
-  - Recommended: the block says which namespaces were tried and the `kubectl config set-context` line that helps. An option `--namespace` only if such users turn out to be common
-- [ ] Decide: `Check it yourself` with the flags of the context (finding 13)
-  - Recommended: these lines carry `--kubeconfig` and `--context` when the `$` line does; a new decision that adds to 026
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`

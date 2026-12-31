@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | `r` on a failed first load reads the kubeconfig again | [2026-12-31-r-reads-kubeconfig.md](2026-12-31-r-reads-kubeconfig.md) |
 | 2026-12-31 | A drain waits and tries again when a budget is full | [2026-12-31-drain-budget.md](2026-12-31-drain-budget.md) |
 | 2026-12-31 | A drain waits as long as the pod may take to stop | [2026-12-31-drain-wait.md](2026-12-31-drain-wait.md) |
 | 2026-12-31 | A workload that cannot create its pods has a row in Problems | [2026-12-31-refused-pods.md](2026-12-31-refused-pods.md) |

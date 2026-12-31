@@ -2966,9 +2966,12 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     // A whole switch: the kubeconfig may mean another cluster by now, so no unlocked write may stay.
     let asked = app.login_request || app.retry_now;
     // Not while the next connection is awaited: that would end the login the user is in.
-    let is_refused = session.connected.get()
-        && (session.cluster().refused.load(Ordering::Relaxed) || is_token_refused(app));
-    if asked && is_refused {
+    // `failure` is only of a first load: its cure may be a line in the kubeconfig.
+    let is_anew = session.connected.get()
+        && (app.failure.is_some()
+            || session.cluster().refused.load(Ordering::Relaxed)
+            || is_token_refused(app));
+    if asked && is_anew {
         app.switch_request.get_or_insert(retry_target(session));
     }
     if let Some(context) = app.switch_request.take() {
@@ -7492,6 +7495,29 @@ mod tests {
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
             settle(&mut app, &session, false);
             assert_eq!(session.epoch.get(), 1, "r ends the login that runs");
+        }
+    }
+
+    #[test]
+    fn r_on_a_failed_first_load_reads_the_kubeconfig_again_and_the_timer_does_not() {
+        use k8s::ApiFailure::{Denied, LoginNeeded, NotFound, Unreachable};
+        for kind in [Unreachable, Denied, NotFound, LoginNeeded] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            *session.target.borrow_mut() = "dev".into();
+            app.writes_on = true;
+            let text = String::new();
+            on_loaded(&mut app, &session, Err(Failure { kind, text }));
+            take_msg(&mut app, &session, Msg::Retry(0));
+            settle(&mut app, &session, false);
+            assert!(session.connect_task.borrow().is_none(), "the timer");
+            app.loading = false;
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
+            settle(&mut app, &session, false);
+            assert!(session.connect_task.borrow().is_some(), "r");
+            assert_eq!(session.epoch.get(), 1);
+            assert_eq!(session.target.borrow().name, "dev");
+            assert!(!app.writes_on, "the file may name another cluster now");
         }
     }
 

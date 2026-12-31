@@ -400,6 +400,7 @@
 - Leave a pod that only started slowly out of Problems
 - Show a warning event whole in describe
 - Wait as long as a pod may take to stop in a drain
+- Read the kubeconfig again with r on a failed first load
 
 ### Maintenance
 
