@@ -16,8 +16,8 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2033 | rows, findings, keys, drawing, writes against a fake API server | nothing |
-| [`tests/hand_over.rs`](../../tests/hand_over.rs) | 57 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
+| unit tests in `src/` | 2044 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| [`tests/hand_over.rs`](../../tests/hand_over.rs) | 61 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
 | ignored tests in `src/main.rs` | 2 | k8rs against a real cluster; one of them writes | `kind-k8rs`, seeded |
@@ -105,4 +105,5 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A login program that runs in vain is stopped; a list that fails waits longer each time | [2026-12-31-runs-in-vain.md](2026-12-31-runs-in-vain.md) |
 | 2026-12-31 | A refused login of a write, a drain or a port-forward stops the login program | [2026-12-31-login-gate.md](2026-12-31-login-gate.md) |

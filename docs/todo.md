@@ -4814,12 +4814,17 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - An answer that was on its way when a key opened the gate may close it again, and the key has to be pressed once more. The other way: a number for each opening of the gate, for a moment as long as one request (both reviews)
   - Also: `s` and `m` open the gate too, because they read the object before the check (`open_for_key`, both reviews). The 401 of the connection to a pod does not count, as it may be one of the kubelet; a forward reads the pod after it
 
-- [ ] A watch behind a login program that fails in another way does not run it without an end
+- [x] A watch behind a login program that fails in another way does not run it without an end
   - Why: a 401 whose body has no `code` (some proxies) is `Other`, and a 5xx or a server that is gone while the login is over makes kube ask for the login before it connects; both go on with a wait of up to 30 s for each of 5 to 11 watches. An open port-forward and a drain that waits have the same, and also when the program takes longer than the 10 s of a call: kube drops the login it gives, and the next connection or poll runs it again (security review of the box above, read and not tried). For the first load this was dropped as one run in 30 s; for the watches it is more. Older than the box of the watches; found by its security review, read and not tried
   - Uses: `step`, `watch_with_relist` (`src/k8s/watch.rs`), `forward` (`src/main.rs`), `ApiFailure`
   - Produces: with a login program the runs of failing watches have an end. To decide first: stop after a few failures in a row and wait for `r` (recommended), or leave it and say so here
   - Acceptance: try it live first and count the runs; then a failing test with a server that answers 503 and one that answers 401 without a `code`; without a login program the watches go on as today
   - security-reviewer
+  - Tried first (2026-12-31), a login that is over at once: 24 runs at start and 255 after 60 s, the same with 503, a 401 without a `code` and a closed connection. A login that is good until 2099: 9 runs at start, still 9 after 60 s. So "up to 30 s" above was wrong: the wait never grew, because kube-runtime resets it before each LIST. This also held without a login program
+  - Decided by recommendation, user to review (decision 028):
+    - Only failures that each ran the program count, 5 in a row. The other way: a few failures in a row with any login program, and every EKS and GKE user has to press `r` after a VPN gap
+    - A list that fails waits longer each time, for every user. The price: after a long outage it may come back up to 60 s after the server
+    - The notice is the one of a login that ran out. The other way: a sentence of its own about a server that fails
 
 - [ ] A token that is refused while k8rs is open is read again from the kubeconfig
   - Why: without a login program a watch that gets a 401 goes on with the token of its client, so after a new `oc login` the header stays at `◌ reconnecting` until another context is picked and then this one, or k8rs is started again; `r` does nothing there. Found while building the box of `r`; read in the code, not tried

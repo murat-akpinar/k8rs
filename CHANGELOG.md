@@ -370,6 +370,7 @@
 - End the watches of a refused login instead of running its program again
 - Ask for a new login with r after a refused one
 - Stop the login program after a refused write, drain or port-forward
+- Stop a login program that runs in vain and wait longer after a failed list
 
 ### Maintenance
 

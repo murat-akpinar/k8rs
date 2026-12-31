@@ -81,19 +81,48 @@ where
     tokio::spawn(async move {
         // Outlives each watcher: a new one starts its own backoff from zero.
         let mut restarts = DefaultBackoff::default();
-        let mut broke = None;
+        let mut past = Past::default();
         let open = || {
             let events = watcher::watcher(api.clone(), config.clone());
             events.default_backoff().boxed()
         };
-        while watch_once(&open, &to_row, &tx, &mut broke, &mut again).await == After::Restart {
-            let Some(wait) = restarts.next() else { return };
+        loop {
+            let after = watch_once(&open, &to_row, &tx, &mut past, &mut again).await;
+            if after != After::Restart {
+                return;
+            }
+            let Some(wait) = next_wait(&mut restarts, past.held()) else {
+                return;
+            };
             tokio::time::sleep(wait).await;
             if tx.is_closed() {
                 return;
             }
         }
     })
+}
+
+#[derive(Default)]
+struct Past {
+    // The last break of an open stream, also of an earlier watch.
+    broke: Option<Instant>,
+    // When this watch had its first whole list.
+    listed: Option<Instant>,
+}
+
+impl Past {
+    fn held(&self) -> Duration {
+        self.listed.map_or(Duration::ZERO, |at| at.elapsed())
+    }
+}
+
+// One that held for a while was a recovery, so the waits of the outage before it are over. One that
+// lists and is refused at once is not.
+fn next_wait(restarts: &mut DefaultBackoff, lasted: Duration) -> Option<Duration> {
+    if lasted > QUICK_BREAK {
+        *restarts = DefaultBackoff::default();
+    }
+    restarts.next()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,9 +139,10 @@ async fn watch_once<K: Resource, R>(
     open: impl Fn() -> Events<K>,
     to_row: impl Fn(&K) -> R,
     tx: &Sender<KindUpdate<R>>,
-    broke: &mut Option<Instant>,
+    past: &mut Past,
     again: &mut watch::Receiver<()>,
 ) -> After {
+    past.listed = None;
     let mut events = open();
     let mut listing = Vec::new();
     let mut unread = false;
@@ -141,12 +171,15 @@ async fn watch_once<K: Resource, R>(
             return After::Stop;
         };
         // The watcher reconnects where it was, so one break alone is not worth a word.
-        if is_break(&event) && !breaks_again(broke, Instant::now()) {
+        if is_break(&event) && !breaks_again(&mut past.broke, Instant::now()) {
             continue;
         }
         let Some((update, after)) = step(event, &mut listing, &to_row) else {
             continue;
         };
+        if matches!(update, KindUpdate::Listed(_)) {
+            past.listed.get_or_insert_with(Instant::now);
+        }
         unread = unread_after(unread, &update);
         if !unread {
             fresh.set(Fuse::terminated());
@@ -240,11 +273,12 @@ fn step<K: Resource, R>(
     Some((update, After::Continue))
 }
 
-// kube-runtime starts over with a LIST after the first group and keeps an open stream after the
-// second (one object it could not read); after the rest it only resumes.
+// kube-runtime starts over with a LIST after the first two and keeps an open stream after the third
+// (one object it could not read); after the rest it only resumes. It starts over after a LIST that
+// failed too, but with the shortest wait each time: the `Init` before every LIST resets its backoff.
 fn goes_on_after(err: &watcher::Error) -> bool {
     match err {
-        watcher::Error::InitialListFailed(_) | watcher::Error::NoResourceVersion => true,
+        watcher::Error::NoResourceVersion => true,
         watcher::Error::WatchError(status) => status.code == GONE,
         watcher::Error::WatchFailed(kube::Error::SerdeError(_) | kube::Error::Api(_)) => true,
         _ => false,
@@ -683,6 +717,55 @@ mod tests {
     fn a_healthy_watch_ignores_the_wish_for_a_new_list() {
         let (updates, lists) = watch_lists(|_| None, |_| LIST, &[1], 2);
         assert_eq!((updates, lists), (vec!["listed"], 1));
+    }
+
+    #[test]
+    fn a_list_that_always_fails_is_asked_for_less_and_less_often() {
+        // After 0, 1, 3 and 6 s, each wait up to twice as long.
+        let (updates, lists) = watch_lists(|_| None, |_| BAD_LIST, &[], 9);
+        assert!((3..=4).contains(&lists), "{lists} lists, {updates:?}");
+    }
+
+    #[test]
+    fn a_watch_that_held_for_a_while_waits_shortly_again() {
+        let mut restarts = DefaultBackoff::default();
+        let mut wait = |lasted| next_wait(&mut restarts, Duration::from_secs(lasted)).unwrap();
+        let waits: Vec<_> = (0..6).map(|_| wait(1)).collect();
+        assert!(waits[5] > Duration::from_secs(15), "{waits:?}");
+        let held = wait(40);
+        assert!(held < Duration::from_secs(2), "{held:?}");
+    }
+
+    // A connection that is only given up after a while is no recovery.
+    #[test]
+    fn only_a_watch_that_had_its_list_has_held() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let held_after = |list: Vec<Event<Pod>>| {
+            let given = std::cell::Cell::new(Some(list));
+            let open = || {
+                let first = futures::stream::iter(given.take().unwrap()).map(Ok);
+                let failed = futures::stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
+                    let late = kube::Error::Service(Box::new(late));
+                    Err(watcher::Error::InitialListFailed(late))
+                });
+                first.chain(failed).boxed()
+            };
+            runtime.block_on(async {
+                let (tx, _rx) = tokio::sync::mpsc::channel(10);
+                let (_again, mut asked) = watch::channel(());
+                let mut past = Past {
+                    listed: Some(Instant::now()),
+                    ..Past::default()
+                };
+                let after = watch_once(open, name_and_stripped, &tx, &mut past, &mut asked).await;
+                assert_eq!(after, After::Restart);
+                past.held()
+            })
+        };
+        assert_eq!(held_after(vec![Event::Init]), Duration::ZERO);
+        assert!(held_after(vec![Event::Init, Event::InitDone]) > Duration::ZERO);
     }
 
     #[test]

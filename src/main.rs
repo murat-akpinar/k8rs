@@ -46,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,7 @@ use crate::k8s::{
     slim_pvc, slim_service, start_context, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::kubeconfigs::{Added, AddedFiles};
+use crate::login::{Gate, InVain};
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
@@ -308,6 +309,8 @@ struct Session {
     describe_task: RefCell<Option<DescribeTask>>,
     yaml_task: RefCell<Option<(u64, JoinHandle<()>)>>,
     kind_task: RefCell<Option<(u64, JoinHandle<()>)>>,
+    // Of the kinds of Resources, whose watch ends at each failure until the timer starts another.
+    kind_in_vain: InVainOf,
     report_task: RefCell<Option<(u64, [JoinHandle<()>; 6])>>,
     version_task: RefCell<Option<JoinHandle<()>>>,
     follow_task: RefCell<Option<(u64, JoinHandle<()>)>>,
@@ -336,6 +339,8 @@ struct ForwardTask {
     // Gives what to say on leaving: only that the audit log took no line.
     handle: JoinHandle<Option<String>>,
 }
+
+type InVainOf = Arc<Mutex<InVain>>;
 
 type ForwardTasks = Mutex<Vec<ForwardTask>>;
 
@@ -1542,7 +1547,8 @@ fn begin_kind(session: &Session, request: KindRequest) {
         // ponytail: the first LIST holds every event as a row before `trim_event_rows` keeps EVENTS_MAX (10000 events: 37 MB); cap it in the watch if a cluster has far more.
         KindId::Event => watch_event_rows(scoped_api(&client, ns), out),
     };
-    forward(session, rx, move |u| Msg::Kind(id, Box::new(u)));
+    let in_vain = session.kind_in_vain.clone();
+    forward_counted(session, rx, in_vain, move |u| Msg::Kind(id, Box::new(u)));
     *session.kind_task.borrow_mut() = Some((id, handle));
 }
 
@@ -1780,6 +1786,7 @@ fn leave_context(app: &mut App, session: &Session, next: impl Into<ContextId>) {
     stop_describe(session);
     stop_yaml(session);
     stop_kind(session);
+    lock(&session.kind_in_vain).went_well();
     stop_follow(session);
     stop_reports(session);
     stop_version(session);
@@ -1889,21 +1896,44 @@ fn on_connected(app: &mut App, session: &Session, result: Result<Cluster, SetupE
 }
 // --- END FEATURE: switch-context ---
 
+// A failure that heals by itself, unless each try for it runs the login program.
+fn ended_in_vain(mut failure: Failure, gate: Option<Arc<Gate>>, in_vain: &InVainOf) -> Failure {
+    let heals = failure.kind.retries_on_its_own() && !failure.is_unreadable();
+    if let Some(gate) = gate.filter(|_| heals)
+        && tokio::task::block_in_place(|| lock(in_vain).is_enough(&gate, Instant::now()))
+    {
+        failure.kind = k8s::ApiFailure::LoginNeeded;
+    }
+    failure
+}
+
 // kube may run the login program for every request, so a watch whose login was refused is not left to
 // try again: it ends when `rx` is gone. `r` starts it anew.
 fn forward<K: Send + 'static>(
     session: &Session,
-    mut rx: async_mpsc::Receiver<KindUpdate<K>>,
+    rx: async_mpsc::Receiver<KindUpdate<K>>,
     wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
 ) {
-    let (has_program, tx) = (session.cluster().login.is_some(), session.tx.clone());
+    forward_counted(session, rx, InVainOf::default(), wrap);
+}
+
+// `in_vain` may be older than this watch.
+fn forward_counted<K: Send + 'static>(
+    session: &Session,
+    mut rx: async_mpsc::Receiver<KindUpdate<K>>,
+    in_vain: InVainOf,
+    wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
+) {
+    let login = session.cluster().login.as_ref().map(Arc::downgrade);
+    let tx = session.tx.clone();
     session.runtime.spawn(async move {
         while let Some(mut update) = rx.recv().await {
             if let KindUpdate::Failed(failure) = update {
-                update = KindUpdate::Failed(failure.of_login(has_program));
+                let gate = login.as_ref().and_then(Weak::upgrade);
+                let failure = failure.of_login(login.is_some());
+                update = KindUpdate::Failed(ended_in_vain(failure, gate, &in_vain));
             }
-            let refused = |f: &Failure| f.kind == k8s::ApiFailure::LoginRefused;
-            let is_over = update.failure().is_some_and(refused);
+            let is_over = update.failure().is_some_and(Failure::waits_for_login);
             if tx.send(wrap(update)).is_err() || is_over {
                 return;
             }
@@ -2001,6 +2031,7 @@ fn new_session(
         describe_task: RefCell::new(None),
         yaml_task: RefCell::new(None),
         kind_task: RefCell::new(None),
+        kind_in_vain: InVainOf::default(),
         report_task: RefCell::new(None),
         version_task: RefCell::new(None),
         follow_task: RefCell::new(None),
@@ -2666,6 +2697,7 @@ fn watch_again(app: &mut App, session: &Session) {
     session.login_opening.set(None);
     app.login_lost = false;
     app.login_wait = true;
+    lock(&session.kind_in_vain).went_well();
     let namespace = app.fallback.as_ref().map(|f| f.namespace.as_str());
     start_watchers(session, namespace);
     stop_follow(session);
@@ -3269,6 +3301,7 @@ mod tests {
             describe_task: RefCell::new(None),
             yaml_task: RefCell::new(None),
             kind_task: RefCell::new(None),
+            kind_in_vain: InVainOf::default(),
             report_task: RefCell::new(None),
             version_task: RefCell::new(None),
             follow_task: RefCell::new(None),
@@ -3625,6 +3658,62 @@ mod tests {
         assert!(!app.login_lost, "of an older read");
         take_msg(&mut app, &session, lost(id));
         assert!(app.login_lost);
+    }
+
+    // Each try of the kind by the timer runs the program and fails; whether it was the last.
+    fn failed_tries(session: &Session, rx: &mpsc::Receiver<Msg>, open: &Path, n: u8) -> Vec<bool> {
+        let tries = (0..n).map(|_| {
+            login::tests::note_run(open);
+            let (kind, namespace) = (KindId::Deployment, None);
+            let request = KindRequest {
+                id: 1,
+                kind,
+                namespace,
+            };
+            begin_kind(session, request);
+            let end = Instant::now() + Duration::from_secs(5);
+            let update = loop {
+                let left = end.saturating_duration_since(Instant::now());
+                if let Msg::Kind(_, update) = rx.recv_timeout(left).unwrap() {
+                    break update;
+                }
+            };
+            stop_kind(session);
+            thread::sleep(Duration::from_millis(600));
+            update.failure().is_some_and(Failure::waits_for_login)
+        });
+        tries.collect()
+    }
+
+    fn with_open_gate() -> (Session, mpsc::Receiver<Msg>, PathBuf) {
+        let mut session = session();
+        let (tx, rx) = mpsc::channel();
+        session.tx = tx;
+        let (gate, open) = login::tests::open_gate();
+        Arc::get_mut(session.cluster.get_mut()).unwrap().login = Some(gate);
+        (session, rx, open)
+    }
+
+    // Its watch ends at the first failure, and the timer starts another one.
+    #[test]
+    fn a_kind_that_is_tried_again_by_the_timer_does_not_run_the_program_without_an_end() {
+        let (session, rx, open) = with_open_gate();
+        let told = failed_tries(&session, &rx, &open, 5);
+        assert_eq!(told, [false, false, false, false, true]);
+    }
+
+    #[test]
+    fn a_new_login_or_context_forgets_the_failures_of_a_kind() {
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        for undo in [watch_again, |app: &mut App, s: &Session| {
+            leave_context(app, s, "next")
+        }] {
+            let (session, rx, open) = with_open_gate();
+            assert_eq!(failed_tries(&session, &rx, &open, 4), [false; 4]);
+            undo(&mut app, &session);
+            stop_watchers(&session);
+            assert_eq!(failed_tries(&session, &rx, &open, 1), [false]);
+        }
     }
 
     fn refusing_with_program(

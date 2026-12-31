@@ -72,7 +72,11 @@ impl Screen {
 
     // What was printed up to and with `text`; the rest stays for the next call.
     fn until(&mut self, text: &str) -> String {
-        let end = Instant::now() + LIMIT;
+        self.until_within(LIMIT, text)
+    }
+
+    fn until_within(&mut self, limit: Duration, text: &str) -> String {
+        let end = Instant::now() + limit;
         loop {
             if let Some(at) = self.seen.find(text) {
                 let rest = self.seen.split_off(at + text.len());
@@ -421,6 +425,13 @@ const NEW_LOGIN: &str = "made-up-new";
 
 const REFUSED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+const BUSY: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+// Of a proxy: kube takes the code from the body when there is one.
+const REFUSED_WITHOUT_CODE: &[u8] = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"message\":\"log in\"}";
+// The connection ends without a word, as when the server is gone.
+const GONE: &[u8] = b"";
 
 // An API server that takes no login, so each load ends at once.
 fn refusing_server() -> String {
@@ -831,6 +842,61 @@ fn scale_and_edit_let_the_program_run_again() {
     }
 }
 
+// Its login is over at once, so kube runs the program for every new try of a watch.
+fn stops_after_a_few_runs(name: &str, answer: &'static [u8]) {
+    // Four waits of a watch, the last of up to 13 s.
+    const TRIES: Duration = Duration::from_secs(40);
+    let fails = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_that_answers(fails.clone(), answer);
+    let login = Login::on(&server, &format!("fails-{name}"), OLD_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    fails.store(true, Relaxed);
+    screen.until("reconnecting");
+    screen.until_within(TRIES, "Login needed.");
+    let runs = login.settled_runs("first");
+    fails.store(false, Relaxed);
+    thread::sleep(2 * SETTLED);
+    assert_eq!(login.runs("first").len(), runs, "nothing asks before r");
+    screen.press("r");
+    screen.until("● connected");
+    assert!(login.runs("first").len() > runs, "r runs it");
+}
+
+#[test]
+fn a_server_that_is_busy_ends_the_runs_of_a_login_that_is_over_at_once() {
+    stops_after_a_few_runs("busy", BUSY);
+}
+
+#[test]
+fn a_refusal_without_a_code_ends_the_runs_of_a_login_that_is_over_at_once() {
+    stops_after_a_few_runs("no-code", REFUSED_WITHOUT_CODE);
+}
+
+#[test]
+fn a_server_that_is_gone_ends_the_runs_of_a_login_that_is_over_at_once() {
+    stops_after_a_few_runs("gone", GONE);
+}
+
+// kube keeps its login, so nothing runs and k8rs comes back without a key.
+#[test]
+fn a_login_that_is_still_good_waits_for_a_server_that_is_gone() {
+    let fails = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_that_answers(fails.clone(), GONE);
+    let login = Login::on(&server, "good-gone", LONG_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    let runs = login.settled_runs("first");
+    fails.store(true, Relaxed);
+    screen.until("reconnecting");
+    // Longer than five tries.
+    thread::sleep(Duration::from_secs(28));
+    fails.store(false, Relaxed);
+    let told = screen.until_within(Duration::from_secs(40), "● connected");
+    assert!(!told.contains("Login needed."), "{told:?}");
+    assert_eq!(login.runs("first").len(), runs);
+}
+
 #[test]
 fn a_server_that_begins_to_refuse_ends_the_list_of_resources() {
     ends_in_the_notice_and_waits_for_r("list", &["6"]);
@@ -1040,6 +1106,11 @@ const VERSION: &str = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCo
 // An API server with one Deployment, lab/web, which has a value k8rs hides. A watch stays silent.
 // While `refuses` is set, the watches end and every request without `NEW_LOGIN` gets a 401.
 fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
+    small_cluster_that_answers(refuses, REFUSED)
+}
+
+// The same, with another answer than the 401.
+fn small_cluster_that_answers(refuses: Arc<AtomicBool>, refusal: &'static [u8]) -> String {
     let list = |items: &str| {
         format!(
             r#"{{"apiVersion":"v1","kind":"List","metadata":{{"resourceVersion":"1"}},"items":[{items}]}}"#
@@ -1066,7 +1137,7 @@ fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             let is_new = request.contains(NEW_LOGIN);
             if refuses.load(Relaxed) && !is_new {
-                let _ = stream.write_all(REFUSED);
+                let _ = stream.write_all(refusal);
                 continue;
             }
             if query.contains("watch=true") {

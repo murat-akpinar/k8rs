@@ -1,4 +1,4 @@
-use std::fs::{DirBuilder, File};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::{CommandExt, parent_id};
@@ -35,6 +35,16 @@ const PRIVATE: u32 = 0o700;
 
 const OPEN: &str = "open";
 const TERMINAL: &str = "terminal";
+// One byte for each run without the terminal.
+const RUNS: &str = "runs";
+// About 25 s of a watch that fails.
+const MAX_IN_VAIN: u8 = 5;
+// Longer than a try that gets no answer (`WATCH_READ_TIMEOUT`), its run and the wait before it.
+const IN_A_ROW: Duration = Duration::from_secs(600);
+// Shorter than any wait between two tries.
+const TOGETHER: Duration = Duration::from_millis(500);
+// The limit of a call: one that began with the counted one has failed by then.
+const SAME_TRY: Duration = Duration::from_secs(10);
 
 // A private directory per connection; what is in it is what the helper may do. Without it nothing
 // runs, and what runs is ended.
@@ -58,7 +68,13 @@ impl Gate {
         if !self.0.exists() {
             DirBuilder::new().mode(PRIVATE).create(&self.0)?;
         }
+        let runs = self.0.join(RUNS);
+        OpenOptions::new().append(true).create(true).open(runs)?;
         File::create(self.0.join(OPEN)).map(|_| ())
+    }
+
+    fn runs(&self) -> u64 {
+        std::fs::metadata(self.0.join(RUNS)).map_or(0, |file| file.len())
     }
 
     // After a run that gave no login, so the watches do not each open a browser. The helper has
@@ -76,10 +92,52 @@ impl Gate {
 
 impl Drop for Gate {
     fn drop(&mut self) {
-        for file in [OPEN, TERMINAL] {
+        for file in [OPEN, TERMINAL, RUNS] {
             let _ = std::fs::remove_file(self.0.join(file));
         }
         let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+// Failures in a row that each came after a run of the program. kube keeps a login that is good for
+// more than a minute, so then every new try runs it again: its logins are over at once, or came too
+// late. With one that kube keeps this ends nothing, however long the server is away.
+#[derive(Default)]
+pub struct InVain {
+    runs: u64,
+    failed: u8,
+    counted: Option<Instant>,
+}
+
+impl InVain {
+    // Counts a failure that is not about the login; true when the program has run often enough.
+    pub fn is_enough(&mut self, gate: &Gate, now: Instant) -> bool {
+        let runs = gate.runs();
+        let ran = runs > std::mem::replace(&mut self.runs, runs);
+        let since = self.counted.map(|at| now.duration_since(at));
+        let within = |limit| since.is_some_and(|since| since < limit);
+        // Calls that go on together: the first failure has seen the runs of the others.
+        if within(if ran { TOGETHER } else { SAME_TRY }) {
+            return false;
+        }
+        self.failed = match (ran, within(IN_A_ROW)) {
+            (true, true) => self.failed + 1,
+            (true, false) => 1,
+            (false, _) => 0,
+        };
+        if ran {
+            self.counted = Some(now);
+        }
+        let enough = self.failed >= MAX_IN_VAIN;
+        if enough {
+            self.failed = 0;
+        }
+        enough
+    }
+
+    // Also after a new login or context.
+    pub fn went_well(&mut self) {
+        self.failed = 0;
     }
 }
 
@@ -191,6 +249,10 @@ pub fn run_helper(args: &[String]) -> ExitCode {
     }
     if !gate.join(OPEN).exists() {
         return ExitCode::FAILURE;
+    }
+    // Without the file only the count is missing.
+    if let Ok(mut runs) = OpenOptions::new().append(true).open(gate.join(RUNS)) {
+        let _ = runs.write_all(b".");
     }
     if let Ok(info) = std::env::var(EXEC_INFO) {
         command.env(EXEC_INFO, not_interactive(&info));
@@ -378,6 +440,74 @@ pub mod tests {
         std::fs::remove_file(ran).unwrap();
     }
 
+    // As the helper does.
+    pub fn note_run(open: &Path) {
+        let runs = open.with_file_name(RUNS);
+        let mut file = OpenOptions::new().append(true).open(runs).unwrap();
+        file.write_all(b".").unwrap();
+    }
+
+    // Whether each failure, `ran` or not and at that millisecond, is the one that is enough.
+    fn enough(failures: &[(bool, u64)]) -> Vec<bool> {
+        let (gate, open) = open_gate();
+        let (start, mut in_vain) = (Instant::now(), InVain::default());
+        let mut fail = |&(ran, at): &(bool, u64)| {
+            if ran {
+                note_run(&open);
+            }
+            in_vain.is_enough(&gate, start + Duration::from_millis(at))
+        };
+        failures.iter().map(&mut fail).collect()
+    }
+
+    #[test]
+    fn the_program_has_run_enough_after_five_failures_that_each_ran_it() {
+        let every = |step: u64, n: u64| (1..=n).map(|i| (true, i * step)).collect::<Vec<_>>();
+        let fifth = [false, false, false, false, true];
+        assert_eq!(enough(&every(1000, 5)), fifth);
+        let twice = enough(&every(1000, 10));
+        assert_eq!(twice[5..], fifth, "counts anew");
+        // A server that takes the connection and never answers, and the longest wait after it.
+        assert_eq!(enough(&every(360_000, 5)), fifth);
+        assert_eq!(enough(&every(601_000, 9)), [false; 9], "not in a row");
+    }
+
+    #[test]
+    fn a_login_that_kube_keeps_is_never_enough() {
+        let renewed_at = |i: u64| i.is_multiple_of(4);
+        let failures: Vec<_> = (1..40).map(|i| (renewed_at(i), i * 30_000)).collect();
+        assert!(!enough(&failures).contains(&true));
+    }
+
+    // Two connections of a forward ask together: the first failure sees the runs of both.
+    #[test]
+    fn failures_at_the_same_time_count_once() {
+        let pair = |i: u64| [(true, i * 2000), (false, i * 2000 + 5)];
+        let pairs: Vec<_> = (1..=5).flat_map(pair).collect();
+        let told = enough(&pairs);
+        assert_eq!(told.iter().position(|e| *e), Some(8), "{told:?}");
+        let at_once: Vec<_> = (1..=8).map(|i| (true, i * 10)).collect();
+        assert_eq!(enough(&at_once), [false; 8]);
+    }
+
+    #[test]
+    fn the_helper_counts_its_runs_and_nothing_is_left_of_the_gate() {
+        let gate = Gate::new(false).unwrap();
+        let dir = gate.0.display().to_string();
+        let run = || {
+            let _ = run_helper(&[dir.clone(), "true".into()]);
+        };
+        run();
+        assert_eq!(gate.runs(), 1);
+        run();
+        assert_eq!(gate.runs(), 1, "the gate is closed");
+        gate.open().unwrap();
+        run();
+        assert_eq!(gate.runs(), 2, "an opening forgets none");
+        drop(gate);
+        assert!(!Path::new(&dir).exists());
+    }
+
     #[test]
     fn output_that_is_no_login_closes_the_gate_too() {
         let gate = Gate::new(false).unwrap();
@@ -401,8 +531,7 @@ pub mod tests {
     #[test]
     fn a_directory_that_was_removed_is_made_again() {
         let gate = Gate::new(false).unwrap();
-        std::fs::remove_file(gate.0.join("open")).unwrap();
-        std::fs::remove_dir(&gate.0).unwrap();
+        std::fs::remove_dir_all(&gate.0).unwrap();
         let _ = gate.open();
         assert!(gate.0.join("open").exists());
     }

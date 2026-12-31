@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -41,7 +41,7 @@ use crate::k8s::{
     API_TIMEOUT, ApiFailure, ContextId, Failure, PAGE_SIZE, ShellCommand, bounded, classify,
     cordoned, cut_text, named_command, slim, slim_pdb, within,
 };
-use crate::login::Gate;
+use crate::login::{Gate, InVain};
 use crate::owner::{
     Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, REPLICA_SETS, ReplicaSets, not_allowed_or,
     owner_of, read_owner, read_version, read_versions,
@@ -658,6 +658,7 @@ pub struct Ops {
     shells: Client,
     // Of a user with a login program; the session keeps it.
     login: Weak<Gate>,
+    in_vain: Mutex<InVain>,
     audit: AuditLog,
 }
 
@@ -719,6 +720,7 @@ impl Ops {
             shells: client.clone(),
             client,
             login: Weak::new(),
+            in_vain: Mutex::default(),
             audit,
         }
     }
@@ -754,18 +756,31 @@ impl Ops {
     // to a pod: its 401 may be one of the kubelet, and a forward reads the pod after it. It takes
     // the answer and not the call: futures around the calls made a drain overflow the stack.
     fn heard<T>(&self, answer: kube::Result<T>) -> kube::Result<T> {
-        let no_login = |err| {
-            matches!(
-                classify(err),
-                ApiFailure::LoginExpired | ApiFailure::LoginNeeded
-            )
+        let Some(gate) = self.login.upgrade() else {
+            return answer;
         };
-        if answer.as_ref().is_err_and(no_login)
-            && let Some(gate) = self.login.upgrade()
-        {
-            tokio::task::block_in_place(|| gate.close());
+        match &answer {
+            Ok(_) => self.in_vain().went_well(),
+            Err(err) => tokio::task::block_in_place(|| {
+                if self.ends_login(err, &gate) {
+                    gate.close();
+                }
+            }),
         }
         answer
+    }
+
+    fn ends_login(&self, err: &kube::Error, gate: &Gate) -> bool {
+        // The server took the login and said no, for example to a changed object.
+        let is_answer = matches!(err, kube::Error::Api(s) if (400..500).contains(&s.code));
+        match classify(err) {
+            ApiFailure::LoginExpired | ApiFailure::LoginNeeded => true,
+            _ => !is_answer && self.in_vain().is_enough(gate, Instant::now()),
+        }
+    }
+
+    fn in_vain(&self) -> MutexGuard<'_, InVain> {
+        self.in_vain.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     // Of the open object, as JSON: a typed one would lose the fields this k8rs does not know.
@@ -2789,6 +2804,51 @@ pub mod tests {
             assert!(!open.exists(), "{says}");
             clean(&path);
         }
+    }
+
+    // Polls of a drain that each run the program, or not, with these answers.
+    fn gate_after_polls(name: &str, runs: bool, answers: &[(u16, &'static str)]) -> bool {
+        let runtime = Runtime::new().unwrap();
+        let (given, nth) = (answers.to_vec(), std::sync::atomic::AtomicUsize::new(0));
+        let (url, _requests) = stub_with(move |request| {
+            let read = request.contains("/pods/web-1");
+            let nth = if read {
+                nth.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            } else {
+                0
+            };
+            answer_but("/pods/web-1", given[nth], request)
+        });
+        let (gate, open) = crate::login::tests::open_gate();
+        let ops = ops(&runtime, &url, AuditLog::new(Some(scratch(name))));
+        let ops = ops.with_login(Some(&gate));
+        for _ in answers {
+            assert!(open.exists(), "too early");
+            if runs {
+                crate::login::tests::note_run(&open);
+            }
+            drop(runtime.block_on(ops.is_gone(&forward())));
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        open.exists()
+    }
+
+    #[test]
+    fn calls_that_fail_and_run_the_program_each_time_close_the_gate() {
+        assert!(!gate_after_polls("in-vain", true, &[NO_NODE; 5]));
+        assert!(gate_after_polls("no-run", false, &[NO_NODE; 5]));
+    }
+
+    #[test]
+    fn a_call_that_goes_well_or_is_refused_with_an_answer_is_not_in_vain() {
+        const CHANGED: (u16, &str) = (
+            409,
+            r#"{"kind":"Status","status":"Failure","reason":"Conflict","message":"changed","code":409}"#,
+        );
+        let mut one_well = [NO_NODE; 6];
+        one_well[2] = THE_POD;
+        assert!(gate_after_polls("one-well", true, &one_well));
+        assert!(gate_after_polls("answered", true, &[CHANGED; 5]));
     }
 
     #[test]
