@@ -4,7 +4,7 @@ use super::confirm::{cut_rows, marked_text, sentence};
 use super::guard::{TEXT_ROOM, labelled, labelled_at};
 use crate::app::hard_wrap;
 use crate::drain::{NAMES_SHOWN, PodRef, SkipReason, budgets_text, lost_names};
-use crate::evict::{Drained, EVICT_WAIT, Plan, Progress};
+use crate::evict::{Drained, Plan, Progress};
 use crate::k8s::{Mark, bounded};
 use crate::ops::{Op, object_label};
 use crate::theme::Theme;
@@ -90,11 +90,9 @@ fn bar(at: &Progress, t: &Theme) -> Line<'static> {
 fn state(at: &Progress) -> String {
     match at.waited {
         None => "asking for its eviction".into(),
-        Some(waited) => format!(
-            "stopping · {} s of {} s",
-            waited.as_secs(),
-            EVICT_WAIT.as_secs()
-        ),
+        Some((waited, limit)) => {
+            format!("stopping · {} s of {} s", waited.as_secs(), limit.as_secs())
+        }
     }
 }
 

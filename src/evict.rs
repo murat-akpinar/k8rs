@@ -17,20 +17,32 @@ use crate::ops::{
 // The one write that changes more than one object (decision 014). One pod at a time, and nothing is
 // sent after a refusal, a stop or a pod that does not go. Every call is an `Op` of its own, so it
 // has its dry-run and its audit lines.
-pub const EVICT_WAIT: Duration = Duration::from_secs(120);
 const LAST_SHOWN: usize = 2;
 
+// How long a pod is waited for: its own grace period and `spare`, within the two others.
 pub struct Pace {
-    wait: Duration,
+    least: Duration,
+    most: Duration,
+    spare: Duration,
     poll: Duration,
     slowest_poll: Duration,
 }
 
 pub const PACE: Pace = Pace {
-    wait: EVICT_WAIT,
+    least: Duration::from_secs(120),
+    most: Duration::from_mins(15),
+    spare: Duration::from_secs(30),
     poll: Duration::from_secs(1),
     slowest_poll: Duration::from_secs(8),
 };
+
+impl Pace {
+    fn limit(&self, grace: Option<i64>) -> Duration {
+        let grace = grace.and_then(|s| u64::try_from(s).ok()).unwrap_or(0);
+        let whole = Duration::from_secs(grace).saturating_add(self.spare);
+        whole.clamp(self.least, self.most)
+    }
+}
 
 // `Quit` does not wait for the pod that is stopping.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,8 +72,8 @@ pub struct Progress {
     // The last ones that went, oldest first.
     pub last: Vec<PodRef>,
     pub now: Option<PodRef>,
-    // Since its eviction was accepted.
-    pub waited: Option<Duration>,
+    // Since its eviction was accepted, and how long at most.
+    pub waited: Option<(Duration, Duration)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +81,7 @@ pub enum End {
     Done,
     Stopped,
     Left,
-    TimedOut(PodRef),
+    StillStopping(PodRef, Duration),
     // Without a pod it stopped before the first one.
     Refused(Option<PodRef>, String),
 }
@@ -235,10 +247,12 @@ impl Drained {
                 let text = format!("Stopped after {}: its connection was left.", self.so_far());
                 (Mark::Warn, text)
             }
-            End::TimedOut(pod) => {
-                let (pod, limit) = (label(pod), EVICT_WAIT.as_secs());
-                let text = format!("Timed out: {pod} was still there after {limit} s.");
-                (Mark::Error, text)
+            End::StillStopping(pod, limit) => {
+                let (pod, limit) = (label(pod), limit.as_secs());
+                (
+                    Mark::Warn,
+                    format!("{pod} is still stopping after {limit} s."),
+                )
             }
             End::Refused(Some(pod), why) => {
                 (Mark::Error, format!("Stopped at {}: {why}", label(pod)))
@@ -456,25 +470,37 @@ impl<T: Fn(Progress)> Run<'_, T> {
     async fn wait(&mut self, op: &Op, pod: &PodRef) -> Option<End> {
         let start = Instant::now();
         let mut pause = self.pace.poll;
+        let mut limit = self.pace.least;
         loop {
-            self.told(|at| at.waited = Some(start.elapsed()));
+            self.told(|at| at.waited = Some((start.elapsed(), limit)));
             let mut halt = self.halt.clone();
-            let gone = tokio::select! {
-                gone = self.ops.is_gone(op) => gone,
+            let there = tokio::select! {
+                there = self.ops.still_there(op) => there,
                 () = quit(&mut halt) => return Some(End::Stopped),
             };
-            pause = match &gone {
-                Ok(true) => return None,
-                Ok(false) => self.pace.poll,
+            pause = match &there {
+                Ok(None) => return None,
+                Ok(Some(meta)) => {
+                    // Only longer: somebody may shorten it when much of it is over.
+                    let may_take = self.pace.limit(meta.deletion_grace_period_seconds);
+                    limit = limit.max(may_take);
+                    self.pace.poll
+                }
                 Err(_) => (pause * 2).min(self.pace.slowest_poll),
             };
-            if start.elapsed() >= self.pace.wait {
-                return Some(match gone {
+            // Whoever stopped it is not held for the long time that a pod may take.
+            let stopped = is_halted(&self.halt);
+            if stopped {
+                limit = self.pace.least;
+            }
+            if start.elapsed() >= limit {
+                return Some(match there {
+                    _ if stopped => End::Stopped,
                     Err(why) => {
                         let why = without_lead(&why).to_owned();
                         End::Refused(Some(pod.clone()), why)
                     }
-                    Ok(_) => End::TimedOut(pod.clone()),
+                    Ok(_) => End::StillStopping(pod.clone(), limit),
                 });
             }
             tokio::select! {
@@ -621,7 +647,9 @@ mod tests {
     use tokio::runtime::Runtime;
 
     const QUICK: Pace = Pace {
-        wait: Duration::from_millis(60),
+        least: Duration::from_millis(60),
+        most: Duration::from_secs(5),
+        spare: Duration::ZERO,
         poll: Duration::from_millis(2),
         slowest_poll: Duration::from_millis(4),
     };
@@ -639,6 +667,14 @@ mod tests {
         unanswered: Option<&'static str>,
         // It stays although its eviction was accepted.
         stays: Option<&'static str>,
+        // How often it is still read after that.
+        slow: Option<(&'static str, usize)>,
+        // Its grace period from the 20th read on.
+        hurried: Option<(&'static str, i64)>,
+        // No read of a pod is answered once its eviction was accepted.
+        mute: bool,
+        reads: usize,
+        sent: bool,
         // Gone, or without a controller, when its turn comes.
         gone: Option<&'static str>,
         orphaned: Option<&'static str>,
@@ -739,6 +775,26 @@ mod tests {
             let Some(at) = self.pods.iter().position(|p| p["metadata"]["name"] == name) else {
                 return (404, NOT_FOUND);
             };
+            if request.starts_with("GET ") && self.sent {
+                self.reads += 1;
+                if self.mute {
+                    return (500, r#"{"message":"etcd is slow","code":500}"#);
+                }
+                if let Some((_, grace)) =
+                    self.hurried.filter(|(n, _)| *n == name && self.reads == 20)
+                {
+                    self.pods[at]["metadata"]["deletionGracePeriodSeconds"] = json!(grace);
+                }
+            }
+            if let (true, Some((slow, left))) = (request.starts_with("GET "), &mut self.slow)
+                && *slow == name
+            {
+                *left -= 1;
+                if *left == 0 {
+                    self.pods.remove(at);
+                    return (404, NOT_FOUND);
+                }
+            }
             if request.starts_with("GET ") {
                 if self.orphaned == Some(&name) {
                     self.pods[at]["metadata"]["ownerReferences"] = json!([]);
@@ -751,7 +807,9 @@ mod tests {
             if !dry && self.unanswered == Some(&name) {
                 return (504, TIMED_OUT);
             }
-            if !dry && self.stays != Some(&name) {
+            let slow = self.slow.is_some_and(|(slow, _)| slow == name);
+            self.sent |= !dry;
+            if !dry && !slow && self.stays != Some(&name) {
                 self.pods.remove(at);
             }
             (201, ACCEPTED)
@@ -1178,11 +1236,68 @@ mod tests {
             ..Fake::of(vec![pod("a"), pod("b")])
         };
         let ran = run("stays", fake, go);
-        assert_eq!(
-            ran.headline(),
-            "Timed out: shop/a was still there after 120 s."
-        );
+        assert_eq!(ran.headline(), "shop/a is still stopping after 0 s.");
+        assert_eq!(ran.drained().headline().0, Mark::Warn);
         assert!(!ran.sent().iter().any(|r| r.contains("/pods/b/")));
+        assert_eq!(names(&ran.drained().left), ["a", "b"]);
+    }
+
+    fn slow_pod(name: &str, grace: i64) -> Value {
+        let mut slow = pod(name);
+        slow["metadata"]["deletionGracePeriodSeconds"] = json!(grace);
+        slow
+    }
+
+    #[test]
+    fn a_pod_is_waited_for_as_long_as_it_may_take_to_stop() {
+        let limit = |grace| PACE.limit(grace).as_secs();
+        let of = [None, Some(-1), Some(30), Some(90), Some(300), Some(3600)].map(limit);
+        assert_eq!(of, [120, 120, 120, 120, 330, 900]);
+        assert_eq!(limit(Some(i64::MAX)), 900);
+        // Longer than the least wait, which would end it at 60 ms.
+        let fake = Fake {
+            slow: Some(("a", 100)),
+            ..Fake::of(vec![slow_pod("a", 3), pod("b")])
+        };
+        let ran = run("slow", fake, go);
+        assert_eq!(ran.drained().end, End::Done);
+        let limits = ran.told.iter().filter_map(|p| p.waited);
+        assert!(limits.clone().any(|(waited, _)| waited > QUICK.least));
+        assert!(limits.clone().any(|(_, limit)| limit.as_secs() == 3));
+    }
+
+    #[test]
+    fn a_shorter_grace_period_does_not_end_the_wait() {
+        let fake = Fake {
+            slow: Some(("a", 100)),
+            hurried: Some(("a", 0)),
+            ..Fake::of(vec![slow_pod("a", 3)])
+        };
+        assert_eq!(run("hurried", fake, go).drained().end, End::Done);
+    }
+
+    #[test]
+    fn a_stop_is_told_as_one_also_when_the_pod_cannot_be_read() {
+        let fake = Fake {
+            stays: Some("a"),
+            mute: true,
+            ..Fake::of(vec![pod("a")])
+        };
+        let stop = |p: &Progress| p.waited.map(|_| Halt::Stop);
+        assert_eq!(run("stop-mute", fake, stop).drained().end, End::Stopped);
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_the_long_time_that_a_pod_may_take() {
+        let fake = Fake {
+            stays: Some("a"),
+            ..Fake::of(vec![slow_pod("a", 4), pod("b")])
+        };
+        let start = std::time::Instant::now();
+        let stop = |p: &Progress| p.waited.map(|_| Halt::Stop);
+        let ran = run("stop-slow", fake, stop);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(ran.headline(), "Stopped by you after 0 of 2 pods.");
         assert_eq!(names(&ran.drained().left), ["a", "b"]);
     }
 

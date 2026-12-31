@@ -5631,7 +5631,7 @@ More sentences of the question (user, 2026-12-26):
 
 Until the name matches, the row under it says `Type the node's name to drain it.` The pods are read again right before the node is closed and once it is: one that came meanwhile goes too, unless it would be lost (user, 2026-12-26).
 
-While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120 s) before the next one. Only the last two finished ones are listed:
+While it runs. Each pod is evicted, and k8rs waits until it is gone before the next one: as long as the pod may take to stop (its `deletionGracePeriodSeconds`) and 30 s more, but 120 s at least and 15 minutes at most (decided 2026-12-31). Only the last two finished ones are listed:
 
 ```text
 ╭─ Draining · Node · worker-2 ─────────────────────────────────────────╮
@@ -5641,7 +5641,7 @@ While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120
 │  ✓ closed to new pods                                                │
 │  ✓ shop/cart-7d9f5c6b8-2kq4x                                         │
 │  ✓ shop/web-6b8f9d7c5-p8zlm                                          │
-│  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 120 s               │
+│  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 330 s               │
 │  · 2 more to go                                                      │
 │                                                                      │
 │  Esc stops before the next pod. worker-2 then stays closed.          │
@@ -5649,9 +5649,9 @@ While it runs. Each pod is evicted, and k8rs waits until it is gone (at most 120
 ╰─────────────────────────────────────────────────────────── esc stop ─╯
 ```
 
-- Until the eviction of a pod is accepted its row says `asking for its eviction` in place of `stopping · 12 s of 120 s`. A long name goes on in the next row, and its state stands under it.
+- Until the eviction of a pod is accepted its row says `asking for its eviction` in place of `stopping · 12 s of 330 s`. The second number is the limit for this pod. A long name goes on in the next row, and its state stands under it.
 - Finished pods go last and are not among the `8 pods`.
-- **`Esc`** stops: the eviction already sent is finished, no other one is sent. The row says `◌ Stopping after shop/web-6b8f9d7c5-xw2vd…`.
+- **`Esc`** stops: the eviction already sent is finished, no other one is sent. The pod that is stopping is then waited for 120 s in all, not longer. The row says `◌ Stopping after shop/web-6b8f9d7c5-xw2vd…`.
 - **`q`, `x`, `?` and the tab keys do nothing** while a drain runs, so it cannot be left half done by accident.
 - **Ctrl+C** quits at once. No other eviction is sent, and the node stays closed; the audit log has every eviction sent so far.
 
@@ -5686,7 +5686,7 @@ The first row for the other ends; the rest is as in "stopped":
 
 - by `Esc`: `◷ Stopped by you after 5 of 8 pods.`
 - its context was left, by a new login: `◷ Stopped after 5 of 8 pods: its connection was left.` The eviction already sent is finished, no other one is sent; with no dialog any more it is said on the status line (user, 2026-12-29)
-- timed out: `× Timed out: shop/web-6b8f9d7c5-xw2vd was still there after 120 s.`
+- the pod took longer than its limit; it goes on stopping, so this is a warning: `◷ shop/web-6b8f9d7c5-xw2vd is still stopping after 330 s.`
 - any other error: `× Stopped at shop/db-0: <reason>.`
 - the pod lost its controller while the drain ran: `× Stopped at shop/db-0: nothing would start it again now.`
 - a pod came while the node was being closed and would be lost: `× Stopped before the first pod: shop/tool came meanwhile and would be lost.`

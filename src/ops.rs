@@ -1194,7 +1194,10 @@ impl Ops {
         call: impl Future<Output = kube::Result<T>>,
     ) -> kube::Result<(T, StillIt<'a>)> {
         let made = within(API_TIMEOUT, call).await?;
-        Ok((made, Box::pin(self.still_it(op, API_TIMEOUT))))
+        Ok((
+            made,
+            Box::pin(async { self.still_it(op, API_TIMEOUT).await.map(drop) }),
+        ))
     }
 
     // A connection is cut once nothing came for as long as a watch may be quiet: that also ends one
@@ -1301,14 +1304,18 @@ impl Ops {
 
     // Whether the object went, or another one has its name now.
     pub async fn is_gone(&self, op: &Op) -> Result<bool, String> {
+        self.still_there(op).await.map(|there| there.is_none())
+    }
+
+    pub async fn still_there(&self, op: &Op) -> Result<Option<ObjectMeta>, String> {
         match self.still_it(op, API_TIMEOUT).await {
-            Ok(()) => Ok(false),
-            Err(Astray::Gone(_)) => Ok(true),
+            Ok(meta) => Ok(Some(meta)),
+            Err(Astray::Gone(_)) => Ok(None),
             Err(Astray::Unread(why)) => Err(why),
         }
     }
 
-    async fn still_it(&self, op: &Op, limit: Duration) -> Result<(), Astray> {
+    async fn still_it(&self, op: &Op, limit: Duration) -> Result<ObjectMeta, Astray> {
         let object = op.object();
         let read = api(&self.client, &object);
         let read = within(limit, read.get_metadata_opt(object.name)).await;
@@ -1320,7 +1327,7 @@ impl Ops {
             Some(now) if now.metadata.uid.as_deref() != Some(object.uid) => {
                 Err(Astray::Gone(made_anew(&object)))
             }
-            Some(_) => Ok(()),
+            Some(now) => Ok(now.metadata),
         }
     }
 

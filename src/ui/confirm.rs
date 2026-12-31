@@ -2588,7 +2588,10 @@ pub(super) mod tests {
             more: 2,
             now: pods.pop(),
             last: pods,
-            waited: Some(std::time::Duration::from_millis(12_900)),
+            waited: Some((
+                std::time::Duration::from_millis(12_900),
+                std::time::Duration::from_secs(330),
+            )),
         }
     }
 
@@ -2609,7 +2612,7 @@ pub(super) mod tests {
                 "  ✓ closed to new pods",
                 "  ✓ shop/cart-7d9f5c6b8-2kq4x",
                 "  ✓ shop/web-6b8f9d7c5-p8zlm",
-                "  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 120 s",
+                "  ◌ shop/web-6b8f9d7c5-xw2vd   stopping · 12 s of 330 s",
                 "  · 2 more to go",
                 "",
                 "  Esc stops before the next pod. worker-2 then stays closed.",
@@ -2777,7 +2780,7 @@ pub(super) mod tests {
         };
         let rows = inside(&screen(80, 24, &drain(stage, None)));
         let row = rows.iter().position(|r| r.ends_with("-nhzbc")).unwrap();
-        assert_eq!(rows[row + 1], "    stopping · 12 s of 120 s");
+        assert_eq!(rows[row + 1], "    stopping · 12 s of 330 s");
     }
 
     fn drained(end: End, left: &[&str]) -> Stage {
@@ -2841,7 +2844,10 @@ pub(super) mod tests {
     fn long_names_do_not_hide_how_many_pods_are_left() {
         let names = ["a", "b", "c", "d", "e"].map(|n| n.repeat(50));
         let left: Vec<&str> = names.iter().map(String::as_str).collect();
-        let end = End::TimedOut(pod_refs(&left[..1]).remove(0));
+        let end = End::StillStopping(
+            pod_refs(&left[..1]).remove(0),
+            std::time::Duration::from_secs(120),
+        );
         let rows = inside(&screen(80, 24, &drain(drained(end, &left), None)));
         let all = rows.join("\n");
         assert!(

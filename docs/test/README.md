@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2134 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2138 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A drain waits as long as the pod may take to stop | [2026-12-31-drain-wait.md](2026-12-31-drain-wait.md) |
 | 2026-12-31 | A workload that cannot create its pods has a row in Problems | [2026-12-31-refused-pods.md](2026-12-31-refused-pods.md) |
 | 2026-12-31 | A warning event is shown whole in describe | [2026-12-31-whole-warning.md](2026-12-31-whole-warning.md) |
 | 2026-12-31 | A pod that only started slowly is no problem | [2026-12-31-slow-start.md](2026-12-31-slow-start.md) |

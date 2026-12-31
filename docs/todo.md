@@ -4981,7 +4981,7 @@ The next six were questions of "The owner's decisions" in the document. Decided 
   - A second watch, `type=Warning,reason=FailedCreate`, in the namespace of the other one: the store keeps the newest 1000 events, so a wider selector would push out those that the rules read. A new decision file
   - The row goes when a pod of the same owner is newer than the event, or when the event was not renewed for 20 minutes (check the longest pause of the controllers first). The message can quote a spec, so it is hidden and bounded as the others
   - security-reviewer
-- [ ] A drain waits as long as the pod may take to stop (finding 15, decision 4)
+- [x] A drain waits as long as the pod may take to stop (finding 15, decision 4)
   - The grace period of the pod that is being deleted plus 30 s, at least 120 s and at most 15 minutes. After it a pod that is still stopping is a warning, not `Timed out`. The dialog shows the limit that was used
 - [ ] A drain waits and tries again when a budget is full (finding 14, decision 3)
   - Only after a 429 whose cause is a budget that can be read. Read the budget every 5 s until it has room, then dry-run and send once; at most 5 minutes and 3 more tries for a pod. `Esc` ends the wait at once. The audit log has every try
