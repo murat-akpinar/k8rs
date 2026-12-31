@@ -83,6 +83,7 @@
 - Record the last control and plan phase 10
 - Plan the decision on unknown conditions
 - Decide the six open questions of the last control
+- Record the second last control and its boxes
 
 ### Features
 

@@ -4990,11 +4990,43 @@ The next six were questions of "The owner's decisions" in the document. Decided 
   - A new decision file that supersedes one sentence of 014. Tried on a kind cluster of its own with two nodes, `k8rs-drain`, deleted by name afterwards (the user left this to Claude, 2026-12-31)
   - security-reviewer
 
-- [ ] The last control again
+- [x] The last control again
   - The same test as on 2026-12-31 (user): an operator agent uses the app on `kind-k8rs`, an API expert agent reads the code, and a manager agent on Fable checks both and writes the result
   - Each finding of `docs/last-control.md` is tried again and gets a line: gone, still there, or changed. Then new findings, and "What nobody tested" of the first time as far as it can be tried
   - Agents change no code; writes only on their own objects in a namespace of their own on `kind-k8rs`; reports go to files, short final messages
   - The result goes to `docs/last-control-2.md`
+
+The boxes below come from `docs/last-control-2.md`; the numbers are those of its new findings, with the fix and the test to write first under "Fix now". Most useful first. After them comes the closure, no third control.
+
+- [ ] `r` on a failed first load reads the kubeconfig again
+  - Finding 6; the box on finding 1 needs it
+  - Acceptance (live): a kubeconfig with a wrong port, corrected while k8rs runs, then `r`
+- [ ] `l` opens the log of the app that crashes, not of its running sidecar
+  - Finding 2
+  - Acceptance (live): a pod with a native sidecar and an app in `CrashLoopBackOff`
+- [ ] A row about refused pods says the cause, and nothing about a pod that does not exist
+  - Findings 8, 10 and 11: the lead `(combined from similar events)`, the keys `l d y` on a row without a pod, `The one pod is not ready.` with no pod
+  - New texts, to `docs/screens.md`
+  - Acceptance (live): a Deployment of 3 with a quota of 1 pod, and one with a ServiceAccount that does not exist
+- [ ] A user of one namespace is not told more than is true
+  - Findings 5 and 12: `all namespaces` keeps the one namespace in the title, the `$` line and the header; the Overview says `you may not list namespaces`
+  - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view`
+- [ ] A refused shell or port-forward names the missing right
+  - Finding 7
+  - Acceptance (live): a Role with only `get` on `pods/exec` and `pods/portforward`
+- [ ] The popup of a pod keeps its status at 80×24
+  - Finding 9
+  - Acceptance (live): the limited user at 80×24, on Pods and on Problems
+- [ ] Describe gives no red mark to a normal state
+  - Finding 3: a paused Deployment, an HPA at its minimum
+  - Acceptance: the paused Deployment live; the HPA by a test, the cluster has no metrics
+- [ ] A crash of an init container is told as one
+  - Finding 4; the texts of the mockups in `docs/screens.md`
+  - Acceptance (live): `lab/init-crash`
+- [ ] Decide: a user of one namespace whose context does not name it (finding 1, major)
+  - Recommended: the block says which namespaces were tried and the `kubectl config set-context` line that helps. An option `--namespace` only if such users turn out to be common
+- [ ] Decide: `Check it yourself` with the flags of the context (finding 13)
+  - Recommended: these lines carry `--kubeconfig` and `--context` when the `$` line does; a new decision that adds to 026
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
