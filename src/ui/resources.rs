@@ -506,7 +506,7 @@ fn draw_rows(frame: &mut Frame, area: Rect, inner: Rect, app: &App, rows: &[&Tab
     let near = usize::from(inner.height);
     let body = rows.iter().enumerate().map(|(at, row)| {
         let known = (at.abs_diff(app.selected) <= near).then(|| pods_behind(app, row));
-        let mark = known.flatten().map_or(row.mark, pods_mark);
+        let mark = known.flatten().map_or(row.mark, |pods| pods_mark(&pods));
         let cells = full_cells(heads, row, app.now);
         let symbol = Cell::from(mark_symbol(mark)).style(mark_style(t, mark));
         let cells = shown.iter().zip(&widths).map(|(&i, &w)| {
@@ -645,7 +645,7 @@ pub(super) fn draw_summary(frame: &mut Frame, area: Rect, row: &TableRow, app: &
     let inner = block.inner(area).inner(Margin::new(SIDE_GAP, 0));
     frame.render_widget(block, area);
     let (mark, summary) = match pods_behind(app, row) {
-        Some(pods) => (pods_mark(pods), Cow::Owned(with_pods(&row.summary, pods))),
+        Some(pods) => (pods_mark(&pods), Cow::Owned(with_pods(&row.summary, &pods))),
         None => (row.mark, Cow::Borrowed(&row.summary)),
     };
     let room = usize::from(inner.width).saturating_sub(MARK_WIDTH);

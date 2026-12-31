@@ -4955,7 +4955,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - A pod with a controller gets the row only while the workload lacks a pod; a pod without one keeps it. First find out what the watched lists can tell: Problems has no ReplicaSets
   - Acceptance (live): a Deployment whose pod was rejected once and is replaced leaves no row; a pod without a controller still has one
 
-- [ ] A Service whose named port no pod has is not marked as good
+- [x] A Service whose named port no pod has is not marked as good
   - Finding 11
   - New sentence, to `docs/screens.md`
   - Acceptance (live): a Service with `targetPort: web` over pods without such a port

@@ -389,6 +389,7 @@
 - Leave out of Problems what a succeeded Job or a done container left behind
 - Call a failing startup probe by its name
 - Say that a pod was stopped at its deadline
+- Do not mark a Service as good when no pod has its named port
 
 ### Maintenance
 

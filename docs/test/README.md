@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2114 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2116 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A Service whose named port no pod has is not marked as good | [2026-12-31-named-port.md](2026-12-31-named-port.md) |
 | 2026-12-31 | A pod stopped at its deadline is told so | [2026-12-31-deadline.md](2026-12-31-deadline.md) |
 | 2026-12-31 | A failing startup probe is called by its name | [2026-12-31-startup-probe.md](2026-12-31-startup-probe.md) |
 | 2026-12-31 | A Job that succeeded and a container that is done are no problem | [2026-12-31-job-succeeded.md](2026-12-31-job-succeeded.md) |

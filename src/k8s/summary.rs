@@ -354,8 +354,10 @@ pub(super) fn service(obj: &Service, row: &ServiceRow) -> Summary {
     }
 }
 
-pub fn pods_mark(pods: ServicePods) -> Mark {
+pub fn pods_mark(pods: &ServicePods) -> Mark {
     match pods.ready {
+        _ if !pods.has_port => Mark::Error,
+        _ if !pods.lacking.is_empty() => Mark::Warn,
         _ if pods.unready_too && pods.matching > 0 => Mark::Ok,
         0 => Mark::Error,
         n if n < pods.matching => Mark::Warn,
@@ -364,12 +366,22 @@ pub fn pods_mark(pods: ServicePods) -> Mark {
 }
 
 // The summary of a Service whose pods are known.
-pub fn with_pods(summary: &Summary, pods: ServicePods) -> Summary {
-    let ServicePods {
-        matching, ready, ..
-    } = pods;
+pub fn with_pods(summary: &Summary, pods: &ServicePods) -> Summary {
+    let (matching, ready) = (pods.matching, pods.ready);
     let text = match (matching, ready) {
         (0, _) => "No pod matches this Service, so traffic sent to it goes nowhere.".into(),
+        (all, ready) if !pods.lacking.is_empty() => {
+            let names = pods.lacking.join(" or ");
+            let (n, kind) = if pods.unready_too {
+                (all, "")
+            } else {
+                (ready, "ready ")
+            };
+            match n {
+                1 => format!("1 {kind}pod matches, but it has no {names}."),
+                n => format!("{n} {kind}pods match, but none has a {names}."),
+            }
+        }
         (1, _) if pods.unready_too => "1 pod answers for it, ready or not.".into(),
         (n, _) if pods.unready_too => format!("{n} pods answer for it, ready or not."),
         (1, 0) => "1 pod matches, but it is not ready.".into(),
@@ -1144,12 +1156,13 @@ mod tests {
             let pods = ServicePods {
                 matching: pods.0,
                 ready: pods.1,
-                unready_too: false,
+                has_port: true,
+                ..ServicePods::default()
             };
-            let all = with_pods(&stored.summary, pods);
+            let all = with_pods(&stored.summary, &pods);
             let labels: Vec<_> = all.facts.iter().map(|f| f.label).collect();
             assert_eq!(labels, ["Selector", "Pods", "Ports", "Type"]);
-            assert_eq!(pods_mark(pods), mark);
+            assert_eq!(pods_mark(&pods), mark);
             assert_eq!(all.sentence.text, want);
             assert_eq!(all.facts[1].value.text, count);
         }
