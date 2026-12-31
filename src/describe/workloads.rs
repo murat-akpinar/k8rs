@@ -738,7 +738,7 @@ fn policy_port_text(port: &NetworkPolicyPort) -> String {
 }
 
 // What an 80-column terminal draws of a row: borders, scrollbar column and indent take five.
-const RULE_WIDTH: usize = 75;
+pub(crate) const RULE_WIDTH: usize = 75;
 
 fn cells(text: &str) -> usize {
     Span::raw(text).width()

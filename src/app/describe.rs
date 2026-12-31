@@ -7,15 +7,16 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::jiff::Timestamp;
 use kube::core::DynamicObject;
 use ratatui::crossterm::event::KeyCode;
+use ratatui::text::Span;
 
 use super::logs::selected_pod;
 use super::search::{Search, matching_lines, next_match, step_from, step_match};
 use super::{App, Tab, entry, log_rows, pod_object, pods_known, visible_nodes, visible_rows};
 use crate::describe::{
-    Describe, EventRow, KEY_WIDTH, describe_configmap, describe_cronjob, describe_daemonset,
-    describe_deployment, describe_gateway_api, describe_hpa, describe_ingress, describe_job,
-    describe_network_policy, describe_node, describe_pod, describe_pvc, describe_service,
-    describe_statefulset, pods_of_job, policies_section, used_by_section,
+    Describe, EventRow, KEY_WIDTH, RULE_WIDTH, describe_configmap, describe_cronjob,
+    describe_daemonset, describe_deployment, describe_gateway_api, describe_hpa, describe_ingress,
+    describe_job, describe_network_policy, describe_node, describe_pod, describe_pvc,
+    describe_service, describe_statefulset, pods_of_job, policies_section, used_by_section, wrap,
 };
 use crate::k8s::{
     ApiFailure, ConfigMapKeys, Failure, GatewayKind, KindId, KindUpdate, ReportList, ShellCommand,
@@ -25,6 +26,10 @@ use crate::rules::Kind;
 use crate::ui::fit_text;
 
 const INDENT: &str = " ";
+// What is under a row of the events table.
+const BELOW: &str = "    ";
+// Room for `59m59s (x9999)`: an age that grows must not move the lines under the reader.
+const AGE_ROOM: usize = 16;
 const TYPE_WIDTH: usize = 8;
 const COLUMN_GAP: usize = 2;
 // The longest name of Kubernetes' own controllers fits; a provisioner's can be 98 characters.
@@ -304,7 +309,7 @@ pub fn line_count(d: &Describe, events: &EventsState) -> usize {
         })
         .sum();
     let table = match events {
-        EventsState::Ready if !d.events.is_empty() => 1 + d.events.len(),
+        EventsState::Ready if !d.events.is_empty() => event_lines(&d.events).len(),
         _ => 0,
     };
     sections + 2 + table
@@ -386,15 +391,23 @@ fn event_lines(rows: &[EventRow]) -> Vec<(Tone, String)> {
     };
     let head = line(["TYPE", "REASON", "AGE", "FROM", "MESSAGE"]);
     let event = |r: &EventRow| {
-        let warning = r.kind == "Warning";
-        let tone = if warning { Tone::Warn } else { Tone::Text };
-        (
-            tone,
-            line([&r.kind, &r.reason, &r.age, &r.from, &r.message]),
-        )
+        let whole = |message| line([&r.kind, &r.reason, &r.age, &r.from, message]);
+        let text = whole(&r.message);
+        if r.kind != "Warning" {
+            return vec![(Tone::Text, text)];
+        }
+        if Span::raw(&text).width() - age + AGE_ROOM.max(age) <= RULE_WIDTH + INDENT.len() {
+            return vec![(Tone::Warn, text)];
+        }
+        // It says why, so its end counts: it goes on below the row, over the full width.
+        let below = wrap(&r.message, BELOW, BELOW, RULE_WIDTH).into_iter();
+        let below = below.map(|part| format!("{INDENT}{part}"));
+        let row = whole("").trim_end().to_owned();
+        let lines = std::iter::once(row).chain(below);
+        lines.map(|text| (Tone::Warn, text)).collect()
     };
     let head = std::iter::once((Tone::Header, head));
-    head.chain(rows.iter().map(event)).collect()
+    head.chain(rows.iter().flat_map(event)).collect()
 }
 
 // The lines of the view, as many as `line_count` says, before they are cut to the screen's width.
@@ -661,15 +674,84 @@ mod tests {
     }
 
     #[test]
-    fn an_event_is_one_text_with_its_whole_message() {
+    fn a_warning_that_does_not_fit_its_row_goes_on_below_it() {
         let now = "2026-12-14T20:00:00Z".parse().unwrap();
         let d = describe_pod(&Pod::default(), &events(), now);
         let texts = describe_texts(&d, &EventsState::Ready, "lab");
-        let last = texts.last().map(String::as_str).unwrap_or_default();
-        assert!(last.contains("Warning Failed") && last.ends_with(&"m".repeat(300)));
+        let row = texts.iter().rposition(|t| t.contains("Warning Failed"));
+        let below = &texts[row.unwrap() + 1..];
+        assert!(
+            below
+                .iter()
+                .all(|t| t.starts_with("     m") && t.chars().count() <= 76)
+        );
+        let message: String = below.iter().map(|t| t.trim()).collect();
+        assert_eq!(message, "m".repeat(300));
+        assert!(!texts[row.unwrap()].contains('m'), "{texts:#?}");
         let heading = describe_texts(&d, &denied(), "lab").pop();
         let want = "Events  × cannot be read: 403 Forbidden (list + watch events in lab)";
         assert_eq!(heading.as_deref().map(str::trim), Some(want));
+    }
+
+    #[test]
+    fn only_a_long_warning_goes_below_its_row() {
+        let event = |kind: &str, message: &str| EventRow {
+            kind: kind.into(),
+            reason: "BackOff".into(),
+            age: "5m7s (x795)".into(),
+            from: "kubelet".into(),
+            message: message.into(),
+        };
+        let long = "Back-off restarting failed container api in pod api_demo(55356fc3-9b8c-415a)";
+        let d = Describe {
+            events: vec![
+                event("Normal", long),
+                event("Warning", long),
+                event("Warning", "short"),
+            ],
+            ..Default::default()
+        };
+        let lines = describe_lines(&d, &EventsState::Ready, "lab");
+        assert_eq!(lines.len(), line_count(&d, &EventsState::Ready));
+        let table: Vec<&str> = lines.iter().skip(3).map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            table,
+            [
+                format!(" Normal  BackOff  5m7s (x795)  kubelet {long}").as_str(),
+                " Warning BackOff  5m7s (x795)  kubelet",
+                "     Back-off restarting failed container api in pod",
+                "     api_demo(55356fc3-9b8c-415a)",
+                " Warning BackOff  5m7s (x795)  kubelet short",
+            ]
+        );
+        let warn = |i: usize| matches!(lines[i].0, Tone::Warn);
+        assert!(
+            !warn(3) && (4..=7).all(warn),
+            "a line that goes on keeps the colour"
+        );
+    }
+
+    #[test]
+    fn time_alone_does_not_change_the_lines_of_the_events() {
+        let lines = |age: &str, message: usize| {
+            let event = EventRow {
+                kind: "Warning".into(),
+                reason: "BackOff".into(),
+                age: age.into(),
+                from: "kubelet".into(),
+                message: "m".repeat(message),
+            };
+            let d = Describe {
+                events: vec![event],
+                ..Default::default()
+            };
+            line_count(&d, &EventsState::Ready)
+        };
+        for message in 20..70 {
+            let of = ["9s", "5m10s", "10m", "5m10s (x1217)"].map(|age| lines(age, message));
+            assert!(of.iter().all(|n| *n == of[0]), "{message}: {of:?}");
+        }
+        assert!(lines("9s", 20) < lines("9s", 69));
     }
 
     #[test]

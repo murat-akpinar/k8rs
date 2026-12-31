@@ -7882,10 +7882,12 @@ mod tests {
         assert!(screen(120, 24, &app)[23].starts_with(
             "  j/k scroll   g/G top / bottom   esc close   / search   ? help   q quit"
         ));
-        let events = vec![
+        let mut events = vec![
             event_of("BackOff", "Warning", "2026-12-14T19:58:00Z"),
             event_of("BackOffLimit", "Warning", "2026-12-14T19:59:00Z"),
         ];
+        // A long one goes on below its row, where it would be found too.
+        events.iter_mut().for_each(|e| e.message = Some("m".into()));
         let listed = crate::k8s::KindUpdate::Listed(events);
         feed_describe(
             &mut app,

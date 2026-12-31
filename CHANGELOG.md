@@ -395,6 +395,7 @@
 - Do not mark a condition as good when its type is not known
 - Correct eight texts that were not quite true
 - Leave a pod that only started slowly out of Problems
+- Show a warning event whole in describe
 
 ### Maintenance
 

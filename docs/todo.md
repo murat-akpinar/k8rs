@@ -4974,7 +4974,7 @@ The next six were questions of "The owner's decisions" in the document. Decided 
 - [x] A pod that only started slowly is no problem (finding 13, decision 2)
   - For a pod that is Ready now: a readiness event whose last time is within 5 minutes after the newest start of a container does not count, nor does a startup event. Liveness events always count: else a container that is killed again and again would be hidden
   - A pod that is Ready now is told in the past: `readiness probe failed 8x · ready now`. Without "in the last hour": the count is the one of the event, which can be older
-- [ ] A warning event is shown whole in describe (finding 16, decision 6)
+- [x] A warning event is shown whole in describe (finding 16, decision 6)
   - The message of a Warning that does not fit its row goes on lines of its own under the row, in the full width; the store keeps its first line, up to 400 characters
   - `line_count` and `describe_lines` must stay equal; first `docs/screens.md`
 - [ ] A workload that cannot create its pods has a row in Problems (finding 12, decision 1)

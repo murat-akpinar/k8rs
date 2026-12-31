@@ -4424,7 +4424,7 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
 
 - **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions when the pod has them (`DisruptionTarget` and `PodResizePending` are `×` when true; in every describe a condition whose type k8rs does not know has the neutral mark, its status and its message, `· example.com/gate  True · checked`, because its name does not say whether True is good; a readiness gate of the pod is `×` until it is `True`, because it keeps the pod from being ready), Network policies, Events.
 - **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
-- **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`, and what follows the `?` of an address in it, or a command it repeats, is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
+- **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`; a Warning whose row does not fit in 76 columns (with room for an age of 14 characters, so that time alone moves no line) has its message below the row, whole and in the same colour, because it says why (decided 2026-12-31). What what follows the `?` of an address in it, or a command it repeats, is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
 - **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list + watch events in demo)` (user, 2026-12-25) when denied. The rest of the view stays.
 - **Network policies** (drafted 2026-12-25 in an unattended run, approved by the user the same day). The policies of the pod's namespace whose selector matches its labels, one row each: the name and the directions the policy limits. They are watched only while the view is open. The rest of the view never waits for them. The `$` line stays `kubectl describe pod`, although kubectl prints no policies there; `kubectl get networkpolicy -n <namespace>` lists them all.
 
@@ -4438,48 +4438,48 @@ Plain language, in k8rs's own wording, like the Resources describe: facts first,
   | 404 | `× cannot be read: this cluster has no networkpolicies` |
   | anything else | `× cannot be read: <reason>` |
 
-- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe fits at 120×36 and scrolls at 80×24.
+- **Scrolling.** `j` `k` `↑` `↓` `g` `G`. The scrollbar shows when the text is longer than the view: this pod's describe scrolls at both sizes.
 - **Search** (`/`, drawn 2026-12-29 in an unattended run, not yet seen by the user). As in a log (see "Search" under Logs), with these differences:
-  - Every line of the view is searched, headings too, as the text it has before it is cut at the edge, so the part of an event's message right of the edge counts too. k8rs keeps the first line of a message, at most 400 characters, and ends it with `…` when more followed; what follows is not found, and `Enter` on the event in the Events kind shows it (up to 4096 bytes). Values k8rs does not show here (env, commands, ConfigMap values) are not in the text, so they are never found.
+  - Every line of the view is searched, headings too, as the text it has before it is cut at the edge, so the part of an event's message right of the edge counts too. A text that goes on in the next line (a condition, a warning event) is searched line by line, so words on both sides of the break are not found together. k8rs keeps the first line of a message, at most 400 characters, and ends it with `…` when more followed; what follows is not found, and `Enter` on the event in the Events kind shows it (up to 4096 bytes). Values k8rs does not show here (env, commands, ConfigMap values) are not in the text, so they are never found.
   - The view can change under a kept search. The current line keeps its place: when the text there no longer matches, no line is marked, and `n` / `N` go on from that place.
   - `/` does nothing until the object has arrived.
   - **Key line:** `/ search` stands after `esc close`. A kept search puts `n/N next / previous` first and says `esc clear search`.
 
-Pod describe (`d` on `demo/api`), 120×36:
+Pod describe (`d` on `demo/api`), 120×36, after `G`:
 
 ```text
  ⬢ k8rs │ cluster https://127.0.0.1:45481  kubernetes v1.37.0                                   kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  Name          api                                                                                                   │
-│  Namespace     demo                                                                                                  │
-│  Node          k8rs-control-plane   pod IP 10.244.0.4                                                                │
-│  Created       2026-12-16 21:50 UTC (8d ago)                                                                         │
-│  Status        CrashLoopBackOff   QoS BestEffort                                                                     │
-│                                                                                                                      │
-│  What it means                                                                                                       │
-│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             │
-│                                                                                                                      │
-│  Containers                                                                                                          │
-│    api   busybox:1.36.1   requests none   limits none                                                                │
-│      state     × waiting · CrashLoopBackOff                                                                          │
-│      last run  Terminated · Error · exit code 1 · ran 2s                                                             │
-│      restarts  1012   ready no                                                                                       │
-│                                                                                                                      │
-│  Conditions                                                                                                          │
-│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled                                                      │
-│    × Ready  containers with unready status: [api]                                                                    │
-│    × ContainersReady  containers with unready status: [api]                                                          │
-│                                                                                                                      │
-│  Network policies                                                                                                    │
-│    none                                                                                                              │
-│                                                                                                                      │
-│  Events (3)                                                                                                          │
-│  TYPE    REASON   AGE           FROM    MESSAGE                                                                      │
-│  Normal  Created  40m (x176)    kubelet Container created                                                            │
-│  Warning BackOff  5m7s (x795)   kubelet Back-off restarting failed container api in pod api_demo(55356fc3-9b8c-415a… │
-│  Normal  Pulled   3m51s (x183)  kubelet Container image "busybox:1.36.1" already present on machine and can be acce… │
+│  Node          k8rs-control-plane   pod IP 10.244.0.4                                                                ▲
+│  Created       2026-12-16 21:50 UTC (8d ago)                                                                         ║
+│  Status        CrashLoopBackOff   QoS BestEffort                                                                     █
+│                                                                                                                      █
+│  What it means                                                                                                       █
+│    It crashed (exit code 1); Kubernetes waits longer before each restart                                             █
+│                                                                                                                      █
+│  Containers                                                                                                          █
+│    api   busybox:1.36.1   requests none   limits none                                                                █
+│      state     × waiting · CrashLoopBackOff                                                                          █
+│      last run  Terminated · Error · exit code 1 · ran 2s                                                             █
+│      restarts  1012   ready no                                                                                       █
+│                                                                                                                      █
+│  Conditions                                                                                                          █
+│    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled                                                      █
+│    × Ready  containers with unready status: [api]                                                                    █
+│    × ContainersReady  containers with unready status: [api]                                                          █
+│                                                                                                                      █
+│  Network policies                                                                                                    █
+│    none                                                                                                              █
+│                                                                                                                      █
+│  Events (3)                                                                                                          █
+│  TYPE    REASON   AGE           FROM    MESSAGE                                                                      █
+│  Normal  Created  40m (x176)    kubelet Container created                                                            █
+│  Warning BackOff  5m7s (x795)   kubelet                                                                              █
+│      Back-off restarting failed container api in pod                                                                 █
+│      api_demo(55356fc3-9b8c-415a-9f0e-1c2d3e4f5a6b)                                                                  █
+│  Normal  Pulled   3m51s (x183)  kubelet Container image "busybox:1.36.1" already present on machine and can be acce… ▼
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod api -n demo                                                                      kubectl parity
@@ -4515,28 +4515,28 @@ The same at 80×24, at the top:
   j/k scroll  g/G top / bottom  esc close  / search  ? help  q quit
 ```
 
-At 80×24 after `G`: the Events table with MESSAGE cut:
+At 80×24 after `G`: a warning goes on below its row, any other MESSAGE is cut:
 
 ```text
  ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected
   1 Overview   2 Nodes  [3 Pods]  4 Problems   5 Analysis   6 Resources
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Pod · demo/api · describe ──────────────────────────────────────────────────╮
-│      last run  Terminated · Error · exit code 1 · ran 2s                     ▲
-│      restarts  1012   ready no                                               ║
-│                                                                              ║
+│                                                                              ▲
 │  Conditions                                                                  ║
 │    ✓ PodReadyToStartContainers   ✓ Initialized   ✓ PodScheduled              ║
 │    × Ready  containers with unready status: [api]                            ║
 │    × ContainersReady  containers with unready status: [api]                  ║
-│                                                                              █
-│  Network policies                                                            █
+│                                                                              ║
+│  Network policies                                                            ║
 │    none                                                                      █
 │                                                                              █
 │  Events (3)                                                                  █
 │  TYPE    REASON   AGE           FROM    MESSAGE                              █
 │  Normal  Created  40m (x176)    kubelet Container created                    █
-│  Warning BackOff  5m8s (x795)   kubelet Back-off restarting failed containe… █
+│  Warning BackOff  5m8s (x795)   kubelet                                      █
+│      Back-off restarting failed container api in pod                         █
+│      api_demo(55356fc3-9b8c-415a-9f0e-1c2d3e4f5a6b)                          █
 │  Normal  Pulled   3m52s (x183)  kubelet Container image "busybox:1.36.1" al… ▼
 ╰────────────────────────────────────────────────────────────────── esc close ─╯
 ────────────────────────────────────────────────────────────────────────────────
@@ -4647,8 +4647,8 @@ Search while typing (`/ back` on `lab/crash`), 120×36:
 │  Events (3)                                                                                                          █
 │  TYPE    REASON   AGE           FROM    MESSAGE                                                                      █
 │  Normal  Created  24m (x41)     kubelet Container created                                                            █
-│  Warning BackOff  4m45s (x183)  kubelet Back-off restarting failed container c in pod crash_lab(c05dafa9-87f1-47e2-… █
-│ / back█   1 of 3 lines                                                                                               ▼
+│  Warning BackOff  4m45s (x183)  kubelet                                                                              █
+│ / back█   1 of 4 lines                                                                                               ▼
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────── esc clear ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod crash -n lab                                                                     kubectl parity
@@ -4677,7 +4677,7 @@ The same at 80×24:
 │      last run  Terminated · Error · exit code 1 · ran 0s                     ║
 │      restarts  273   ready no                                                ║
 │                                                                              ║
-│ / back█   1 of 3 lines                                                       ▼
+│ / back█   1 of 4 lines                                                       ▼
 ╰────────────────────────────────────────────────────────────────── esc clear ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod crash -n lab                             kubectl parity
@@ -4717,8 +4717,8 @@ Kept with `Enter`, then `n`, 120×36:
 │  Events (3)                                                                                                          █
 │  TYPE    REASON   AGE           FROM    MESSAGE                                                                      █
 │  Normal  Created  24m (x41)     kubelet Container created                                                            █
-│  Warning BackOff  4m46s (x183)  kubelet Back-off restarting failed container c in pod crash_lab(c05dafa9-87f1-47e2-… █
-│ / back   2 of 3 lines                                                                                                ▼
+│  Warning BackOff  4m46s (x183)  kubelet                                                                              █
+│ / back   2 of 4 lines                                                                                                ▼
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────── esc clear search ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod crash -n lab                                                                     kubectl parity
@@ -4747,7 +4747,7 @@ The same at 80×24:
 │      last run  Terminated · Error · exit code 1 · ran 0s                     ║
 │      restarts  273   ready no                                                ║
 │                                                                              ║
-│ / back   2 of 3 lines                                                        ▼
+│ / back   2 of 4 lines                                                        ▼
 ╰─────────────────────────────────────────────────────────── esc clear search ─╯
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl describe pod crash -n lab                             kubectl parity
