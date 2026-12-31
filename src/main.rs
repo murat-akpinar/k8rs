@@ -1763,16 +1763,30 @@ where
 {
     let epoch = session.epoch.get();
     let (tx, rx) = async_mpsc::channel(WATCH_BUFFER);
-    forward(session, rx, move |u| msg(epoch, Box::new(u)));
-    watch_with_relist(api, config, to_row, tx, session.relist.subscribe())
+    let forwarding = forwarding(session, rx, InVainOf::default(), move |u| {
+        msg(epoch, Box::new(u))
+    });
+    let again = session.relist.subscribe();
+    let watch = StopOnDrop(watch_with_relist(api, config, to_row, tx, again));
+    // One task, so that whoever stops it can wait until it sends nothing more.
+    session.runtime.spawn(async move {
+        let _watch = watch;
+        forwarding.await;
+    })
 }
 
-fn stop_watchers(session: &Session) {
-    session
-        .watch_tasks
-        .borrow_mut()
-        .drain(..)
-        .for_each(|handle| handle.abort());
+struct StopOnDrop(JoinHandle<()>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn stop_watchers(session: &Session) -> Vec<JoinHandle<()>> {
+    let old = session.watch_tasks.take();
+    old.iter().for_each(JoinHandle::abort);
+    old
 }
 
 // --- START FEATURE: switch-context ---
@@ -1946,13 +1960,24 @@ fn forward<K: Send + 'static>(
 // `in_vain` may be older than this watch.
 fn forward_counted<K: Send + 'static>(
     session: &Session,
-    mut rx: async_mpsc::Receiver<KindUpdate<K>>,
+    rx: async_mpsc::Receiver<KindUpdate<K>>,
     in_vain: InVainOf,
     wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
 ) {
+    session
+        .runtime
+        .spawn(forwarding(session, rx, in_vain, wrap));
+}
+
+fn forwarding<K: Send + 'static>(
+    session: &Session,
+    mut rx: async_mpsc::Receiver<KindUpdate<K>>,
+    in_vain: InVainOf,
+    wrap: impl Fn(KindUpdate<K>) -> Msg + Send + 'static,
+) -> impl Future<Output = ()> + Send + 'static {
     let login = session.cluster().login.as_ref().map(Arc::downgrade);
     let tx = session.tx.clone();
-    session.runtime.spawn(async move {
+    async move {
         while let Some(mut update) = rx.recv().await {
             if let KindUpdate::Failed(failure) = update {
                 let gate = login.as_ref().and_then(Weak::upgrade);
@@ -1964,7 +1989,7 @@ fn forward_counted<K: Send + 'static>(
                 return;
             }
         }
-    });
+    }
 }
 
 // Not eprintln: it panics when the terminal is gone, and ratatui's panic hook then aborts.
@@ -2686,13 +2711,25 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
     }
 }
 
+// They end at once, unless one stands in a call that blocks; `r` does not wait longer for that.
+const LAST_MESSAGES: Duration = Duration::from_secs(2);
+
 // Lets the login program run again; `Msg::LoginOpened` then starts the watches. When that cannot be
 // done, only a new connection has a directory that works.
 fn begin_login(session: &Session) {
     let (cluster, tx, epoch) = (session.cluster(), session.tx.clone(), session.epoch.get());
     session.login_opening.set(Some(epoch));
-    session.runtime.spawn_blocking(move || {
-        let opened = open_login(&cluster);
+    let old = stop_watchers(session);
+    session.runtime.spawn(async move {
+        // `take_msg` tells their last messages from those of the new ones by `LoginOpened`.
+        let ended = async {
+            for task in old {
+                let _ = task.await;
+            }
+        };
+        let _ = tokio::time::timeout(LAST_MESSAGES, ended).await;
+        let open = tokio::task::spawn_blocking(move || open_login(&cluster));
+        let opened = open.await.unwrap_or(false);
         let _ = tx.send(if opened {
             Msg::LoginOpened(epoch)
         } else {
@@ -3980,6 +4017,39 @@ mod tests {
         app.login_lost = false;
         take_msg(&mut app, &session, refused(1));
         assert!(app.login_lost, "nothing was asked for in this context");
+    }
+
+    // Its message would count as one of the new watches and close what `r` opened.
+    #[test]
+    fn a_new_login_waits_for_the_last_message_of_the_old_watches() {
+        let (session, rx, open) = with_open_gate();
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        let (tx, (started, sends)) = (session.tx.clone(), mpsc::channel());
+        let old = session.runtime.spawn(async move {
+            tokio::task::block_in_place(|| {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let (kind, text) = (k8s::ApiFailure::LoginNeeded, String::new());
+                let failed = KindUpdate::Failed(Failure { kind, text });
+                tx.send(Msg::Jobs(0, Box::new(failed))).unwrap();
+            });
+        });
+        session.watch_tasks.borrow_mut().push(old);
+        sends.recv().unwrap();
+        begin_login(&session);
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            let msg = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let is_opened = matches!(msg, Msg::LoginOpened(0));
+            if is_opened || matches!(msg, Msg::Jobs(..)) {
+                seen.push(is_opened);
+                if !is_opened {
+                    take_msg(&mut app, &session, msg);
+                }
+            }
+        }
+        assert_eq!(seen, [false, true], "opened before the old watch ended");
+        assert!(!app.login_lost && open.exists());
     }
 
     #[test]

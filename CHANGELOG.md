@@ -412,6 +412,7 @@
 - Give no red mark to a normal state in describe
 - Tell a crash of an init container as one
 - Drop the row of a replaced pod also when the clock of its node is ahead
+- Keep a late failure from closing the login that r opened
 
 ### Maintenance
 
