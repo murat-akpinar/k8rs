@@ -404,6 +404,7 @@
 - Tell a user of one namespace how to name it in the kubeconfig
 - Ask the cluster on the screen in every line to check with
 - Keep a pasted login command from running a context name
+- Open the log of a crashing app, not of its running sidecar
 
 ### Maintenance
 

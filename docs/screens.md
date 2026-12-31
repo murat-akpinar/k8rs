@@ -3839,7 +3839,7 @@ At 80 columns the Pods line leaves out `j/k move` and `b sort`, because a hint t
 
 ### Logs (`l`)
 
-Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. `/` searches (see "Search").
+Opens on the pod's default container: the first regular container, or, while the pod is still in `Init:…`, the init container that is running or failing. A native sidecar that has started counts as done, so an app that crashes beside it opens its own log. Window and buffer are fixed here, and the Logs box uses them: the first read is the last 1000 lines (`--tail=1000`), the view keeps the newest 5000 lines, and older lines are dropped and counted. Lines are cut at the view width with `…`, never wrapped. `/` searches (see "Search").
 
 - **Top border, right: the stream state.** `● following` (ok): new lines are added at the bottom. `○ paused` (muted): the view was scrolled up; the stream keeps filling the buffer. `○ ended` (muted): nothing more will arrive. `◌ reading` (muted): the first read is under way. `○ not started` (muted): the container has not run yet, so there is no log.
 - **Bottom border, left: the dropped-lines counter.** `1204 older lines dropped` appears once the buffer has pushed lines out, and is left out while the count is 0.

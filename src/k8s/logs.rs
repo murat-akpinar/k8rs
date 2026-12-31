@@ -12,6 +12,7 @@ use k8s_openapi::jiff::Timestamp;
 use kube::api::{ListParams, LogParams};
 use kube::{Api, Client};
 
+use super::pods::is_sidecar;
 use super::{API_TIMEOUT, bounded, strip_control, within};
 
 pub const LOG_TAIL: i64 = 1000;
@@ -354,6 +355,8 @@ pub enum RunState {
 pub struct LogTarget {
     pub name: String,
     pub init: bool,
+    // A native sidecar that has started: the pod no longer waits for it.
+    pub started_sidecar: bool,
     pub state: RunState,
     pub reason: Option<String>,
     pub restarts: i32,
@@ -401,6 +404,9 @@ fn target(spec: &Container, statuses: &[ContainerStatus], init: bool) -> LogTarg
     LogTarget {
         name: bounded(&spec.name),
         init,
+        started_sidecar: init
+            && is_sidecar(spec)
+            && status.is_some_and(|s| s.started == Some(true)),
         state,
         reason: reason.map(|r| bounded(&r)),
         restarts: status.map_or(0, |s| s.restart_count),
@@ -427,11 +433,12 @@ pub fn log_targets(pod: &Pod) -> Vec<LogTarget> {
 }
 
 // The first regular container, or, while the pod is still initialising, the init container
-// that is running or failing.
+// that is running or failing. A sidecar that has started runs on beside the app.
 pub fn default_container(targets: &[LogTarget]) -> Option<usize> {
     let main = targets.iter().position(|t| !t.init);
     let stuck_init = || {
-        let unready = |t: &LogTarget| t.init && !matches!(t.state, RunState::Ended(0));
+        let done = |t: &LogTarget| t.started_sidecar || t.state == RunState::Ended(0);
+        let unready = |t: &LogTarget| t.init && !done(t);
         let in_init = targets
             .iter()
             .any(|t| !t.init && t.state == RunState::Waiting);
@@ -1074,5 +1081,47 @@ mod tests {
         );
         assert_eq!(default_container(&log_targets(&pod(&done))), Some(1));
         assert_eq!(default_container(&[]), None);
+    }
+
+    // `proxy` is a native sidecar, `second` an init container after it.
+    fn default_beside_a_sidecar(started: bool, proxy: &str, second: &str, app: &str) -> String {
+        let status = |name: &str, started: bool, state: &str| {
+            format!(
+                r#"{{"name":"{name}","restartCount":3,"image":"i","imageID":"","ready":{started},
+                "started":{started},"state":{state}}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"spec":{{"initContainers":[{{"name":"proxy","restartPolicy":"Always"}},
+            {{"name":"second"}}],"containers":[{{"name":"app"}}]}},
+            "status":{{"initContainerStatuses":[{},{}],"containerStatuses":[{}]}}}}"#,
+            status("proxy", started, proxy),
+            status("second", false, second),
+            status("app", false, app),
+        );
+        let targets = log_targets(&pod(&json));
+        targets[default_container(&targets).unwrap()].name.clone()
+    }
+
+    #[test]
+    fn a_sidecar_that_has_started_is_not_the_default() {
+        let (run, done) = (r#"{"running":{}}"#, r#"{"terminated":{"exitCode":0}}"#);
+        let crash = r#"{"waiting":{"reason":"CrashLoopBackOff"}}"#;
+        let pull = r#"{"waiting":{"reason":"ImagePullBackOff"}}"#;
+        let init = r#"{"waiting":{"reason":"PodInitializing"}}"#;
+        for (started, proxy, second, app, expected) in [
+            (true, run, done, crash, "app"),
+            (true, run, done, pull, "app"),
+            (true, run, crash, init, "second"),
+            (true, run, run, init, "second"),
+            (false, run, init, init, "proxy"),
+            (false, crash, init, init, "proxy"),
+        ] {
+            assert_eq!(
+                default_beside_a_sidecar(started, proxy, second, app),
+                expected,
+                "started {started}: {proxy} {second} {app}"
+            );
+        }
     }
 }

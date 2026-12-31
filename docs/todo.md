@@ -5011,7 +5011,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] The command in `Login needed. Run "…"` cannot run a name when it is pasted
   - Found by the security review of the box above: `login_text` (`src/app/login.rs`) wraps its command as prose, so a context name with `'` can be broken inside its escape and the rest of it runs in the shell. Use `command_rows`; the look of the notice goes to `docs/screens.md`
   - Acceptance: the shell test of `command_rows` over this text too, at 80×24 and 120×36
-- [ ] `l` opens the log of the app that crashes, not of its running sidecar
+- [x] `l` opens the log of the app that crashes, not of its running sidecar
   - Finding 2
   - Acceptance (live): a pod with a native sidecar and an app in `CrashLoopBackOff`
 - [ ] A row about refused pods says the cause, and nothing about a pod that does not exist

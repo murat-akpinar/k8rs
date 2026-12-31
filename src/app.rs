@@ -3143,6 +3143,7 @@ mod tests {
             targets: vec![crate::k8s::LogTarget {
                 name: "app".into(),
                 init: false,
+                started_sidecar: false,
                 state: crate::k8s::RunState::Running,
                 reason: None,
                 restarts: 0,
