@@ -1283,7 +1283,7 @@ mod tests {
         says(&web(), "◷ 1 of 2 matching pods is ready.");
         says(
             &with(json!({"selector": {"app": "no"}})),
-            "× No pod matches this Service",
+            "◷ No pod matches this Service",
         );
         says(&with(json!({})), "· It has no selector");
         let named =

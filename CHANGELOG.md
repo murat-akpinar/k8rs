@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- Do not show three normal states as errors
+
 ## 2.0.0 — 2026-12-31
 
 ### Documentation

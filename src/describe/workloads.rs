@@ -127,6 +127,7 @@ fn at_rest(kind: &str, status: &str, reason: Option<&str>) -> bool {
             "True",
             "TooFewReplicas" | "ScaleUpLimit" | "ScaleDownLimit"
         ) | ("ScalingActive", "False", "ScalingDisabled")
+            | ("Unused", "True", "NoPodsUsingPVC")
     )
 }
 
@@ -563,7 +564,7 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
     )
 }
 
-// `Unused` is True when no pod uses the claim; `FileSystemResizePending` waits for the
+// `Unused` is True when no pod uses the claim (`at_rest`); `FileSystemResizePending` waits for the
 // user to restart a pod, and only a `×` shows its message; the others report a failed resize or change.
 const PVC_CONDITIONS: Known = (
     &[],

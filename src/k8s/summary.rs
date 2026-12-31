@@ -363,6 +363,8 @@ pub(super) fn service(obj: &Service, row: &ServiceRow) -> Summary {
 
 pub fn pods_mark(pods: &ServicePods) -> Mark {
     match pods.ready {
+        // Its workload may be scaled to 0 on purpose, which is not known here.
+        _ if pods.matching == 0 => Mark::Warn,
         _ if !pods.has_port => Mark::Error,
         _ if !pods.lacking.is_empty() => Mark::Warn,
         _ if pods.unready_too && pods.matching > 0 => Mark::Ok,
@@ -1131,7 +1133,7 @@ mod tests {
         for (pods, mark, want, count) in [
             (
                 (0, 0),
-                Mark::Error,
+                Mark::Warn,
                 "No pod matches this Service, so traffic sent to it goes nowhere.",
                 "0 match",
             ),

@@ -139,10 +139,35 @@ pub fn explain_pod(pod: &Pod, events: &[&CoreEvent], now: Timestamp) -> Vec<Find
     volumes::volume_finding(pod, events, now).map_or_else(|| pod_findings(pod, now), |f| vec![f])
 }
 
+// The moment a pod is no longer new; None when a container of it restarted.
+fn new_until(pod: &Pod) -> Option<Timestamp> {
+    let status = pod.status.as_ref()?;
+    let init = status.init_container_statuses.iter().flatten();
+    let mut all = init.chain(status.container_statuses.iter().flatten());
+    let created = pod.metadata.creation_timestamp.as_ref();
+    let started = status.start_time.as_ref().or(created)?;
+    let until = started.0.checked_add(NOT_READY_AFTER).ok()?;
+    all.all(|cs| cs.restart_count == 0).then_some(until)
+}
+
+// Not ready yet, or not any more, as every pod is for a while: it started or is being deleted, and
+// Problems has no row for it. `events` are its own.
+pub fn is_passing_through(pod: &Pod, events: &[CoreEvent], now: Timestamp) -> bool {
+    let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+    let refs: Vec<&CoreEvent> = events.iter().collect();
+    matches!(phase, Some("Pending" | "Running"))
+        && (pod.metadata.deletion_timestamp.is_some() || new_until(pod).is_some_and(|t| now < t))
+        && explain_pod(pod, &refs, now).is_empty()
+        && events_of_listed_pods(events, &pods_by_uid(&[pod]), now).is_empty()
+}
+
 pub fn pod_deadline(pod: &Pod, now: Timestamp) -> Option<Timestamp> {
-    deletion_deadline(pod)
-        .or_else(|| volumes::slow_start_deadline(pod))
-        .filter(|d| *d > now)
+    let problem = deletion_deadline(pod).or_else(|| volumes::slow_start_deadline(pod));
+    // Describe marks a pod that is not ready differently from then on.
+    let is_going = pod.metadata.deletion_timestamp.is_some();
+    let settled = new_until(pod).filter(|_| !is_going && !is_ready(pod));
+    let all = problem.into_iter().chain(settled);
+    all.filter(|d| *d > now).min()
 }
 
 // What `problems` reads; a new source is one field here and one line at the app's call site.
@@ -1631,6 +1656,24 @@ mod tests {
         );
         assert_eq!(pod_deadline(&pod, deadline), None);
         assert_eq!(pod_deadline(&fixture("web"), Timestamp::UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn an_unready_pod_wakes_the_screen_when_it_is_no_longer_new() {
+        let mut pod = fixture("web");
+        let status = pod.status.as_mut().unwrap();
+        status.start_time =
+            serde_json::from_value(serde_json::json!("2026-12-31T11:59:00Z")).unwrap();
+        let now = at("2026-12-31T12:00:00Z");
+        assert_eq!(pod_deadline(&pod, now), None, "it is ready");
+        let status = pod.status.as_mut().unwrap();
+        for c in status.conditions.as_mut().unwrap() {
+            c.status = "False".into();
+        }
+        let until = at("2026-12-31T12:04:00Z");
+        assert_eq!(pod_deadline(&pod, now), Some(until));
+        assert_eq!(pod_deadline(&pod, until), None);
+        assert_eq!(pod_deadline(&crate::k8s::slim(&pod), now), Some(until));
     }
 
     #[test]

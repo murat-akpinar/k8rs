@@ -3535,14 +3535,14 @@ mod tests {
             assert!(rows[3].starts_with("  Drain safety   Capacity  ‹Waste› "));
             assert!(rows[4].starts_with("╭─ Waste · all namespaces · 2 ─"));
             assert!(rows[5].starts_with("│   KIND    NAMESPACE NAME    WHY "));
-            assert!(rows[6].starts_with("│▶× Service lab       orphan  no pod matches it, so"));
+            assert!(rows[6].starts_with("│▶◷ Service lab       orphan  no pod matches it, so"));
             assert!(rows[7].starts_with("│ ◷ PVC     lab       unbound no disk yet (Pending) "));
         }
         both_show(
             &app,
             &[
                 "─ Service · lab/orphan ─",
-                "× No pod matches it, so traffic sent to it goes nowhere.",
+                "◷ No pod matches it, so traffic sent to it goes nowhere.",
                 "$ kubectl describe service orphan -n lab ",
                 "←/→ report",
             ],
@@ -3572,8 +3572,8 @@ mod tests {
             &[
                 "─ Waste · all namespaces · 3 ─",
                 "│▶× Ingress lab       dead-end Service gone does not exist; /gone sends",
-                "│ × Ingress lab       dead-end Service orphan matches no pod; /orphan",
-                "│ × Service lab       orphan",
+                "│ ◷ Ingress lab       dead-end Service orphan matches no pod; /orphan",
+                "│ ◷ Service lab       orphan",
                 "─ Ingress · lab/dead-end ─",
                 "× Service gone does not exist; /gone sends traffic to it.",
                 "$ kubectl describe ingress dead-end -n lab",
@@ -3715,7 +3715,7 @@ mod tests {
         let pods = vec![drain_pod("web", "web", "n1", "ReplicaSet")];
         crate::app::apply_pods(&mut app, KindUpdate::Listed(pods));
         refresh_reports(&mut app);
-        both_show(&app, &["│▶× Service lab       orphan no pod matches it"]);
+        both_show(&app, &["│▶◷ Service lab       orphan no pod matches it"]);
     }
 
     #[test]
@@ -3728,7 +3728,7 @@ mod tests {
         app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
         app.drain.stale = true;
         refresh_reports(&mut app);
-        both_show(&app, &["─ Waste · namespace lab · 1 ─", "│▶× Service"]);
+        both_show(&app, &["─ Waste · namespace lab · 1 ─", "│▶◷ Service"]);
         waste_lists(&mut app, services(KindUpdate::Listed(vec![])), claims(&[]));
         both_show(&app, &["$ kubectl get services,pvc,ingress,pods -n lab"]);
         app.pods_error = Some(broken(ApiFailure::Denied, "pods is forbidden"));

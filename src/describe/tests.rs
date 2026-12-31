@@ -891,7 +891,10 @@ fn a_pending_claim_has_no_volume_and_a_failed_resize_is_a_problem() {
     assert_eq!(volume.map(|r| r.1.as_str()), Some("none"));
     let all = text_of(&view);
     assert!(all.contains("× ControllerResizeError  quota[2J"), "{all}");
-    assert!(all.contains("× Unused"), "{all}");
+    assert!(
+        all.contains("· Unused                 True · NoPodsUsingPVC"),
+        "{all}"
+    );
 }
 
 #[test]
@@ -1766,4 +1769,59 @@ fn a_pod_that_completed_has_no_bad_mark() {
         ]
     );
     assert_eq!(shown("Failed", "PodFailed")[2], "× Ready  PodFailed");
+}
+
+// The marks of a pod that started one minute ago, with `changes` by JSON pointer.
+fn unready_marks(changes: Value) -> Vec<char> {
+    unready_marks_with(changes, &[])
+}
+
+fn unready_marks_with(changes: Value, events: &[Event]) -> Vec<char> {
+    let now: Timestamp = "2026-12-31T12:00:00Z".parse().unwrap();
+    let mut pod = serde_json::to_value(fixture("web")).unwrap();
+    pod["metadata"]["creationTimestamp"] = json!("2026-12-31T11:59:00Z");
+    let gone =
+        |kind: &str| json!({"type": kind, "status": "False", "reason": "ContainersNotReady"});
+    pod["status"]["startTime"] = json!("2026-12-31T11:59:00Z");
+    pod["status"]["conditions"] = json!([gone("PodScheduled"), gone("Ready"),
+        {"type": "DisruptionTarget", "status": "True"}]);
+    for (path, value) in changes.as_object().unwrap() {
+        *pod.pointer_mut(path).unwrap() = value.clone();
+    }
+    let d = describe_pod(&from_value(pod).unwrap(), events, now);
+    let marks = rows(&d, "Conditions").iter();
+    marks
+        .map(|(_, v)| v.trim().chars().next().unwrap())
+        .collect()
+}
+
+#[test]
+fn only_a_pod_that_starts_without_a_problem_is_allowed_to_be_unready() {
+    assert_eq!(unready_marks(json!({})), ['×', '·', '×']);
+    let five_minutes = |at: &str| unready_marks(json!({"/status/startTime": at}))[1];
+    assert_eq!(five_minutes("2026-12-31T11:55:01Z"), '·');
+    assert_eq!(five_minutes("2026-12-31T11:55:00Z"), '×');
+    let unknown = json!({"/status/conditions/1/status": "Unknown"});
+    assert_eq!(unready_marks(unknown)[1], '×');
+    let restarted = json!({"/status/containerStatuses/0/restartCount": 1});
+    assert_eq!(unready_marks(restarted)[1], '×');
+    for phase in ["Failed", "Unknown", "Odd"] {
+        assert_eq!(
+            unready_marks(json!({"/status/phase": phase}))[1],
+            '×',
+            "{phase}"
+        );
+    }
+    let broken = json!({"/status/containerStatuses/0/state":
+        {"waiting": {"reason": "CreateContainerConfigError", "message": "no such ConfigMap"}}});
+    assert_eq!(unready_marks(broken)[1], '×');
+    // Problems has a row for it.
+    let uid = fixture("web").metadata.uid;
+    let probe: Event = from_value(
+        json!({"metadata": {}, "reason": "Unhealthy", "type": "Warning",
+        "message": "Readiness probe failed: refused", "lastTimestamp": "2026-12-31T11:59:30Z",
+        "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": uid}}),
+    )
+    .unwrap();
+    assert_eq!(unready_marks_with(json!({}), &[probe])[1], '×');
 }

@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(told(json!([to("web")]), vec![many(5000)]), good);
         assert_eq!(told(json!([to("web")]), vec![many(100)]).0, Mark::Error);
         let none = told(json!([to("web")]), vec![]);
-        assert_eq!(none.0, Mark::Error);
+        assert_eq!(none.0, Mark::Warn);
         assert!(none.1.starts_with("No pod matches"), "{}", none.1);
     }
 

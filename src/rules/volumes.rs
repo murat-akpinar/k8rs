@@ -569,13 +569,16 @@ mod tests {
             problems(&sources, at(now)).next_wake
         };
         let bad = pod("bad-volume", |_| {});
-        assert_eq!(wake(&bad, SOON), Some(at("2026-12-26T08:06:20Z")));
+        // Five minutes after the start describe marks it differently.
+        let settled = "2026-12-26T08:01:20Z";
+        assert_eq!(wake(&bad, SOON), Some(at(settled)));
+        assert_eq!(wake(&bad, settled), Some(at("2026-12-26T08:06:20Z")));
         assert_eq!(wake(&bad, "2026-12-26T08:06:20Z"), None);
         let stopped = pod("bad-volume", |v| {
             v["status"]["containerStatuses"][0]["lastState"] =
                 json!({"terminated": {"exitCode": 255, "finishedAt": "2026-12-26T08:00:00Z"}});
         });
-        assert_eq!(wake(&stopped, SOON), Some(at("2026-12-26T08:10:00Z")));
+        assert_eq!(wake(&stopped, settled), Some(at("2026-12-26T08:10:00Z")));
         assert_eq!(wake(&pod("web", |_| {}), "2026-12-14T00:00:00Z"), None);
     }
 

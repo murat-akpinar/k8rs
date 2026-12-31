@@ -14,7 +14,7 @@ use crate::k8s::{
     BETA_CLASS, CUT_MARK, KindLoaded, MAX_ERROR_CHARS, NodeRow, PodRow, cut_text, event_time,
     message_text, selects_pod,
 };
-use crate::rules::{explain_pod, never_started};
+use crate::rules::{explain_pod, is_passing_through, never_started};
 use crate::ui::format_age;
 
 pub const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -411,18 +411,28 @@ const POD_CONDITIONS: Known = (
     &["DisruptionTarget", "PodResizePending"],
 );
 
+// False for a while in the life of every pod; one without a node has a problem.
+const FOLLOW_READY: [&str; 4] = [
+    "PodReadyToStartContainers",
+    "Initialized",
+    "ContainersReady",
+    "Ready",
+];
+
 fn pod_conditions(
     conditions: &[PodCondition],
     gates: &[PodReadinessGate],
-    completed: bool,
+    // The pod completed, starts or is being deleted: it is not ready, and need not be.
+    at_rest: bool,
 ) -> Section {
     let mark = |c: &PodCondition| {
         // A gate keeps the pod from being ready until it is True.
         let holds = c.status != "True" && gates.iter().any(|g| g.condition_type == c.type_);
         match condition_mark(&c.type_, &c.status, POD_CONDITIONS) {
-            // A pod that completed is not ready any more, and need not be.
-            '×' if completed && !POD_CONDITIONS.1.contains(&c.type_.as_str()) => '·',
-            '·' if holds && !completed => '×',
+            '×' if at_rest && c.status == "False" && FOLLOW_READY.contains(&c.type_.as_str()) => {
+                '·'
+            }
+            '·' if holds && !at_rest => '×',
             mark => mark,
         }
     };
@@ -533,9 +543,10 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     sections.push(containers_section(pod));
     if !conditions.is_empty() {
         let gates = pod.spec.as_ref().and_then(|s| s.readiness_gates.as_deref());
-        let completed = status.phase.as_deref() == Some("Succeeded");
+        let at_rest =
+            status.phase.as_deref() == Some("Succeeded") || is_passing_through(pod, events, now);
         let gates = gates.unwrap_or_default();
-        sections.push(pod_conditions(&conditions, gates, completed));
+        sections.push(pod_conditions(&conditions, gates, at_rest));
     }
     Describe {
         title: cut_text(&format!("Pod · {}/{}", summary.namespace, summary.name)),

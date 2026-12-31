@@ -5138,3 +5138,14 @@ For both helper boxes:
   - `docs/test/README.md`: the counts of the suites; both READMEs: Phase 11 is ticked in the roadmap
   - Checked 2027-01-01; the record is `docs/test/2027-01-01-phase-11-closure.md`
   - Commit title: `chore: close phase 11`; no tag and no release
+
+## Before v2.0.0 goes out
+
+- [x] Three normal states are not red
+  - Why: the box "A normal state has no red mark anywhere" left them out because they were red, and the user wants them corrected before the release (2027-01-01)
+  - A Service that no pod matches is `◷` in Resources and in Waste, and so is an Ingress path to it: its workload may be at 0 on purpose, and k8rs reads no workloads there, so it cannot tell that from a wrong selector. The texts stay; the Ingress path gets `Nothing if scaled to 0. Else point it at a Service that has pods.` An Ingress path to a Service that does not exist stays `×`
+  - In describe, `Ready`, `ContainersReady`, `Initialized` and `PodReadyToStartContainers` are `·` when `False` while the pod starts (5 minutes, no restart) or is being deleted, and no rule finds a problem with it. `Unknown` stays `×`
+  - `Unused` of a claim is `·`
+  - Acceptance: `normal_states` has a Service and an Ingress path without pods, a pod that was just made, one that starts, one that is being deleted, and a claim that no pod uses
+  - Acceptance: a young pod with a problem, a restart, or older than 5 minutes keeps `×`
+  - Commit title: `fix: do not show three normal states as errors`

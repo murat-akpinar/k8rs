@@ -21,8 +21,10 @@ pub enum WasteKind {
     OrphanService,
     // No pod matched it, but the pod list is out of date.
     UncheckedService,
-    // The Service it names does not exist, or no pod matches it.
+    // The Service it names does not exist.
     DeadIngressBackend,
+    // No pod matches the Service it names.
+    PodlessIngressBackend,
     UncheckedIngressBackend,
     UnboundPvc,
     // The claim's volume was deleted under it.
@@ -143,7 +145,7 @@ fn dead_backends(ingress: &Ingress, podless: &Podless, pods_stale: bool) -> Vec<
                 WasteKind::UncheckedIngressBackend,
                 "matched no pod when the pods were last read",
             ),
-            Some(true) => (WasteKind::DeadIngressBackend, "matches no pod"),
+            Some(true) => (WasteKind::PodlessIngressBackend, "matches no pod"),
         };
         let service = cut_text(service);
         // The route can be long, so what is wrong comes before it.
@@ -207,10 +209,14 @@ fn evicted_piles(pods: &[Pod]) -> impl Iterator<Item = WasteRow> {
 }
 
 impl WasteKind {
+    // A Service without pods may belong to a workload that is scaled to 0 on purpose.
     pub fn mark(self) -> Mark {
         match self {
-            Self::OrphanService | Self::DeadIngressBackend | Self::LostPvc => Mark::Error,
-            Self::UnboundPvc | Self::EvictedPile => Mark::Warn,
+            Self::DeadIngressBackend | Self::LostPvc => Mark::Error,
+            Self::OrphanService
+            | Self::PodlessIngressBackend
+            | Self::UnboundPvc
+            | Self::EvictedPile => Mark::Warn,
             Self::UncheckedService | Self::UncheckedIngressBackend => Mark::None,
         }
     }
@@ -218,7 +224,9 @@ impl WasteKind {
     fn label(self) -> &'static str {
         match self {
             Self::OrphanService | Self::UncheckedService => "Service",
-            Self::DeadIngressBackend | Self::UncheckedIngressBackend => "Ingress",
+            Self::DeadIngressBackend
+            | Self::PodlessIngressBackend
+            | Self::UncheckedIngressBackend => "Ingress",
             Self::UnboundPvc | Self::LostPvc => "PVC",
             Self::EvictedPile => "Pods",
         }
@@ -227,6 +235,9 @@ impl WasteKind {
     fn advice(self) -> &'static str {
         match self {
             Self::OrphanService => "Nothing if scaled to 0. Else fix its selector, or remove it.",
+            Self::PodlessIngressBackend => {
+                "Nothing if scaled to 0. Else point it at a Service that has pods."
+            }
             Self::DeadIngressBackend => {
                 "Point it at a Service that has pods, or remove it if nothing uses it."
             }
@@ -456,8 +467,8 @@ mod tests {
             (mark, why)
         };
         let [first, last] = missing.clone();
-        let no_pod = orphan(Mark::Error, "matches no pod");
-        assert_eq!(backend_whys(spec.clone(), false), [first, no_pod, last]);
+        let no_pod = orphan(Mark::Warn, "matches no pod");
+        assert_eq!(backend_whys(spec.clone(), false), [first, last, no_pod]);
         let [first, second] = missing;
         let unchecked = orphan(Mark::None, "matched no pod when the pods were last read");
         assert_eq!(backend_whys(spec, true), [first, second, unchecked]);
@@ -534,7 +545,7 @@ mod tests {
             found(&rows),
             [
                 (WasteKind::DeadIngressBackend, "lab", "dead-end"),
-                (WasteKind::DeadIngressBackend, "lab", "dead-end"),
+                (WasteKind::PodlessIngressBackend, "lab", "dead-end"),
                 (WasteKind::OrphanService, "lab", "orphan"),
                 (WasteKind::UnboundPvc, "lab", "unbound")
             ]

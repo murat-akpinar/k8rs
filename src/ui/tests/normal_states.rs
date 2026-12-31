@@ -85,10 +85,44 @@ fn pods() -> Vec<Pod> {
                 "state": {"running": {"startedAt": "2026-12-31T11:30:00Z"}}}],
         },
     });
+    // Two in their first seconds and one that is being deleted.
+    let unready = |kind: &str| {
+        json!({"type": kind, "status": "False", "reason": "ContainersNotReady",
+            "lastTransitionTime": "2026-12-31T11:59:58Z"})
+    };
+    let ran = |started: &str| {
+        json!([{"name": "c", "ready": false, "restartCount": 0, "started": true, "image": "",
+            "imageID": "", "state": {"running": {"startedAt": started}}}])
+    };
+    let starting = json!({
+        "metadata": {"name": "starting", "uid": "starting", "labels": {"app": "starting"},
+            "creationTimestamp": "2026-12-31T11:59:50Z"},
+        "status": {"startTime": "2026-12-31T11:59:50Z",
+            "conditions": [unready("Ready"), unready("ContainersReady")],
+            "containerStatuses": ran("2026-12-31T11:59:55Z")},
+    });
+    let created = json!({
+        "metadata": {"name": "created", "uid": "created", "labels": {"app": "starting"},
+            "creationTimestamp": "2026-12-31T11:59:58Z"},
+        "status": {"phase": "Pending", "startTime": "2026-12-31T11:59:58Z",
+            "conditions": [unready("PodReadyToStartContainers"), unready("Initialized"),
+                unready("Ready"), unready("ContainersReady")],
+            "containerStatuses": [{"name": "c", "ready": false, "restartCount": 0, "image": "",
+                "imageID": "", "state": {"waiting": {"reason": "ContainerCreating"}}}]},
+    });
+    let stopping = json!({
+        "metadata": {"name": "stopping", "uid": "stopping", "labels": {"app": "stopping"},
+            "deletionTimestamp": "2026-12-31T12:00:20Z", "deletionGracePeriodSeconds": 30},
+        "status": {"conditions": [unready("Ready"), unready("ContainersReady")],
+            "containerStatuses": ran("2026-12-31T09:00:00Z")},
+    });
     vec![
         like("pods/web", json!({})),
         like("pods/web", second),
         like("pods/web", slow),
+        like("pods/web", starting),
+        like("pods/web", created),
+        like("pods/web", stopping),
         like("pods/migrate", json!({})),
     ]
 }
@@ -207,24 +241,32 @@ fn services() -> Vec<Service> {
         "spec": {"selector": {"k8s-app": null, "app": "web"}}});
     let outside = json!({"metadata": {"name": "outside", "namespace": "lab", "uid": "outside"},
         "spec": {"selector": null}});
-    [web, outside]
+    // Its workload is scaled to 0.
+    let at_zero = json!({"metadata": {"name": "at-zero", "namespace": "lab", "uid": "at-zero"},
+        "spec": {"selector": {"k8s-app": null, "app": "at-zero"}}});
+    [web, outside, at_zero]
         .map(|changes| like("services/kube-dns", changes))
         .into()
 }
 
 fn ingresses() -> Vec<Ingress> {
+    let path = |path: &str, service: &str| {
+        json!({"path": path, "pathType": "Prefix",
+            "backend": {"service": {"name": service, "port": {"number": 53}}}})
+    };
     vec![like(
         "ingresses/dead-end",
         json!({"metadata": {"name": "shop"},
-            "spec": {"ingressClassName": "nginx", "rules": [{"http": {"paths": [{"path": "/",
-                "pathType": "Prefix", "backend": {"service": {"name": "web",
-                    "port": {"number": 53}}}}]}}]},
+            "spec": {"ingressClassName": "nginx",
+                "rules": [{"http": {"paths": [path("/", "web"), path("/zero", "at-zero")]}}]},
             "status": {"loadBalancer": {"ingress": [{"ip": "172.18.0.9"}]}}}),
     )]
 }
 
 fn claims() -> Vec<PersistentVolumeClaim> {
-    vec![like("pvcs/data", json!({}))]
+    let unused = json!({"metadata": {"name": "unused", "uid": "unused"},
+        "status": {"conditions": [condition("Unused", "True", "NoPodsUsingPVC")]}});
+    vec![like("pvcs/data", json!({})), like("pvcs/data", unused)]
 }
 
 type Shown = Vec<(TableRow, Option<Object>)>;
@@ -566,10 +608,7 @@ fn report_rows(report: Report) -> (&'static str, &'static [&'static str]) {
         Report::Capacity => ("Capacity", nodes),
         Report::Waste => (
             "Waste",
-            &[
-                "✓ Nothing looks wasted",
-                "2 Services, 1 claim and 1 Ingress",
-            ],
+            &["at-zero", "Service at-zero matches no pod; /zero"],
         ),
         Report::Versions => ("Versions", nodes),
         Report::Certificates => (
