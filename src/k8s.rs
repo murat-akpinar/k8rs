@@ -67,8 +67,8 @@ pub(crate) use clashes::path_end;
 pub use command::{ShellCommand, filtered_command, named_command};
 pub use config_maps::{ConfigMapKeys, ConfigMapRow, bytes_text};
 pub use events::{
-    CUT_MARK, EventListRow, event_time, slim_event, slim_event_saying_cut, trim_event_rows,
-    trim_events, trim_events_keeping,
+    CUT_MARK, EventListRow, event_time, slim_create_event, slim_event, slim_event_saying_cut,
+    trim_event_rows, trim_events, trim_events_keeping,
 };
 pub use failure::Loaded as KindLoaded;
 pub use failure::{ApiFailure, Failure, classify, loaded_failure};

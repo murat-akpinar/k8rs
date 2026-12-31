@@ -15,11 +15,14 @@ use crate::forward::End;
 use crate::k8s::{
     ContextId, Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow,
     ReportData, RowFilter, TableRow, apply_update, apply_watched, by_key, strip_control, summarise,
-    trim_events_keeping,
+    trim_events, trim_events_keeping,
 };
 use crate::marks::Marks;
 use crate::ops::Ops;
-use crate::rules::{Finding, Kind, Problems, Sources, is_reported_once, is_rule_event, problems};
+use crate::rules::{
+    Finding, Kind, Problems, Sources, drop_answered, is_create_event, is_reported_once,
+    is_rule_event, problems,
+};
 use crate::theme::Theme;
 use crate::ui::command;
 use crate::versions::VersionRow;
@@ -257,6 +260,8 @@ pub struct App {
     pub pod_objs: Vec<Pod>,
     pub node_objs: Vec<Node>,
     pub event_objs: Vec<Event>,
+    // Of workloads whose pods could not be made; a list of its own, so neither pushes the other out.
+    pub create_objs: Vec<Event>,
     pub job_objs: Vec<Job>,
     pub hpa_objs: Vec<HorizontalPodAutoscaler>,
     pub pods_listed: bool,
@@ -273,6 +278,7 @@ pub struct App {
     pub nodes_error: Option<Failure>,
     pub pods_error: Option<Failure>,
     pub events_error: Option<Failure>,
+    pub creates_error: Option<Failure>,
     pub jobs_error: Option<Failure>,
     pub hpas_error: Option<Failure>,
     // A login program gave no login to a watch; it is not run again until `r`.
@@ -517,6 +523,12 @@ pub fn apply_events(app: &mut App, update: KindUpdate<Event>) {
     trim_events_keeping(&mut app.event_objs, is_reported_once);
 }
 
+pub fn apply_creates(app: &mut App, update: KindUpdate<Event>) {
+    apply_watched(&mut app.create_objs, &mut app.creates_error, update, by_key);
+    app.create_objs.retain(is_create_event);
+    trim_events(&mut app.create_objs);
+}
+
 pub fn apply_hpas(app: &mut App, update: KindUpdate<HorizontalPodAutoscaler>) {
     app.hpas_listed |= matches!(update, KindUpdate::Listed(_));
     apply_watched(&mut app.hpa_objs, &mut app.hpas_error, update, by_key);
@@ -538,6 +550,7 @@ fn list_failures(app: &App) -> impl Iterator<Item = &Failure> {
         &app.nodes_error,
         &app.pods_error,
         &app.events_error,
+        &app.creates_error,
         &app.jobs_error,
         &app.hpas_error,
     ];
@@ -549,10 +562,17 @@ fn list_failures(app: &App) -> impl Iterator<Item = &Failure> {
 // Once per batch of updates, and again when `next_wake` passes.
 pub fn refresh_problems(app: &mut App, now: Timestamp) {
     keeping_selection(app, |app| {
+        // Only the pods tell whether it is over.
+        let creates = app.pods_listed.then_some(&mut app.create_objs);
+        let creates = creates.map(|events| {
+            drop_answered(events, &app.pod_objs, &app.job_objs, now);
+            events.as_slice()
+        });
         let sources = Sources {
             pods: &app.pod_objs,
             nodes: &app.node_objs,
             events: &app.event_objs,
+            creates: creates.unwrap_or_default(),
             jobs: &app.job_objs,
             hpas: &app.hpa_objs,
         };
@@ -2041,6 +2061,7 @@ mod tests {
         assert!(a.node_objs.is_empty() && a.event_objs.is_empty());
         assert!(!a.pods_listed && !a.nodes_listed && !a.hpas_listed);
         assert!(a.job_objs.is_empty() && a.jobs_error.is_none());
+        assert!(a.create_objs.is_empty() && a.creates_error.is_none());
         assert!(a.hpa_objs.is_empty() && a.hpas_error.is_none());
         assert!(a.overview.is_none());
         assert!(a.scope.is_none() && a.filter.is_empty() && a.picker.is_none());
@@ -2629,6 +2650,8 @@ mod tests {
         a.pod_objs = vec![Pod::default()];
         a.node_objs = vec![Node::default()];
         a.event_objs = vec![Event::default()];
+        a.create_objs = vec![Event::default()];
+        a.creates_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.job_objs = vec![Job::default()];
         a.jobs_error = Some(Failure::from_error(&anyhow::anyhow!("x")));
         a.hpa_objs = vec![HorizontalPodAutoscaler::default()];
@@ -3872,6 +3895,7 @@ mod tests {
         check(Node::default, apply_nodes, |a| &a.nodes_error);
         check(Pod::default, apply_pods, |a| &a.pods_error);
         check(Event::default, apply_events, |a| &a.events_error);
+        check(Event::default, apply_creates, |a| &a.creates_error);
         check(Job::default, apply_jobs, |a| &a.jobs_error);
         check(HorizontalPodAutoscaler::default, apply_hpas, |a| {
             &a.hpas_error
@@ -3936,6 +3960,23 @@ mod tests {
             KindUpdate::Listed(vec![HorizontalPodAutoscaler::default()]),
         );
         assert!(a.hpas_error.is_none() && a.hpa_objs.len() == 1);
+    }
+
+    #[test]
+    fn a_refused_workload_waits_for_the_pods_that_tell_if_it_is_over() {
+        let text = include_str!("../tests/fixtures/events/failed-create.json");
+        let list: k8s_openapi::serde_json::Value = serde_json::from_str(text).unwrap();
+        let events: Vec<Event> = serde_json::from_value(list["items"].clone()).unwrap();
+        let now = crate::k8s::event_time(&events[0]).unwrap();
+        let mut a = app();
+        let odd = Event::default();
+        apply_creates(&mut a, KindUpdate::Listed([events, vec![odd]].concat()));
+        assert_eq!(a.create_objs.len(), 4, "only what a rule reads");
+        refresh_problems(&mut a, now);
+        assert!(a.problems.findings.is_empty());
+        apply_pods(&mut a, KindUpdate::Listed(vec![]));
+        refresh_problems(&mut a, now);
+        assert_eq!(a.problems.findings.len(), 4);
     }
 
     #[test]

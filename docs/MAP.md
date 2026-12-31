@@ -56,6 +56,7 @@ Counterparts of the `--- START FEATURE: <name> ---` markers in the code. To sear
 | volume-rules | src/rules/volumes.rs |
 | job-rules | src/rules.rs |
 | hpa-rules | src/rules.rs |
+| create-rules | src/rules/creates.rs |
 | saved-theme | src/theme.rs |
 | audit-log | src/audit.rs |
 | write-gate | src/ops.rs |
@@ -201,7 +202,7 @@ Look here before writing something new. If something already does the job, don't
 | any API error as `ApiFailure { LoginExpired, LoginNeeded, LoginRefused, NoClient, Denied, NotFound, Unreachable, Other }` (`classify` for a `kube::Error`, `Failure::from_error` for an `anyhow` chain or watcher error: kind + safe text) | src/k8s/failure.rs |
 | the text for a proxy k8rs cannot use, without its user and password (`unsupported_proxy`, for a `kube::Error`; `has_fragment` catches in `connect` what the parsed address no longer shows) | src/k8s.rs |
 | centred message lines in a block body: loading, empty, error (`draw_message`) | src/ui.rs |
-| findings of every pod, node, probe-failing pod (events), failed Job and HPA that cannot scale, sorted, plus the next moment one appears (`problems(&Sources, now)`; a pod of a failed Job gets no row); the Overview reads only pod and node findings (`overview_findings`); the event loop sleeps until `wake_in`; a probe event is `is_probe_event`, and one of a pod that is ready with no stop since is dropped; the watch asks for `POD_EVENTS` and the store keeps `is_rule_event` | src/rules.rs, src/app.rs |
+| findings of every pod, node, probe-failing pod (events), failed Job, HPA that cannot scale and workload whose pods are refused (`create_findings`, from the watch `CREATE_EVENTS`, what `drop_answered` left), sorted, plus the next moment one appears (`problems(&Sources, now)`; a pod of a failed Job gets no row); the Overview reads only pod and node findings (`overview_findings`); the event loop sleeps until `wake_in`; a probe event is `is_probe_event`, and one of a pod that is ready with no stop since is dropped; the watch asks for `POD_EVENTS` and the store keeps `is_rule_event` | src/rules.rs, src/app.rs |
 | findings of one pod with its own events (`explain_pod`: a missing volume replaces the rest), for Problems and describe; without events `pod_findings` | src/rules.rs, src/rules/volumes.rs |
 | log text, bounded and safe: strip, cut at 4096 bytes, keep 5000 lines, count the dropped (`LogBuffer`), with the time of each line beside its text (`Origin`, `split_stamp`); a reader that never holds more than one line's cap (`read_lines`); a followed stream fills a bounded sink and wakes the loop once (`stream_logs`); up to 10 containers share one sink and buffer, each with its part of the first read (`tail_for`), are put in the order of their time (`LogBuffer::merge`), and end together (`first_failure`) | src/k8s/logs.rs, src/main.rs |
 | the exit code of a container that has stopped, also while it waits for its next start (`LogTarget::stopped_with`) | src/k8s/logs.rs |

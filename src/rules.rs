@@ -16,7 +16,9 @@ use crate::k8s::{
 };
 use crate::owner::controller;
 
+mod creates;
 mod volumes;
+pub use creates::{CREATE_EVENTS, drop_answered, is_create_event};
 pub use volumes::{is_reported_once, is_volume_event};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
@@ -62,6 +64,8 @@ pub enum Kind {
     Node,
     Job,
     Hpa,
+    // What should make pods and cannot: a ReplicaSet, a Job and so on.
+    Workload(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +150,8 @@ pub struct Sources<'a> {
     pub pods: &'a [Pod],
     pub nodes: &'a [Node],
     pub events: &'a [CoreEvent],
+    // Only those that `drop_answered` left.
+    pub creates: &'a [CoreEvent],
     pub jobs: &'a [Job],
     pub hpas: &'a [HorizontalPodAutoscaler],
 }
@@ -163,6 +169,7 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
         pods,
         nodes,
         events,
+        creates,
         jobs,
         hpas,
     } = *src;
@@ -187,6 +194,8 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
     findings.extend(event_findings(&probes, ready_now));
     findings.extend(jobs.iter().flat_map(job_findings));
     findings.extend(hpas.iter().flat_map(hpa_findings));
+    let (refused, refused_until) = creates::create_findings(creates);
+    findings.extend(refused);
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
     findings.sort_by_cached_key(key);
     let quiet = volume_events.values().flatten();
@@ -198,6 +207,7 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
             .filter_map(|p| pod_deadline(p, now))
             .chain(nodes.iter().filter_map(|n| node_deadline(n, now)))
             .chain(quiet.filter(|t| *t > now))
+            .chain(refused_until)
             .min(),
     }
 }

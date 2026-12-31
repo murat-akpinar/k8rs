@@ -5448,6 +5448,11 @@ mod tests {
             );
             assert!(rows[6].starts_with("│▶× demo/api"), "{}", rows[6]);
         }
+        app.creates_error = app.events_error.clone();
+        assert!(!screen(80, 24, &app)[5].contains("Note"), "said once");
+        app.events_error = None;
+        assert!(screen(80, 24, &app)[4].contains("Note  Events are denied"));
+        app.creates_error = None;
         app.events_error = Some(Failure {
             kind: ApiFailure::Other("boom".into()),
             text: "boom".into(),
@@ -9959,6 +9964,11 @@ mod tests {
             ("Problems, a node", on_problem(Kind::Node), Some("second")),
             ("Problems, a Job", on_problem(Kind::Job), Some("second")),
             ("Problems, an HPA", on_problem(Kind::Hpa), Some("second")),
+            (
+                "Problems, a workload",
+                on_problem(Kind::Workload("ReplicaSet")),
+                Some("second"),
+            ),
             ("Resources", at(resources, 30), Some(&service)),
             ("Events", on_event(), Some("crash.18a2f")),
         ]);

@@ -1,0 +1,130 @@
+{
+  "kind": "List",
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "count": 12,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-31T14:08:21Z",
+      "involvedObject": {
+        "apiVersion": "apps/v1",
+        "kind": "DaemonSet",
+        "name": "agent",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140214",
+        "uid": "ab1e9d0c-168d-4d01-8e7d-d9ccd0f64be1"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-31T14:08:31Z",
+      "message": "Error creating: pods \"agent-\" is forbidden: error looking up service account k8rs-nocreate/nobody: serviceaccount \"nobody\" not found",
+      "metadata": {
+        "creationTimestamp": "2026-12-31T14:08:21Z",
+        "name": "agent.18f65bdbf642e584",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140280",
+        "uid": "eb9dd208-7cb1-4778-8e77-08b9dbceb169"
+      },
+      "reason": "FailedCreate",
+      "reportingComponent": "daemonset-controller",
+      "reportingInstance": "",
+      "source": {
+        "component": "daemonset-controller"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 12,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-31T14:08:21Z",
+      "involvedObject": {
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "name": "db",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140212",
+        "uid": "d7eadafc-b0dc-48b3-b603-5050c5804321"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-31T14:08:31Z",
+      "message": "Create Pod db-0 in StatefulSet db failed error: pods \"db-0\" is forbidden: error looking up service account k8rs-nocreate/nobody: serviceaccount \"nobody\" not found",
+      "metadata": {
+        "creationTimestamp": "2026-12-31T14:08:21Z",
+        "name": "db.18f65bdbf5b620eb",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140278",
+        "uid": "4cfaa66e-fd2a-455e-924d-020144a14abf"
+      },
+      "reason": "FailedCreate",
+      "reportingComponent": "statefulset-controller",
+      "reportingInstance": "",
+      "source": {
+        "component": "statefulset-controller"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 4,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-31T14:08:21Z",
+      "involvedObject": {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "name": "task",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140224",
+        "uid": "71ad7289-a19d-423c-a4b1-bc25f08869a2"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-31T14:08:28Z",
+      "message": "Error creating: pods \"task-\" is forbidden: error looking up service account k8rs-nocreate/nobody: serviceaccount \"nobody\" not found",
+      "metadata": {
+        "creationTimestamp": "2026-12-31T14:08:21Z",
+        "name": "task.18f65bdbf69b3e0c",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140273",
+        "uid": "ed008220-79de-4d4b-8a19-c58a9504e4d3"
+      },
+      "reason": "FailedCreate",
+      "reportingComponent": "job-controller",
+      "reportingInstance": "",
+      "source": {
+        "component": "job-controller"
+      },
+      "type": "Warning"
+    },
+    {
+      "apiVersion": "v1",
+      "count": 12,
+      "eventTime": null,
+      "firstTimestamp": "2026-12-31T14:08:21Z",
+      "involvedObject": {
+        "apiVersion": "apps/v1",
+        "kind": "ReplicaSet",
+        "name": "web-85c8d9dcb6",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140213",
+        "uid": "3f36c97d-23e3-4c14-b09e-9cabf25d8106"
+      },
+      "kind": "Event",
+      "lastTimestamp": "2026-12-31T14:08:31Z",
+      "message": "Error creating: pods \"web-85c8d9dcb6-\" is forbidden: error looking up service account k8rs-nocreate/nobody: serviceaccount \"nobody\" not found",
+      "metadata": {
+        "creationTimestamp": "2026-12-31T14:08:21Z",
+        "name": "web-85c8d9dcb6.18f65bdbf5b5fa42",
+        "namespace": "k8rs-nocreate",
+        "resourceVersion": "140279",
+        "uid": "b58948ff-5e1d-4913-acb6-a862ebe90440"
+      },
+      "reason": "FailedCreate",
+      "reportingComponent": "replicaset-controller",
+      "reportingInstance": "",
+      "source": {
+        "component": "replicaset-controller"
+      },
+      "type": "Warning"
+    }
+  ]
+}

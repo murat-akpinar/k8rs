@@ -26,6 +26,15 @@ pub fn slim_event(event: &Event) -> Event {
     event
 }
 
+// A policy engine names its policy and why only in later lines.
+pub fn slim_create_event(event: &Event) -> Event {
+    let whole = message_text(event.message.as_deref());
+    let parts = whole.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut slim = slim_event(event);
+    slim.message = Some(cut_text(&parts.collect::<Vec<_>>().join(" ")));
+    slim
+}
+
 // On a line of its own: the rules read the first line of the same events and must not see it.
 pub const CUT_MARK: &str = "\n…";
 
@@ -229,6 +238,30 @@ mod tests {
 
     fn event(name: &str, last: Option<&str>) -> Event {
         from_value(json!({"metadata": {"name": name}, "lastTimestamp": last})).unwrap()
+    }
+
+    #[test]
+    fn a_refusal_of_several_lines_keeps_the_policy_and_hides_what_it_quotes() {
+        let refused = |message: &str| {
+            let e: Event = from_value(json!({"metadata": {}, "message": message})).unwrap();
+            slim_create_event(&e).message.unwrap()
+        };
+        let policy = "Error creating: admission webhook \"validate.kyverno.svc-fail\" denied the request: \n\n\
+                      policy Pod/lab/web for resource violation: \n\nrequire-labels:\n  check-team: 'label team is required'\n";
+        let kept = refused(policy);
+        assert!(
+            kept.ends_with(
+                "denied the request: policy Pod/lab/web for resource violation: require-labels: \
+             check-team: 'label team is required'"
+            ),
+            "{kept}"
+        );
+        let secret = refused("denied:\nhttps://me:hunter2@hooks.test/x?token=abc");
+        assert!(
+            !secret.contains("hunter2") && !secret.contains("abc"),
+            "{secret}"
+        );
+        assert!(refused(&"line\n".repeat(5000)).chars().count() <= MAX_ERROR_CHARS + 1);
     }
 
     use crate::k8s::kinds::{row_of, row_order};

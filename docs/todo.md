@@ -4977,7 +4977,7 @@ The next six were questions of "The owner's decisions" in the document. Decided 
 - [x] A warning event is shown whole in describe (finding 16, decision 6)
   - The message of a Warning that does not fit its row goes on lines of its own under the row, in the full width; the store keeps its first line, up to 400 characters
   - `line_count` and `describe_lines` must stay equal; first `docs/screens.md`
-- [ ] A workload that cannot create its pods has a row in Problems (finding 12, decision 1)
+- [x] A workload that cannot create its pods has a row in Problems (finding 12, decision 1)
   - A second watch, `type=Warning,reason=FailedCreate`, in the namespace of the other one: the store keeps the newest 1000 events, so a wider selector would push out those that the rules read. A new decision file
   - The row goes when a pod of the same owner is newer than the event, or when the event was not renewed for 20 minutes (check the longest pause of the controllers first). The message can quote a spec, so it is hidden and bounded as the others
   - security-reviewer

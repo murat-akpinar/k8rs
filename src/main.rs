@@ -85,7 +85,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::app::{
     App, DescribeEvent, DescribeRequest, Follow, KindRequest, LogEvent, LogRequest, Object,
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
-    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_file_added,
+    YamlRequest, apply_creates, apply_current_pods, apply_describe, apply_events, apply_file_added,
     apply_files_change, apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
     apply_loaded, apply_log, apply_looked, apply_mark_change, apply_marks, apply_namespaces,
     apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing, apply_version,
@@ -112,7 +112,7 @@ use crate::k8s::{
     Logins, NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow,
     ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow,
     certificate_api, connect, gateway_api, gateway_row, list_added, list_contexts, load, look_into,
-    reconnect, row_of, scoped_api, slim, slim_certificate, slim_csr, slim_event,
+    reconnect, row_of, scoped_api, slim, slim_certificate, slim_create_event, slim_csr, slim_event,
     slim_event_saying_cut, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy,
     slim_pvc, slim_service, start_context, stream_logs, watch_kind, watch_with_relist,
 };
@@ -122,7 +122,7 @@ use crate::login::{Gate, InVain};
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
-use crate::rules::POD_EVENTS;
+use crate::rules::{CREATE_EVENTS, POD_EVENTS};
 use crate::shell::{End, Over, Shell};
 use crate::theme::{Flavour, read_saved, saved_theme_path, theme, truecolor, write_saved};
 use crate::yaml::{Shown, YamlDoc, yaml_doc};
@@ -224,6 +224,7 @@ enum Msg {
     Nodes(u64, Box<KindUpdate<Node>>),
     Pods(u64, Box<KindUpdate<Pod>>),
     Events(u64, Box<KindUpdate<CoreEvent>>),
+    Creates(u64, Box<KindUpdate<CoreEvent>>),
     Jobs(u64, Box<KindUpdate<Job>>),
     Hpas(u64, Box<KindUpdate<HorizontalPodAutoscaler>>),
     Loaded(u64, Box<Result<Loaded, Failure>>),
@@ -1732,6 +1733,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let all = watcher::Config::default();
     let small = all.clone().page_size(ROW_PAGE);
     let warnings = all.clone().fields(POD_EVENTS);
+    let refused = all.clone().fields(CREATE_EVENTS);
     let nodes = Api::<Node>::all(client.clone());
     let pods = scoped_api::<Pod>(&client, pod_namespace);
     let events = scoped_api::<CoreEvent>(&client, pod_namespace);
@@ -1740,7 +1742,8 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     *session.watch_tasks.borrow_mut() = vec![
         watch_store(session, nodes, all.clone(), slim_node, Msg::Nodes),
         watch_store(session, pods, all, slim, Msg::Pods),
-        watch_store(session, events, warnings, slim_event, Msg::Events),
+        watch_store(session, events.clone(), warnings, slim_event, Msg::Events),
+        watch_store(session, events, refused, slim_create_event, Msg::Creates),
         watch_store(session, jobs, small.clone(), slim_job, Msg::Jobs),
         watch_store(session, hpas, small, slim_hpa, Msg::Hpas),
     ];
@@ -2651,6 +2654,7 @@ fn apply_store_msg(app: &mut App, msg: Msg) {
         Msg::Nodes(_, update) => apply_nodes(app, *update),
         Msg::Pods(_, update) => apply_pods(app, *update),
         Msg::Events(_, update) => apply_events(app, *update),
+        Msg::Creates(_, update) => apply_creates(app, *update),
         Msg::Jobs(_, update) => apply_jobs(app, *update),
         Msg::Hpas(_, update) => apply_hpas(app, *update),
         _ => {}
@@ -2668,6 +2672,7 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
         Msg::Nodes(of, update) if *of == epoch => update.failure(),
         Msg::Pods(of, update) if *of == epoch => update.failure(),
         Msg::Events(of, update) if *of == epoch => update.failure(),
+        Msg::Creates(of, update) if *of == epoch => update.failure(),
         Msg::Jobs(of, update) if *of == epoch => update.failure(),
         Msg::Hpas(of, update) if *of == epoch => update.failure(),
         Msg::Kind(id, update) if *id == app.resources.id => update.failure(),
@@ -2749,6 +2754,7 @@ fn of_left_context(session: &Session, msg: &Msg) -> bool {
     let (Msg::Nodes(epoch, _)
     | Msg::Pods(epoch, _)
     | Msg::Events(epoch, _)
+    | Msg::Creates(epoch, _)
     | Msg::Jobs(epoch, _)
     | Msg::Hpas(epoch, _)
     | Msg::Loaded(epoch, _)
@@ -2845,9 +2851,13 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Terminal(Event::Key(_) | Event::Paste(_)) if is_unseen(app, &msg) => {}
         Msg::Terminal(Event::Key(key)) => apply_key(app, session, key),
         Msg::Terminal(Event::Paste(text)) => handle_paste(app, &text),
-        Msg::Terminal(_) => {}
         _ if of_left_context(session, &msg) => {}
-        Msg::Nodes(..) | Msg::Pods(..) | Msg::Events(..) | Msg::Jobs(..) | Msg::Hpas(..) => {
+        Msg::Nodes(..)
+        | Msg::Pods(..)
+        | Msg::Events(..)
+        | Msg::Creates(..)
+        | Msg::Jobs(..)
+        | Msg::Hpas(..) => {
             apply_store_msg(app, msg);
             return true;
         }
@@ -2873,10 +2883,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Namespaces(_, names) => apply_namespaces(app, names),
         Msg::Stop => app.quit = true,
         Msg::Draft(id, draft) => on_draft(app, session, id, draft),
-        Msg::Edited(epoch, over) => {
-            let (start, ended) = *over;
-            edit_over(app, start, epoch == session.epoch.get(), ended);
-        }
+        Msg::Edited(epoch, over) => edit_over(app, over.0, epoch == session.epoch.get(), over.1),
         Msg::ShellOver(id, mark, text, lost) => {
             on_shell_over(app, session, id, (mark, &text), lost);
         }
@@ -2887,7 +2894,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         | Msg::FilesChanged(..)
         | Msg::FileLooked(..)
         | Msg::FileAdded(..) => apply_picker_msg(app, session, msg),
-        Msg::Retry(_) | Msg::Shell => {}
+        Msg::Retry(_) | Msg::Shell | Msg::Terminal(_) => {}
     }
     false
 }
@@ -3810,7 +3817,7 @@ mod tests {
         let (session, _rx, asked) = refusing_with_program("Unauthorized");
         start_watchers(&session, Some("shop"));
         let wait = Duration::from_secs(5);
-        let mut paths: Vec<String> = (0..5)
+        let mut paths: Vec<String> = (0..6)
             .map(|_| asked.recv_timeout(wait).unwrap())
             .map(|line| line.split([' ', '?']).nth(1).unwrap().to_owned())
             .collect();
@@ -3818,6 +3825,7 @@ mod tests {
         assert_eq!(
             paths,
             [
+                "/api/v1/namespaces/shop/events",
                 "/api/v1/namespaces/shop/events",
                 "/api/v1/namespaces/shop/pods",
                 "/api/v1/nodes",
@@ -3861,7 +3869,7 @@ mod tests {
         let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
         start_watchers(&session, None);
         thread::sleep(Duration::from_secs(3));
-        assert_eq!(asked.try_iter().count(), 5, "one for each watch");
+        assert_eq!(asked.try_iter().count(), 6, "one for each watch");
         for msg in rx.try_iter() {
             take_msg(&mut app, &session, msg);
         }
@@ -7367,11 +7375,11 @@ mod tests {
         assert!(app.login_lost);
         app.login_lost = false;
         take_msg(&mut app, &session, Msg::LoginOpened(0));
-        assert_eq!(session.watch_tasks.borrow().len(), 5);
+        assert_eq!(session.watch_tasks.borrow().len(), 6);
         let listed = Msg::Nodes(0, Box::new(KindUpdate::Listed(Vec::new())));
         take_msg(&mut app, &session, listed);
         assert!(!app.login_lost, "the old failure of the jobs counts again");
-        assert_eq!(session.watch_tasks.borrow().len(), 5);
+        assert_eq!(session.watch_tasks.borrow().len(), 6);
         take_msg(&mut app, &session, Msg::LoginWait(7));
         assert!(!app.login_wait, "of a context that was left");
     }
