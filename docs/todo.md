@@ -4901,3 +4901,78 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - every mockup of "added kubeconfig files" compared at both sizes: the same, but for the context row of a write dialog (fixed). `Reading the file…` and `Saving…` were too short on screen to compare
     - `code-review` over the closure changes with the phase diff as context: no findings. `security-reviewer` over the phase and again over the fixes: all it asked for is fixed, or in "left as it is" of `docs/last.md`
   - Commit title: `chore: close phase 9`; no tag and no release
+
+## Phase 10: What the last control found
+
+From `docs/last-control.md` (2026-12-31). The numbers are those of its findings; the fix and the test to write first stand there under "Fix now". Every box starts with that failing test.
+
+- [ ] A user of one namespace can start k8rs
+  - Finding 1 and 8
+  - Also here: the events watch uses the fallback namespace (finding 8). The Overview says that nodes are not allowed, never `0 / 0`
+  - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view` sees its pods, Problems and events; what is made for this is deleted by name
+
+- [ ] The numbers of the Overview follow the cluster
+  - Finding 2
+  - Pods and nodes from the watched lists, the namespaces read again where the version is
+  - Acceptance (live): scale a workload of an own namespace up and down with kubectl; Overview, the Pods tab and kubectl agree without a key
+
+- [ ] Describe marks a bad condition as bad
+  - Finding 3
+  - `ReplicaFailure`, `DisruptionTarget`, `PodResizePending`
+  - Acceptance (live): a Deployment with a ServiceAccount that does not exist shows `× ReplicaFailure` and the message
+
+- [ ] A pod that the node rejects has a row in Problems
+  - Finding 4
+  - The message of the server goes through the usual cleaning and cut
+  - Acceptance (live): a pod with `nodeName` set that asks for more CPU than is free is `OutOfcpu` with its reason
+
+- [ ] A container that could not be started is not told as one that ended
+  - Finding 5
+  - The name of the program stays hidden (decision 5 of the document, recommended: keep)
+  - Acceptance (live): a pod with `command: ["/nope"]`, looked at while it waits in `CrashLoopBackOff`
+
+- [ ] The drain plan warns when a budget has room for fewer pods than leave
+  - Finding 6
+  - New text, the proposal is in the document. It also has to fit what the box on 429 decides
+  - Acceptance: the plan at 80×24 with the new line; `docs/screens.md` has it
+
+- [ ] A Job that succeeded and a container that is done are no problem
+  - Finding 7 and 10
+  - Acceptance (live): a Job whose first try fails and whose second succeeds leaves no row
+
+- [ ] A failing startup probe is called by its name
+  - Finding 9
+  - Changes what the test at `src/rules.rs:1286` expects; show the old and the new text
+  - Acceptance (live): a pod whose startup probe fails
+
+- [ ] A Service whose named port no pod has is not marked as good
+  - Finding 11
+  - New sentence, to `docs/screens.md`
+  - Acceptance (live): a Service with `targetPort: web` over pods without such a port
+
+The next six wait for the user: each is a question of "The owner's decisions" in the document. The answer is written here before the code.
+
+- [ ] Decide: a drain waits and tries again when a budget is full (finding 14, decision 3)
+  - Recommended: after a 429 read the budget until it has room, then dry-run and send; at most 5 minutes for a pod, `Esc` stops. A new decision file that supersedes one sentence of 014
+  - Needs a kind cluster with two or more nodes to try; ask before making one
+  - security-reviewer
+- [ ] Decide: a pod that only started slowly is no problem (finding 13, decision 2)
+  - Recommended: probe failures of the first 5 minutes of a container do not count, and a pod that is Ready now is told as `probe failed 8x in the last hour · ready now`
+- [ ] Decide: a workload that cannot create its pods has a row in Problems (finding 12, decision 1)
+  - Recommended: from the `FailedCreate` warning events of ReplicaSets, StatefulSets, DaemonSets and Jobs
+- [ ] Decide: a drain waits as long as the pod may take to stop (finding 15, decision 4)
+  - Recommended: the grace period of the pod plus 30 s, at least 120 s
+- [ ] Decide: a warning event is shown whole in describe (finding 16, decision 6)
+  - Recommended: wrap it, as conditions are wrapped
+- [ ] Decide: nine texts that are not quite true (finding 17, decision 7)
+  - Recommended: all nine, as in the table of the document
+
+- [ ] The last control again
+  - The same test as on 2026-12-31 (user): an operator agent uses the app on `kind-k8rs`, an API expert agent reads the code, and a manager agent on Fable checks both and writes the result
+  - Each finding of `docs/last-control.md` is tried again and gets a line: gone, still there, or changed. Then new findings, and "What nobody tested" of the first time as far as it can be tried
+  - Agents change no code; writes only on their own objects in a namespace of their own on `kind-k8rs`; reports go to files, short final messages
+  - The result goes to `docs/last-control-2.md`
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
+  - Commit title: `chore: close phase 10`; no tag and no release
