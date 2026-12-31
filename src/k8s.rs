@@ -186,7 +186,7 @@ pub struct Overview {
     pub server: String,
     pub k8s_version: String,
     pub counts: Counts,
-    pub namespaces: Result<Vec<String>, String>,
+    pub namespaces: Result<Vec<String>, ApiFailure>,
     pub created: Option<Timestamp>,
     pub certs: Vec<KubeCert>,
 }
@@ -1364,15 +1364,14 @@ where
 
 // Feeds a count and the namespace picker, so a denied list shows its reason there instead
 // of stopping k8rs.
-async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, String> {
+async fn namespace_names(namespaces: &Api<Namespace>) -> Result<Vec<String>, ApiFailure> {
     let mut names = Vec::new();
     for_each_page(namespaces, |page| {
         let page = page.iter().filter_map(|n| n.metadata.name.as_deref());
         names.extend(page.map(bounded));
     })
     .await
-    .context("list namespaces")
-    .map_err(|e| error_text(&e))?;
+    .map_err(|e| Failure::from_error(&e).kind)?;
     names.sort();
     Ok(names)
 }
@@ -2767,7 +2766,7 @@ pub(crate) mod tests {
         assert_eq!((loaded.nodes.len(), loaded.pods.len()), (0, 2));
         assert_eq!(loaded.fallback.unwrap().namespace, "lab");
         assert_eq!(loaded.nodes_denied.unwrap().kind, ApiFailure::Denied);
-        assert!(loaded.overview.namespaces.is_err());
+        assert_eq!(loaded.overview.namespaces, Err(ApiFailure::Denied));
     }
 
     #[test]

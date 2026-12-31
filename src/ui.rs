@@ -1861,13 +1861,12 @@ mod tests {
         let mut app = seeded();
         let o = app.overview.as_mut().unwrap();
         o.created = None;
-        o.namespaces = Err(format!("list namespaces: forbidden {}", "x".repeat(200)));
+        o.namespaces = Err(ApiFailure::Other("x".repeat(200)));
         o.certs[1].info = Err(format!("not an X.509 certificate {}", "y".repeat(200)));
         let rows = screen(80, 24, &app);
         let row = |n: usize| rows[n].trim_end();
         assert!(row(7).starts_with("│ Created     unknown "));
-        assert!(row(8).starts_with("│ Namespaces  unknown: list namespa"));
-        assert!(row(8).contains("namespac… │  ╰"), "{}", row(8));
+        assert!(row(8).starts_with("│ Namespaces  could not be read "));
         assert!(row(12).starts_with("│ Client cert not an X.509 certifica"));
         assert!(row(12).contains("… │  │"), "{}", row(12));
         app.overview.as_mut().unwrap().certs.clear();
@@ -1989,6 +1988,58 @@ mod tests {
             reason: "pods is forbidden".into(),
         });
         app
+    }
+
+    #[test]
+    fn all_namespaces_of_a_namespace_user_stays_the_one_namespace() {
+        let mut app = namespace_user();
+        app.pods = vec![kind_pod("shop", "worker", "Pending", Health::Waiting)];
+        for (tab, title, command) in [
+            (
+                '3',
+                "─ Pods · namespace shop · 1 ─",
+                "$ kubectl get pods -n shop",
+            ),
+            ('6', " · namespace shop ─", " -n shop"),
+        ] {
+            press(&mut app, tab);
+            // Another namespace first, so that the pick has something to undo.
+            app.scope = Some("elsewhere".into());
+            press(&mut app, 'n');
+            press(&mut app, 'g');
+            press_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
+            both_show(&app, &["ns shop ", title, command]);
+        }
+        press(&mut app, '1');
+        both_show(&app, &["ns shop "]);
+    }
+
+    #[test]
+    fn the_overview_says_why_the_namespaces_are_not_counted() {
+        let mut app = connected();
+        let mut shows = |failure, narrow: &str, wide: &str| {
+            app.overview.as_mut().unwrap().namespaces = Err(failure);
+            let line = |width, height| {
+                let rows = screen(width, height, &app);
+                rows.into_iter()
+                    .find(|r| r.contains("Namespaces "))
+                    .unwrap()
+            };
+            let (small, large) = (line(80, 24), line(120, 36));
+            assert!(small.contains(narrow), "{small}");
+            assert!(large.contains(wide), "{large}");
+        };
+        let denied = "Namespaces  you may not list them ";
+        shows(
+            ApiFailure::Denied,
+            denied,
+            "   you may not list namespaces ",
+        );
+        shows(
+            ApiFailure::Unreachable,
+            "could not be read ",
+            "could not be read ",
+        );
     }
 
     #[test]

@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A user of one namespace is not told more than is true | [2026-12-31-one-namespace-only.md](2026-12-31-one-namespace-only.md) |
 | 2026-12-31 | A row about refused pods says the cause, and nothing about a pod that does not exist | [2026-12-31-refused-pods-cause.md](2026-12-31-refused-pods-cause.md) |
 | 2026-12-31 | `l` opens the log of the app that crashes, not of its running sidecar | [2026-12-31-log-beside-sidecar.md](2026-12-31-log-beside-sidecar.md) |
 | 2026-12-31 | The command under `Login needed` cannot run a name when it is pasted | [2026-12-31-login-command.md](2026-12-31-login-command.md) |

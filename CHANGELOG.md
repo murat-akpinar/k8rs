@@ -406,6 +406,7 @@
 - Keep a pasted login command from running a context name
 - Open the log of a crashing app, not of its running sidecar
 - Say why pods are refused, and nothing about a pod that is not there
+- Tell a user of one namespace no more than is true
 
 ### Maintenance
 

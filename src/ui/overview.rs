@@ -129,10 +129,12 @@ fn created_text(o: &Overview, now: Timestamp, look: Look) -> String {
     format!("{date}{gap}({})", age_text(created, now))
 }
 
-fn namespaces_text(namespaces: &Result<Vec<String>, String>) -> String {
+fn namespaces_text(namespaces: &Result<Vec<String>, ApiFailure>, look: Look) -> String {
     match namespaces {
         Ok(names) => names.len().to_string(),
-        Err(e) => format!("unknown: {e}"),
+        Err(ApiFailure::Denied) if look.wide => "you may not list namespaces".into(),
+        Err(ApiFailure::Denied) => "you may not list them".into(),
+        Err(_) => "could not be read".into(),
     }
 }
 
@@ -157,7 +159,7 @@ fn draw_cluster(frame: &mut Frame, area: Rect, app: &App, o: &Overview, look: Lo
         (api, o.server.clone()),
         ("Kubernetes", o.k8s_version.clone()),
         ("Created", created_text(o, now, look)),
-        ("Namespaces", namespaces_text(&o.namespaces)),
+        ("Namespaces", namespaces_text(&o.namespaces, look)),
     ];
     let lines: Vec<Line> = rows
         .into_iter()

@@ -5018,7 +5018,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
   - Findings 8, 10 and 11: the lead `(combined from similar events)`, the keys `l d y` on a row without a pod, `The one pod is not ready.` with no pod
   - New texts, to `docs/screens.md`
   - Acceptance (live): a Deployment of 3 with a quota of 1 pod, and one with a ServiceAccount that does not exist
-- [ ] A user of one namespace is not told more than is true
+- [x] A user of one namespace is not told more than is true
   - Findings 5 and 12: `all namespaces` keeps the one namespace in the title, the `$` line and the header; the Overview says `you may not list namespaces`
   - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view`
 - [ ] A refused shell or port-forward names the missing right

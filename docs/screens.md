@@ -237,6 +237,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 - **How full** adds up the Capacity report over all nodes: what pods reserve (their requests), not what they use. Finished pods and pods without a node are left out. One `LineGauge` each for CPU, memory and pods, ok below 90%, warn from 90%, as in Capacity. No new request to the API server.
 - **More than one node:** the title names the fullest node, because the total can look empty while one node is full. The title is warn from 90%.
 - **Nodes denied (403):** `Nodes ready` has `you may not list nodes` in place of the gauge, never `0 / 0`; with another failure before the first list `could not be read`. The `$` line leaves out `kubectl describe nodes`; with pods of one namespace it is `kubectl version && kubectl get pods -n <namespace>`, because `cluster-info` needs a right in kube-system (added 2026-12-31).
+- **Namespaces denied (403):** `Namespaces` has `you may not list namespaces`, at 80 columns `you may not list them`; with another failure `could not be read` (added 2026-12-31).
 - **States:** pods denied or limited to one namespace, or nodes denied: the missing permission in place of the bars, never a part of the sum. While the lists load: `Reading nodes and pods…`. A list that could not be read: `The pods could not be read.` and the reason. A node that reports no size: `?` for that row. Pods or nodes out of date: the bars are muted and the title says `out of date`.
 - **`$` line:** `kubectl describe nodes` replaces `kubectl get nodes`, because it prints the reserved amounts too.
 - **The numbers follow the cluster** (added 2026-12-31): pods and nodes come from the watched lists, so they change without a key. The namespaces are not watched; they are read again with the version of the API server, which is when Analysis opens or reads its lists again.
@@ -730,7 +731,7 @@ Columns are those of `kubectl get pods -A`: NAMESPACE, NAME, READY, STATUS, REST
 
 ### Filter (`/`) and namespace picker (`n`)
 
-The filter prompt takes the last body row. It matches on name as the user types, and the title counts matches. The namespace picker is a centred `List` popup, with "all namespaces" first. Both look the same at 120 columns, only centred in the wider table.
+The filter prompt takes the last body row. It matches on name as the user types, and the title counts matches. The namespace picker is a centred `List` popup, with "all namespaces" first. For a user who may read the pods of one namespace only (section "Permission denied"), "all namespaces" picks that namespace, so title, header and `$` line keep it (added 2026-12-31). Both look the same at 120 columns, only centred in the wider table.
 
 ```text
  ⬢ k8rs │ v1.37.0                                       kind-k8rs   ● connected

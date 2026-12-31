@@ -7631,7 +7631,7 @@ mod tests {
         let read = |epoch, list: &[&str]| Msg::Namespaces(epoch, names(list));
         apply_msg(&mut app, &session, read(0, &["lab", "shop"]));
         assert_eq!(app::namespaces(&app), ["lab", "shop"]);
-        app.overview.as_mut().unwrap().namespaces = Err("forbidden".into());
+        app.overview.as_mut().unwrap().namespaces = Err(k8s::ApiFailure::Denied);
         apply_msg(&mut app, &session, read(0, &["lab"]));
         assert_eq!(app::namespaces(&app), ["lab"], "allowed by now");
         session.epoch.set(1);

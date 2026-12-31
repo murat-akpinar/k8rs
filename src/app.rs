@@ -995,7 +995,9 @@ fn picker_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('g') => 0,
         KeyCode::Char('G') => len - 1,
         KeyCode::Enter => {
-            app.scope = picker_at(&names, at).name;
+            // A user of one namespace may not read them all.
+            let every = || app.fallback.as_ref().map(|f| f.namespace.clone());
+            app.scope = picker_at(&names, at).name.or_else(every);
             app.selected = 0;
             app.picker = None;
             if app.tab == Tab::Resources {
@@ -4974,7 +4976,7 @@ mod tests {
     // The namespaces cannot be listed, so the picker takes them from the pods.
     fn namespaces_from_pods(a: App) -> App {
         let mut a = connected(a);
-        a.overview.as_mut().unwrap().namespaces = Err("forbidden".into());
+        a.overview.as_mut().unwrap().namespaces = Err(ApiFailure::Denied);
         a
     }
 
