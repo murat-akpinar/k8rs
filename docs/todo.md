@@ -4950,7 +4950,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - New sentence, to `docs/screens.md`
   - Acceptance (live): a Service with `targetPort: web` over pods without such a port
 
-The next six wait for the user: each is a question of "The owner's decisions" in the document. The answer is written here before the code.
+The next seven wait for the user: six are questions of "The owner's decisions" in the document, the one on unknown conditions came up with finding 3. The answer is written here before the code.
 
 - [ ] Decide: a drain waits and tries again when a budget is full (finding 14, decision 3)
   - Recommended: after a 429 read the budget until it has room, then dry-run and send; at most 5 minutes for a pod, `Esc` stops. A new decision file that supersedes one sentence of 014
@@ -4964,6 +4964,9 @@ The next six wait for the user: each is a question of "The owner's decisions" in
   - Recommended: the grace period of the pod plus 30 s, at least 120 s
 - [ ] Decide: a warning event is shown whole in describe (finding 16, decision 6)
   - Recommended: wrap it, as conditions are wrapped
+- [ ] Decide: a condition that k8rs does not know is not marked as good
+  - Today every condition that is `True` gets `✓` in describe, unless its type is in a list of bad ones, so an unknown bad one looks fine (the cause of finding 3)
+  - Recommended: `✓` only for types known to be good; an unknown one gets a neutral mark and its message. Changes the screen, to `docs/screens.md`
 - [ ] Decide: nine texts that are not quite true (finding 17, decision 7)
   - Recommended: all nine, as in the table of the document
 
