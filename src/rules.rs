@@ -274,6 +274,9 @@ fn newest_running(pods: &[Pod]) -> HashMap<Replicas<'_>, Timestamp> {
     newest
 }
 
+// The clock of a node may be ahead of the one that dates the replacement.
+const CLOCK_SKEW: SignedDuration = SignedDuration::from_secs(5);
+
 // Kubernetes does not tell it: the latest time that the pod carries. A pod that its node rejected
 // has only the start.
 fn failed_at(pod: &Pod) -> Option<Timestamp> {
@@ -291,7 +294,13 @@ fn failed_at(pod: &Pod) -> Option<Timestamp> {
 fn is_replaced(pod: &Pod, newest: &HashMap<Replicas<'_>, Timestamp>) -> bool {
     let made = replicas_of(pod).and_then(|of| newest.get(&of));
     let since = failed_at(pod);
-    is_in(pod, "Failed") && made.zip(since).is_some_and(|(made, since)| *made >= since)
+    let own = pod.metadata.creation_timestamp.as_ref();
+    // One made together with it is a replica beside it, not its replacement.
+    let is_later = |made: Timestamp| own.is_some_and(|own| made > own.0);
+    let follows = |(made, since): (&Timestamp, Timestamp)| {
+        *made >= since || (is_later(*made) && *made >= since - CLOCK_SKEW)
+    };
+    is_in(pod, "Failed") && made.zip(since).is_some_and(follows)
 }
 
 // The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs or HPAs.
@@ -2457,6 +2466,17 @@ mod tests {
             1,
             "its pod on another node is no replacement"
         );
+        // The start is told by the clock of the node, which can be ahead.
+        let mut ahead = old.clone();
+        ahead.status.as_mut().unwrap().start_time = Some(Time(at("2026-12-31T10:00:14Z")));
+        assert_eq!(rows(&ahead, &[new()]), 0);
+        assert_eq!(
+            rows(&ahead, &[pod("twin", "web-5f", 10, is("True"))]),
+            1,
+            "made together"
+        );
+        ahead.status.as_mut().unwrap().start_time = Some(Time(at("2026-12-31T10:00:40Z")));
+        assert_eq!(rows(&ahead, &[new()]), 1, "it waited long for its node");
         // Made together, and this one failed much later: the other is no replacement.
         let mut late = old.clone();
         late.status.as_mut().unwrap().conditions = Some(vec![PodCondition {

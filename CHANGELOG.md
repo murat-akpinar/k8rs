@@ -411,6 +411,7 @@
 - Keep the status of a pod in its popup at 80×24
 - Give no red mark to a normal state in describe
 - Tell a crash of an init container as one
+- Drop the row of a replaced pod also when the clock of its node is ahead
 
 ### Maintenance
 
