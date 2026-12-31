@@ -25,6 +25,7 @@ use crate::ui::command;
 use crate::versions::VersionRow;
 use crate::waste::WasteRow;
 
+mod add_file;
 mod confirm;
 mod contexts;
 mod copy;
@@ -44,6 +45,8 @@ mod scale;
 mod search;
 mod shell;
 mod yaml;
+pub use add_file::{AddFile, AddStage, apply_file_added, apply_looked, saw_question};
+use add_file::{add_file_key, paste_path};
 use confirm::{
     Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, run_key, suspend_key,
     write_key,
@@ -225,6 +228,11 @@ pub struct App {
     // Set by a key; the event loop has the marks file written and clears it.
     pub mark_request: Option<MarkRequest>,
     pub file_request: Option<FileRequest>,
+    // The box of `A`, over the context picker.
+    pub add_file: Option<AddFile>,
+    pub look_ids: u64,
+    // When a file was added, or `Enter` was pressed too soon after it.
+    pub file_added_at: Option<Timestamp>,
     // Until the list is written `D` does nothing.
     pub forgetting: Option<Forgetting>,
     // Why the list of added files was not written the last time.
@@ -669,7 +677,7 @@ fn clamp_selection(app: &mut App) {
 }
 
 // --- START FEATURE: key-map ---
-// The keys of docs/screens.md. Inside the name, number, filter and kind prompts every key but Ctrl+C is the prompt's;
+// The keys of docs/screens.md. Inside the name, path, number, filter and kind prompts every key but Ctrl+C is the prompt's;
 // while a popup is open only the popup's own keys, ?, q, C and Y work.
 // While the context names load only Esc (cancel), q, C, Y and Ctrl+C work.
 pub fn handle_key(app: &mut App, key: KeyEvent) {
@@ -680,7 +688,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     stop_edit(app);
     clear_status(app);
     if let Some(p) = app.contexts.as_mut() {
-        p.note = None;
+        (p.note, p.wanted) = (None, None);
     }
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
@@ -688,6 +696,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('C') if q_quits(app) => ask_copy(app, command(app).as_ref()),
         KeyCode::Char('Y') if q_quits(app) => ask_name(app),
         code if app.name_prompt.is_some() => prompt_key(app, code),
+        code if app.add_file.is_some() => add_file_key(app, code),
         code if app.confirm.is_some() && !app.help => confirm_key(app, code),
         code if app.forward_stop.is_some() && !app.help => stop_key(app, code),
         code if app.scale.is_some() && !app.help => scale_key(app, code),
@@ -721,6 +730,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
 // and `C` and `Y` work where `q` does.
 pub fn q_quits(app: &App) -> bool {
     let prompt = app.name_prompt.is_some() || app.typing || app.jump.is_some();
+    let prompt = prompt || app.add_file.is_some();
     !prompt && (app.help || dialog_lets_quit(app))
 }
 
@@ -755,8 +765,11 @@ fn choosing(app: &App) -> bool {
     app.help || app.picker.is_some() || app.shell_pick.is_some() || app.contexts.is_some()
 }
 
-// Text for the filter, or nothing: a name or a number is typed by hand, and no paste is a key.
+// Text for the filter or the path of a file, or nothing: a name or a number is typed by hand, and no paste is a key.
 pub fn handle_paste(app: &mut App, text: &str) {
+    if app.add_file.is_some() {
+        return paste_path(app, text);
+    }
     if app.name_prompt.is_some() || !app.typing {
         return;
     }

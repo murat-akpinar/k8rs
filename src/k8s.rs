@@ -24,7 +24,9 @@ use ratatui::text::Span;
 use tokio::task::JoinError;
 
 use crate::certs::{KubeCert, kubeconfig_certs};
-use crate::kubeconfigs::{Added, AddedFile, AddedFiles, NONE_LISTED, is_suspect, told_file};
+use crate::kubeconfigs::{
+    Added, AddedFile, AddedFiles, NONE_LISTED, check_room, is_suspect, is_usable, told_file,
+};
 use crate::login::{self, Gate};
 use crate::marks::{is_behind_broken_link, reason};
 use crate::rules::{Severity, pod_findings};
@@ -97,7 +99,7 @@ pub use reports::{
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
 pub(crate) use setup::tilde;
-pub use setup::{ContextId, SetupError, contexts_command};
+pub use setup::{ContextId, Logins, SetupError, contexts_command, typed_path};
 pub(crate) use storage::raw_class;
 pub use storage::{BETA_CLASS, PvRow, PvcRow, StorageClassRow};
 pub use summary::{Fact, Summary, pods_mark, with_pods};
@@ -844,6 +846,30 @@ pub fn list_contexts() -> Result<(Vec<String>, Clashes), SetupError> {
 pub struct AddedContexts {
     pub path: PathBuf,
     pub names: Result<Vec<String>, String>,
+}
+
+// What the file that is to be added logs in with, or why it cannot be added. Reads files, so off the
+// event loop.
+pub fn look_into(path: &Path, added: &AddedFiles) -> Result<Logins, String> {
+    look_beside(path, added, &OwnFiles::from_env().paths())
+}
+
+fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Logins, String> {
+    let told = |reason: String| format!("{} {reason}.", told_file(path));
+    let config = setup::read_added(path).map_err(told)?;
+    let listed = added.paths()?;
+    let others = own
+        .iter()
+        .cloned()
+        .chain(listed.iter().filter(|file| is_usable(file)).cloned());
+    if setup::is_one_of(path, others.collect()) {
+        return Err("k8rs reads this file already.".into());
+    }
+    check_room(listed.len())?;
+    if config.contexts.is_empty() {
+        return Err(told(NO_CONTEXTS.into()));
+    }
+    setup::logins_of(config).map_err(told)
 }
 
 const NO_CONTEXTS: &str = "has no contexts";
@@ -3195,5 +3221,127 @@ pub(crate) mod tests {
             let selector: LabelSelector = from_value(selector).unwrap();
             assert_eq!(labels_match(&selector, &labels), want, "{text}");
         }
+    }
+
+    struct Adding(PathBuf);
+
+    impl Adding {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("k8rs-add-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("k8rs")).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn look(&self, path: &Path, own: &[PathBuf]) -> Result<Logins, String> {
+            look_beside(path, &AddedFiles::new(self.0.to_str(), None), own)
+        }
+
+        fn list(&self, lines: &str) {
+            self.file("k8rs/kubeconfigs", lines);
+        }
+    }
+
+    impl Drop for Adding {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const ONE_CONTEXT: &str = "contexts:\n- name: dev\n  context: {cluster: c, user: u}\n";
+
+    #[test]
+    fn a_file_to_add_is_refused_with_its_reason() {
+        let dir = Adding::new("refused");
+        let path = |name: &str| dir.0.join(name);
+        let made = std::process::Command::new("mkfifo").arg(path("f")).status();
+        assert!(made.unwrap().success());
+        dir.file("none.yaml", "apiVersion: v1\n");
+        for (name, why) in [
+            ("missing.yaml", "is not there"),
+            ("f", "is not a regular file"),
+            ("none.yaml", "has no contexts"),
+        ] {
+            let path = path(name);
+            let told = format!("{} {why}.", kubeconfigs::told_file(&path));
+            assert_eq!(dir.look(&path, &[]), Err(told));
+        }
+    }
+
+    #[test]
+    fn a_file_that_k8rs_reads_already_is_refused_under_every_spelling() {
+        let dir = Adding::new("again");
+        let (a, own) = (
+            dir.file("a.yaml", ONE_CONTEXT),
+            dir.file("own", ONE_CONTEXT),
+        );
+        std::fs::create_dir(dir.0.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&dir.0, dir.0.join("link")).unwrap();
+        dir.list(&format!("/nonexistent/x.yaml\n{}\n", a.display()));
+        let again = Err("k8rs reads this file already.".to_owned());
+        for path in ["a.yaml", "sub/../a.yaml", "link/a.yaml", "own", "link/own"] {
+            let looked = dir.look(&dir.0.join(path), std::slice::from_ref(&own));
+            assert_eq!(looked, again, "{path}");
+        }
+        assert_eq!(dir.look(&own, &[]), Ok(Logins::default()));
+    }
+
+    // The picker says that such a line is of no use, so nothing is read through it.
+    #[test]
+    fn a_line_that_is_no_path_does_not_stand_for_a_file() {
+        let dir = Adding::new("relative");
+        let a = dir.file("a.yaml", ONE_CONTEXT);
+        // From the directory of the test to the file.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+        let relative = format!("{up}{}", a.strip_prefix("/").unwrap().display());
+        assert!(Path::new(&relative).exists());
+        dir.list(&format!("{relative}\n"));
+        assert_eq!(dir.look(&a, &[]), Ok(Logins::default()));
+    }
+
+    #[test]
+    fn a_full_list_or_one_that_cannot_be_read_takes_no_file() {
+        let dir = Adding::new("full");
+        let a = dir.file("a.yaml", ONE_CONTEXT);
+        let lines = |n: usize| {
+            (0..n)
+                .map(|i| format!("/nonexistent/{i}\n"))
+                .collect::<String>()
+        };
+        dir.list(&lines(49));
+        assert_eq!(dir.look(&a, &[]), Ok(Logins::default()));
+        for n in [50, 51] {
+            dir.list(&lines(n));
+            let full = Err("50 files are the most k8rs remembers.".to_owned());
+            assert_eq!(dir.look(&a, &[]), full);
+        }
+        std::fs::write(dir.0.join("k8rs/kubeconfigs"), b"\xff").unwrap();
+        let text = dir.look(&a, &[]).unwrap_err();
+        assert!(
+            text.contains("/k8rs/kubeconfigs could not be read ("),
+            "{text}"
+        );
+        assert!(text.ends_with("), so the file was not added."), "{text}");
+    }
+
+    #[test]
+    fn a_file_to_add_tells_what_logs_in_with_it() {
+        let dir = Adding::new("logins");
+        let token = dir.file("token", "x");
+        let users = "users:\n- name: a\n  user: {exec: {command: ./bin/get}}\n- name: b\n  user: {tokenFile: token}\n";
+        let path = dir.file("a.yaml", &format!("{ONE_CONTEXT}{users}"));
+        let logins = dir.look(&path, &[]).unwrap();
+        // kube makes both paths whole.
+        assert_eq!(
+            logins.programs,
+            [dir.0.join("./bin/get").display().to_string()]
+        );
+        assert_eq!(logins.token_files, [kubeconfigs::told_file(&token)]);
     }
 }

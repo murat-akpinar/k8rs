@@ -17,7 +17,7 @@ pub(super) const TEXT_ROOM: usize = 67;
 pub(super) const LABEL: usize = 9;
 pub(super) const CURSOR: &str = "▏";
 // A longer name keeps its end: that is where the typing goes on.
-const TYPED_ROWS: usize = 3;
+pub(super) const TYPED_ROWS: usize = 3;
 const NAME_ROWS: usize = 8;
 
 const TURN_ON: &str = "This context is protected, so k8rs only reads here.";
@@ -71,13 +71,18 @@ pub(super) fn labelled_at(
 }
 
 pub(super) fn typed_name(typed: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
-    let room = TEXT_ROOM - LABEL;
     let typed = format!("{typed}{CURSOR}");
     if most <= 1 {
-        return labelled("Name", &[fit_start(&typed, room).as_str()], t);
+        return labelled("Name", &[fit_start(&typed, TEXT_ROOM - LABEL).as_str()], t);
     }
-    let rows = hard_wrap(&typed, room, room);
-    labelled("Name", &rows[rows.len().saturating_sub(most)..], t)
+    last_rows("Name", &typed, most, t)
+}
+
+// A longer text keeps its end.
+pub(super) fn last_rows(label: &str, text: &str, most: usize, t: &Theme) -> Vec<Line<'static>> {
+    let room = TEXT_ROOM - LABEL;
+    let rows = hard_wrap(text, room, room);
+    labelled(label, &rows[rows.len().saturating_sub(most)..], t)
 }
 
 fn lines(app: &App, p: &NamePrompt) -> Vec<Line<'static>> {

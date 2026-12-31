@@ -1,3 +1,4 @@
+mod add_file;
 mod analysis;
 mod confirm;
 mod contexts;
@@ -44,6 +45,7 @@ use crate::audit::told_name;
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
 use crate::ops::Op;
 use crate::theme::Theme;
+use add_file::draw_add_file;
 use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
 use contexts::draw_contexts;
@@ -191,7 +193,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let whole_body = body;
     let body = draw_stale_notice(frame, body, app);
     draw_view(frame, body, app);
-    if let Some(p) = &app.contexts {
+    if let Some(add) = &app.add_file {
+        draw_add_file(frame, body, app, add);
+    } else if let Some(p) = &app.contexts {
         draw_contexts(frame, body, app, p);
     }
     if let Some(jump) = &app.jump {
@@ -1046,6 +1050,9 @@ fn hints(app: &App) -> Vec<&'static str> {
     }
     if app.shell_pick.is_some() && !app.help {
         return PICKER_HINTS.to_vec();
+    }
+    if let Some(add) = &app.add_file {
+        return add_file::hints(add);
     }
     match (&app.name_prompt, &app.contexts) {
         (Some(p), _) => return guard::hints(p),
@@ -4435,7 +4442,7 @@ mod tests {
             assert!(all.contains("╭─ Context ─"));
             assert!(all.contains("│▶ kind-k8rs   current"));
             assert!(all.contains("│  kind-test "));
-            assert!(all.contains(" ⏎ pick  p protect  esc ─╯"));
+            assert!(all.contains(" ⏎ pick  p protect  A add file  esc ─╯"));
             let last = rows.len();
             assert!(rows[last - 2].starts_with(" $ kubectl config get-contexts "));
             assert!(rows[last - 1].starts_with("  j/k move"));
@@ -4497,7 +4504,7 @@ mod tests {
             );
             let bottom = |rows: &[String]| {
                 rows.iter()
-                    .position(|r| r.contains(" ⏎ pick  p protect  esc ─╯"))
+                    .position(|r| r.contains(" ⏎ pick  p protect  A add file  esc ─╯"))
             };
             assert_eq!(bottom(&before), bottom(&after));
         }
@@ -4521,7 +4528,7 @@ mod tests {
             "{all}"
         );
         assert!(
-            all.contains("word…") && all.contains(" ⏎ pick  p protect  esc ─╯"),
+            all.contains("word…") && all.contains(" ⏎ pick  p protect  A add file  esc ─╯"),
             "{all}"
         );
     }
@@ -4551,16 +4558,19 @@ mod tests {
             all.contains("▶ dev   current · protected · ! name clash "),
             "{all}"
         );
-        assert!(all.contains(" ⏎ pick  p unprotect  esc ─╯"), "{all}");
+        assert!(
+            all.contains(" ⏎ pick  p unprotect  A add file  esc ─╯"),
+            "{all}"
+        );
         assert_eq!(
             rows[23].trim_end(),
-            "  j/k move  ⏎ pick  p unprotect  esc close  ? help  q quit"
+            "  j/k move  ⏎ pick  p unprotect  A add file  esc close  ? help  q quit"
         );
         app.contexts.as_mut().unwrap().at = 1;
         assert!(
             screen(80, 24, &app)
                 .join("\n")
-                .contains(" ⏎ pick  p protect  esc ─╯")
+                .contains(" ⏎ pick  p protect  A add file  esc ─╯")
         );
         app.help = true;
         assert!(
@@ -4601,7 +4611,7 @@ mod tests {
         assert!(all.contains("▶ dev   current · protected "), "{all}");
         assert!(all.contains("  prod   protected "), "{all}");
         assert!(all.contains("│  × could not be read "), "{all}");
-        assert!(all.contains(" ⏎ pick  esc ─╯"), "{all}");
+        assert!(all.contains(" ⏎ pick  A add file  esc ─╯"), "{all}");
         app.help = true;
         assert!(!screen(80, 24, &app).join("\n").contains("unprotect"));
     }
@@ -4631,7 +4641,7 @@ mod tests {
                 assert!(all.contains(line), "{all}");
             }
             assert!(
-                all.contains(" ⏎ pick  p unprotect  D remove file  esc ─╯"),
+                all.contains(" ⏎ pick  p unprotect  A add file  D remove file  esc ─╯"),
                 "{all}"
             );
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('j')));
@@ -4676,14 +4686,14 @@ mod tests {
                 "│  kubernetes-admin@kubernetes   /m/clusters/ankara.yaml · protected   │",
                 "│▶ kubernetes-admin@kubernetes   /m/clusters/izmir.yaml · protected    │",
                 "│  /m/clusters/old.yaml   cannot be read                               │",
-                " ⏎ pick  p unprotect  D remove file  esc ─╯",
+                " ⏎ pick  p unprotect  A add file  D remove file  esc ─╯",
             ] {
                 assert!(all.contains(row), "{row}\n{all}");
             }
             let keys = rows[rows.len() - 1].split_whitespace().collect::<Vec<_>>();
             assert!(
                 keys.join(" ")
-                    .contains("p unprotect D remove file esc close"),
+                    .contains("p unprotect A add file D remove file"),
                 "{all}"
             );
             assert!(!all.contains("is not there"), "{all}");
@@ -4707,7 +4717,10 @@ mod tests {
                 all.contains("│  × /m/clusters/old.yaml is not there. "),
                 "{all}"
             );
-            assert!(all.contains("── D remove file  esc ─╯"), "{all}");
+            assert!(
+                all.contains("── A add file  D remove file  esc ─╯"),
+                "{all}"
+            );
             let last = rows[rows.len() - 1].trim_end();
             assert!(
                 !last.contains("pick") && !last.contains("protect"),
@@ -10110,5 +10123,161 @@ mod tests {
         crate::app::saw_confirm(&mut typed, true);
         assert_eq!(named(&mut typed), None);
         assert_eq!(typed.confirm.unwrap().typed, "Y");
+    }
+
+    fn adding(typed: &str, stage: crate::app::AddStage) -> App {
+        let mut app = with_files(None);
+        app.add_file = Some(crate::app::AddFile::at(typed, stage));
+        app
+    }
+
+    fn at_both_sizes(app: &App, lines: &[&str], keys: &str) {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, app);
+            let all = rows.join("\n");
+            for line in lines {
+                assert!(all.contains(line), "{line}\n{all}");
+            }
+            let sep = if width == 80 { "  " } else { "   " };
+            let last = rows[rows.len() - 1].trim_end();
+            assert_eq!(last.trim_start(), keys.replace("   ", sep), "{all}");
+            assert!(
+                !all.contains("─ Context ─"),
+                "the picker is behind it: {all}"
+            );
+        }
+    }
+
+    // The boxes of docs/screens.md.
+    #[test]
+    fn the_box_for_a_file_shows_the_path_and_what_is_wrong_with_it() {
+        use crate::app::AddStage;
+        let text = [
+            "╭─ Add a kubeconfig file ──────────────────────────────────────────────╮",
+            "│  k8rs remembers only the path and reads the file each time. The file │",
+            "│  stays as it is. Its contexts start protected.                       │",
+        ];
+        let both = "⏎ add   esc cancel";
+        let border = "╰───────────────────────────────────────────────── ⏎ add   esc cancel ─╯";
+        let path = "│  File     /c/izmir.yaml▏                                             │";
+        let app = adding("/c/izmir.yaml", AddStage::Typing);
+        at_both_sizes(&app, &[&text[..], &[path, border]].concat(), both);
+
+        let why = "Type the whole path, starting with / or ~/.";
+        let app = adding("c/izmir.yaml", AddStage::Refused(why.into()));
+        let path = "│  File     c/izmir.yaml▏                                              │";
+        let why = "│  × Type the whole path, starting with / or ~/.                       │";
+        at_both_sizes(&app, &[&text[..], &[path, why, border]].concat(), both);
+
+        let path = "│  File     /c/izmir.yaml                                              │";
+        let app = adding("/c/izmir.yaml", AddStage::Reading("/c/izmir.yaml".into()));
+        let wait = "│  ◌ Reading the file…                                                 │";
+        let border = "╰───────────────────────────────────────────────────────── esc cancel ─╯";
+        at_both_sizes(&app, &[path, wait, border], "esc cancel");
+
+        let app = adding("/c/izmir.yaml", AddStage::Saving("/c/izmir.yaml".into()));
+        let wait = "│  ◌ Saving…                                                           │";
+        let border = "╰──────────────────────────────────────────────────────────────────────╯";
+        at_both_sizes(&app, &[path, wait, border], "");
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_last_three_rows_and_shows_what_hides_in_it() {
+        use crate::app::AddStage;
+        let long = format!("/start{}end", "x".repeat(300));
+        let app = adding(&long, AddStage::Typing);
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let all = rows.join("\n");
+            assert!(all.contains("end▏") && !all.contains("/start"), "{all}");
+            let of_path = rows.iter().filter(|row| row.contains("xx")).count();
+            assert_eq!(of_path, 3, "{all}");
+        }
+        let app = adding("/c/ş a\u{200b}\u{202e}.yaml", AddStage::Typing);
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains(r"File     /c/ş a\u{200b}\u{202e}.yaml▏"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn the_question_names_what_logs_in_and_says_when_it_is_not_all() {
+        use crate::app::AddStage;
+        let of = |programs: &[&str], files: &[&str]| {
+            let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect();
+            let logins = crate::k8s::Logins {
+                programs: owned(programs),
+                token_files: owned(files),
+            };
+            adding("/c/a.yaml", AddStage::Programs("/c/a.yaml".into(), logins))
+        };
+        let keys = "⏎ add it   esc do not add";
+        let border = "╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯";
+        let programs = "│  This file names programs that log in to its clusters:               │";
+        let files = "│  This file sends what these files hold to its clusters:              │";
+        let start = "│  k8rs starts one when you switch to a context that needs it, as      │";
+        let trust = "│  kubectl does. Add the file only if you trust it.                    │";
+        let aws = "│    aws                                                               │";
+        let two = of(&["aws", "/c/bin/get-token"], &[]);
+        let get = "│    /c/bin/get-token                                                  │";
+        at_both_sizes(&two, &[programs, aws, get, start, trust, border], keys);
+        let all = screen(80, 24, &two).join("\n");
+        assert!(
+            !all.contains("what these files") && !all.contains("more"),
+            "{all}"
+        );
+
+        let many = ["aws", "b", "c", "d", "e", "f", "g"];
+        let more = "│    +2 more                                                           │";
+        let last = "│    e                                                                 │";
+        at_both_sizes(
+            &of(&many, &[]),
+            &[programs, aws, last, more, trust, border],
+            keys,
+        );
+
+        let only = "│  Add the file only if you trust it.                                  │";
+        let key = "│    ~/.ssh/id_rsa                                                     │";
+        let token = of(&[], &["~/.ssh/id_rsa"]);
+        at_both_sizes(&token, &[files, key, only, border], keys);
+        assert!(!screen(80, 24, &token).join("\n").contains("programs"));
+
+        // All of it fits at 80×24.
+        let third = "│    c                                                                 │";
+        let rest = "│    +4 more                                                           │";
+        let both = of(&many, &["~/.ssh/id_rsa", "/b", "/c", "/d"]);
+        let lines = [
+            files, key, more, programs, aws, third, rest, start, trust, border,
+        ];
+        at_both_sizes(&both, &lines, keys);
+    }
+
+    #[test]
+    fn a_long_program_path_keeps_its_end() {
+        use crate::app::AddStage;
+        let logins = crate::k8s::Logins {
+            programs: vec![format!("/start/{}/get-token", "x".repeat(80))],
+            token_files: Vec::new(),
+        };
+        let app = adding("/c/a.yaml", AddStage::Programs("/c/a.yaml".into(), logins));
+        let all = screen(80, 24, &app).join("\n");
+        assert!(
+            all.contains("│    …xxx") && all.contains("xxx/get-token "),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_is_named_in_the_help_and_only_while_the_list_can_be_read() {
+        let mut app = with_files(None);
+        app.help = true;
+        let row = "A                 add a kubeconfig file";
+        assert!(screen(80, 24, &app).join("\n").contains(row));
+        let unread = (vec![], Some("X could not be read.".to_owned()));
+        crate::app::open_contexts(&mut app, Ok(Default::default()), unread, "");
+        assert!(!screen(80, 24, &app).join("\n").contains(row));
+        app.help = false;
+        assert!(!screen(80, 24, &app).join("\n").contains("A add file"));
     }
 }

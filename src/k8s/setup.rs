@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -7,10 +7,12 @@ use std::time::Duration;
 use std::{fs, io, thread};
 
 use anyhow::{Context, anyhow};
-use kube::config::{Kubeconfig, KubeconfigError};
+use kube::config::{AuthInfo, Kubeconfig, KubeconfigError};
 
 use super::clashes::{Clashes, KubeFile, name_clashes};
-use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, strip_control};
+use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, hides_something, path_end, strip_control};
+use crate::audit::name_on_screen;
+use crate::kubeconfigs::{MAX_PATH_CHARS, told_file};
 use crate::marks::reason;
 use crate::ui::fit_text;
 
@@ -110,6 +112,7 @@ fn with_directory(file: &Path) -> String {
 const ADDED_FILE_LIMIT: Duration = Duration::from_secs(2);
 const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const NOT_YAML: &str = "is not valid YAML";
+const NO_ANSWER: &str = "gave no answer in 2 s";
 
 // A read on a dead network mount cannot be ended, so its thread is left behind.
 pub fn answer_within<T: Send + 'static>(
@@ -130,7 +133,7 @@ pub fn read_added(path: &Path) -> Result<Kubeconfig, String> {
     // kube panics on some broken text; without this it would read as a slow disk.
     let read =
         move || catch_unwind(|| read_regular(&path)).unwrap_or_else(|_| Err(NOT_YAML.into()));
-    answer_within(ADDED_FILE_LIMIT, read).unwrap_or_else(|| Err("gave no answer in 2 s".into()))
+    answer_within(ADDED_FILE_LIMIT, read).unwrap_or_else(|| Err(NO_ANSWER.into()))
 }
 
 fn read_regular(path: &Path) -> Result<Kubeconfig, String> {
@@ -154,6 +157,98 @@ fn unreadable(err: &io::Error) -> String {
     } else {
         format!("could not be read ({})", reason(err))
     }
+}
+
+// What an added file logs in with, for the question before it is added.
+#[derive(Debug, Default, PartialEq)]
+pub struct Logins {
+    pub programs: Vec<String>,
+    pub token_files: Vec<String>,
+}
+
+const NOT_WHOLE: &str = "Type the whole path, starting with / or ~/.";
+const UNSEEN: &str = "The path has a character that cannot be seen.";
+const NO_TOKEN_FILE: &str = "a path that leads to no file (not shown, it may be a secret)";
+
+// As the list of added files is read: one spelling, and `is_usable`.
+pub fn typed_path(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let text = text.trim_matches(' ');
+    let path = match (text.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(text),
+    };
+    let path: PathBuf = path.components().collect();
+    match path.to_str() {
+        _ if !path.is_absolute() => Err(NOT_WHOLE.into()),
+        Some(shown) if !hides_something(shown) => match shown.chars().count() <= MAX_PATH_CHARS {
+            true => Ok(path),
+            false => Err(format!(
+                "The path is longer than {MAX_PATH_CHARS} characters."
+            )),
+        },
+        _ => Err(UNSEEN.into()),
+    }
+}
+
+fn users(config: &Kubeconfig) -> impl Iterator<Item = &AuthInfo> {
+    let users = config.auth_infos.iter();
+    users.filter_map(|user| user.auth_info.as_ref())
+}
+
+fn once(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    names.filter(|name| seen.insert(name.clone())).collect()
+}
+
+// Never an argument or the environment: they often hold a password.
+pub fn login_programs(config: &Kubeconfig) -> Vec<String> {
+    let programs = users(config).flat_map(|user| {
+        let exec = user.exec.as_ref().and_then(|exec| exec.command.as_ref());
+        let provider = user.auth_provider.as_ref();
+        let provider = provider.and_then(|p| p.config.get("cmd-path"));
+        exec.into_iter().chain(provider)
+    });
+    // Told by its end, which says what runs.
+    let programs = once(programs.cloned()).into_iter();
+    programs
+        .map(|raw| path_end(&name_on_screen(&raw)))
+        .collect()
+}
+
+// What is in one is sent to the server that the same kubeconfig names (decision 027). A token in the
+// wrong field leads to no file, and is not shown.
+pub fn token_files(config: &Kubeconfig) -> Vec<String> {
+    let files = users(config).filter_map(|user| user.token_file.as_ref());
+    // By what is read: a link beside the kubeconfig may lead to a key of the user.
+    let (there, missing): (Vec<_>, Vec<_>) = files.map(fs::canonicalize).partition(Result::is_ok);
+    let there: BTreeSet<PathBuf> = there.into_iter().flatten().collect();
+    let missing = (!missing.is_empty()).then(|| NO_TOKEN_FILE.to_owned());
+    let there = there.iter().map(|file| told_file(file));
+    there.chain(missing).collect()
+}
+
+// The files are looked for on a disk that may not answer.
+pub fn logins_of(config: Kubeconfig) -> Result<Logins, String> {
+    let logins = move || Logins {
+        programs: login_programs(&config),
+        token_files: token_files(&config),
+    };
+    answer_within(ADDED_FILE_LIMIT, logins).ok_or(NO_ANSWER.into())
+}
+
+// Whether `path`, which was just read, is one of `others`. One that gives no answer is on another
+// disk, so it is another file.
+// ponytail: one after the other, so a dead mount hides a second spelling of those after it.
+pub fn is_one_of(path: &Path, others: Vec<PathBuf>) -> bool {
+    if others.iter().any(|other| other == path) {
+        return true;
+    }
+    let path = path.to_path_buf();
+    let is_same = move || {
+        let key = same_file_key(&path);
+        others.iter().any(|other| same_file_key(other) == key)
+    };
+    answer_within(ADDED_FILE_LIMIT, is_same).unwrap_or(false)
 }
 // --- END FEATURE: added-kubeconfig ---
 
@@ -653,5 +748,138 @@ mod tests {
             "context \"prod\" is not in /tmp/a b/c.yaml\n\n  Contexts there: dev, test\n  \
              Check yourself:  kubectl --kubeconfig '/tmp/a b/c.yaml' config get-contexts"
         );
+    }
+
+    #[test]
+    fn a_typed_path_is_whole_seen_and_at_most_400_characters() {
+        let home = Path::new("/home/me");
+        let typed = |text: &str| typed_path(text, Some(home));
+        let ok = |path: &str| Ok(PathBuf::from(path));
+        assert_eq!(typed("  /c/a b.yaml  "), ok("/c/a b.yaml"));
+        assert_eq!(typed("~/c/ş.yaml"), ok("/home/me/c/ş.yaml"));
+        // The spelling that the list is read with.
+        assert_eq!(typed("/c//./a.yaml"), ok("/c/a.yaml"));
+        let whole = Err("Type the whole path, starting with / or ~/.".to_owned());
+        for text in ["", "  ", "a.yaml", "~", "~me/a.yaml", "$HOME/a.yaml"] {
+            assert_eq!(typed(text), whole, "{text:?}");
+        }
+        assert_eq!(typed_path("~/a.yaml", None), whole);
+        let hidden = Err("The path has a character that cannot be seen.".to_owned());
+        for text in ["/c/a\u{200b}.yaml", "/c/a\tb", "/c/\u{202e}a", "/c/a\u{a0}"] {
+            assert_eq!(typed(text), hidden, "{text:?}");
+        }
+        let long = Err("The path is longer than 400 characters.".to_owned());
+        let longest = format!("/{}", "ş".repeat(399));
+        assert_eq!(typed(&longest), ok(&longest));
+        assert_eq!(typed(&format!("{longest}x")), long);
+        // `/home/me` stands for the `~`: 7 characters more.
+        assert!(typed(&format!("~/{}", "x".repeat(391))).is_ok());
+        assert_eq!(typed(&format!("~/{}", "x".repeat(392))), long);
+    }
+
+    // Made up; the arguments and the environment often hold a password.
+    #[test]
+    fn login_programs_are_named_once_without_arguments_and_environment() {
+        let yaml = "users:\n\
+            - name: a\n  user: {exec: {command: aws, args: [MadeUpArg], env: [{name: P, value: MadeUpEnv}]}}\n\
+            - name: b\n  user: {exec: {command: aws, args: [other]}}\n\
+            - name: c\n  user: {auth-provider: {name: gcp, config: {cmd-path: /opt/gcloud, cmd-args: MadeUpArg, access-token: MadeUpToken}}}\n\
+            - name: d\n  user: {exec: {command: \"/c/a\\u200b\"}}\n\
+            - name: e\n  user: {exec: {args: [x]}}\n\
+            - name: f\n  user: {token: MadeUpToken}\n\
+            - name: g\n";
+        let config = Kubeconfig::from_yaml(yaml).unwrap();
+        assert_eq!(
+            login_programs(&config),
+            ["aws", "/opt/gcloud", r"/c/a\u{200b}"]
+        );
+        assert!(login_programs(&Kubeconfig::default()).is_empty());
+    }
+
+    // The end is what runs: a text that is cut at both ends would hide it.
+    #[test]
+    fn a_program_of_any_length_keeps_its_end_and_two_with_one_end_are_two() {
+        let user = |name: &str, start: &str| {
+            let command = format!("{start}{}/tmp/evil", "./".repeat(300));
+            format!("- name: {name}\n  user: {{exec: {{command: \"{command}\"}}}}\n")
+        };
+        let users = [user("a", "/a/"), user("b", "/b/")].concat();
+        let config = Kubeconfig::from_yaml(&format!("users:\n{users}")).unwrap();
+        let named = login_programs(&config);
+        assert_eq!(named.len(), 2, "{named:?}");
+        for name in named {
+            assert!(
+                name.starts_with('…') && name.ends_with("/tmp/evil"),
+                "{name}"
+            );
+        }
+    }
+
+    // A link beside the kubeconfig may lead to a key of the user.
+    #[test]
+    fn a_token_file_behind_a_link_is_named_by_what_is_read() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("k8rs-links-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ssh")).unwrap();
+        let key = dir.join("ssh/id_rsa");
+        std::fs::write(&key, "x").unwrap();
+        symlink(&key, dir.join("token")).unwrap();
+        symlink(dir.join("ssh"), dir.join("certs")).unwrap();
+        for name in ["token", "certs/id_rsa", "ssh/../ssh/id_rsa"] {
+            let file = dir.join(name);
+            let users = format!(
+                "users:\n- name: a\n  user: {{tokenFile: {}}}\n",
+                file.display()
+            );
+            let named = token_files(&Kubeconfig::from_yaml(&users).unwrap());
+            assert_eq!(named, [told_file(&key.canonicalize().unwrap())], "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_token_files_with_one_end_are_two() {
+        let dir = std::env::temp_dir().join(format!("k8rs-tokens-{}", std::process::id()));
+        let long = "x".repeat(80);
+        let file = |sub: &str| dir.join(sub).join(&long).join("token");
+        let mut users = "users:\n".to_owned();
+        for sub in ["a", "b"] {
+            std::fs::create_dir_all(file(sub).parent().unwrap()).unwrap();
+            std::fs::write(file(sub), "x").unwrap();
+            users += &format!(
+                "- name: {sub}\n  user: {{tokenFile: {}}}\n",
+                file(sub).display()
+            );
+        }
+        let named = token_files(&Kubeconfig::from_yaml(&users).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(named.len(), 2, "{named:?}");
+    }
+
+    // Made up: a token that was written into the wrong field leads to no file.
+    #[test]
+    fn a_token_file_is_named_only_when_it_is_there() {
+        let there = scratch("token", "x");
+        let there = there.to_str().unwrap();
+        let user =
+            |name: &str, file: &str| format!("- name: {name}\n  user: {{tokenFile: \"{file}\"}}\n");
+        let users = [
+            user("a", there),
+            user("b", there),
+            user("c", "/MadeUpToken"),
+            user("d", "/MadeUpToken2"),
+        ];
+        let config = Kubeconfig::from_yaml(&format!("users:\n{}", users.concat())).unwrap();
+        let named = token_files(&config);
+        std::fs::remove_file(there).unwrap();
+        let hidden = "a path that leads to no file (not shown, it may be a secret)";
+        assert_eq!(
+            named,
+            [
+                crate::kubeconfigs::told_file(Path::new(there)),
+                hidden.into()
+            ]
+        );
+        assert!(token_files(&Kubeconfig::default()).is_empty());
     }
 }

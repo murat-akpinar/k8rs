@@ -85,14 +85,15 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::app::{
     App, DescribeEvent, DescribeRequest, Follow, KindRequest, LogEvent, LogRequest, Object,
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
-    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_files_change,
-    apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure, apply_loaded,
-    apply_log, apply_mark_change, apply_marks, apply_nodes, apply_op, apply_owner, apply_pods,
-    apply_reports, apply_standing, apply_version, apply_yaml, cancel_confirm, connect_ops,
-    copy_told, forward_failed, forward_over, handle_key, handle_paste, open_contexts, ops_for,
-    place_name, refresh_follow, refresh_forwards, refresh_owner, refresh_problems, refresh_reports,
-    renew_view, reset_for_context, resume_view, retry_kind, retry_version, saw_confirm, saw_status,
-    say, shell_over, wake_in, wants_retry, wants_version_retry, writes_off,
+    YamlRequest, apply_current_pods, apply_describe, apply_events, apply_file_added,
+    apply_files_change, apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
+    apply_loaded, apply_log, apply_looked, apply_mark_change, apply_marks, apply_nodes, apply_op,
+    apply_owner, apply_pods, apply_reports, apply_standing, apply_version, apply_yaml,
+    cancel_confirm, connect_ops, copy_told, forward_failed, forward_over, handle_key, handle_paste,
+    open_contexts, ops_for, place_name, refresh_follow, refresh_forwards, refresh_owner,
+    refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view, retry_kind,
+    retry_version, saw_confirm, saw_question, saw_status, say, shell_over, wake_in, wants_retry,
+    wants_version_retry, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, FileRequest, Listed, MarkRequest, OwnContexts, edit_over, edit_refused,
@@ -108,12 +109,12 @@ use crate::k8s::{
     Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
     ContextId, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
     IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, LogSpec,
-    NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow, ServiceAccountRow,
-    ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow, certificate_api,
-    connect, gateway_api, gateway_row, list_added, list_contexts, load, reconnect, row_of,
-    scoped_api, slim, slim_certificate, slim_csr, slim_event, slim_event_saying_cut, slim_hpa,
-    slim_ingress, slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service,
-    start_context, stream_logs, watch_kind, watch_with_relist,
+    Logins, NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow,
+    ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow,
+    certificate_api, connect, gateway_api, gateway_row, list_added, list_contexts, load, look_into,
+    reconnect, row_of, scoped_api, slim, slim_certificate, slim_csr, slim_event,
+    slim_event_saying_cut, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy,
+    slim_pvc, slim_service, start_context, stream_logs, watch_kind, watch_with_relist,
 };
 use crate::kubeconfigs::{Added, AddedFiles};
 use crate::marks::{Marks, MarksFile};
@@ -270,6 +271,10 @@ enum Msg {
     // The same after a change, and why it was not written.
     MarkChanged(Marks, Option<String>),
     FilesChanged(Marks, Option<String>),
+    // What logs in with the file, or why it cannot be added.
+    FileLooked(u64, PathBuf, Result<Logins, String>),
+    // As `FilesChanged`, but for a file that goes on the list.
+    FileAdded(PathBuf, Marks, Option<String>),
     Contexts(OwnContexts, Listed),
 }
 
@@ -2415,17 +2420,35 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
     {
         session.marks_pending.update(|n| n + 1);
     }
-    if let Some(FileRequest::Forget(path)) = app.file_request.take()
-        && session.marks.send(MarkJob::Forget(path)).is_ok()
-    {
-        session.marks_pending.update(|n| n + 1);
+    start_file_request(app, session);
+}
+
+fn start_file_request(app: &mut App, session: &Session) {
+    let (job, changes) = match app.file_request.take() {
+        Some(FileRequest::Look(id, path)) => (MarkJob::Look(id, path), 0),
+        Some(FileRequest::Forget(path)) => (MarkJob::Forget(path), 1),
+        Some(FileRequest::Add(path)) => (MarkJob::Add(path), 1),
+        None => return,
+    };
+    if session.marks.send(job).is_ok() {
+        session.marks_pending.update(|n| n + changes);
     }
+}
+
+// On a thread of its own: a disk that gives no answer would hold up the marks.
+fn look_at_file((id, path): (u64, PathBuf), added: AddedFiles, tx: mpsc::Sender<Msg>) {
+    thread::spawn(move || {
+        let logins = look_into(&path, &added);
+        let _ = tx.send(Msg::FileLooked(id, path, logins));
+    });
 }
 
 enum MarkJob {
     Read,
     Change(MarkRequest),
     Forget(PathBuf),
+    Look(u64, PathBuf),
+    Add(PathBuf),
 }
 
 // Off the loop for the same reason as `read_contexts`, and one job after the other: an older read
@@ -2448,6 +2471,15 @@ fn start_marks_worker(
                     let error = added.remove(&path);
                     Msg::FilesChanged(file.read(), error)
                 }
+                MarkJob::Look(id, path) => {
+                    look_at_file((id, path), added.clone(), tx.clone());
+                    continue;
+                }
+                MarkJob::Add(path) => {
+                    let error = file.drop_exceptions(&path);
+                    let error = error.or_else(|| added.add(&path));
+                    Msg::FileAdded(path, file.read(), error)
+                }
             };
             if tx.send(answer).is_err() {
                 return;
@@ -2464,7 +2496,11 @@ fn finish_marks(session: &Session, rx: &mpsc::Receiver<Msg>, limit: Duration) ->
     let mut failed = None;
     while session.marks_pending.get() > 0 {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok(Msg::MarkChanged(marks, error) | Msg::FilesChanged(marks, error)) => {
+            Ok(
+                Msg::MarkChanged(marks, error)
+                | Msg::FilesChanged(marks, error)
+                | Msg::FileAdded(_, marks, error),
+            ) => {
                 session.marks_pending.update(|n| n - 1);
                 failed = error.or(marks.unread).or(failed);
             }
@@ -2675,6 +2711,42 @@ fn on_files_changed(
     }
 }
 
+fn on_file_added(
+    app: &mut App,
+    session: &Session,
+    (path, marks, error): (&Path, Marks, Option<String>),
+    read: impl FnOnce() -> (OwnContexts, Listed) + Send + 'static,
+) {
+    session.marks_pending.update(|n| n.saturating_sub(1));
+    let is_added = error.is_none();
+    apply_file_added(app, path, marks, error);
+    if is_added && (app.contexts.is_some() || app.contexts_loading) {
+        read_contexts(session, read);
+    }
+}
+
+// Of the context picker and the files it changes.
+fn apply_picker_msg(app: &mut App, session: &Session, msg: Msg) {
+    match msg {
+        Msg::Contexts(own, added) if app.contexts_loading || app.contexts.is_some() => {
+            open_contexts(app, own, added, &*session.target.borrow());
+        }
+        Msg::Marks(marks) => apply_marks(app, marks),
+        Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
+        Msg::FilesChanged(marks, error) => {
+            on_files_changed(app, session, marks, error, read_all_contexts);
+        }
+        Msg::FileLooked(id, path, logins) => {
+            apply_looked(app, id, &path, logins);
+            start_file_request(app, session);
+        }
+        Msg::FileAdded(path, marks, error) => {
+            on_file_added(app, session, (&path, marks, error), read_all_contexts);
+        }
+        _ => {}
+    }
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
@@ -2715,15 +2787,13 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
             on_shell_over(app, session, id, (mark, &text), lost);
         }
         Msg::ForwardOver(..) | Msg::ForwardFailed(..) => on_forward(app, session, msg),
-        Msg::Contexts(own, added) if app.contexts_loading || app.contexts.is_some() => {
-            open_contexts(app, own, added, &*session.target.borrow());
-        }
-        Msg::Marks(marks) => apply_marks(app, marks),
-        Msg::MarkChanged(marks, error) => on_mark_changed(app, session, marks, error),
-        Msg::FilesChanged(marks, error) => {
-            on_files_changed(app, session, marks, error, read_all_contexts);
-        }
-        Msg::Retry(_) | Msg::Contexts(..) | Msg::Shell => {}
+        Msg::Contexts(..)
+        | Msg::Marks(..)
+        | Msg::MarkChanged(..)
+        | Msg::FilesChanged(..)
+        | Msg::FileLooked(..)
+        | Msg::FileAdded(..) => apply_picker_msg(app, session, msg),
+        Msg::Retry(_) | Msg::Shell => {}
     }
     false
 }
@@ -2743,6 +2813,7 @@ fn run(
         terminal.draw(|frame| ui::draw(frame, app))?;
         let fits = ui::fits(app.width, app.height);
         saw_confirm(app, fits);
+        saw_question(app, fits);
         saw_status(app, fits);
         if fits {
             forget_shown_op(session);
@@ -2758,6 +2829,8 @@ fn run(
             Wait::Woke => None,
             Wait::Msg(msg) => Some(msg),
         };
+        // A key counts from when it came, not from the last draw.
+        app.now = Timestamp::now();
         let waiting = hand_over_for_test(terminal, &mut reader, rx, &mut script)?;
         let mut problems_stale = first.is_none();
         for msg in first.into_iter().chain(waiting).chain(rx.try_iter()) {
@@ -3992,6 +4065,116 @@ mod tests {
         let expected =
             "the last change to the protected contexts or the added files may not be saved";
         assert_eq!(told.as_deref(), Some(expected));
+    }
+
+    // The list and the exceptions of `Forgetting`, with a file that can be added.
+    fn with_new_file(name: &str, users: &str) -> (Forgetting, PathBuf) {
+        let mut f = Forgetting::new(name);
+        let path = f.dir.join("new.yaml");
+        let text = format!("contexts:\n- name: dev\n  context: {{cluster: c, user: u}}\n{users}");
+        std::fs::write(&path, text).unwrap();
+        f.press(KeyCode::Char('A'));
+        handle_paste(&mut f.app, path.to_str().unwrap());
+        (f, path)
+    }
+
+    fn take_answer(f: &mut Forgetting) {
+        let msg = f.answer();
+        apply_msg(&mut f.app, &f.session, msg);
+    }
+
+    fn refusal(f: &Forgetting) -> String {
+        match f.app.add_file.as_ref().map(|add| &add.stage) {
+            Some(crate::app::AddStage::Refused(why)) => why.clone(),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enter_adds_a_file_without_a_program_and_drops_its_old_exceptions() {
+        let (mut f, path) = with_new_file("add", "");
+        let exceptions = f.dir.join("k8rs/unprotected-contexts");
+        let lines = format!("/c/a.yaml\tdev\n{}\tdev\n", path.display());
+        std::fs::write(&exceptions, lines).unwrap();
+        f.press(KeyCode::Enter);
+        assert_eq!(f.list(), "/c/a.yaml\n/c/b.yaml\n");
+        take_answer(&mut f);
+        assert_eq!(f.session.marks_pending.get(), 1, "leaving waits for it");
+        let Msg::FileAdded(added, marks, error) = f.answer() else {
+            panic!("no FileAdded");
+        };
+        let read = || (Ok(Default::default()), listed(&["/c/a.yaml"]));
+        let done = (added.as_path(), marks, error);
+        on_file_added(&mut f.app, &f.session, done, read);
+        assert_eq!(f.session.marks_pending.get(), 0);
+        assert_eq!(
+            f.list(),
+            format!("/c/a.yaml\n/c/b.yaml\n{}\n", path.display())
+        );
+        let left = std::fs::read_to_string(&exceptions).unwrap();
+        assert_eq!(left, "/c/a.yaml\tdev\n");
+        assert!(f.app.add_file.is_none());
+        take_answer(&mut f);
+        assert_eq!(f.rows(), ["/c/a.yaml"], "the picker was read again");
+    }
+
+    #[test]
+    fn a_file_with_a_program_is_not_on_the_list_before_the_second_enter() {
+        for user in [
+            "exec: {command: aws, args: [MadeUpArg]}",
+            "auth-provider: {name: gcp, config: {cmd-path: aws}}",
+        ] {
+            let users = format!("users:\n- name: u\n  user: {{{user}}}\n");
+            let (mut f, path) = with_new_file("add-program", &users);
+            f.press(KeyCode::Enter);
+            take_answer(&mut f);
+            assert_eq!(f.session.marks_pending.get(), 0);
+            assert_eq!(f.list(), "/c/a.yaml\n/c/b.yaml\n");
+            crate::app::saw_question(&mut f.app, true);
+            f.app.now += k8s_openapi::jiff::SignedDuration::from_secs(1);
+            f.press(KeyCode::Enter);
+            assert!(matches!(f.answer(), Msg::FileAdded(_, _, None)));
+            assert!(f.list().contains(path.to_str().unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_file_whose_old_exceptions_cannot_be_dropped_is_not_added() {
+        let (mut f, _) = with_new_file("add-kept", "");
+        std::fs::write(f.dir.join("k8rs/unprotected-contexts"), b"\xff").unwrap();
+        f.press(KeyCode::Enter);
+        take_answer(&mut f);
+        take_answer(&mut f);
+        let why = refusal(&f);
+        assert!(
+            why.contains("unprotected-contexts could not be read ("),
+            "{why}"
+        );
+        assert_eq!(f.list(), "/c/a.yaml\n/c/b.yaml\n");
+        assert_eq!(f.session.marks_pending.get(), 0);
+        assert!(f.app.contexts.is_some());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_refused_and_the_list_stays() {
+        let (mut f, path) = with_new_file("add-refused", "");
+        std::fs::remove_file(path).unwrap();
+        f.press(KeyCode::Enter);
+        take_answer(&mut f);
+        assert!(refusal(&f).ends_with("new.yaml is not there."));
+        assert_eq!(f.list(), "/c/a.yaml\n/c/b.yaml\n");
+        assert_eq!(f.session.marks_pending.get(), 0);
+    }
+
+    #[test]
+    fn leaving_waits_for_a_file_being_added() {
+        let (mut f, path) = with_new_file("add-leave", "");
+        f.press(KeyCode::Enter);
+        take_answer(&mut f);
+        let limit = Duration::from_secs(5);
+        assert_eq!(finish_marks(&f.session, &f.rx, limit), None);
+        assert_eq!(f.session.marks_pending.get(), 0);
+        assert!(f.list().contains(path.to_str().unwrap()));
     }
 
     // From `printf %s 'kubectl get pods -A' | base64`.

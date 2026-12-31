@@ -53,6 +53,10 @@ fn forget_hint(p: &ContextPicker) -> &'static str {
     if is_added { "D remove file" } else { NO_KEY }
 }
 
+fn add_hint(p: &ContextPicker) -> &'static str {
+    if p.can_add() { "A add file" } else { NO_KEY }
+}
+
 // The contexts of the highlighted row's file.
 pub fn command(p: &ContextPicker) -> ShellCommand {
     let name = p.names.get(p.at);
@@ -61,8 +65,12 @@ pub fn command(p: &ContextPicker) -> ShellCommand {
     contexts_command(file.filter(|file| is_usable(file) && !is_hidden))
 }
 
+fn own_hints(app: &App, p: &ContextPicker) -> [&'static str; 4] {
+    [pick_hint(p), mark_hint(app, p), add_hint(p), forget_hint(p)]
+}
+
 pub fn hints(app: &App, p: &ContextPicker) -> Vec<&'static str> {
-    let own = [pick_hint(p), mark_hint(app, p), forget_hint(p)];
+    let own = own_hints(app, p);
     let keys = ["j/k move"].into_iter().chain(own).chain(["esc close"]);
     let keys = keys.filter(|key| *key != NO_KEY);
     keys.chain(["? help", "q quit"]).collect()
@@ -124,7 +132,7 @@ fn item(
     ListItem::new(Line::from_iter(start.into_iter().chain(marks)))
 }
 
-fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Line<'static>> {
+pub(super) fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Line<'static>> {
     let lines = wrap(text, room.saturating_sub(WARNING_COLUMNS));
     let row = |(i, line)| {
         let mark = if i == 0 { mark } else { " " };
@@ -201,7 +209,7 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
         .min(body.height);
     let area = body.centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, area);
-    let keys = [pick_hint(p), mark_hint(app, p), forget_hint(p), "esc"].into_iter();
+    let keys = own_hints(app, p).into_iter().chain(["esc"]);
     let keys: Vec<&str> = keys.filter(|key| *key != NO_KEY).collect();
     let keys = format!(" {} ", keys.join("  "));
     let block = popup_block("Context", &keys, t).padding(Padding::vertical(1));

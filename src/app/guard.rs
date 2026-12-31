@@ -135,11 +135,15 @@ pub fn has_ops(app: &App) -> bool {
 
 // A name is typed by hand, in every prompt that asks for one.
 pub fn type_name(typed: &mut String, code: KeyCode) {
+    type_text(typed, code, MAX_ERROR_CHARS);
+}
+
+pub fn type_text(typed: &mut String, code: KeyCode, most: usize) {
     match code {
         KeyCode::Backspace => {
             typed.pop();
         }
-        KeyCode::Char(c) if !c.is_control() && typed.chars().count() < MAX_ERROR_CHARS => {
+        KeyCode::Char(c) if !c.is_control() && typed.chars().count() < most => {
             typed.push(c);
         }
         _ => {}

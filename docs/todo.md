@@ -4727,7 +4727,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - `Enter` does nothing on a row of the file that is being taken off (code review). The other way: connect through a file that is no longer listed
   - Also: `write_names` stays private, `NamesFile::write` calls it; a list that has not got the file is not written at all; a read of the contexts that began before a change is dropped when it ends after it
 
-- [ ] `A` in the context picker adds a kubeconfig file
+- [x] `A` in the context picker adds a kubeconfig file
   - Files: `src/app/add_file.rs` (new), `src/ui/add_file.rs` (new), `src/app.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `src/k8s/setup.rs`, `src/kubeconfigs.rs`, `src/marks.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `type_name` (`src/app/guard.rs`), `labelled` and `CURSOR` (`src/ui/guard.rs`), `popup_block`, `wrap`, `read_added`, `same_file_key`, `kubeconfig_paths`, `told_name`, `FileRequest`, `Msg::FilesChanged`
   - Produces:
@@ -4750,6 +4750,17 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - `kubeconfigs` is new with mode 0600 and holds the path and nothing else
   - Acceptance (live, 80×24 and 120×36): paste the path of `a.yaml`, `Enter`, pick it, quit, start again: it is listed and protected. `b.yaml` after `kubectl --kubeconfig "$d/b.yaml" config set-credentials kind-k8rs --exec-command=/bin/false --exec-api-version=client.authentication.k8s.io/v1` shows `/bin/false` and asks
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - The question names every `tokenFile`, not only one outside the directory of the added file as recommended above: a kubeconfig in the home directory has `~/.ssh` inside its directory, and a link can lead out of it. Of a link the target is named (security review). Decision 027. The other way: only those outside
+    - A `tokenFile` that leads to no file is told without its path, because a token may stand in the wrong field. The other way: show it, and the token is on the screen
+    - At most 5 programs or 5 token files are named, with both 3 and 2, then `+2 more`, so the question fits at 80×24. The other way: a list that scrolls (its own box, see "The question before a file is added can be read to its end")
+    - `Enter` answers the question only after 1 s on the screen without an `Enter`, and picks a context only 1 s after a file was added (code review and security review: a held `Enter` accepted the programs unread). The other way: another key such as `y`, which is not in the approved mockup
+    - A pasted character that cannot be seen stays in the path, is written out and is refused; a path that is too long is refused, not cut. The other way: drop or cut it as in the filter, and the path may be the one of another file
+    - A long program or path keeps its end, which says what runs. The other way: keep the start
+    - A read of the contexts that comes after the next key does not move the highlight. The other way: jump to the new file under the hand of the user
+    - The reason of an add that failed after a context switch closed the box stands in the next picker, as for `D`. The other way: say nothing
+  - Also: the answer to an add is its own `Msg::FileAdded`, not `Msg::FilesChanged`, so it cannot be taken for that of a `D`. A look at a file has an id (`App.look_ids`), so an older answer for the same path does not count: `FileRequest::Look`, `MarkJob::Look` and `Msg::FileLooked` carry it. `FileLooked` and `AddStage::Programs` hold `Logins` (programs and token files) instead of a list of programs. `MarksFile::drop_exceptions` and `AddedFiles::add` are as planned
+  - The older tests of the picker's border and key line expect `A add file` now; besides those at `src/ui.rs:4420-4539` also the three of rows with `D remove file`. At 80 columns such a row has no room for `esc close`, as `docs/screens.md` draws it
 
 - [ ] The picker warns about a file that others can read, and the READMEs tell of added files
   - Files: `src/k8s.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `README.md`, `README_TR.md`
@@ -4787,6 +4798,13 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Produces: the lines reach `src/ui/failure.rs` as lines, each cleaned on its own; `Check yourself` is there whatever the number of contexts
   - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line
   - Acceptance (live, 80×24 and 120×36): the context is deleted from the file while the picker is open, then picked
+
+- [ ] The question before a file is added can be read to its end
+  - Why: of more than 5 programs or token files (2 token files and 3 programs when there are both) only `+2 more` is said, and the author of the file chooses the order: two harmless `tokenFile` entries hide `~/.ssh/id_rsa` (code review and security review of the box that adds a file, 2026-12-31)
+  - To decide before the code: how the rest is read. Recommended: `j/k` moves through the lists when they do not fit, the border says so, and `⏎ add it` works only once the end was on the screen
+  - Uses: `question_lines` (`src/ui/add_file.rs`), `AddStage::Programs`, `saw_question` (`src/app/add_file.rs`)
+  - Acceptance: failing tests first, at 80×24 and 120×36: with 7 programs and 4 token files every one can be brought on the screen; `Enter` before the end adds nothing; `docs/screens.md` has the box
+  - security-reviewer
 
 - [ ] The pictures of both READMEs show the header as it is now
   - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.

@@ -102,6 +102,7 @@ Kept under `docs/decisions/`. Current list:
 - 024-clipboard.md — copy with OSC 52, `crossterm` 0.29 as a direct dependency with `osc52`; keys `C` and `Y` (accepted 2026-12-29)
 - 025-quiet-log.md — a followed log that is quiet for 295 s is opened again from its newest line; adds to 011 (accepted 2026-12-29)
 - 026-several-kubeconfigs.md — kubeconfig files added by path in the context picker, each read alone, protected until opened by name; adds to 014 and 015 (accepted 2026-12-30)
+- 027-token-files-in-the-question.md — the question before a kubeconfig file is added names its `tokenFile`s too; adds to 026 (by recommendation 2026-12-31, user to review)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

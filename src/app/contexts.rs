@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use ratatui::crossterm::event::KeyCode;
 
+use super::add_file::{AddFile, is_enter_of_adding};
 use super::confirm::say;
 use super::describe::resume_describe;
 use super::guard::{apply_marks, mark_key};
@@ -49,12 +50,17 @@ pub struct ContextPicker {
     pub list_warning: Option<String>,
     // Why the last key did nothing; the next key takes it away.
     pub note: Option<String>,
+    // The file that was just added: the highlight goes to it once it is listed. The next key ends that.
+    pub wanted: Option<PathBuf>,
 }
 
 // Set by a key; the event loop has the list of added files written and clears it.
 #[derive(Debug, PartialEq)]
 pub enum FileRequest {
     Forget(PathBuf),
+    // Reads the file to be added, and says what logs in with it.
+    Look(u64, PathBuf),
+    Add(PathBuf),
 }
 
 // A file on its way off the list of added files.
@@ -68,6 +74,10 @@ impl ContextPicker {
     // The highlighted row is a file without contexts, so there is nothing to pick or to protect.
     pub fn has_problem(&self) -> bool {
         self.names.get(self.at).is_some_and(|n| n.problem.is_some())
+    }
+
+    pub fn can_add(&self) -> bool {
+        self.list_error.is_none()
     }
 }
 
@@ -180,7 +190,11 @@ pub fn open_contexts(
     let is_current = |n: &ContextName| n.problem.is_none() && n.id == current;
     let current = names.iter().position(is_current);
     let before = app.contexts.take();
+    let wanted = before.as_ref().and_then(|p| p.wanted.clone());
+    let of_wanted = |n: &ContextName| wanted.is_some() && n.id.file == wanted;
+    let added_at = names.iter().position(of_wanted);
     let kept = before.as_ref().and_then(|p| kept_row(p, &names));
+    let kept = added_at.or(kept);
     let at = kept.or(current).unwrap_or(0);
     app.contexts_loading = false;
     app.contexts = Some(ContextPicker {
@@ -191,6 +205,7 @@ pub fn open_contexts(
         list_error,
         list_warning,
         note: before.and_then(|p| p.note),
+        wanted: wanted.filter(|_| added_at.is_none()),
     });
 }
 
@@ -200,6 +215,9 @@ fn is_leaving(forgetting: Option<&Forgetting>, p: &ContextPicker) -> bool {
 }
 
 pub fn contexts_key(app: &mut App, code: KeyCode) {
+    if code == KeyCode::Enter && is_enter_of_adding(app) {
+        return;
+    }
     let Some(p) = app.contexts.as_mut() else {
         return;
     };
@@ -211,6 +229,7 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('G') => p.at = len.saturating_sub(1),
         KeyCode::Char('p') | KeyCode::Enter if p.has_problem() => {}
         KeyCode::Char('p') => mark_key(app),
+        KeyCode::Char('A') if p.can_add() => app.add_file = Some(AddFile::default()),
         KeyCode::Char('D') => forget_key(app),
         KeyCode::Enter if is_leaving(app.forgetting.as_ref(), p) => {}
         KeyCode::Enter => {
@@ -310,6 +329,7 @@ pub fn reset_for_context(app: &mut App, context: ContextId) {
         width: app.width,
         height: app.height,
         quit: app.quit,
+        look_ids: app.look_ids,
         log_ids: app.log_ids,
         describe_ids: app.describe_ids,
         yaml_ids: app.yaml_ids,

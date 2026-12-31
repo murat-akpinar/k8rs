@@ -63,6 +63,7 @@ const HELP: (&str, &str) = ("? · q", "help · quit");
 const DETAIL: (&str, &str) = ("Enter", "open detail");
 const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
 const PROTECT: (&str, &str) = ("p", "protect / unprotect");
+const ADD_FILE: (&str, &str) = ("A", "add a kubeconfig file");
 const FORGET: (&str, &str) = ("D", "take the file off the list");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
@@ -170,6 +171,7 @@ fn open_keys(app: &App) -> Help {
         let protects = picks && app.marks.unread.is_none();
         let mut own: Vec<_> = picks.then_some(PICK).into_iter().collect();
         own.extend(protects.then_some(PROTECT));
+        own.extend(p.can_add().then_some(ADD_FILE));
         own.extend(is_added.then_some(FORGET));
         own.push(CLOSE_POPUP);
         over(vec![MOVE, HELP], "In a picker", own)

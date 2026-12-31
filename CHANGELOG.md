@@ -213,6 +213,7 @@
 - List the contexts of added kubeconfig files in the picker
 - Start with an added kubeconfig file when there is no own one
 - Take an added kubeconfig file off the list with D
+- Add a kubeconfig file with A in the context picker
 
 ### Fixes
 

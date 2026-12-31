@@ -163,7 +163,7 @@ One table for every read key. A key listed under a state works only there, and a
 | `Ctrl+C` | quit | everywhere, also inside the filter prompt (raw mode turns it into a key, not a signal) |
 
 - **Letters used by read keys:** `b c d f g j k l n p q r v x y`, `A`, `C`, `D`, `G`, `N`, `P`, `S`, `T` and `Y`. Nothing else is bound, so a new read key takes a letter outside this list.
-- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). It also goes into the path of "Add a kubeconfig file", in the same way, up to 400 characters. Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
+- **A paste is never a key press.** It goes into the open `/` filter or search as one line of text: line breaks and control characters are dropped, it never counts as `Enter`, and it ends at 253 characters like typed text (1024 in a list when it holds a `=` or a `/`, for labels). It also goes into the path of "Add a kubeconfig file": line breaks and control characters are dropped, but a character that cannot be seen stays and is written out (`\u{200b}`), and a path over 400 characters is refused, not cut (**changed 2026-12-31 in an unattended run, user to review**). Everywhere else, the inputs of the write dialogs included, it does nothing. This needs a terminal with bracketed paste; one without it sends a paste as single keys, and one that does not clean the pasted text lets an end-of-paste code hidden in it (`ESC[201~`) end the paste early, so the rest arrives as keys.
 - **The key line** (bottom row) lists the keys of the current state, most useful first, and always ends with `? help  q quit`. The gap is three spaces at 120 columns and two at 80. A hint that does not fit whole is left out, from the right, before `? help` and `q quit`; a hint is never cut in the middle. What is left out is still in the help popup.
 - The user chose `x` and `b`, and `d` / `y` on Pods, Nodes and Problems, when approving this section (2026-12-17). The todo had only fixed `l` for Pods and Problems, and `d` / `y` for Resources.
 
@@ -3622,8 +3622,28 @@ When the file names a login program, once, before it is added. At most 5 program
 ╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
 ```
 
+A `tokenFile` is named in the same question, before the programs, because its content is sent to the server as the login (decision 027; **added 2026-12-31 in an unattended run, user to review**). A link is named by the file it leads to. One that leads to no file reads `a path that leads to no file (not shown, it may be a secret)`. With both lists at most 2 files and 3 programs are named:
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      │
+│  This file sends what these files hold to its clusters:              │
+│    ~/clusters/token                                                  │
+│                                                                      │
+│  This file names programs that log in to its clusters:               │
+│    aws                                                               │
+│                                                                      │
+│  k8rs starts one when you switch to a context that needs it, as      │
+│  kubectl does. Add the file only if you trust it.                    │
+│                                                                      │
+╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
+```
+
+Without a program the last part is only `Add the file only if you trust it.` A path that is too long for its row loses its start.
+
 - Inside the box every letter is text. A paste goes into the path and never counts as `Enter`. A path longer than its row goes on in the next one; the last 3 rows are shown.
-- `Esc` goes back to the picker, and nothing is written. After adding, the picker stands on the first context of the new file.
+- `Esc` goes back to the picker, and nothing is written. After adding, the picker stands on the first context of the new file, unless a key was pressed before it was read again.
+- `Enter` answers the question only after it was on the screen for 1 s without an `Enter`, so one that is held down or pressed twice does not. The same second passes before `Enter` picks a context after a file was added (**added 2026-12-31 in an unattended run, user to review**). When a context switch closed the box while the file was saved, the reason of a failure is a `×` line in the next picker.
 
 **While k8rs is on such a context**, its name has the last two parts of the path before it, so a cut leaves what tells two files apart. Writes off, writes on, `--read-only` (the whole row is red):
 

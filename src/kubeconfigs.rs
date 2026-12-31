@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::audit::told_name;
+use crate::audit::name_on_screen;
 use crate::k8s::{hides_something, path_end, tilde};
 use crate::marks::{NamesFile, reason};
 use crate::theme::user_dir;
@@ -11,11 +12,12 @@ use crate::theme::user_dir;
 // kept, never anything of a file.
 const LIST_FILE: &str = "kubeconfigs";
 const MAX_FILES: usize = 50;
-const MAX_PATH_CHARS: usize = 400;
+pub const MAX_PATH_CHARS: usize = 400;
 // Follows the path in a sentence, as the reasons of `read_added` do.
 const UNUSABLE: &str = "is not a path that k8rs can use";
 
 // Ends the problem of a list that could not be read; of no use where nothing is listed.
+pub const NOT_ADDED: &str = "so the file was not added.";
 pub const NONE_LISTED: &str = ", so no added file is listed.";
 
 #[derive(Debug, PartialEq)]
@@ -32,6 +34,7 @@ pub struct Added {
     pub problem: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct AddedFiles {
     list: NamesFile,
 }
@@ -58,8 +61,7 @@ impl AddedFiles {
             }
         };
         // One spelling of each path: `Path` takes `/c//a` for `/c/a`, the exceptions of `Marks` do not.
-        let one_spelling = |line: String| Path::new(&line).components().collect::<PathBuf>();
-        let lines: BTreeSet<PathBuf> = lines.into_iter().map(one_spelling).collect();
+        let lines: BTreeSet<PathBuf> = lines.iter().map(|line| one_spelling(line)).collect();
         let is_long = lines.len() > MAX_FILES;
         let problem =
             is_long.then(|| format!("Only the first {MAX_FILES} files of {shown} are read."));
@@ -77,14 +79,40 @@ impl AddedFiles {
         }
     }
 
+    // The whole list, one spelling of each path; the text says why nothing can be added to it.
+    pub fn paths(&self) -> Result<BTreeSet<PathBuf>, String> {
+        let lines = self.list.names();
+        let lines = lines.map_err(|err| self.list.refused("read", &err, NOT_ADDED))?;
+        Ok(lines.iter().map(|line| one_spelling(line)).collect())
+    }
+
+    // Only the path is written. It was looked into before, but another k8rs may have written since.
+    // ponytail: no lock, as in `MarksFile::change`.
+    pub fn add(&self, path: &Path) -> Option<String> {
+        let listed = match self.paths() {
+            Ok(listed) if listed.contains(path) => return None,
+            Ok(listed) => listed,
+            Err(why) => return Some(why),
+        };
+        if let Err(why) = check_room(listed.len()) {
+            return Some(why);
+        }
+        let line = path.to_str().filter(|_| is_usable(path));
+        let line = line.ok_or_else(|| io::Error::other(UNUSABLE));
+        let written = line.and_then(|line| {
+            let mut lines = self.list.names()?;
+            lines.insert(line.to_owned());
+            self.list.write(&lines)
+        });
+        let refused = |err| self.list.refused("written", &err, NOT_ADDED);
+        written.err().map(refused)
+    }
+
     // Starts from the whole file, not from what was read earlier or is shown of it. The text says why
     // nothing was written.
     // ponytail: no lock, as in `MarksFile::change`.
     pub fn remove(&self, path: &Path) -> Option<String> {
-        let failed = |what, err| {
-            let (shown, why) = (&self.list.shown, reason(&err));
-            format!("{shown} could not be {what} ({why}), so nothing changed.")
-        };
+        let failed = |what, err| self.list.refused(what, &err, "so nothing changed.");
         let mut lines = match self.list.names() {
             Ok(lines) => lines,
             Err(err) => return Some(failed("read", err)),
@@ -98,6 +126,15 @@ impl AddedFiles {
         let written = self.list.write(&lines);
         written.err().map(|err| failed("written", err))
     }
+}
+
+fn one_spelling(line: &str) -> PathBuf {
+    Path::new(line).components().collect()
+}
+
+pub fn check_room(listed: usize) -> Result<(), String> {
+    let full = || format!("{MAX_FILES} files are the most k8rs remembers.");
+    (listed < MAX_FILES).then_some(()).ok_or_else(full)
 }
 
 // Whether a path may be read, and stand in a command: it means the same file wherever it is used, and
@@ -125,7 +162,7 @@ pub fn shown_file(file: &Path) -> String {
 pub fn told_file(file: &Path) -> String {
     let raw = file.display().to_string();
     match hides_something(&raw) {
-        true => path_end(&told_name(&raw)),
+        true => path_end(&name_on_screen(&raw)),
         false => shown_file(file),
     }
 }
@@ -328,5 +365,64 @@ mod tests {
             let end = "could not be read (permission denied), so no added file is listed.";
             assert!(closed.files.is_empty() && text.ends_with(end), "{text}");
         }
+    }
+
+    #[test]
+    fn a_long_path_that_hides_something_keeps_its_end() {
+        let path = format!("/c\u{200b}/{}/evil", "x".repeat(500));
+        let told = told_file(Path::new(&path));
+        assert!(told.starts_with('…') && told.ends_with("/evil"), "{told}");
+    }
+
+    #[test]
+    fn an_added_file_makes_a_private_list_with_its_path_and_nothing_else() {
+        let dir = Scratch::new("add");
+        fs::remove_dir(dir.0.join("k8rs")).unwrap();
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        assert_eq!(files.add(Path::new("/c/b.yaml")), None);
+        assert_eq!(fs::read_to_string(dir.list()).unwrap(), "/c/b.yaml\n");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.list()), 0o600);
+        assert_eq!(files.add(Path::new("/c/a b.yaml")), None);
+        assert_eq!(files.add(Path::new("/c/b.yaml")), None);
+        let list = fs::read_to_string(dir.list()).unwrap();
+        assert_eq!(list, "/c/a b.yaml\n/c/b.yaml\n");
+    }
+
+    #[test]
+    fn the_51st_file_is_not_added() {
+        let dir = Scratch::new("add-full");
+        let lines: String = (0..49).map(|i| format!("/c/{i:02}.yaml\n")).collect();
+        // A second spelling is no file of its own.
+        fs::write(dir.list(), lines + "/c//00.yaml\n").unwrap();
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        assert_eq!(files.add(Path::new("/c/new.yaml")), None);
+        let before = fs::read(dir.list()).unwrap();
+        let full = Some("50 files are the most k8rs remembers.".to_owned());
+        assert_eq!(files.add(Path::new("/c/newer.yaml")), full);
+        assert_eq!(fs::read(dir.list()).unwrap(), before);
+    }
+
+    #[test]
+    fn a_list_that_cannot_take_a_file_says_why_and_stays() {
+        let dir = Scratch::new("add-closed");
+        let files = AddedFiles::new(dir.0.to_str(), None);
+        fs::write(dir.list(), b"\xff\n").unwrap();
+        let text = files.add(Path::new("/c/a.yaml")).expect("not text");
+        assert!(
+            text.contains("/k8rs/kubeconfigs could not be read ("),
+            "{text}"
+        );
+        assert!(text.ends_with("), so the file was not added."), "{text}");
+        assert_eq!(fs::read(dir.list()).unwrap(), b"\xff\n");
+
+        fs::write(dir.list(), "").unwrap();
+        let folder = dir.0.join("k8rs");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+        let text = files.add(Path::new("/c/a.yaml"));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let text = text.expect("a closed directory");
+        let end = "/k8rs/kubeconfigs could not be written (permission denied), so the file was not added.";
+        assert!(text.ends_with(end), "{text}");
     }
 }

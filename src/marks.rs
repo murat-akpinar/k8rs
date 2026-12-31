@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::audit::FILE_MODE;
 use crate::k8s::{ContextId, path_end, tilde};
+use crate::kubeconfigs::NOT_ADDED;
 use crate::theme::{create_user_dir, user_dir};
 
 // --- START FEATURE: marked-contexts ---
@@ -94,6 +95,10 @@ impl NamesFile {
         Self { path, shown }
     }
 
+    pub(crate) fn refused(&self, what: &str, err: &io::Error, so: &str) -> String {
+        format!("{} could not be {what} ({}), {so}", self.shown, reason(err))
+    }
+
     fn located(&self) -> io::Result<&Path> {
         let missing = || io::Error::other("HOME is not set");
         self.path.as_deref().ok_or_else(missing)
@@ -149,6 +154,28 @@ impl MarksFile {
         }
     }
 
+    // For a file that is about to be added: what was opened at its path before stays closed. The text
+    // says why it was not done, and then the file must not be added (decision 026).
+    pub fn drop_exceptions(&self, path: &Path) -> Option<String> {
+        let refused = |what, err| Some(self.excepted.refused(what, &err, NOT_ADDED));
+        let mut lines = match self.excepted.names() {
+            Ok(lines) => lines,
+            Err(err) => return refused("read", err),
+        };
+        let before = lines.len();
+        // `Path` takes every spelling for the same.
+        let of_path = |line: &String| {
+            line.split_once('\t')
+                .is_some_and(|(p, _)| Path::new(p) == path)
+        };
+        lines.retain(|line| !of_path(line));
+        if lines.len() == before {
+            return None;
+        }
+        let written = self.excepted.write(&lines);
+        written.err().and_then(|err| refused("written", err))
+    }
+
     // Starts from the files, not from what was read earlier: another k8rs may have marked a context
     // since. The text says why nothing was written.
     // ponytail: no lock, so two k8rs writing within the same moment can lose one mark.
@@ -189,8 +216,7 @@ impl MarksFile {
         match written {
             Ok(()) => (after, None),
             Err(err) => {
-                let (file, why) = (&file.shown, reason(&err));
-                let text = format!("{file} could not be written ({why}), so nothing changed.");
+                let text = file.refused("written", &err, "so nothing changed.");
                 (before, Some(text))
             }
         }
@@ -578,5 +604,35 @@ mod tests {
         assert_eq!(dir.file().change("prod", true).1, None);
         assert_eq!(fs::read_to_string(&other).unwrap(), "kept");
         assert!(!dir.path().is_symlink() && dir.file().read().covers("prod"));
+    }
+
+    #[test]
+    fn the_exceptions_of_one_file_go_in_every_spelling_and_the_others_stay() {
+        let dir = Scratch::new("drop-exceptions");
+        assert_eq!(dir.file().drop_exceptions(Path::new("/c/a.yaml")), None);
+        let path = dir.0.join("k8rs").join(EXCEPTIONS_FILE);
+        assert!(!path.exists(), "nothing to write");
+        dir.write(b"prod\n");
+        let lines = "/c//a.yaml\tdev\n/c/a.yaml\tdev\n/c/a.yaml\tprod\n/c/a.yaml.old\tdev\n/c/b.yaml\tdev\n";
+        fs::write(&path, lines).unwrap();
+        assert_eq!(dir.file().drop_exceptions(Path::new("/c/a.yaml")), None);
+        let left = fs::read_to_string(&path).unwrap();
+        assert_eq!(left, "/c/a.yaml.old\tdev\n/c/b.yaml\tdev\n");
+        assert_eq!(fs::read(dir.path()).unwrap(), b"prod\n");
+    }
+
+    #[test]
+    fn exceptions_that_cannot_be_dropped_say_why() {
+        let dir = Scratch::new("keep-exceptions");
+        dir.write(b"");
+        let path = dir.0.join("k8rs").join(EXCEPTIONS_FILE);
+        fs::write(&path, b"\xff").unwrap();
+        let text = dir.file().drop_exceptions(Path::new("/c/a.yaml"));
+        let text = text.expect("not text");
+        assert!(
+            text.contains("/k8rs/unprotected-contexts could not be read ("),
+            "{text}"
+        );
+        assert!(text.ends_with("), so the file was not added."), "{text}");
     }
 }
