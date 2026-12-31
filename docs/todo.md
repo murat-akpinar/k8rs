@@ -4855,11 +4855,23 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line
   - Acceptance (live, 80×24 and 120×36): the context is deleted from the file while the picker is open, then picked
 
-- [ ] The question before a file is added can be read to its end
+- [x] The question before a file is added can be read to its end
   - Why: of more than 5 programs or token files (2 token files and 3 programs when there are both) only `+2 more` is said, and the author of the file chooses the order: two harmless `tokenFile` entries hide `~/.ssh/id_rsa` (code review and security review of the box that adds a file, 2026-12-31)
   - To decide before the code: how the rest is read. Recommended: `j/k` moves through the lists when they do not fit, the border says so, and `⏎ add it` works only once the end was on the screen
   - Uses: `question_lines` (`src/ui/add_file.rs`), `AddStage::Programs`, `saw_question` (`src/app/add_file.rs`)
   - Acceptance: failing tests first, at 80×24 and 120×36: with 7 programs and 4 token files every one can be brought on the screen; `Enter` before the end adds nothing; `docs/screens.md` has the box
+  - security-reviewer
+  - Decided by recommendation, user to review (decision 029):
+    - All of the question moves, the warning at its end too, and `⏎ add it` appears once every row was on the screen. The other way: only the lists move and the warning stays in sight
+    - No `g/G`: the rows between would not have been on the screen. The other way: jump, and the names in the middle stay unread
+    - Words on the border: `j/k read to the end`, then `j/k scroll`
+  - Also: the older test of the question expected `+2 more` and `+4 more`; it expects every name now
+
+- [ ] The question before a file is added shows a long name whole
+  - Why: a program or path longer than its row keeps only its end (`fit_start` in `src/ui/add_file.rs`, before it `path_end`), and the author of the file chooses the length: `/tmp/x/…/usr/local/bin/aws` and `/opt/…/usr/local/bin/aws` read the same (code review of the box above, 2026-12-31). The question scrolls now, so there is room
+  - Recommended: a long name goes on in the next rows, up to a fixed number of characters; what is cut beyond that is said. Changes "A long program or path keeps its end" of the box that adds a file, and its test `a_long_program_path_keeps_its_end`
+  - Uses: `hard_wrap`, `login_programs`, `token_files` (`src/k8s/setup.rs`), `told_file` (`src/kubeconfigs.rs`)
+  - Acceptance: failing tests first, at 80×24 and 120×36: two programs with the same last 64 characters can be told apart; no continued row passes for a name of its own; `docs/screens.md` has the box
   - security-reviewer
 
 - [ ] The pictures of both READMEs show the header as it is now

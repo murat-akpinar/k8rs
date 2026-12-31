@@ -22,10 +22,32 @@ pub enum AddStage {
     Saving(PathBuf),
 }
 
+// How far the question was read, in rows. `top` never goes past `seen`, so no row is skipped.
+#[derive(Default)]
+struct Reading {
+    total: usize,
+    room: usize,
+    top: usize,
+    // All rows above this one were on the screen.
+    seen: usize,
+}
+
+impl Reading {
+    fn last_top(&self) -> usize {
+        self.total.saturating_sub(self.room)
+    }
+
+    // With the rows that the next draw shows.
+    fn reach(&self) -> usize {
+        self.seen.max(self.top + self.room)
+    }
+}
+
 #[derive(Default)]
 pub struct AddFile {
     pub typed: String,
     pub stage: AddStage,
+    reading: Reading,
     // Of the last look at a file; the answer to an older one does not count.
     look: u64,
     // Since when the question is on the screen and `Enter` was not pressed.
@@ -41,11 +63,25 @@ impl AddFile {
             ..Self::default()
         }
     }
+
+    // The first row of the question that is drawn.
+    pub fn top(&self) -> usize {
+        self.reading.top
+    }
+
+    pub fn is_too_long(&self) -> bool {
+        self.reading.last_top() > 0
+    }
+
+    // Also when the end is on the screen with this draw.
+    pub fn is_read(&self) -> bool {
+        self.reading.reach() >= self.reading.total
+    }
 }
 
 // --- START FEATURE: add-file ---
 // Every key but Ctrl+C belongs to the box. What logs in with a file is shown before it is added, and
-// only a second `Enter` adds it then (decisions 026 and 027).
+// only a second `Enter` adds it then, once all of it was on the screen (decisions 026, 027, 029).
 
 // More than a path may have, so that a longer one is refused and never cut without a word.
 const MAX_TYPED: usize = 4096;
@@ -78,6 +114,13 @@ pub fn add_file_key(app: &mut App, code: KeyCode) {
             // Only a question that is on the screen starts to count.
             add.quiet_since = add.quiet_since.map(|_| app.now);
         }
+        (AddStage::Programs(..), KeyCode::Char('j') | KeyCode::Down) => {
+            let read = &mut add.reading;
+            read.top = (read.top + 1).min(read.seen).min(read.last_top());
+        }
+        (AddStage::Programs(..), KeyCode::Char('k') | KeyCode::Up) => {
+            add.reading.top = add.reading.top.saturating_sub(1);
+        }
         (AddStage::Programs(..) | AddStage::Reading(_), _) => {}
         (AddStage::Typing | AddStage::Refused(_), KeyCode::Enter) => look(app),
         (AddStage::Typing | AddStage::Refused(_), code) => {
@@ -106,6 +149,15 @@ fn save(app: &mut App, path: PathBuf) {
     if let Some(add) = app.add_file.as_mut() {
         app.file_request = Some(FileRequest::Add(path.clone()));
         add.stage = AddStage::Saving(path);
+        add.reading = Reading::default();
+    }
+}
+
+// Before every draw that shows it: how many rows the question has, and room for how many.
+pub fn fit_question(app: &mut App, total: usize, room: usize) {
+    if let Some(add) = app.add_file.as_mut() {
+        (add.reading.total, add.reading.room) = (total, room);
+        add.reading.top = add.reading.top.min(add.reading.last_top());
     }
 }
 
@@ -113,7 +165,11 @@ fn save(app: &mut App, path: PathBuf) {
 pub fn saw_question(app: &mut App, drawn: bool) {
     let now = app.now;
     if let Some(add) = app.add_file.as_mut() {
-        let is_asked = drawn && matches!(add.stage, AddStage::Programs(..));
+        let is_shown = drawn && matches!(add.stage, AddStage::Programs(..));
+        if is_shown {
+            add.reading.seen = add.reading.reach();
+        }
+        let is_asked = is_shown && add.is_read();
         add.quiet_since = is_asked.then(|| add.quiet_since.unwrap_or(now));
     }
 }
@@ -385,6 +441,36 @@ mod tests {
         wait(&mut a, 1000);
         press(&mut a, KeyCode::Enter);
         assert_eq!(a.file_request, Some(FileRequest::Add(PATH.into())));
+    }
+
+    // `Enter` was pressed, the list could not be written, and the file has other logins now.
+    #[test]
+    fn a_second_question_in_the_same_box_is_read_from_its_start() {
+        let ask = |a: &mut App| {
+            answer(a, PATH, Ok(logins()));
+            fit_question(a, 20, 10);
+            saw_question(a, true);
+        };
+        let mut a = reading();
+        ask(&mut a);
+        for _ in 0..10 {
+            press(&mut a, KeyCode::Char('j'));
+            saw_question(&mut a, true);
+        }
+        assert_eq!(a.add_file.as_ref().unwrap().top(), 10);
+        wait(&mut a, 1000);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(stage(&a), &AddStage::Saving(PATH.into()));
+        let why = Some("full".into());
+        apply_file_added(&mut a, Path::new(PATH), Marks::default(), why);
+        press(&mut a, KeyCode::Enter);
+        a.file_request = None;
+        ask(&mut a);
+        let add = a.add_file.as_ref().unwrap();
+        assert!(add.top() == 0 && !add.is_read());
+        wait(&mut a, 5000);
+        press(&mut a, KeyCode::Enter);
+        assert!(a.file_request.is_none());
     }
 
     // The file may have changed since: its new program must not go unasked.

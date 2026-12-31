@@ -72,14 +72,14 @@ use tokio::runtime::Runtime;
 use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use ratatui::DefaultTerminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
+use ratatui::{DefaultTerminal, Terminal};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::app::{
@@ -89,11 +89,11 @@ use crate::app::{
     apply_files_change, apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
     apply_loaded, apply_log, apply_looked, apply_mark_change, apply_marks, apply_nodes, apply_op,
     apply_owner, apply_pods, apply_reports, apply_standing, apply_version, apply_yaml,
-    cancel_confirm, connect_ops, copy_told, forward_failed, forward_over, handle_key, handle_paste,
-    open_contexts, ops_for, place_name, refresh_follow, refresh_forwards, refresh_owner,
-    refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view, retry_kind,
-    retry_version, saw_confirm, saw_question, saw_status, say, shell_over, wake_in, wants_retry,
-    wants_version_retry, write_ops, writes_off,
+    cancel_confirm, connect_ops, copy_told, fit_question, forward_failed, forward_over, handle_key,
+    handle_paste, open_contexts, ops_for, place_name, refresh_follow, refresh_forwards,
+    refresh_owner, refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view,
+    retry_kind, retry_version, saw_confirm, saw_question, saw_status, say, shell_over, wake_in,
+    wants_retry, wants_version_retry, write_ops, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, FileRequest, Listed, MarkRequest, OwnContexts, edit_over, edit_refused,
@@ -2860,6 +2860,23 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     false
 }
 
+// Whether the window is large enough to show it. ratatui asks for the size again, so a window that
+// changed in between does not count: its resize event brings the next draw.
+fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> Result<bool, B::Error> {
+    let size = terminal.size()?;
+    (app.width, app.height) = (size.width, size.height);
+    let fits = ui::fits(app.width, app.height);
+    if let Some((total, room)) = ui::question_rows(app, size).filter(|_| fits) {
+        fit_question(app, total, room);
+    }
+    let drawn = terminal.draw(|frame| ui::draw(frame, app))?.area.as_size();
+    let fits = fits && drawn == size;
+    saw_confirm(app, fits);
+    saw_question(app, fits);
+    saw_status(app, fits);
+    Ok(fits)
+}
+
 fn run(
     terminal: &mut DefaultTerminal,
     app: &mut App,
@@ -2870,14 +2887,7 @@ fn run(
     let mut script = std::env::var_os("K8RS_TEST_HAND_OVER");
     while !app.quit {
         app.now = Timestamp::now();
-        let size = terminal.size()?;
-        (app.width, app.height) = (size.width, size.height);
-        terminal.draw(|frame| ui::draw(frame, app))?;
-        let fits = ui::fits(app.width, app.height);
-        saw_confirm(app, fits);
-        saw_question(app, fits);
-        saw_status(app, fits);
-        if fits {
+        if draw_frame(terminal, app)? {
             forget_shown_op(session);
         }
         if script.is_none() {
@@ -4414,6 +4424,258 @@ mod tests {
             assert!(matches!(f.answer(), Msg::FileAdded(_, _, None)));
             assert!(f.list().contains(path.to_str().unwrap()));
         }
+    }
+
+    type TestScreen = Terminal<ratatui::backend::TestBackend>;
+
+    fn test_screen(width: u16, height: u16) -> TestScreen {
+        Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap()
+    }
+
+    // As `run` draws it.
+    fn frame_of(screen: &mut TestScreen, app: &mut App) -> String {
+        draw_frame(screen, app).unwrap();
+        let buf = screen.backend().buffer();
+        let row = |y| (0..buf.area.width).map(move |x| buf[(x, y)].symbol());
+        let rows = (0..buf.area.height).map(|y| row(y).collect::<String>());
+        rows.collect::<Vec<_>>().join("\n")
+    }
+
+    fn many_logins() -> crate::k8s::Logins {
+        crate::k8s::Logins {
+            programs: (1..=7).map(|n| format!("program-{n}")).collect(),
+            token_files: (1..=4).map(|n| format!("/keys/file-{n}")).collect(),
+        }
+    }
+
+    // Each at the start of its row, so a shorter name is not found in a longer one.
+    fn asked_rows() -> Vec<String> {
+        let logins = many_logins();
+        let names = logins.programs.iter().chain(&logins.token_files);
+        let rows = names.map(|name| format!("│    {name} "));
+        rows.chain(["Add the file only if you trust it.".to_owned()])
+            .collect()
+    }
+
+    fn asking_about_many(name: &str) -> Forgetting {
+        use crate::app::{AddFile, AddStage};
+        let mut f = Forgetting::new(name);
+        let stage = AddStage::Programs("/c/new.yaml".into(), many_logins());
+        f.app.add_file = Some(AddFile::at("/c/new.yaml", stage));
+        f
+    }
+
+    fn wait_secs(f: &mut Forgetting, secs: i64) {
+        f.app.now += k8s_openapi::jiff::SignedDuration::from_secs(secs);
+    }
+
+    fn is_saving(f: &Forgetting) -> bool {
+        let stage = f.app.add_file.as_ref().map(|add| &add.stage);
+        matches!(stage, Some(crate::app::AddStage::Saving(_)))
+    }
+
+    #[test]
+    fn every_login_of_a_long_question_can_be_brought_on_the_screen() {
+        for (width, height) in [(80, 24), (120, 36)] {
+            let mut f = asking_about_many("read-all");
+            let mut screen = test_screen(width, height);
+            let mut left = asked_rows();
+            let mut last = String::new();
+            for _ in 0..30 {
+                last = frame_of(&mut screen, &mut f.app);
+                left.retain(|row| !last.contains(row));
+                f.press(KeyCode::Char('j'));
+            }
+            assert!(left.is_empty(), "{width}: never shown: {left:?}\n{last}");
+            assert!(last.contains("⏎ add it   esc do not add ─╯"), "{last}");
+            for _ in 0..30 {
+                f.press(KeyCode::Up);
+            }
+            last = frame_of(&mut screen, &mut f.app);
+            assert!(last.contains("│    /keys/file-1 "), "back up: {last}");
+        }
+    }
+
+    #[test]
+    fn enter_before_the_end_of_a_long_question_adds_nothing() {
+        let mut f = asking_about_many("read-end");
+        let mut screen = test_screen(80, 24);
+        let end = "Add the file only if you trust it.";
+        for _ in 0..30 {
+            let text = frame_of(&mut screen, &mut f.app);
+            if text.contains("add it") {
+                assert!(text.contains(end), "{text}");
+                break;
+            }
+            assert!(
+                text.contains("j/k read to the end   esc do not add ─╯"),
+                "{text}"
+            );
+            wait_secs(&mut f, 5);
+            f.press(KeyCode::Enter);
+            assert!(!is_saving(&f), "added before the end:\n{text}");
+            f.press(KeyCode::Down);
+        }
+        f.press(KeyCode::Enter);
+        assert!(!is_saving(&f), "the end was on the screen for no time");
+        wait_secs(&mut f, 1);
+        (0..3).for_each(|_| f.press(KeyCode::Char('k')));
+        let text = frame_of(&mut screen, &mut f.app);
+        assert!(!text.contains(end), "{text}");
+        assert!(
+            text.contains("j/k scroll   ⏎ add it   esc do not add ─╯"),
+            "{text}"
+        );
+        f.press(KeyCode::Enter);
+        assert!(
+            is_saving(&f),
+            "the end was read, also when it is left again"
+        );
+    }
+
+    // A key that is held down can come many times between two draws.
+    #[test]
+    fn keys_between_two_draws_skip_no_row() {
+        let mut f = asking_about_many("read-held");
+        let mut screen = test_screen(80, 24);
+        let mut left = asked_rows();
+        for _ in 0..5 {
+            let text = frame_of(&mut screen, &mut f.app);
+            left.retain(|row| !text.contains(row));
+            let is_offered = text.contains("add it");
+            assert!(!is_offered || left.is_empty(), "skipped: {left:?}\n{text}");
+            (0..50).for_each(|_| f.press(KeyCode::Char('j')));
+        }
+        assert!(left.is_empty(), "never shown: {left:?}");
+    }
+
+    #[test]
+    fn what_a_notice_or_a_small_window_takes_away_was_not_read() {
+        let mut f = asking_about_many("read-small");
+        // Large enough for all of it, but nothing is drawn in 79 columns.
+        frame_of(&mut test_screen(79, 60), &mut f.app);
+        let text = frame_of(&mut test_screen(80, 24), &mut f.app);
+        assert!(!text.contains("add it"), "{text}");
+        // One row too low for all of it under the notice.
+        let whole = (24..60).find(|&height| {
+            let mut f = asking_about_many("read-whole");
+            frame_of(&mut test_screen(80, height), &mut f.app).contains("add it")
+        });
+        let whole = whole.expect("a height for all of it");
+        let mut f = asking_about_many("read-notice");
+        f.app.overview = Some(loaded_in("lab").overview);
+        f.app.login_lost = true;
+        let text = frame_of(&mut test_screen(80, whole), &mut f.app);
+        assert!(text.contains("Login needed"), "{text}");
+        assert!(!text.contains("add it"), "{text}");
+    }
+
+    // Shrinks to 80×24 once its size was asked for `asks` times.
+    struct Shrinking {
+        screen: ratatui::backend::TestBackend,
+        asks: Cell<usize>,
+    }
+
+    impl Backend for Shrinking {
+        type Error = std::convert::Infallible;
+
+        fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
+        where
+            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+        {
+            self.screen.draw(content)
+        }
+        fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+            self.screen.hide_cursor()
+        }
+        fn show_cursor(&mut self) -> Result<(), Self::Error> {
+            self.screen.show_cursor()
+        }
+        fn get_cursor_position(&mut self) -> Result<ratatui::layout::Position, Self::Error> {
+            self.screen.get_cursor_position()
+        }
+        fn set_cursor_position<P>(&mut self, position: P) -> Result<(), Self::Error>
+        where
+            P: Into<ratatui::layout::Position>,
+        {
+            self.screen.set_cursor_position(position)
+        }
+        fn clear(&mut self) -> Result<(), Self::Error> {
+            self.screen.clear()
+        }
+        fn clear_region(&mut self, region: ratatui::backend::ClearType) -> Result<(), Self::Error> {
+            self.screen.clear_region(region)
+        }
+        fn size(&self) -> Result<ratatui::layout::Size, Self::Error> {
+            match self.asks.get() {
+                0 => Ok((80, 24).into()),
+                asks => {
+                    self.asks.set(asks - 1);
+                    self.screen.size()
+                }
+            }
+        }
+        fn window_size(&mut self) -> Result<ratatui::backend::WindowSize, Self::Error> {
+            self.screen.window_size()
+        }
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.screen.flush()
+        }
+    }
+
+    #[test]
+    fn a_window_that_shrinks_as_it_is_drawn_does_not_count_the_rows_it_lost() {
+        let mut f = asking_about_many("read-shrink");
+        let mut screen = Terminal::new(Shrinking {
+            screen: ratatui::backend::TestBackend::new(120, 36),
+            asks: Cell::new(usize::MAX),
+        })
+        .unwrap();
+        // Asked by `draw_frame`; the next one, of ratatui, gets the new size.
+        screen.backend().asks.set(1);
+        assert_eq!(draw_frame(&mut screen, &mut f.app), Ok(false));
+        let text = frame_of(&mut test_screen(80, 24), &mut f.app);
+        assert!(!text.contains("add it"), "{text}");
+        wait_secs(&mut f, 5);
+        f.press(KeyCode::Enter);
+        assert!(!is_saving(&f));
+    }
+
+    #[test]
+    fn after_a_long_question_the_box_shows_the_path_and_why_it_was_not_saved() {
+        let mut f = asking_about_many("read-refused");
+        let mut screen = test_screen(80, 24);
+        for _ in 0..30 {
+            frame_of(&mut screen, &mut f.app);
+            f.press(KeyCode::Char('j'));
+        }
+        wait_secs(&mut f, 1);
+        f.press(KeyCode::Enter);
+        assert!(is_saving(&f));
+        let text = frame_of(&mut screen, &mut f.app);
+        assert!(text.contains("File     /c/new.yaml"), "saving: {text}");
+        let why = Some("no room".to_owned());
+        apply_file_added(&mut f.app, Path::new("/c/new.yaml"), Marks::default(), why);
+        let text = frame_of(&mut screen, &mut f.app);
+        assert!(text.contains("File     /c/new.yaml▏"), "refused: {text}");
+        assert!(text.contains("× no room") && !text.contains('▲'), "{text}");
+    }
+
+    #[test]
+    fn a_larger_window_shows_the_rows_above_again() {
+        let mut f = asking_about_many("read-grow");
+        let mut small = test_screen(80, 24);
+        for _ in 0..30 {
+            frame_of(&mut small, &mut f.app);
+            f.press(KeyCode::Char('j'));
+        }
+        let text = frame_of(&mut test_screen(120, 36), &mut f.app);
+        let missing: Vec<_> = asked_rows()
+            .into_iter()
+            .filter(|row| !text.contains(row))
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}\n{text}");
+        assert!(!text.contains("j/k"), "nothing to move: {text}");
     }
 
     #[test]

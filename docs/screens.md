@@ -3610,7 +3610,7 @@ While the file is read, and `◌ Saving…` in the same place while the list is 
 ╰───────────────────────────────────────────────────────── esc cancel ─╯
 ```
 
-When the file names a login program, once, before it is added. At most 5 programs, then `+2 more`; never their arguments or environment:
+When the file names a login program, once, before it is added. Every program is named; never their arguments or environment:
 
 ```text
 ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
@@ -3625,7 +3625,7 @@ When the file names a login program, once, before it is added. At most 5 program
 ╰────────────────────────────────────────── ⏎ add it   esc do not add ─╯
 ```
 
-A `tokenFile` is named in the same question, before the programs, because its content is sent to the server as the login (decision 027; **added 2026-12-31 in an unattended run, user to review**). A link is named by the file it leads to. One that leads to no file reads `a path that leads to no file (not shown, it may be a secret)`. With both lists at most 2 files and 3 programs are named:
+A `tokenFile` is named in the same question, before the programs, because its content is sent to the server as the login (decision 027; **added 2026-12-31 in an unattended run, user to review**). A link is named by the file it leads to. One that leads to no file reads `a path that leads to no file (not shown, it may be a secret)`. With both lists:
 
 ```text
 ╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
@@ -3643,6 +3643,52 @@ A `tokenFile` is named in the same question, before the programs, because its co
 ```
 
 Without a program the last part is only `Add the file only if you trust it.` A path that is too long for its row loses its start.
+
+A question that is higher than the window moves with `j/k` or `↓/↑`, and `Enter` adds nothing before all of it was on the screen (decision 029; **added 2026-12-31, user to review**). At 80×24 with 4 files and 7 programs, first and at the end; the same question fits at 120×36:
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│                                                                      ▲
+│  This file sends what these files hold to its clusters:              █
+│    ~/clusters/keys/file-1                                            █
+│    ~/clusters/keys/file-2                                            █
+│    ~/clusters/keys/file-3                                            █
+│    ~/clusters/keys/file-4                                            █
+│                                                                      █
+│  This file names programs that log in to its clusters:               █
+│    program-1                                                         █
+│    program-2                                                         █
+│    program-3                                                         █
+│    program-4                                                         █
+│    program-5                                                         █
+│    program-6                                                         ║
+│    program-7                                                         ║
+│                                                                      ▼
+╰─────────────────────────────── j/k read to the end   esc do not add ─╯
+```
+
+```text
+╭─ Add a kubeconfig file ──────────────────────────────────────────────╮
+│    ~/clusters/keys/file-2                                            ▲
+│    ~/clusters/keys/file-3                                            ║
+│    ~/clusters/keys/file-4                                            ║
+│                                                                      █
+│  This file names programs that log in to its clusters:               █
+│    program-1                                                         █
+│    program-2                                                         █
+│    program-3                                                         █
+│    program-4                                                         █
+│    program-5                                                         █
+│    program-6                                                         █
+│    program-7                                                         █
+│                                                                      █
+│  k8rs starts one when you switch to a context that needs it, as      █
+│  kubectl does. Add the file only if you trust it.                    █
+│                                                                      ▼
+╰───────────────────────────── j/k scroll   ⏎ add it   esc do not add ─╯
+```
+
+Once the end was on the screen, `⏎ add it` stays when the rows above are looked at again.
 
 - Inside the box every letter is text. A paste goes into the path and never counts as `Enter`. A path longer than its row goes on in the next one; the last 3 rows are shown.
 - `Esc` goes back to the picker, and nothing is written. After adding, the picker stands on the first context of the new file, unless a key was pressed before it was read again.

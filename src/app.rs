@@ -45,7 +45,7 @@ mod scale;
 mod search;
 mod shell;
 mod yaml;
-pub use add_file::{AddFile, AddStage, apply_file_added, apply_looked, saw_question};
+pub use add_file::{AddFile, AddStage, apply_file_added, apply_looked, fit_question, saw_question};
 use add_file::{add_file_key, paste_path};
 use confirm::{
     Act, clear_status, confirm_key, cordon_key, delete_key, drain_key, run_key, suspend_key,

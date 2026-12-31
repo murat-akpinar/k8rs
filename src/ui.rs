@@ -26,7 +26,7 @@ use std::ops::Range;
 use kube::core::Expression;
 use ratatui::Frame;
 use ratatui::buffer::CellWidth;
-use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Position, Rect, Size};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -166,12 +166,8 @@ pub fn fits(width: u16, height: u16) -> bool {
     width >= MIN_WIDTH && height >= MIN_HEIGHT
 }
 
-pub fn draw(frame: &mut Frame, app: &App) {
-    let area = frame.area();
-    if !fits(area.width, area.height) {
-        return too_small(frame, area, app);
-    }
-    let [header, tabs, top_rule, body, bottom_rule, dollar, keys] = Layout::vertical([
+fn frame_areas(area: Rect) -> [Rect; 7] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -180,7 +176,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Constraint::Length(1),
         Constraint::Length(1),
     ])
-    .areas(area);
+    .areas(area)
+}
+
+// Of the question before a file is added: its rows, and how many of them a window of `size` shows.
+pub fn question_rows(app: &App, size: Size) -> Option<(usize, usize)> {
+    let [_, _, _, body, ..] = frame_areas(Rect::from((Position::ORIGIN, size)));
+    let (_, [_, body]) = stale_notice_areas(body, app);
+    add_file::question_rows(app, body)
+}
+
+pub fn draw(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    if !fits(area.width, area.height) {
+        return too_small(frame, area, app);
+    }
+    let [header, tabs, top_rule, body, bottom_rule, dollar, keys] = frame_areas(area);
     let t = &app.theme;
     draw_header(frame, header, app, t);
     draw_tabs(frame, tabs, app);
@@ -225,8 +236,8 @@ fn draw_dialog(frame: &mut Frame, body: Rect, app: &App) {
     }
 }
 
-// Returns the body that is left under the notice line, if there is one.
-fn draw_stale_notice(frame: &mut Frame, body: Rect, app: &App) -> Rect {
+// The notice lines, with their place and the body that is left under them.
+fn stale_notice_areas(body: Rect, app: &App) -> (Vec<Line<'static>>, [Rect; 2]) {
     let room = usize::from(body.width).saturating_sub(2);
     let login = login_notice(app);
     let notice = if login.is_empty() {
@@ -239,7 +250,12 @@ fn draw_stale_notice(frame: &mut Frame, body: Rect, app: &App) -> Rect {
         .map(|text| Line::styled(format!(" {}", fit_text(text, room)), app.theme.error))
         .collect();
     let rows = Constraint::Length(height(&lines));
-    let [above, rest] = Layout::vertical([rows, Constraint::Min(0)]).areas(body);
+    let areas = Layout::vertical([rows, Constraint::Min(0)]).areas(body);
+    (lines, areas)
+}
+
+fn draw_stale_notice(frame: &mut Frame, body: Rect, app: &App) -> Rect {
+    let (lines, [above, rest]) = stale_notice_areas(body, app);
     frame.render_widget(Paragraph::new(lines), inset(above));
     rest
 }
@@ -10253,7 +10269,7 @@ mod tests {
     }
 
     #[test]
-    fn the_question_names_what_logs_in_and_says_when_it_is_not_all() {
+    fn the_question_names_all_that_logs_in() {
         use crate::app::AddStage;
         let of = |programs: &[&str], files: &[&str]| {
             let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect();
@@ -10280,13 +10296,8 @@ mod tests {
         );
 
         let many = ["aws", "b", "c", "d", "e", "f", "g"];
-        let more = "│    +2 more                                                           │";
-        let last = "│    e                                                                 │";
-        at_both_sizes(
-            &of(&many, &[]),
-            &[programs, aws, last, more, trust, border],
-            keys,
-        );
+        let last = "│    g                                                                 │";
+        at_both_sizes(&of(&many, &[]), &[programs, aws, last, trust, border], keys);
 
         let only = "│  Add the file only if you trust it.                                  │";
         let key = "│    ~/.ssh/id_rsa                                                     │";
@@ -10294,13 +10305,9 @@ mod tests {
         at_both_sizes(&token, &[files, key, only, border], keys);
         assert!(!screen(80, 24, &token).join("\n").contains("programs"));
 
-        // All of it fits at 80×24.
+        let both = of(&many[..3], &["~/.ssh/id_rsa", "/b"]);
         let third = "│    c                                                                 │";
-        let rest = "│    +4 more                                                           │";
-        let both = of(&many, &["~/.ssh/id_rsa", "/b", "/c", "/d"]);
-        let lines = [
-            files, key, more, programs, aws, third, rest, start, trust, border,
-        ];
+        let lines = [files, key, programs, aws, third, start, trust, border];
         at_both_sizes(&both, &lines, keys);
     }
 

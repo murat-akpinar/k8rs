@@ -374,6 +374,7 @@
 - Read the kubeconfig again with r after a token that is refused later
 - Refuse a certificate, key or token file that holds up a connection
 - Keep the lines of the block for a context that is gone
+- Name every login of an added file and ask for its end to be read
 
 ### Maintenance
 

@@ -8,7 +8,7 @@ use super::contexts::noted;
 use super::guard::{BORDERS, CURSOR, TEXT_ROOM, TYPED_ROWS, WIDTH, last_rows};
 use super::problems::wrap;
 use super::undo::fit_start;
-use super::{height, popup_block};
+use super::{draw_scrollbar, height, popup_block};
 use crate::app::{AddFile, AddStage, App};
 use crate::k8s::{Logins, hides_something};
 use crate::theme::Theme;
@@ -21,16 +21,16 @@ const PROGRAMS: &str = "This file names programs that log in to its clusters:";
 const STARTS: &str =
     "k8rs starts one when you switch to a context that needs it, as kubectl does. ";
 const TRUST: &str = "Add the file only if you trust it.";
-// How many are named; with both lists fewer, so all of the question fits at 80×24.
-const MOST: usize = 5;
-const MOST_PROGRAMS_OF_BOTH: usize = 3;
-const MOST_FILES_OF_BOTH: usize = 2;
 const ITEM_INDENT: usize = 2;
 
 pub fn hints(add: &AddFile) -> Vec<&'static str> {
     match add.stage {
         AddStage::Typing | AddStage::Refused(_) => vec!["⏎ add", "esc cancel"],
         AddStage::Reading(_) => vec!["esc cancel"],
+        AddStage::Programs(..) if !add.is_read() => vec!["j/k read to the end", "esc do not add"],
+        AddStage::Programs(..) if add.is_too_long() => {
+            vec!["j/k scroll", "⏎ add it", "esc do not add"]
+        }
         AddStage::Programs(..) => vec!["⏎ add it", "esc do not add"],
         AddStage::Saving(_) => Vec::new(),
     }
@@ -73,16 +73,13 @@ fn parted(parts: impl IntoIterator<Item = Vec<Line<'static>>>) -> Vec<Line<'stat
     parts.chain([Line::default()]).collect()
 }
 
-fn list(title: &str, items: &[String], most: usize, t: &Theme) -> Vec<Line<'static>> {
+fn list(title: &str, items: &[String], t: &Theme) -> Vec<Line<'static>> {
     if items.is_empty() {
         return Vec::new();
     }
     let indent = " ".repeat(ITEM_INDENT);
-    let named = items.iter().take(most);
-    let named = named.map(|item| fit_start(item, TEXT_ROOM - ITEM_INDENT));
-    let more = items.len().saturating_sub(most);
-    let more = (more > 0).then(|| format!("+{more} more"));
-    let rows = named.chain(more);
+    let rows = items.iter();
+    let rows = rows.map(|item| fit_start(item, TEXT_ROOM - ITEM_INDENT));
     let rows = rows.map(|row| Line::styled(format!("  {indent}{row}"), t.text));
     paragraph(title, t.text).into_iter().chain(rows).collect()
 }
@@ -92,16 +89,22 @@ fn question_lines(logins: &Logins, t: &Theme) -> Vec<Line<'static>> {
         programs,
         token_files,
     } = logins;
-    let (files_most, programs_most) = match programs.is_empty() || token_files.is_empty() {
-        true => (MOST, MOST),
-        false => (MOST_FILES_OF_BOTH, MOST_PROGRAMS_OF_BOTH),
-    };
     let starts = if programs.is_empty() { "" } else { STARTS };
     parted([
-        list(TOKEN_FILES, token_files, files_most, t),
-        list(PROGRAMS, programs, programs_most, t),
+        list(TOKEN_FILES, token_files, t),
+        list(PROGRAMS, programs, t),
         paragraph(&format!("{starts}{TRUST}"), t.text),
     ])
+}
+
+// The rows of the question, and how many of them `body` has room for.
+pub fn question_rows(app: &App, body: Rect) -> Option<(usize, usize)> {
+    let add = app.add_file.as_ref()?;
+    let AddStage::Programs(_, logins) = &add.stage else {
+        return None;
+    };
+    let total = question_lines(logins, &app.theme).len();
+    Some((total, usize::from(body.height.saturating_sub(BORDERS))))
 }
 
 pub fn draw_add_file(frame: &mut Frame, body: Rect, app: &App, add: &AddFile) {
@@ -122,5 +125,11 @@ pub fn draw_add_file(frame: &mut Frame, body: Rect, app: &App, add: &AddFile) {
     );
     frame.render_widget(Clear, area);
     let block = popup_block("Add a kubeconfig file", &keys, t);
-    frame.render_widget(Paragraph::new(lines).style(t.popup).block(block), area);
+    let total = lines.len();
+    let shown: Vec<_> = lines.into_iter().skip(add.top()).collect();
+    frame.render_widget(Paragraph::new(shown).style(t.popup).block(block), area);
+    if add.is_too_long() {
+        let tops = total.saturating_sub(usize::from(area.height - BORDERS)) + 1;
+        draw_scrollbar(frame, area, add.top(), tops, t);
+    }
 }
