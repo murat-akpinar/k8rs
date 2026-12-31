@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Maintenance
+
+- Build a ready Linux binary for each release
+
 ## 2.0.0 — 2026-12-31
 
 ### Documentation

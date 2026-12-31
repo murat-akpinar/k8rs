@@ -5149,3 +5149,11 @@ For both helper boxes:
   - Acceptance: `normal_states` has a Service and an Ingress path without pods, a pod that was just made, one that starts, one that is being deleted, and a claim that no pod uses
   - Acceptance: a young pod with a problem, a restart, or older than 5 minutes keeps `×`
   - Commit title: `fix: do not show three normal states as errors`
+
+## After v2.0.0
+
+- [ ] A ready Linux binary on the GitHub release
+  - Why: `cargo install` compiles about 300 crates on every computer (user, 2027-01-01); decision 033
+  - `.github/workflows/release-binary.yml`: static, x86_64, with a SHA-256; started by hand for v2.0.0
+  - Acceptance: the file downloaded from the release passes its SHA-256, starts on this computer and draws the TUI; both READMEs and the release text say how to install it
+  - Commit titles: `chore: build a ready Linux binary for each release`, then `docs: say how to install the ready binary`
