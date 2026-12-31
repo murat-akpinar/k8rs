@@ -4966,23 +4966,29 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - `✓` only for types known to be good; an unknown one gets a neutral mark and its message. To `docs/screens.md`
   - Acceptance (live): a pod with a readiness gate of an own type, set to `True`, has the neutral mark
 
-The next six wait for the user: they are questions of "The owner's decisions" in the document. The answer is written here before the code.
+The next six were questions of "The owner's decisions" in the document. Decided 2026-12-31: the user had an agent on Fable answer them and left the decision to Claude, who took yes for all with the changes below.
 
-- [ ] Decide: a drain waits and tries again when a budget is full (finding 14, decision 3)
-  - Changes the end of the two warnings of the plan too: "The drain will probably stop there" and "The drain stops if a new pod is not ready yet". Put the first one before the names as well: with four long names a small terminal cuts it off
-  - Recommended: after a 429 read the budget until it has room, then dry-run and send; at most 5 minutes for a pod, `Esc` stops. A new decision file that supersedes one sentence of 014
-  - Needs a kind cluster with two or more nodes to try; ask before making one
+- [ ] Eight texts that are not quite true (finding 17, decision 7)
+  - As in the table of the document, except: owner `none · nothing replaces it`; a policy says `not limited by this policy` and `this policy allows nothing`; Waste says first that a workload scaled to 0 on purpose is no problem
+  - Not changed: `it was killed; the code does not say by whom` is true, and naming the probe there would be a guess
+- [ ] A pod that only started slowly is no problem (finding 13, decision 2)
+  - For a pod that is Ready now: a readiness event whose last time is within 5 minutes after the newest start of a container does not count, nor does a startup event. Liveness events always count: else a container that is killed again and again would be hidden
+  - A pod that is Ready now is told in the past: `probe failed 8x in the last hour · ready now`
+- [ ] A warning event is shown whole in describe (finding 16, decision 6)
+  - The message of a Warning that does not fit its row goes on lines of its own under the row, in the full width; the store keeps its first line, up to 400 characters
+  - `line_count` and `describe_lines` must stay equal; first `docs/screens.md`
+- [ ] A workload that cannot create its pods has a row in Problems (finding 12, decision 1)
+  - A second watch, `type=Warning,reason=FailedCreate`, in the namespace of the other one: the store keeps the newest 1000 events, so a wider selector would push out those that the rules read. A new decision file
+  - The row goes when a pod of the same owner is newer than the event, or when the event was not renewed for 20 minutes (check the longest pause of the controllers first). The message can quote a spec, so it is hidden and bounded as the others
   - security-reviewer
-- [ ] Decide: a pod that only started slowly is no problem (finding 13, decision 2)
-  - Recommended: probe failures of the first 5 minutes of a container do not count, and a pod that is Ready now is told as `probe failed 8x in the last hour · ready now`
-- [ ] Decide: a workload that cannot create its pods has a row in Problems (finding 12, decision 1)
-  - Recommended: from the `FailedCreate` warning events of ReplicaSets, StatefulSets, DaemonSets and Jobs
-- [ ] Decide: a drain waits as long as the pod may take to stop (finding 15, decision 4)
-  - Recommended: the grace period of the pod plus 30 s, at least 120 s
-- [ ] Decide: a warning event is shown whole in describe (finding 16, decision 6)
-  - Recommended: wrap it, as conditions are wrapped
-- [ ] Decide: nine texts that are not quite true (finding 17, decision 7)
-  - Recommended: all nine, as in the table of the document
+- [ ] A drain waits as long as the pod may take to stop (finding 15, decision 4)
+  - The grace period of the pod that is being deleted plus 30 s, at least 120 s and at most 15 minutes. After it a pod that is still stopping is a warning, not `Timed out`. The dialog shows the limit that was used
+- [ ] A drain waits and tries again when a budget is full (finding 14, decision 3)
+  - Only after a 429 whose cause is a budget that can be read. Read the budget every 5 s until it has room, then dry-run and send once; at most 5 minutes and 3 more tries for a pod. `Esc` ends the wait at once. The audit log has every try
+  - No wait for a budget that can never have room (all its pods are healthy and none may leave): the plan says that the drain will stop there
+  - Changes the end of the two warnings of the plan too: "The drain will probably stop there" and "The drain stops if a new pod is not ready yet". Put the first one before the names as well: with four long names a small terminal cuts it off
+  - A new decision file that supersedes one sentence of 014. Tried on a kind cluster of its own with two nodes, `k8rs-drain`, deleted by name afterwards (the user left this to Claude, 2026-12-31)
+  - security-reviewer
 
 - [ ] The last control again
   - The same test as on 2026-12-31 (user): an operator agent uses the app on `kind-k8rs`, an API expert agent reads the code, and a manager agent on Fable checks both and writes the result
