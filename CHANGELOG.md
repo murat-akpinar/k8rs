@@ -403,6 +403,7 @@
 - Read the kubeconfig again with r on a failed first load
 - Tell a user of one namespace how to name it in the kubeconfig
 - Ask the cluster on the screen in every line to check with
+- Keep a pasted login command from running a context name
 
 ### Maintenance
 

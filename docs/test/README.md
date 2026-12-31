@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | The command under `Login needed` cannot run a name when it is pasted | [2026-12-31-login-command.md](2026-12-31-login-command.md) |
 | 2026-12-31 | `Check it yourself` asks the cluster on the screen | [2026-12-31-check-this-cluster.md](2026-12-31-check-this-cluster.md) |
 | 2026-12-31 | A user of one namespace whose context does not name it is told what helps | [2026-12-31-namespace-not-named.md](2026-12-31-namespace-not-named.md) |
 | 2026-12-31 | `r` on a failed first load reads the kubeconfig again | [2026-12-31-r-reads-kubeconfig.md](2026-12-31-r-reads-kubeconfig.md) |

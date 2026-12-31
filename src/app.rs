@@ -96,7 +96,7 @@ pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops
 use jump::jump_key;
 pub use jump::{Jump, places};
 use login::login_again;
-pub use login::{can_log_in, is_token_refused, login_notice, login_text, lose_login};
+pub use login::{LOGIN_WAIT, can_log_in, is_token_refused, login_notice, login_rows, lose_login};
 pub use logs::{
     EndReason, LogEvent, LogRequest, LogState, LogView, SourceState, apply_log, can_reread,
     end_reason, has_run_by, log_rows, offers_previous, offers_window, pod_object, shown_run,

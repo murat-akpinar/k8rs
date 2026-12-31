@@ -35,8 +35,8 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, aim, asked_forward, denied_nodes, entry, hard_wrap, has_unreadable,
-    is_protected, login_notice, login_text, match_ranges, namespace_command, number,
+    App, LOGIN_WAIT, Subject, TABS, Tab, aim, asked_forward, denied_nodes, entry, hard_wrap,
+    has_unreadable, is_protected, login_notice, match_ranges, namespace_command, number,
     offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
     offers_restart, offers_run_now, offers_scale, offers_shell, offers_suspend, offers_undo,
     pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
@@ -51,6 +51,7 @@ use analysis::draw_analysis;
 use confirm::{draw_confirm, draw_status};
 use contexts::draw_contexts;
 use describe::draw_describe;
+pub(crate) use failure::command_rows;
 use failure::{draw_failure, draw_fallback, fallback_lines, stale_notice, state};
 use guard::draw_name_prompt;
 use help::draw_help;
@@ -64,7 +65,7 @@ use problems::draw_problems;
 pub use problems::wrap;
 use resources::draw_resources;
 use scale::draw_scale;
-use undo::cells;
+use undo::{cells, fit_end};
 pub use undo::{fit_place, fit_start};
 use yaml::draw_yaml;
 
@@ -278,7 +279,7 @@ fn stale_notice_areas(body: Rect, app: &App) -> (Vec<Line<'static>>, [Rect; 2]) 
     };
     let lines: Vec<Line> = notice
         .iter()
-        .map(|text| Line::styled(format!(" {}", fit_text(text, room)), app.theme.error))
+        .map(|text| Line::styled(format!(" {}", fit_end(text, room)), app.theme.error))
         .collect();
     let rows = Constraint::Length(height(&lines));
     let areas = Layout::vertical([rows, Constraint::Min(0)]).areas(body);
@@ -1011,9 +1012,9 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text = if app.login_wait {
-        login_text(app)
+        LOGIN_WAIT
     } else {
-        "This tab fills in once k8rs connects to the cluster.".into()
+        "This tab fills in once k8rs connects to the cluster."
     };
     let text = Paragraph::new(text)
         .style(t.muted)
@@ -2178,8 +2179,9 @@ mod tests {
             let lines = screen(width, height, &app);
             assert!(lines[0].ends_with("× login expired "), "{}", lines[0]);
             let text = lines.join("\n");
-            assert!(text.contains("Login needed. Run \"kubectl get ns --context dev\" in"));
-            assert!(text.contains("then press r."), "{text}");
+            assert!(text.contains("Login needed. Run this"), "{text}");
+            assert!(text.contains("then press r: "), "{text}");
+            assert!(text.contains(" kubectl get ns --context dev "), "{text}");
             assert!(!text.contains("Retrying"));
         }
         app.login_wait = true;
@@ -2190,7 +2192,7 @@ mod tests {
         live.width = 80;
         both_show(
             &live,
-            &["Login needed. Run", "then press r.", "× login expired"],
+            &["Login needed. Run", "then press r:", "× login expired"],
         );
     }
 
@@ -9237,23 +9239,54 @@ mod tests {
         assert!(text.contains("NAMESPACE "), "{text}");
     }
 
-    // Every place where a row can end, pasted into a shell where `pwned` is a command: the bare rows,
-    // and with the padding and the frame of the screen.
+    // Each text pasted into a shell where `pwned` is a command.
+    fn assert_runs_no_name(texts: &[String]) {
+        // To its own descriptor, or `$(pwned)` would swallow what it says.
+        let mut script =
+            String::from("exec 3>&1; kubectl() { :; }; pwned() { echo PWNED \"$at\" >&3; }\n");
+        for (at, text) in texts.iter().enumerate() {
+            let quoted = text.replace('\'', r"'\''");
+            script.push_str(&format!("at={at}; ( eval '{quoted}' ) 2>/dev/null\n"));
+        }
+        script.push_str("at=; echo done; pwned\n");
+        // By stdin: one argument has a limit of 128 KiB.
+        let mut sh = std::process::Command::new("sh")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = sh.stdin.take().unwrap();
+        let feed = std::thread::spawn(move || {
+            std::io::Write::write_all(&mut stdin, script.as_bytes()).unwrap();
+        });
+        let out = String::from_utf8(sh.wait_with_output().unwrap().stdout).unwrap();
+        feed.join().unwrap();
+        let ran = out
+            .lines()
+            .find_map(|l| l.strip_prefix("PWNED ")?.parse().ok());
+        let ran = ran.map(|at: usize| &texts[at]);
+        assert!(ran.is_none(), "a paste ran the name:\n{}", ran.unwrap());
+        assert_eq!(out, "done\nPWNED \n");
+    }
+
+    const NAME_ENDS: [&str; 6] = [
+        "';pwned;'",
+        "pwned",
+        " pwned",
+        "\\';pwned;'",
+        "界界界界界界界界界界';pwned;'",
+        "$(pwned)",
+    ];
+
+    // Every place where a row can end: the bare rows, and with the padding and the frame of the screen.
     #[test]
     fn a_command_that_goes_on_in_the_next_row_never_runs_a_name() {
-        use super::failure::command_rows;
+        let mut texts = Vec::new();
         for (room, n) in [60, 76]
             .iter()
             .flat_map(|&r| (0..2 * r).map(move |n| (r, n)))
         {
-            let mut script = String::from("kubectl() { :; }; pwned() { echo PWNED; }\n");
-            for end in [
-                "';pwned;'",
-                "pwned",
-                " pwned",
-                "\\';pwned;'",
-                "界界界界界界界界界界';pwned;'",
-            ] {
+            for end in NAME_ENDS {
                 let letter = if n % 2 == 0 { "c" } else { "界" };
                 let flags =
                     ShellCommand::from(" --context").word(&format!("{}{end}", letter.repeat(n)));
@@ -9265,22 +9298,76 @@ mod tests {
                     let row = |r| format!("{edge} {r:room$} {edge}");
                     rows.iter().map(row).collect()
                 };
-                for text in [
+                texts.extend([
                     rows.join("\n"),
                     framed("").join("\n"),
                     framed("│").join("\n"),
-                ] {
-                    let quoted = text.replace('\'', r"'\''");
-                    script.push_str(&format!("( eval '{quoted}' ) 2>/dev/null\n"));
-                }
+                ]);
             }
-            script.push_str("echo done; pwned\n");
-            let run = std::process::Command::new("sh")
-                .args(["-c", &script])
-                .output();
-            let out = String::from_utf8(run.unwrap().stdout).unwrap();
-            assert_eq!(out, "done\nPWNED\n", "a paste ran the name");
         }
+        assert_runs_no_name(&texts);
+    }
+
+    // The rows from the sentence to the end of its command, as they stand on the screen.
+    fn login_rows(width: u16, height: u16, app: &App) -> Vec<String> {
+        let rows = screen(width, height, app);
+        let from = rows.iter().position(|r| r.contains("Login needed."));
+        let from = from.unwrap_or_else(|| panic!("{rows:#?}"));
+        let is_over = |r: &String| {
+            let text = r.trim_matches([' ', '│']);
+            text.is_empty() || text.starts_with('╭')
+        };
+        rows.into_iter()
+            .skip(from)
+            .take_while(|r| !is_over(r))
+            .collect()
+    }
+
+    // All of the text, and the command alone.
+    fn assert_login_runs_no_name(width: u16, height: u16, app: fn() -> App) {
+        let mut texts = Vec::new();
+        let mut paste = |app: &App| {
+            let text = login_rows(width, height, app).join("\n");
+            let command = text.find("kubectl").expect("a command");
+            texts.push(text[command..].to_owned());
+            texts.push(text);
+        };
+        let lens = 0..usize::from(width) + 30;
+        for (n, end) in lens.flat_map(|n| NAME_ENDS.map(|end| (n, end))) {
+            let letter = ["c", "界", "e\u{301}"][n % 3];
+            let name = format!("{}{end}", letter.repeat(n));
+            let mut app = app();
+            app.width = width;
+            app.context = name.clone();
+            paste(&app);
+            // An added file: its path may be as bad as the name.
+            app.raw_context = " pwned;pwned".into();
+            app.kubeconfig = Some(format!("/srv/{name}").into());
+            paste(&app);
+        }
+        assert_runs_no_name(&texts);
+    }
+
+    fn lost_login() -> App {
+        let mut app = connected();
+        app.login_lost = true;
+        app
+    }
+
+    // Three tests, so that they run side by side. The block is as wide at both sizes.
+    #[test]
+    fn the_notice_of_a_lost_login_never_runs_a_name_at_80x24() {
+        assert_login_runs_no_name(80, 24, lost_login);
+    }
+
+    #[test]
+    fn the_notice_of_a_lost_login_never_runs_a_name_at_120x36() {
+        assert_login_runs_no_name(120, 36, lost_login);
+    }
+
+    #[test]
+    fn the_block_of_a_login_that_failed_never_runs_a_name() {
+        assert_login_runs_no_name(80, 24, || failed(ApiFailure::LoginNeeded, "x"));
     }
 
     // Two views that wrap text themselves: they must not break such a row again.
@@ -9303,7 +9390,6 @@ mod tests {
 
     #[test]
     fn the_rows_of_a_long_command_start_with_a_flag_or_a_fixed_word() {
-        use super::failure::command_rows;
         let command = |name: &str| {
             let flags = ShellCommand::from(" --context").word(name);
             ShellCommand::from("kubectl auth can-i list pods -A").to_cluster(&flags)

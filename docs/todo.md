@@ -5008,7 +5008,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] `Check it yourself` asks the cluster on the screen
   - Finding 13. Decided 2026-12-31 (left to Claude by the user): these lines carry `--kubeconfig` and `--context` when the `$` line does; `Next step to learn` stays as it is. A new decision that adds to 026
   - Acceptance (live): an added file with a limited user; the pasted line answers `no`
-- [ ] The command in `Login needed. Run "…"` cannot run a name when it is pasted
+- [x] The command in `Login needed. Run "…"` cannot run a name when it is pasted
   - Found by the security review of the box above: `login_text` (`src/app/login.rs`) wraps its command as prose, so a context name with `'` can be broken inside its escape and the rest of it runs in the shell. Use `command_rows`; the look of the notice goes to `docs/screens.md`
   - Acceptance: the shell test of `command_rows` over this text too, at 80×24 and 120×36
 - [ ] `l` opens the log of the app that crashes, not of its running sidecar

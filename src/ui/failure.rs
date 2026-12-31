@@ -8,7 +8,7 @@ use super::undo::{cells, fit_end};
 use super::{fit_text, titled_block};
 use crate::app::{
     App, RETRY_SECONDS, ReportState, Tab, aim, can_log_in, denied_nodes, hard_wrap, has_unreadable,
-    kind_state, login_text, namespace_command, report_state, stale_failure,
+    kind_state, login_rows, namespace_command, report_state, stale_failure,
 };
 use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded, ShellCommand};
@@ -99,7 +99,7 @@ fn unreachable_lines(server: &str, context: &str) -> Vec<String> {
 // A command in as many rows as it needs, safe to paste as they are: no row starts with a name, and a
 // name that is broken stays in quotes. One with an escape is cut instead, and the command ends there:
 // broken inside it, the rest of the name would stand outside the quotes and run.
-pub(super) fn command_rows(lead: &str, command: &ShellCommand, room: usize) -> Vec<String> {
+pub(crate) fn command_rows(lead: &str, command: &ShellCommand, room: usize) -> Vec<String> {
     let whole = format!("{lead}{command}");
     if cells(&whole) <= room {
         return vec![whole];
@@ -200,7 +200,7 @@ fn content(app: &App, failure: &Failure, room: usize) -> (&'static str, Vec<Stri
         ApiFailure::LoginExpired | ApiFailure::LoginRefused => {
             ("Your login has expired", login_expired_lines(app, room))
         }
-        ApiFailure::LoginNeeded => (NO_LOGIN, vec![login_text(app)]),
+        ApiFailure::LoginNeeded => (NO_LOGIN, login_rows(app, room)),
         ApiFailure::DeniedIn(namespace) => (
             "You may not list pods here (403 Forbidden)",
             denied_in_lines(app, namespace, room),

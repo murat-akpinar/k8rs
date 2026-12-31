@@ -2,9 +2,12 @@ use super::describe::EventsState;
 use super::{App, aim, list_failures};
 use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, ShellCommand};
+use crate::ui::command_rows;
 
 // The notice has a space on each side, inside the screen's own.
 const NOTICE_MARGIN: u16 = 4;
+pub const LOGIN_WAIT: &str = "Waiting for the login program…";
+const LOGIN_NEEDED: &str = "Login needed. Run this in another terminal, then press r:";
 const TOKEN_REFUSED: &str =
     "Your login has expired. Log in again the way you normally do for this cluster, then press r.";
 
@@ -44,27 +47,30 @@ pub(super) fn login_again(app: &mut App) {
     app.login_request = true;
 }
 
-pub fn login_text(app: &App) -> String {
+// The command has rows of its own, without quotes around it: in a pasted `"…"` a shell runs the
+// `$(…)` of a name.
+pub fn login_rows(app: &App, room: usize) -> Vec<String> {
     if app.login_wait {
-        return "Waiting for the login program…".into();
+        return vec![LOGIN_WAIT.into()];
     }
     // `App.context` is the label, which is a name only without a file.
     let command = match app.kubeconfig {
         Some(_) => aim(app, "kubectl get ns".into()),
         None => ShellCommand::from("kubectl get ns --context").word(&app.context),
     };
-    format!("Login needed. Run \"{command}\" in another terminal, then press r.")
+    let mut rows = vec![LOGIN_NEEDED.into()];
+    rows.extend(command_rows("", &command, room));
+    rows
 }
 
-// The rows above the tab's body; never cut, because the end says what to press.
+// The rows above the tab's body; never cut, because all of it says what to do.
 pub fn login_notice(app: &App) -> Vec<String> {
-    let text = match app.overview {
-        Some(_) if app.login_lost || app.login_wait => login_text(app),
-        _ if is_token_refused(app) => TOKEN_REFUSED.into(),
-        _ => return Vec::new(),
-    };
     let room = usize::from(app.width.saturating_sub(NOTICE_MARGIN));
-    wrap(&text, "", "", room)
+    match app.overview {
+        Some(_) if app.login_lost || app.login_wait => login_rows(app, room),
+        _ if is_token_refused(app) => wrap(TOKEN_REFUSED, "", "", room),
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -167,16 +173,17 @@ mod tests {
     #[test]
     fn the_notice_is_never_cut_and_takes_its_rows_from_a_view() {
         let mut a = ran_out();
-        let text =
-            "Login needed. Run \"kubectl get ns --context dev\" in another terminal, then press r.";
-        assert_eq!(login_notice(&a), [text]);
-        a.width = 80;
-        let narrow = login_notice(&a);
-        assert_eq!(narrow.len(), 2);
-        assert!(narrow[1].ends_with("press r."), "{narrow:?}");
+        for width in [120, 80] {
+            a.width = width;
+            let command = "kubectl get ns --context dev";
+            assert_eq!(login_notice(&a), [LOGIN_NEEDED, command]);
+        }
+        a.context = "c".repeat(100);
+        let long = login_notice(&a);
+        assert!(long.len() == 3 && long[2].ends_with("c'"), "{long:?}");
         let with = log_rows(&a);
         a.login_lost = false;
-        assert_eq!(log_rows(&a), with + 2);
+        assert_eq!(log_rows(&a), with + 3);
     }
 
     #[test]
@@ -263,7 +270,7 @@ mod tests {
     fn a_context_name_is_quoted_for_the_shell() {
         let mut a = ran_out();
         a.context = "a; rm b".into();
-        assert!(login_text(&a).contains("--context 'a; rm b'\" in"));
+        assert!(login_rows(&a, 80)[1].ends_with("--context 'a; rm b'"));
     }
 
     #[test]
@@ -275,9 +282,8 @@ mod tests {
         };
         (a.context, a.raw_context, a.kubeconfig) = (id.label(), id.name, id.file);
         assert_eq!(
-            login_text(&a),
-            "Login needed. Run \"kubectl --kubeconfig '/srv/a b/izmir.yaml' --context 'a; rm b' \
-             get ns\" in another terminal, then press r."
+            login_rows(&a, 80)[1..],
+            ["kubectl --kubeconfig '/srv/a b/izmir.yaml' --context 'a; rm b' get ns"]
         );
     }
 
