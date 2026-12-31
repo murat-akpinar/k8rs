@@ -59,7 +59,19 @@ Arayüzün dili İngilizcedir.
 | ![Resources: her tür için bir tablo](img/screenshots/resources.png) | ![Değişiklik: önce sorar, dry-run ile dener](img/screenshots/restart.png) |
 
 ## Kurulum
-Kararlı bir Rust araç zinciri gerekir (edition 2024).
+Linux x86_64 için hazır dosyayı indirin; hiçbir şey derlenmez:
+
+```sh
+curl -fLO https://github.com/murat-akpinar/k8rs/releases/latest/download/k8rs-x86_64-unknown-linux-musl.tar.gz
+curl -fLO https://github.com/murat-akpinar/k8rs/releases/latest/download/k8rs-x86_64-unknown-linux-musl.tar.gz.sha256
+sha256sum -c k8rs-x86_64-unknown-linux-musl.tar.gz.sha256
+tar -xzf k8rs-x86_64-unknown-linux-musl.tar.gz
+install -Dm755 k8rs-x86_64-unknown-linux-musl/k8rs ~/.local/bin/k8rs
+```
+
+`sha256sum` çıktısı `OK` demeli ve `~/.local/bin` `PATH`'inizde olmalı.
+
+Ya da derleyin; birkaç dakika sürer ve kararlı bir Rust araç zinciri gerekir (edition 2024):
 
 ```sh
 cargo install k8rs --locked

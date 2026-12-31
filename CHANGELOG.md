@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Documentation
+
+- Say how to install the ready binary
+
 ### Maintenance
 
 - Build a ready Linux binary for each release

@@ -5152,7 +5152,7 @@ For both helper boxes:
 
 ## After v2.0.0
 
-- [ ] A ready Linux binary on the GitHub release
+- [x] A ready Linux binary on the GitHub release
   - Why: `cargo install` compiles about 300 crates on every computer (user, 2027-01-01); decision 033
   - `.github/workflows/release-binary.yml`: static, x86_64, with a SHA-256; started by hand for v2.0.0
   - Acceptance: the file downloaded from the release passes its SHA-256, starts on this computer and draws the TUI; both READMEs and the release text say how to install it

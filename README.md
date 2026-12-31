@@ -57,7 +57,19 @@ while you use it.
 | ![Resources: a table per kind](img/screenshots/resources.png) | ![A change: asked first, tried with a dry-run](img/screenshots/restart.png) |
 
 ## Install
-Needs a stable Rust toolchain (edition 2024).
+On Linux x86_64, download the ready binary; nothing is compiled:
+
+```sh
+curl -fLO https://github.com/murat-akpinar/k8rs/releases/latest/download/k8rs-x86_64-unknown-linux-musl.tar.gz
+curl -fLO https://github.com/murat-akpinar/k8rs/releases/latest/download/k8rs-x86_64-unknown-linux-musl.tar.gz.sha256
+sha256sum -c k8rs-x86_64-unknown-linux-musl.tar.gz.sha256
+tar -xzf k8rs-x86_64-unknown-linux-musl.tar.gz
+install -Dm755 k8rs-x86_64-unknown-linux-musl/k8rs ~/.local/bin/k8rs
+```
+
+`sha256sum` must say `OK`, and `~/.local/bin` must be in your `PATH`.
+
+Or compile it, which takes a few minutes and needs a stable Rust toolchain (edition 2024):
 
 ```sh
 cargo install k8rs --locked
