@@ -4883,7 +4883,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Taken with an `XDG_CONFIG_HOME` of their own; no real path of this computer is on them
   - Acceptance: taken again as `docs/MAP.md` says (`kind-k8rs`, 112×32, a new name for the animation); both READMEs link to them
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
   - Also for this phase:
     - k8rs keeps no content of a kubeconfig: after a session that added, used and removed `a.yaml` and `b.yaml`, `grep -rlE 'certificate-authority-data|client-certificate-data|client-key-data|token:' "$d/cfg" "$d/state"` prints nothing
@@ -4894,3 +4894,10 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - every box in `docs/screens.md` for this phase compared with the running app at both sizes
     - `security-reviewer` looks at three things over the whole phase: can an added file open a context by itself, can a path or a name leave its quotes, can a read hang the event loop
   - Both READMEs: Phase 9 is ticked in the roadmap
+  - Checked on 2a37e30 and the changes of the closure commit, 2026-12-31. The findings of the reviews, what was done about each and the answers to the three questions are in `docs/last.md`; what was run is in `docs/test/2026-12-31-phase-9-closure.md`
+    - tests, clippy, format, `cargo deny check`: exit 0. Line coverage 98.64% on 2a37e30, no file under 80%, with the command of the Phase 8 closure
+    - only `src/ops.rs` has `disallowed_methods`; no `Method::` elsewhere; no `TODO`; every marker is in `docs/MAP.md`; no new dependency. The hits of the secret scan are made-up test values and code
+    - `draw_command` takes only a `ShellCommand`, so every `$` line goes through it
+    - every mockup of "added kubeconfig files" compared at both sizes: the same, but for the context row of a write dialog (fixed). `Reading the file…` and `Saving…` were too short on screen to compare
+    - `code-review` over the closure changes with the phase diff as context: no findings. `security-reviewer` over the phase and again over the fixes: all it asked for is fixed, or in "left as it is" of `docs/last.md`
+  - Commit title: `chore: close phase 9`; no tag and no release

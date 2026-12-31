@@ -8,6 +8,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `img/logo.png` → the logo at the top of both READMEs
 - `img/tour-2.gif`, `img/screenshots/` → the animation and the stills of both READMEs, captured from the running TUI against `kind-k8rs` at 112×32 (narrow enough to leave out the kernel version of the computer); give a new animation a new name, browsers keep the old one
 - `docs/test/README.md` → bookmark page of the tests: suites, commands, backup and restore, and one record per tested change
+- `docs/last.md` → what three reviews found before the closure of Phase 9, and what was done about it
 - `tests/closed_terminal.rs` → runs the built binary with a stderr that cannot be written
 - `tests/hand_over.rs` → runs the built binary in a terminal of its own (`script`), gives that terminal to another program (`K8RS_TEST_HAND_OVER`, debug builds only), and checks what a login program gets
 - `tests/start.rs` → runs the built binary and checks what it says when it starts with only added kubeconfig files, with `--context`, and with a kubeconfig from a pipe

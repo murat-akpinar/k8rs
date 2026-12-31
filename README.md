@@ -217,7 +217,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 6: Write operations, shell and port-forward
 - [x] Phase 7: Find and move around (search, sort, label filter)
 - [x] Phase 8: Log time window, copy, CronJob actions
-- [ ] Phase 9: Several kubeconfigs at once
+- [x] Phase 9: Several kubeconfigs at once
 
 The details are in [docs/todo.md](docs/todo.md).
 
