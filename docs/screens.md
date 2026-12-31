@@ -271,7 +271,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
  │  × lab/bad-name                    InvalidImageName · the image name NGINX:::latest is not valid; kubelet says: …  │
  │  × lab/clean-exit                  Completed · it ended without an error (exit code 0)                             │
  │  × lab/crash                       Error · it crashed (exit code 1)                                                │
- │  × lab/init-crash/init             CrashLoopBackOff · it crashed (exit code 1); Kubernetes waits longer before e…  │
+ │  × lab/init-crash/init             Init:CrashLoopBackOff · init container init crashed (exit code 1); the app ha…  │
  │  × lab/killed                      CrashLoopBackOff · it was killed; the code does not say by whom (exit code 13…  │
  │  × lab/oom                         CrashLoopBackOff · it ran out of memory and was stopped (exit code 137); reso…  │
  │  +14 more · 4 Problems lists everything.                                                                           │
@@ -1136,6 +1136,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - `×` is an error, `◷` a warning (waiting or stuck). Rows are sorted errors first, then warnings, then namespace/name.
 - `/container` is shown for init containers and for pods with more than one container.
 - STATUS is the word kubectl shows. The sentence after `·` is plain language and is cut with `…` when the row is too long; the popup has the whole text. A message of the server is kept up to 400 characters; a longer one ends in `…` in the popup too.
+- A row of an init container that keeps the app from starting has kubectl's `Init:` status (`Init:CrashLoopBackOff`, `Init:Error`, `Init:0/2`) and says so: `init container setup crashed (exit code 1); the app has not started`, or `init container setup: the command was not found (exit code 127); the app has not started`. An image or a ConfigMap that is missing keeps its own sentence. The pod's popup leaves out the `setup: ` before such a sentence, because the name is in it. A sidecar that crashes after the app started reads like any other container.
 - The title counts findings. The list is always cluster-wide: `n` (namespace) and `/` (filter) are not offered here, and are left out of the key hints.
 - The `$` line follows the selected row: the first command of its finding (`kubectl logs … --previous`, `kubectl describe pod …`), or `kubectl get pods -A` when the list is empty.
 - A waiting reason the rules have no sentence for (for example `CreateContainerError`) reads `it cannot start (<reason>); kubelet says: <message>`. The message is the kubelet's own text, cut with `…` like any other. Only `ContainerCreating` and `PodInitializing` are left out for the first 10 minutes: those are normal starting up, not a problem. Example row (not in the sample data below):

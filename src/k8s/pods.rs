@@ -130,7 +130,7 @@ pub fn condition_true(conditions: &[PodCondition], kind: &str) -> bool {
 // --- START FEATURE: pod-row ---
 // Mirrors kubectl's printPod (pkg/printers/internalversion/printers.go) so READY, STATUS and
 // RESTARTS match `kubectl get pods`; loop order and which reason wins are kubectl's own.
-fn init_reason(state: &ContainerState, index: usize, total: usize) -> String {
+pub fn init_reason(state: &ContainerState, index: usize, total: usize) -> String {
     let waiting = waiting_reason(state).filter(|r| *r != "PodInitializing");
     match (&state.terminated, waiting) {
         (Some(t), _) => format!("Init:{}", terminated_reason(t)),

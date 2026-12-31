@@ -11,8 +11,8 @@ use k8s_openapi::jiff::{SignedDuration, Timestamp};
 use crate::audit::told_name;
 use crate::follow::HASH_LABEL;
 use crate::k8s::{
-    PRESSURES, ShellCommand, bounded, bounded_message, condition_true, cut_text, message_text,
-    named_command, strip_control,
+    PRESSURES, ShellCommand, bounded, bounded_message, condition_true, cut_text, init_reason,
+    message_text, named_command, strip_control,
 };
 use crate::owner::controller;
 
@@ -97,6 +97,7 @@ const NOT_READY_AFTER: SignedDuration = SignedDuration::from_mins(5);
 // Memory, disk and PID pressure; NetworkUnavailable is not a pressure.
 const PRESSURE_RULES: usize = 3;
 const BACK_OFF_NOTE: &str = "Kubernetes waits longer before each restart";
+pub const INIT_LEAD: &str = "init container ";
 
 // --- START FEATURE: pod-rules ---
 // Every string from the API goes through bounded or cut_text before it reaches a Finding.
@@ -679,9 +680,12 @@ struct Diagnosis {
 }
 
 fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Finding> {
-    let d = exit_diagnosis(pod, cs)
+    let exit = exit_diagnosis(pod, cs);
+    let has_ended = exit.is_some();
+    let d = exit
         .or_else(|| waiting_diagnosis(pod, cs))
         .or_else(|| restart_diagnosis(cs))?;
+    let d = told_as_init(d, pod, cs, has_ended);
     let container = named.then(|| bounded(&cs.name));
     let logs = (!d.describe).then(|| {
         logs_command(
@@ -695,6 +699,34 @@ fn container_finding(pod: &Pod, cs: &ContainerStatus, named: bool) -> Option<Fin
         container,
         ..pod_finding(pod, d, logs)
     })
+}
+
+// The app waits for an init container until the pod is Initialized; a sidecar can still crash later.
+fn told_as_init(d: Diagnosis, pod: &Pod, cs: &ContainerStatus, has_ended: bool) -> Diagnosis {
+    let status = pod.status.as_ref();
+    let all = status.and_then(|s| s.init_container_statuses.as_deref());
+    let index = all.and_then(|all| all.iter().position(|c| c.name == cs.name));
+    let conditions = status.and_then(|s| s.conditions.as_deref());
+    let (Some(index), false) = (
+        index,
+        condition_true(conditions.unwrap_or_default(), "Initialized"),
+    ) else {
+        return d;
+    };
+    let total = all.map_or(0, <[_]>::len);
+    let end = format!("; {BACK_OFF_NOTE}");
+    let told = d.why.strip_suffix(&end).unwrap_or(&d.why);
+    let name = bounded(&cs.name);
+    let named = match told.strip_prefix("it ") {
+        Some(rest) => Some(format!("{name} {rest}")),
+        None => has_ended.then(|| format!("{name}: {told}")),
+    };
+    let why = named.map(|n| format!("{INIT_LEAD}{n}; the app has not started"));
+    Diagnosis {
+        status: init_reason(&cs.state.clone().unwrap_or_default(), index, total),
+        why: why.unwrap_or(d.why),
+        ..d
+    }
 }
 
 fn pod_finding(pod: &Pod, d: Diagnosis, command: Option<ShellCommand>) -> Finding {
@@ -1304,10 +1336,67 @@ mod tests {
     fn init_container_is_named_and_the_waiting_app_container_is_not_reported() {
         let f = one("init-crash");
         assert_eq!(f.container.as_deref(), Some("init"));
-        assert_eq!(f.why, "it crashed (exit code 1)");
+        assert_eq!(
+            f.why,
+            "init container init crashed (exit code 1); the app has not started"
+        );
         assert_eq!(
             f.commands,
             ["kubectl logs init-crash -n lab -c init --previous"]
+        );
+    }
+
+    #[test]
+    fn a_finding_of_an_init_container_has_the_status_of_kubectl_and_says_the_app_waits() {
+        let of = |initialized: &str, restarts: i32, state: serde_json::Value| {
+            let mut v = serde_json::to_value(fixture("init-crash")).unwrap();
+            for c in v["status"]["conditions"].as_array_mut().unwrap() {
+                if c["type"] == "Initialized" {
+                    c["status"] = serde_json::json!(initialized);
+                }
+            }
+            let ended = serde_json::json!({"terminated": {"exitCode": 1, "reason": "Error"}});
+            let init = &mut v["status"]["initContainerStatuses"][0];
+            init["restartCount"] = serde_json::json!(restarts);
+            init["lastState"] = ended;
+            init["state"] = state;
+            let f = findings(&serde_json::from_value(v).unwrap()).remove(0);
+            (f.status, f.why)
+        };
+        let waiting = |reason: &str, message: &str| serde_json::json!({"waiting": {"reason": reason, "message": message}});
+        let crashed = "init container init crashed (exit code 1); the app has not started";
+        for (state, status, why) in [
+            (waiting(CRASH_LOOP, ""), "Init:CrashLoopBackOff", crashed),
+            (
+                serde_json::json!({"terminated": {"exitCode": 1}}),
+                "Init:ExitCode:1",
+                crashed,
+            ),
+            (
+                serde_json::json!({"terminated": {"exitCode": 127, "reason": "Error"}}),
+                "Init:Error",
+                "init container init: the command was not found (exit code 127); the app has not started",
+            ),
+            (
+                serde_json::json!({"running": {}}),
+                "Init:0/1",
+                "init container init has restarted 6 times; the app has not started",
+            ),
+            (
+                waiting(CONFIG_ERROR, "configmap \"c\" not found"),
+                "Init:CreateContainerConfigError",
+                "the ConfigMap c does not exist",
+            ),
+        ] {
+            assert_eq!(of("False", 6, state), (status.into(), why.into()));
+        }
+        // A sidecar that crashes after the app started keeps nothing waiting.
+        assert_eq!(
+            of("True", 6, waiting(CRASH_LOOP, "")),
+            (
+                CRASH_LOOP.into(),
+                format!("it crashed (exit code 1); {BACK_OFF_NOTE}")
+            )
         );
     }
 

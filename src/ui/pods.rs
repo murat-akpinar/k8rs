@@ -20,7 +20,7 @@ use crate::k8s::{
     Health, PodRow, RowFilter, ShellCommand, filtered_command, filtered_list, named_command,
     strip_control,
 };
-use crate::rules::{Finding, pod_findings};
+use crate::rules::{Finding, INIT_LEAD, pod_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -312,8 +312,8 @@ fn why_lines(app: &App, pod: &PodRow, width: usize) -> Vec<String> {
     }
     for f in &findings {
         let text = match &f.container {
-            Some(c) => format!("{c}: {}", sentence(&f.why)),
-            None => sentence(&f.why),
+            Some(c) if !f.why.starts_with(INIT_LEAD) => format!("{c}: {}", sentence(&f.why)),
+            _ => sentence(&f.why),
         };
         lines.extend(wrap(&text, width));
     }
@@ -606,6 +606,21 @@ mod tests {
         assert_eq!(app.problems.findings.len(), 1);
         let text = why_lines(&app, &app.pods[0], 70).join(" ");
         assert!(text.contains("exit code 1"), "{text}");
+    }
+
+    #[test]
+    fn the_popup_names_a_crashed_init_container_once() {
+        use crate::app::refresh_problems;
+        use crate::theme::{Flavour, theme};
+        let text = include_str!("../../tests/fixtures/pods/init-crash.json");
+        let pod: k8s_openapi::api::core::v1::Pod = k8s_openapi::serde_json::from_str(text).unwrap();
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
+        (app.pods, app.pod_objs) = (vec![PodRow::from(&pod)], vec![pod]);
+        refresh_problems(&mut app, "2027-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(
+            why_lines(&app, &app.pods[0], 90),
+            ["Init container init crashed (exit code 1); the app has not started"]
+        );
     }
 
     #[test]
