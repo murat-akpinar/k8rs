@@ -113,7 +113,7 @@ fn title(app: &App, shown: usize, total: usize) -> String {
             PodPick::Account(_) => format!("run as {}", of.what),
             PodPick::Node(_) => format!("on {} · {}", of.what, scope_text(pod_scope(app))),
         },
-        None => scope_text(app.scope.as_deref()),
+        None => scope_text(pod_scope(app)),
     };
     format!("Pods · {whose} · {count}{sort}")
 }
@@ -269,7 +269,7 @@ fn empty_lines(app: &App, width: usize) -> Vec<(String, bool)> {
         lines.extend([(String::new(), false), ("esc  go back".into(), false)]);
         return lines;
     }
-    let Some(ns) = &app.scope else {
+    let Some(ns) = pod_scope(app) else {
         return vec![
             ("No pods in any namespace.".into(), true),
             (String::new(), false),

@@ -39,8 +39,8 @@ use crate::app::{
     has_unreadable, is_protected, login_notice, match_ranges, namespace_command, number,
     offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
     offers_restart, offers_run_now, offers_scale, offers_shell, offers_suspend, offers_undo,
-    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
-    undo_offer, unread_nodes, visible_nodes,
+    own_scope, pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status,
+    table_len, undo_offer, unread_nodes, visible_nodes,
 };
 use crate::audit::told_name;
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -347,14 +347,16 @@ fn draw_pods_tab(frame: &mut Frame, body: Rect, app: &App, now: Timestamp) {
 }
 
 fn scope(app: &App) -> Option<&str> {
-    let scoped = match app.tab {
-        Tab::Resources => entry(app.resources.kind).namespaced,
+    match app.tab {
+        Tab::Resources => {
+            let namespaced = entry(app.resources.kind).namespaced;
+            app.scope.as_deref().filter(|_| namespaced)
+        }
         // The reports ignore the namespace picked on Pods.
-        Tab::Analysis => app.fallback.is_some(),
-        Tab::Pods => return pod_scope(app),
-        Tab::Overview | Tab::Nodes | Tab::Problems => true,
-    };
-    app.scope.as_deref().filter(|_| scoped)
+        Tab::Analysis => own_scope(app).filter(|_| app.fallback.is_some()),
+        Tab::Pods => pod_scope(app),
+        Tab::Overview | Tab::Nodes | Tab::Problems => own_scope(app),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2003,28 +2005,53 @@ mod tests {
         app
     }
 
+    fn pick_all_namespaces(app: &mut App, tab: char) {
+        press(app, tab);
+        // Another namespace first, so that the pick has something to undo.
+        app.scope = Some("elsewhere".into());
+        press(app, 'n');
+        press(app, 'g');
+        press_key(app, ratatui::crossterm::event::KeyCode::Enter);
+    }
+
     #[test]
     fn all_namespaces_of_a_namespace_user_stays_the_one_namespace() {
         let mut app = namespace_user();
         app.pods = vec![kind_pod("shop", "worker", "Pending", Health::Waiting)];
-        for (tab, title, command) in [
-            (
-                '3',
-                "─ Pods · namespace shop · 1 ─",
-                "$ kubectl get pods -n shop",
-            ),
-            ('6', " · namespace shop ─", " -n shop"),
-        ] {
-            press(&mut app, tab);
-            // Another namespace first, so that the pick has something to undo.
-            app.scope = Some("elsewhere".into());
-            press(&mut app, 'n');
-            press(&mut app, 'g');
-            press_key(&mut app, ratatui::crossterm::event::KeyCode::Enter);
-            both_show(&app, &["ns shop ", title, command]);
-        }
+        let pods = [
+            "ns shop ",
+            "─ Pods · namespace shop · 1 ─",
+            "$ kubectl get pods -n shop",
+        ];
+        pick_all_namespaces(&mut app, '3');
+        both_show(&app, &pods);
         press(&mut app, '1');
         both_show(&app, &["ns shop "]);
+        // A pick on Resources is not one for the pods.
+        pick_all_namespaces(&mut app, '6');
+        press(&mut app, '3');
+        both_show(&app, &pods);
+        for tab in ['1', '2', '4', '5'] {
+            press(&mut app, tab);
+            both_show(&app, &["ns shop "]);
+        }
+    }
+
+    // Only the pods were refused; another kind may be allowed everywhere.
+    #[test]
+    fn all_namespaces_on_resources_asks_for_all_also_when_the_pods_were_denied() {
+        let mut app = namespace_user();
+        pick_all_namespaces(&mut app, '6');
+        let asked = app.kind_request.as_ref().unwrap();
+        assert_eq!(asked.namespace, None);
+        both_show(
+            &app,
+            &[" · all namespaces ─", "$ kubectl get deployments -A"],
+        );
+        // The way back is offered without a pod there too.
+        app.overview.as_mut().unwrap().namespaces = Err(ApiFailure::Denied);
+        app.pods.clear();
+        assert_eq!(crate::app::namespaces(&app), ["shop"]);
     }
 
     #[test]

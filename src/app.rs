@@ -106,7 +106,7 @@ use logs::{close_log, keep_top, log_key, open_log};
 pub use owner::{OwnerRead, OwnerRequest, apply_owner, apply_standing, owner_text, refresh_owner};
 #[cfg(test)]
 pub use pods_of::tests as pods_of_tests;
-pub use pods_of::{PodPick, PodsOf, offers_pods_of, pod_filter, pod_scope};
+pub use pods_of::{PodPick, PodsOf, offers_pods_of, own_scope, pod_filter, pod_scope};
 use pods_of::{leave_pods_of, open_pods_of};
 pub use reports::{
     Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_namespaces,
@@ -469,12 +469,14 @@ pub fn visible_nodes(app: &App) -> Vec<&NodeRow> {
     app.nodes.iter().filter(shown).collect()
 }
 
-// A denied namespace list falls back to the namespaces the pods are in.
+// A denied namespace list falls back to the namespaces the pods are in or are read from.
 pub fn namespaces(app: &App) -> Vec<String> {
     match app.overview.as_ref().map(|o| &o.namespaces) {
         Some(Ok(names)) => names.clone(),
         _ => {
             let mut names: Vec<String> = app.pods.iter().map(|p| p.namespace.clone()).collect();
+            names.extend(app.fallback.as_ref().map(|f| f.namespace.clone()));
+            names.sort();
             names.dedup();
             names
         }
@@ -995,8 +997,9 @@ fn picker_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('g') => 0,
         KeyCode::Char('G') => len - 1,
         KeyCode::Enter => {
-            // A user of one namespace may not read them all.
-            let every = || app.fallback.as_ref().map(|f| f.namespace.clone());
+            // Only the pods were refused; a kind on Resources asks for itself.
+            let denied = app.fallback.as_ref().filter(|_| app.tab != Tab::Resources);
+            let every = || denied.map(|f| f.namespace.clone());
             app.scope = picker_at(&names, at).name.or_else(every);
             app.selected = 0;
             app.picker = None;

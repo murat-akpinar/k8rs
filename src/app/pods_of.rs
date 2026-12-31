@@ -43,8 +43,14 @@ pub struct PodsOf {
 pub fn pod_scope(app: &App) -> Option<&str> {
     match &app.pods_of {
         Some(of) => of.namespace.as_deref(),
-        None => app.scope.as_deref(),
+        None => own_scope(app),
     }
+}
+
+// Resources may ask for all namespaces while the pods come from the one that is allowed.
+pub fn own_scope(app: &App) -> Option<&str> {
+    let allowed = app.fallback.as_ref().map(|f| f.namespace.as_str());
+    app.scope.as_deref().or(allowed)
 }
 
 // The `/` text of the Pods tab.
