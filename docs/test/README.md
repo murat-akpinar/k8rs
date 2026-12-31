@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2121 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2123 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A pod that only started slowly is no problem | [2026-12-31-slow-start.md](2026-12-31-slow-start.md) |
 | 2026-12-31 | Eight texts that were not quite true | [2026-12-31-eight-texts.md](2026-12-31-eight-texts.md) |
 | 2026-12-31 | A condition that k8rs does not know is not marked as good | [2026-12-31-unknown-condition.md](2026-12-31-unknown-condition.md) |
 | 2026-12-31 | A failed pod whose replacement runs is no problem | [2026-12-31-replaced-pod.md](2026-12-31-replaced-pod.md) |

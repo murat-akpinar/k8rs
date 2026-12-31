@@ -11,8 +11,8 @@ use k8s_openapi::jiff::{SignedDuration, Timestamp};
 use crate::audit::told_name;
 use crate::follow::HASH_LABEL;
 use crate::k8s::{
-    PRESSURES, ShellCommand, bounded, bounded_message, cut_text, message_text, named_command,
-    strip_control,
+    PRESSURES, ShellCommand, bounded, bounded_message, condition_true, cut_text, message_text,
+    named_command, strip_control,
 };
 use crate::owner::controller;
 
@@ -178,7 +178,13 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
     };
     let mut findings: Vec<Finding> = kept.iter().flat_map(of_pod).collect();
     findings.extend(nodes.iter().flat_map(|n| node_findings(n, now)));
-    findings.extend(event_findings(&events_of_listed_pods(events, &kept, now)));
+    let by_uid = pods_by_uid(&kept);
+    let ready_now = |e: &CoreEvent| {
+        let pod = e.involved_object.uid.as_deref().and_then(|u| by_uid.get(u));
+        pod.is_some_and(|p| is_ready(p))
+    };
+    let probes = events_of_listed_pods(events, &by_uid, now);
+    findings.extend(event_findings(&probes, ready_now));
     findings.extend(jobs.iter().flat_map(job_findings));
     findings.extend(hpas.iter().flat_map(hpa_findings));
     let key = |f: &Finding| (f.severity, f.namespace.clone(), f.name.clone());
@@ -460,16 +466,22 @@ pub fn is_rule_event(e: &CoreEvent) -> bool {
 // Probe events only. Events of a pod that is gone (or was replaced under the same name) are
 // dropped. So are those of a pod that has recovered, unless its probe failed FLAP_MIN times in the
 // last hour: that pod is flapping, and a readiness probe stops nothing, so `recovered` cannot tell.
-fn events_of_listed_pods(events: &[CoreEvent], pods: &[&Pod], now: Timestamp) -> Vec<CoreEvent> {
-    let by_uid: HashMap<&str, &Pod> = pods
-        .iter()
-        .filter_map(|p| Some((p.metadata.uid.as_deref()?, *p)))
-        .collect();
+// The failures of a slow start are no flapping.
+fn events_of_listed_pods(
+    events: &[CoreEvent],
+    by_uid: &HashMap<&str, &Pod>,
+    now: Timestamp,
+) -> Vec<CoreEvent> {
     let recent_since = now.checked_sub(FLAP_WINDOW).ok();
     let in_window =
         |e: &CoreEvent| crate::k8s::event_time(e).is_some_and(|t| Some(t) >= recent_since);
+    let slow = |e: &CoreEvent| {
+        let pod = e.involved_object.uid.as_deref().and_then(|u| by_uid.get(u));
+        pod.is_some_and(|p| is_slow_start(p, e))
+    };
+    let counts = |e: &CoreEvent| in_window(e) && !slow(e);
     let mut recent: HashMap<&str, i32> = HashMap::new();
-    for e in events.iter().filter(|e| is_probe_event(e) && in_window(e)) {
+    for e in events.iter().filter(|e| is_probe_event(e) && counts(e)) {
         if let Some(uid) = e.involved_object.uid.as_deref() {
             let sum = recent.entry(uid).or_insert(0);
             *sum = sum.saturating_add(event_count(e));
@@ -479,11 +491,49 @@ fn events_of_listed_pods(events: &[CoreEvent], pods: &[&Pod], now: Timestamp) ->
     let current = |e: &&CoreEvent| match e.involved_object.uid.as_deref() {
         None => true,
         Some(uid) => by_uid.get(uid).is_some_and(|p| {
-            !recovered(p, crate::k8s::event_time(e)) || (flapping(uid) && in_window(e))
+            let over = recovered(p, crate::k8s::event_time(e));
+            !(is_ready(p) && slow(e)) && (!over || (flapping(uid) && in_window(e)))
         }),
     };
     let probes = events.iter().filter(|e| is_probe_event(e));
     probes.filter(current).cloned().collect()
+}
+
+fn pods_by_uid<'a>(pods: &[&'a Pod]) -> HashMap<&'a str, &'a Pod> {
+    let all = pods.iter();
+    all.filter_map(|p| Some((p.metadata.uid.as_deref()?, *p)))
+        .collect()
+}
+
+// A startup probe can fail only before its first success. Every liveness failure counts: one that
+// kills the container again and again always comes soon after a start.
+fn is_slow_start(pod: &Pod, e: &CoreEvent) -> bool {
+    match probe_of(e) {
+        Some("startup") => true,
+        Some("readiness") => {
+            let start = started_at(pod, e);
+            let settled = start.and_then(|t| t.checked_add(NOT_READY_AFTER).ok());
+            let first = e.first_timestamp.as_ref().map(|t| t.0);
+            // One event counts on over a restart, and what failed before that is no start.
+            first.is_none_or(|first| Some(first) >= start)
+                && crate::k8s::event_time(e)
+                    .zip(settled)
+                    .is_some_and(|(at, settled)| at <= settled)
+        }
+        _ => false,
+    }
+}
+
+// Of the container that the event names, else the newest one.
+fn started_at(pod: &Pod, e: &CoreEvent) -> Option<Timestamp> {
+    let path = e.involved_object.field_path.as_deref().unwrap_or_default();
+    let name = path.split_once('{').and_then(|(_, n)| n.strip_suffix('}'));
+    let status = pod.status.as_ref()?;
+    let init = status.init_container_statuses.iter().flatten();
+    let all = init.chain(status.container_statuses.iter().flatten());
+    let of = all.filter(|cs| name.is_none_or(|n| n == cs.name));
+    let running = of.filter_map(|cs| cs.state.as_ref()?.running.as_ref()?.started_at.as_ref());
+    running.map(|t| t.0).max()
 }
 
 // Ready now and no container stopped since the event: a liveness failure that kills the
@@ -492,21 +542,15 @@ fn recovered(pod: &Pod, since: Option<Timestamp>) -> bool {
     let Some(since) = since else {
         return false;
     };
-    let Some(status) = pod.status.as_ref() else {
-        return false;
-    };
-    let ready = status
-        .conditions
-        .iter()
-        .flatten()
-        .any(|c| c.type_ == "Ready" && c.status == "True");
-    let stopped_since = status.container_statuses.iter().flatten().any(|cs| {
-        let stopped = cs.last_state.as_ref().and_then(|s| s.terminated.as_ref());
-        stopped
-            .and_then(|t| t.finished_at.as_ref())
-            .is_some_and(|f| f.0 >= since)
-    });
-    ready && !stopped_since
+    let status = pod.status.iter();
+    let statuses = status.flat_map(|s| s.container_statuses.iter().flatten());
+    let mut stops = statuses.filter_map(|cs| cs.last_state.as_ref()?.terminated.as_ref());
+    is_ready(pod) && !stops.any(|t| t.finished_at.as_ref().is_some_and(|f| f.0 >= since))
+}
+
+fn is_ready(pod: &Pod) -> bool {
+    let conditions = pod.status.as_ref().and_then(|s| s.conditions.as_deref());
+    condition_true(conditions.unwrap_or_default(), "Ready")
 }
 
 fn event_count(e: &CoreEvent) -> i32 {
@@ -516,7 +560,7 @@ fn event_count(e: &CoreEvent) -> i32 {
 
 // One finding per pod, however many probe events it has: the counts add up and the message
 // is the newest event's first line.
-pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
+fn event_findings(events: &[CoreEvent], ready_now: impl Fn(&CoreEvent) -> bool) -> Vec<Finding> {
     let mut by_pod: BTreeMap<(Option<&str>, &str), Vec<&CoreEvent>> = BTreeMap::new();
     for e in events {
         let o = &e.involved_object;
@@ -540,31 +584,34 @@ pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
             probe_finding(
                 (namespace, name),
                 &probes,
-                times,
+                (times, group.last().is_some_and(|e| ready_now(e))),
                 message.unwrap_or_default(),
             )
         })
         .collect()
 }
 
+const PROBES: [(&str, &str); 3] = [
+    ("startup", "Startup probe "),
+    ("liveness", "Liveness probe "),
+    ("readiness", "Readiness probe "),
+];
+
 // The kubelet starts its message with the kind of the probe.
-fn probe_names(events: &[&CoreEvent]) -> String {
-    const PROBES: [(&str, &str); 3] = [
-        ("startup", "Startup probe "),
-        ("liveness", "Liveness probe "),
-        ("readiness", "Readiness probe "),
-    ];
+fn probe_of(e: &CoreEvent) -> Option<&'static str> {
     // Put before it once many events differ only in, say, a port.
     const COMBINED: &str = "(combined from similar events): ";
-    let says = |e: &&CoreEvent, lead| {
-        let message = e.message.as_deref().unwrap_or_default();
-        let message = message.strip_prefix(COMBINED).unwrap_or(message);
-        message.starts_with(lead)
-    };
-    let failed = PROBES
-        .iter()
-        .filter(|(_, lead)| events.iter().any(|e| says(e, lead)));
-    let names: Vec<&str> = failed.map(|(name, _)| *name).collect();
+    let message = e.message.as_deref()?;
+    let message = message.strip_prefix(COMBINED).unwrap_or(message);
+    let mut all = PROBES.iter();
+    all.find(|(_, lead)| message.starts_with(lead))
+        .map(|(name, _)| *name)
+}
+
+fn probe_names(events: &[&CoreEvent]) -> String {
+    let failed = |name: &str| events.iter().any(|e| probe_of(e) == Some(name));
+    let names = PROBES.iter().map(|(name, _)| *name);
+    let names: Vec<&str> = names.filter(|name| failed(name)).collect();
     if names.is_empty() {
         return "liveness/readiness".to_owned();
     }
@@ -574,11 +621,15 @@ fn probe_names(events: &[&CoreEvent]) -> String {
 fn probe_finding(
     (namespace, name): (Option<&str>, &str),
     probes: &str,
-    times: i32,
+    (times, ready_now): (i32, bool),
     message: &str,
 ) -> Finding {
     let first_line = message.lines().next().unwrap_or_default().trim();
-    let mut why = format!("{probes} probe failing ({times}x)");
+    let mut why = if ready_now {
+        format!("{probes} probe failed {times}x · ready now")
+    } else {
+        format!("{probes} probe failing ({times}x)")
+    };
     let line = cut_text(first_line);
     if !line.is_empty() {
         why += &format!("; {line}");
@@ -1655,6 +1706,10 @@ mod tests {
         );
     }
 
+    fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
+        super::event_findings(events, |_| false)
+    }
+
     fn probe_event(extra: serde_json::Value) -> CoreEvent {
         let mut v = serde_json::json!({
             "metadata": {"name": "e"}, "type": "Warning", "reason": "Unhealthy",
@@ -1895,7 +1950,10 @@ mod tests {
         assert_eq!(why(std::slice::from_ref(&recent)), None, "below the limit");
         let two = [recent.clone(), event("2026-12-14T10:55:00Z", 1)];
         let why_text = why(&two).expect("flapping pod is shown");
-        assert!(why_text.contains(&format!("({FLAP_MIN}x)")), "{why_text}");
+        assert!(
+            why_text.contains(&format!("probe failed {FLAP_MIN}x · ready now")),
+            "{why_text}"
+        );
         let old = event("2026-12-14T09:00:00Z", FLAP_MIN);
         assert_eq!(
             why(std::slice::from_ref(&old)),
@@ -1905,9 +1963,105 @@ mod tests {
         let mixed = [old, event("2026-12-14T10:55:00Z", FLAP_MIN)];
         let why_text = why(&mixed).expect("flapping pod is shown");
         assert!(
-            why_text.contains(&format!("({FLAP_MIN}x)")),
+            why_text.contains(&format!("probe failed {FLAP_MIN}x · ready now")),
             "old events are not added: {why_text}"
         );
+    }
+
+    #[test]
+    fn a_ready_pod_that_only_started_slowly_is_no_problem() {
+        use serde_json::json;
+        let why = |started: &[(&str, &str)], ready: &str, event: (&str, &str, &str)| {
+            let (at, kind, of) = event;
+            let statuses: Vec<_> = started
+                .iter()
+                .map(|(name, at)| {
+                    json!({"name": name, "image": "i", "imageID": "", "ready": true,
+                        "restartCount": 0, "state": {"running": {"startedAt": at}}})
+                })
+                .collect();
+            let pod: Pod = serde_json::from_value(json!({
+                "metadata": {"name": "web", "namespace": "lab", "uid": "u"},
+                "status": {"phase": "Running", "containerStatuses": statuses,
+                    "conditions": [{"type": "Ready", "status": ready,
+                        "lastTransitionTime": "2026-12-14T10:58:00Z"}]}}))
+            .unwrap();
+            let event = crate::k8s::slim_event(&probe_event(json!({
+                "lastTimestamp": at, "count": 8, "message": format!("{kind} probe failed: x"),
+                "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": "u",
+                    "fieldPath": format!("spec.containers{{{of}}}")}})));
+            let src = Sources {
+                pods: &[crate::k8s::slim(&pod)],
+                events: &[event],
+                ..Default::default()
+            };
+            let found = problems(&src, "2026-12-14T11:00:00Z".parse().unwrap()).findings;
+            found.first().map(|f| f.why.clone())
+        };
+        let one = &[("web", "2026-12-14T10:30:00Z")][..];
+        let (early, late) = ("2026-12-14T10:34:00Z", "2026-12-14T10:36:00Z");
+        assert_eq!(why(one, "True", (early, "Readiness", "web")), None);
+        let flaps = why(one, "True", (late, "Readiness", "web")).unwrap();
+        assert_eq!(
+            flaps,
+            "readiness probe failed 8x · ready now; Readiness probe failed: x"
+        );
+        // It can fail before the first success only.
+        assert_eq!(why(one, "True", (late, "Startup", "web")), None);
+        // Each one stops the container, so it is no slow start.
+        let killed = why(one, "True", (early, "Liveness", "web")).unwrap();
+        assert!(killed.starts_with("liveness probe failed 8x"), "{killed}");
+        let down = why(one, "False", (early, "Readiness", "web")).unwrap();
+        assert!(down.starts_with("readiness probe failing (8x)"), "{down}");
+        // The start of the other container says nothing about this one.
+        let two = &[
+            ("web", "2026-12-14T10:00:00Z"),
+            ("log", "2026-12-14T10:32:00Z"),
+        ][..];
+        assert!(why(two, "True", (early, "Readiness", "web")).is_some());
+        assert_eq!(why(two, "True", (early, "Readiness", "log")), None);
+    }
+
+    #[test]
+    fn a_restart_neither_brings_a_slow_start_back_nor_hides_what_failed_before_it() {
+        use serde_json::json;
+        // A Ready pod: `web` started at 10:30, and `log` stopped at 10:50 and runs again.
+        let pod: Pod = serde_json::from_value(json!({
+            "metadata": {"name": "web", "namespace": "lab", "uid": "u"},
+            "status": {"phase": "Running", "containerStatuses": [
+                {"name": "web", "image": "i", "imageID": "", "ready": true, "restartCount": 0,
+                    "state": {"running": {"startedAt": "2026-12-14T10:30:00Z"}}},
+                {"name": "log", "image": "i", "imageID": "", "ready": true, "restartCount": 1,
+                    "state": {"running": {"startedAt": "2026-12-14T10:50:01Z"}},
+                    "lastState": {"terminated": {"exitCode": 0,
+                        "finishedAt": "2026-12-14T10:50:00Z"}}}],
+                "conditions": [{"type": "Ready", "status": "True"}]}}))
+        .unwrap();
+        let why = |kind: &str, of: &str, first: &str, last: &str| {
+            let at = |minute: &str| format!("2026-12-14T10:{minute}:00Z");
+            let event = crate::k8s::slim_event(&probe_event(json!({
+                "firstTimestamp": at(first), "lastTimestamp": at(last), "count": 41,
+                "message": format!("{kind} probe failed: x"),
+                "involvedObject": {"kind": "Pod", "name": "web", "namespace": "lab", "uid": "u",
+                    "fieldPath": format!("spec.containers{{{of}}}")}})));
+            let src = Sources {
+                pods: &[crate::k8s::slim(&pod)],
+                events: &[event],
+                ..Default::default()
+            };
+            let found = problems(&src, "2026-12-14T11:00:00Z".parse().unwrap()).findings;
+            let told = found.iter().find(|f| f.status == PROBE_FAILED);
+            told.map(|f| f.why.clone())
+        };
+        assert_eq!(why("Readiness", "web", "30", "31"), None);
+        assert_eq!(why("Startup", "web", "30", "38"), None);
+        let killed = why("Liveness", "log", "45", "49").unwrap();
+        let says = "liveness probe failed 41x · ready now";
+        assert!(killed.starts_with(says), "{killed}");
+        // The kubelet counts on in the same event after the restart.
+        let flaps = why("Readiness", "log", "05", "51").unwrap();
+        let says = "readiness probe failed 41x · ready now";
+        assert!(flaps.starts_with(says), "{flaps}");
     }
 
     fn hpa_fixture() -> HorizontalPodAutoscaler {

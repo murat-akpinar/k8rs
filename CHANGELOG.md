@@ -394,6 +394,7 @@
 - Leave a failed pod out of Problems once its replacement runs
 - Do not mark a condition as good when its type is not known
 - Correct eight texts that were not quite true
+- Leave a pod that only started slowly out of Problems
 
 ### Maintenance
 

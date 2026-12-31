@@ -4971,9 +4971,9 @@ The next six were questions of "The owner's decisions" in the document. Decided 
 - [x] Eight texts that are not quite true (finding 17, decision 7)
   - As in the table of the document, except: owner `none · nothing replaces it`; a policy says `not limited by this policy` and `this policy allows nothing`; Waste says first that a workload scaled to 0 on purpose is no problem
   - Not changed: `it was killed; the code does not say by whom` is true, and naming the probe there would be a guess
-- [ ] A pod that only started slowly is no problem (finding 13, decision 2)
+- [x] A pod that only started slowly is no problem (finding 13, decision 2)
   - For a pod that is Ready now: a readiness event whose last time is within 5 minutes after the newest start of a container does not count, nor does a startup event. Liveness events always count: else a container that is killed again and again would be hidden
-  - A pod that is Ready now is told in the past: `probe failed 8x in the last hour · ready now`
+  - A pod that is Ready now is told in the past: `readiness probe failed 8x · ready now`. Without "in the last hour": the count is the one of the event, which can be older
 - [ ] A warning event is shown whole in describe (finding 16, decision 6)
   - The message of a Warning that does not fit its row goes on lines of its own under the row, in the full width; the store keeps its first line, up to 400 characters
   - `line_count` and `describe_lines` must stay equal; first `docs/screens.md`
