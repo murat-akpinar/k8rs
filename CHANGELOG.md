@@ -79,6 +79,7 @@
 - Decide how added kubeconfig files work
 - Draw the screens of several kubeconfigs
 - Put the added files first in Phase 9
+- Take the pictures of both READMEs again with the new header
 
 ### Features
 

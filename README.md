@@ -22,7 +22,7 @@ while you use it.
 > **Alpha.** k8rs is still being developed. It changes your cluster only when you confirm it;
 > with `--read-only` it never does.
 
-![k8rs: a tour of the six tabs, the filter, a describe view and the confirmation before a restart](img/tour.gif)
+![k8rs: a tour of the six tabs, the filter, a describe view and the confirmation before a restart](img/tour-2.gif)
 
 ## Why k8rs
 - **It says what is wrong, not only the status.** Next to `CreateContainerConfigError` it says

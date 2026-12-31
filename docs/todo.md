@@ -4878,7 +4878,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - Only a name over 24576 characters is cut, with `… cut here: 24576 of 100000 characters shown`: Linux opens no path over 4096 bytes, and one byte is written out as up to 6 characters, so nothing that can run is hidden. Built first with 400, which let `./` × 100 on both sides hide `../../../tmp/evil` in the part left out (code review). The price: a name of 4096 characters takes about 60 rows
   - Also: `a_long_program_path_keeps_its_end` is `a_long_program_path_goes_on_in_marked_rows` now; the test of `login_programs` with a name of over 600 characters expects it whole, not its end after `…`
 
-- [ ] The pictures of both READMEs show the header as it is now
+- [x] The pictures of both READMEs show the header as it is now
   - Why: `img/tour.gif` and `img/screenshots/` were taken before the name of the context became a label beside the connection state (2026-12-30). Last box before the closure, so they are taken once.
   - Taken with an `XDG_CONFIG_HOME` of their own; no real path of this computer is on them
   - Acceptance: taken again as `docs/MAP.md` says (`kind-k8rs`, 112×32, a new name for the animation); both READMEs link to them

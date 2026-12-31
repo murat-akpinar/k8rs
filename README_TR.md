@@ -21,7 +21,7 @@ veriyi veren `kubectl` komutunu da gösterir; böylece kullanırken CLI'ı da ö
 > **Alfa.** k8rs hâlâ geliştiriliyor. Kümenizi yalnızca siz onaylayınca değiştirir;
 > `--read-only` ile hiçbir zaman değiştirmez.
 
-![k8rs: altı sekme, filtre, describe görünümü ve yeniden başlatmadan önceki onay penceresi](img/tour.gif)
+![k8rs: altı sekme, filtre, describe görünümü ve yeniden başlatmadan önceki onay penceresi](img/tour-2.gif)
 
 ## Neden k8rs
 - **Yalnızca durumu değil, neyin bozuk olduğunu söyler.** `CreateContainerConfigError` yazısının
