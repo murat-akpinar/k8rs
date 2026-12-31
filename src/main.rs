@@ -97,7 +97,7 @@ use crate::app::{
 };
 use crate::app::{
     EditRequest, EditStart, FileRequest, Listed, MarkRequest, OwnContexts, edit_over, edit_refused,
-    give_back, lose_login, take_again, takes_draft,
+    give_back, is_token_refused, lose_login, take_again, takes_draft,
 };
 use crate::describe::{mask_env, trim_meta, whole};
 use crate::edit::{Draft, Ended, edit_file, edited};
@@ -2905,7 +2905,8 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     // A whole switch: the kubeconfig may mean another cluster by now, so no unlocked write may stay.
     let asked = app.login_request || app.retry_now;
     // Not while the next connection is awaited: that would end the login the user is in.
-    let is_refused = session.connected.get() && session.cluster().refused.load(Ordering::Relaxed);
+    let is_refused = session.connected.get()
+        && (session.cluster().refused.load(Ordering::Relaxed) || is_token_refused(app));
     if asked && is_refused {
         app.switch_request.get_or_insert(retry_target(session));
     }
@@ -7017,9 +7018,10 @@ mod tests {
 
     #[test]
     fn r_after_a_refused_login_leaves_the_connection_and_after_a_missing_one_keeps_it() {
-        use k8s::ApiFailure::{LoginNeeded, LoginRefused};
+        use k8s::ApiFailure::{LoginExpired, LoginNeeded, LoginRefused};
         for (kinds, anew) in [
             (vec![LoginNeeded], false),
+            (vec![LoginExpired], true),
             (vec![LoginRefused], true),
             (vec![LoginRefused, LoginNeeded], true),
         ] {

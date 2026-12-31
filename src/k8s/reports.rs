@@ -58,9 +58,8 @@ impl<T: Resource> ReportList<T> {
         apply_watched(&mut self.rows, &mut self.error, update, by_key);
     }
 
-    // The watch goes on, but one object is missing or out of date until the next LIST.
-    pub fn is_unreadable(&self) -> bool {
-        self.error.as_ref().is_some_and(Failure::is_unreadable)
+    pub fn failure(&self) -> Option<&Failure> {
+        self.error.as_ref()
     }
 
     // `None` while the first answer is awaited.
@@ -131,13 +130,21 @@ impl ReportData {
         self.counts().iter().any(|(_, state)| failed(state))
     }
 
+    pub fn failures(&self) -> impl Iterator<Item = &Failure> {
+        let lists = [
+            self.pdbs.failure(),
+            self.services.failure(),
+            self.pvcs.failure(),
+            self.ingresses.failure(),
+            self.csrs.failure(),
+            self.certificates.failure(),
+        ];
+        lists.into_iter().flatten()
+    }
+
+    // The watch goes on, but one object is missing or out of date until the next LIST.
     pub fn any_unreadable(&self) -> bool {
-        self.pdbs.is_unreadable()
-            || self.services.is_unreadable()
-            || self.pvcs.is_unreadable()
-            || self.ingresses.is_unreadable()
-            || self.csrs.is_unreadable()
-            || self.certificates.is_unreadable()
+        self.failures().any(Failure::is_unreadable)
     }
 
     // Each list's name on screen and how many objects it holds.

@@ -371,6 +371,7 @@
 - Ask for a new login with r after a refused one
 - Stop the login program after a refused write, drain or port-forward
 - Stop a login program that runs in vain and wait longer after a failed list
+- Read the kubeconfig again with r after a token that is refused later
 
 ### Maintenance
 

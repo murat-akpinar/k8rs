@@ -1,14 +1,41 @@
-use super::{App, aim};
+use super::describe::EventsState;
+use super::{App, aim, list_failures};
 use crate::describe::wrap;
-use crate::k8s::ShellCommand;
+use crate::k8s::{ApiFailure, Failure, ShellCommand};
 
 // The notice has a space on each side, inside the screen's own.
 const NOTICE_MARGIN: u16 = 4;
+const TOKEN_REFUSED: &str =
+    "Your login has expired. Log in again the way you normally do for this cluster, then press r.";
 
 // A watch needed a new login and its program gave none.
 pub fn lose_login(app: &mut App) {
     app.login_lost = true;
     app.login_wait = false;
+}
+
+// The server refuses a login that no program gave, such as a token of the kubeconfig. The watches go
+// on trying, so this is over once their failures are.
+pub fn is_token_refused(app: &App) -> bool {
+    let refused = |f: &Failure| f.kind == ApiFailure::LoginExpired;
+    app.overview.is_some() && list_failures(app).chain(view_failures(app)).any(refused)
+}
+
+// Not of a log: nothing reads it again by itself, so its failure would outlive the refusal.
+fn view_failures(app: &App) -> impl Iterator<Item = &Failure> {
+    let describe = app.describe.iter().flat_map(|v| {
+        let events = match &v.events_state {
+            EventsState::Failed(failure) => Some(failure),
+            _ => None,
+        };
+        [v.object_error.as_ref(), events, v.policies.failure()]
+    });
+    let yaml = app.yaml.iter().map(|v| v.error.as_ref());
+    describe.chain(yaml).flatten()
+}
+
+pub fn can_log_in(app: &App) -> bool {
+    app.login_lost || is_token_refused(app)
 }
 
 pub(super) fn login_again(app: &mut App) {
@@ -31,11 +58,13 @@ pub fn login_text(app: &App) -> String {
 
 // The rows above the tab's body; never cut, because the end says what to press.
 pub fn login_notice(app: &App) -> Vec<String> {
-    if app.overview.is_none() || !(app.login_lost || app.login_wait) {
-        return Vec::new();
-    }
+    let text = match app.overview {
+        Some(_) if app.login_lost || app.login_wait => login_text(app),
+        _ if is_token_refused(app) => TOKEN_REFUSED.into(),
+        _ => return Vec::new(),
+    };
     let room = usize::from(app.width.saturating_sub(NOTICE_MARGIN));
-    wrap(&login_text(app), "", "", room)
+    wrap(&text, "", "", room)
 }
 
 #[cfg(test)]
@@ -180,6 +209,54 @@ mod tests {
         crate::app::renew_view(&mut a);
         assert!(a.reports.pvcs.state("persistentvolumeclaims").is_some());
         assert!(a.reports.id > id && a.report_request.is_some());
+    }
+
+    const TOLD: &str = "Your login has expired. Log in again the way you normally do for this cluster, then press r.";
+
+    fn connected() -> App {
+        let mut a = ran_out();
+        a.login_lost = false;
+        a
+    }
+
+    #[test]
+    fn a_refused_token_says_what_to_do_until_the_server_takes_it_again() {
+        use crate::k8s::KindUpdate;
+        let mut a = connected();
+        let refused = || KindUpdate::Failed(failure(ApiFailure::LoginExpired));
+        crate::app::apply_jobs(&mut a, refused());
+        assert_eq!(login_notice(&a), [TOLD]);
+        a.width = 80;
+        let narrow = login_notice(&a);
+        assert!(narrow.len() == 2 && narrow[1].ends_with("press r."));
+        crate::app::apply_jobs(&mut a, KindUpdate::Listed(Vec::new()));
+        assert!(login_notice(&a).is_empty());
+        press(&mut a, 'r');
+        assert!(!a.login_request, "nothing is refused any more");
+        for other in [ApiFailure::Unreachable, ApiFailure::Denied] {
+            crate::app::apply_jobs(&mut a, KindUpdate::Failed(failure(other)));
+            assert!(login_notice(&a).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_token_refused_for_a_list_or_a_report_counts_and_r_asks_for_a_new_login() {
+        use crate::k8s::{KindUpdate, ReportUpdate};
+        let report: fn(&mut App) = |a| {
+            let refused = KindUpdate::Failed(failure(ApiFailure::LoginExpired));
+            a.reports.apply(ReportUpdate::Csrs(Box::new(refused)));
+        };
+        let kind: fn(&mut App) = |a| {
+            a.tab = Tab::Resources;
+            a.resources.error = Some(failure(ApiFailure::LoginExpired));
+        };
+        for refuse in [report, kind] {
+            let mut a = connected();
+            refuse(&mut a);
+            assert_eq!(login_notice(&a), [TOLD]);
+            press(&mut a, 'r');
+            assert!(a.login_request);
+        }
     }
 
     #[test]

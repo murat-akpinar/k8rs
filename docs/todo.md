@@ -4826,12 +4826,18 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - A list that fails waits longer each time, for every user. The price: after a long outage it may come back up to 60 s after the server
     - The notice is the one of a login that ran out. The other way: a sentence of its own about a server that fails
 
-- [ ] A token that is refused while k8rs is open is read again from the kubeconfig
+- [x] A token that is refused while k8rs is open is read again from the kubeconfig
   - Why: without a login program a watch that gets a 401 goes on with the token of its client, so after a new `oc login` the header stays at `◌ reconnecting` until another context is picked and then this one, or k8rs is started again; `r` does nothing there. Found while building the box of `r`; read in the code, not tried
   - Uses: `Cluster.refused`, `settle` (`src/main.rs`), `login_again` (`src/app/login.rs`)
   - Produces: `r` reads the kubeconfig again and goes on with the new token, and the screen says that `r` does this. To decide first: the words, and whether k8rs also does it by itself every 30 s as at the first load
   - Acceptance: a failing test first: a token that begins to be refused and is changed in the kubeconfig is used after `r`; `docs/screens.md` says so
   - security-reviewer
+  - Decided by recommendation, user to review:
+    - The words: `Your login has expired. Log in again the way you normally do for this cluster, then press r.` above the body, and `× login expired` in the header in place of `◌ reconnecting`
+    - Only `r` reads the kubeconfig again, as at the first load: it may name another cluster or a program by then. The other way: every 30 s by itself
+    - `r` is a whole switch to the same context, as after a refused login of a program: an open view, the port-forwards, a drain and unlocked writes end. On a kind of Resources with this answer `r` did ask for the list again with the same token; now it connects anew
+    - A 401 of a log alone does not count, because it would stay after the server takes the token again, and `r` would then end the forwards for nothing (code review and security review). The price: up to about 5 minutes, until a watch has its 401, `r` in the log tries with the old token
+    - Older, stays: when the new connection fails, for example because `oc login` is still writing the file, the timer reads the kubeconfig again every 30 s. The context is the one the user asked for with a key, and writes are locked (security review)
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection
   - Why: `Config::from_custom_kubeconfig` (`read_target`, `src/k8s.rs`) reads `certificate-authority` on a thread of the runtime, and building the client reads the client certificate and key, all without a limit of time or size. On a mount that is gone, or with a pipe, the header stays at `loading` without a reason, and every new try takes one more thread of the runtime; `/dev/zero` fills the memory. Found by the code review of the box above; read in the code, not tried. The own kubeconfig has it too, but an added file may come from somebody else

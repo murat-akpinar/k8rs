@@ -1958,6 +1958,23 @@ mod tests {
     }
 
     #[test]
+    fn a_token_that_is_refused_later_says_what_to_do_over_the_data() {
+        let mut live = connected();
+        live.width = 80;
+        live.tab = Tab::Pods;
+        live.pods_error = Some(broken(ApiFailure::LoginExpired, "Unauthorized"));
+        both_show(
+            &live,
+            &[
+                "Your login has expired. Log in again",
+                "then press r.",
+                "× login expired",
+                "Pods",
+            ],
+        );
+    }
+
+    #[test]
     fn header_says_loading_while_a_retry_runs_and_reconnecting_when_a_watch_drops() {
         let mut app = failed(ApiFailure::Unreachable, "x");
         app.loading = true;
@@ -2652,6 +2669,7 @@ mod tests {
             ),
         ] {
             let mut app = on_drain();
+            app.width = 80;
             budgets(
                 &mut app,
                 KindUpdate::Failed(broken(kind.clone(), "refused")),

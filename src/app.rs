@@ -92,7 +92,7 @@ pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops
 use jump::jump_key;
 pub use jump::{Jump, places};
 use login::login_again;
-pub use login::{login_notice, login_text, lose_login};
+pub use login::{can_log_in, is_token_refused, login_notice, login_text, lose_login};
 pub use logs::{
     EndReason, LogEvent, LogRequest, LogState, LogView, SourceState, apply_log, can_reread,
     end_reason, has_run_by, log_rows, offers_previous, offers_window, pod_object, shown_run,
@@ -513,6 +513,11 @@ pub fn apply_jobs(app: &mut App, update: KindUpdate<Job>) {
 // A list the screen reads whose watch goes on although it could not read an object; only a new
 // LIST clears it. The report lists are empty while their tab is closed.
 pub fn has_unreadable(app: &App) -> bool {
+    list_failures(app).any(Failure::is_unreadable)
+}
+
+// Of every list that is read for the open tab.
+fn list_failures(app: &App) -> impl Iterator<Item = &Failure> {
     let stores = [
         &app.nodes_error,
         &app.pods_error,
@@ -521,8 +526,8 @@ pub fn has_unreadable(app: &App) -> bool {
         &app.hpas_error,
     ];
     let kind = (app.tab == Tab::Resources).then_some(&app.resources.error);
-    let mut read = stores.into_iter().chain(kind).flatten();
-    read.any(Failure::is_unreadable) || app.reports.any_unreadable()
+    let read = stores.into_iter().chain(kind).flatten();
+    read.chain(app.reports.failures())
 }
 
 // Once per batch of updates, and again when `next_wake` passes.
@@ -706,7 +711,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         _ if app.contexts_loading => {}
         KeyCode::Char('?') => app.help = !app.help,
         KeyCode::Char('r') if only_failure_shown(app) => app.retry_now = true,
-        KeyCode::Char('r') if app.login_lost && !choosing(app) => login_again(app),
+        KeyCode::Char('r') if can_log_in(app) && !choosing(app) => login_again(app),
         KeyCode::Char('x') if nothing_open(app) => {
             app.contexts_request = true;
             app.contexts_loading = true;
@@ -762,7 +767,8 @@ fn nothing_open(app: &App) -> bool {
 
 // A list to pick from or the help is open.
 fn choosing(app: &App) -> bool {
-    app.help || app.picker.is_some() || app.shell_pick.is_some() || app.contexts.is_some()
+    let in_log = app.log.as_ref().is_some_and(|v| v.picker.is_some());
+    in_log || app.help || app.picker.is_some() || app.shell_pick.is_some() || app.contexts.is_some()
 }
 
 // Text for the filter or the path of a file, or nothing: a name or a number is typed by hand, and no paste is a key.
@@ -3130,6 +3136,63 @@ mod tests {
     }
 
     #[test]
+    fn a_token_refused_for_describe_or_yaml_counts() {
+        let expired = || Failure {
+            kind: ApiFailure::LoginExpired,
+            text: String::new(),
+        };
+        for key in ['d', 'y'] {
+            let mut a = connected(pods());
+            a.pods = vec![pod("lab", "web-7d4")];
+            a.pod_objs = vec![pod_json("web-7d4", None)];
+            press(&mut a, KeyCode::Char(key));
+            assert!(!is_token_refused(&a));
+            if let Some(id) = a.describe.as_ref().map(|v| v.id) {
+                let failed = Box::new(KindUpdate::Failed(expired()));
+                apply_describe(&mut a, id, DescribeEvent::Events(failed));
+            } else {
+                a.yaml.as_mut().unwrap().error = Some(expired());
+            }
+            assert!(is_token_refused(&a), "{key}");
+            press(&mut a, KeyCode::Char('r'));
+            assert!(a.login_request, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_log_that_was_refused_once_is_read_again_with_r_and_leaves_the_connection_alone() {
+        let expired = || Failure {
+            kind: ApiFailure::LoginExpired,
+            text: "Unauthorized".into(),
+        };
+        let mut a = connected(app());
+        let mut view = failed_log();
+        view.state = logs::LogState::Failed(expired());
+        view.refused = Some(expired());
+        a.log = Some(view);
+        assert!(login_notice(&a).is_empty());
+        press(&mut a, KeyCode::Char('r'));
+        assert!(a.log_request.is_some() && !a.login_request);
+    }
+
+    #[test]
+    fn r_in_the_container_list_of_a_log_asks_for_no_login() {
+        for lost in [true, false] {
+            let mut a = connected(app());
+            a.login_lost = lost;
+            a.jobs_error = Some(Failure {
+                kind: ApiFailure::LoginExpired,
+                text: String::new(),
+            });
+            let mut view = failed_log();
+            view.picker = Some(0);
+            a.log = Some(view);
+            press(&mut a, KeyCode::Char('r'));
+            assert!(!a.login_request, "lost: {lost}");
+        }
+    }
+
+    #[test]
     fn describe_does_not_open_for_a_pod_without_a_uid() {
         let mut a = pods();
         a.pods = vec![pod("lab", "web-7d4")];
@@ -4866,6 +4929,11 @@ mod tests {
             a.resources.error = Some(failure(kind()));
             press(&mut a, KeyCode::Char('r'));
             let request = a.kind_request.take();
+            // Only a new connection has another token.
+            if kind() == ApiFailure::LoginExpired {
+                assert!(a.login_request && request.is_none());
+                continue;
+            }
             assert_eq!(request.map(|r| r.id), Some(5), "{:?}", kind());
             assert!(a.resources.error.is_none() && !a.resources.retry_pending);
         }
@@ -4895,6 +4963,10 @@ mod tests {
             press(&mut a, KeyCode::Char('/'));
             assert!(!a.typing, "{:?} without a filter", kind());
             press(&mut a, KeyCode::Char('r'));
+            if kind() == ApiFailure::LoginExpired {
+                assert!(a.login_request, "r is a key");
+                continue;
+            }
             assert!(a.kind_request.is_some(), "{:?}: r is a key", kind());
             press(&mut a, KeyCode::Char('/'));
             assert!(a.typing, "{:?}: loading again", kind());

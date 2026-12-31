@@ -926,7 +926,7 @@ fn a_server_that_begins_to_refuse_a_token_is_asked_again_without_a_key() {
     let mut screen = login.open(&[]);
     screen.until("connected");
     refuses.store(true, Relaxed);
-    screen.until("reconnecting");
+    screen.until("× login expired");
     refuses.store(false, Relaxed);
     screen.until("● connected");
     assert!(login.runs("first").is_empty(), "it has no program");
@@ -997,6 +997,24 @@ fn r_after_a_refused_token_reads_the_kubeconfig_again() {
     std::fs::write(&file, text.replace("made-up-old", NEW_LOGIN)).expect("the kubeconfig");
     screen.press("r");
     screen.until("● connected");
+}
+
+#[test]
+fn r_after_a_token_that_is_refused_later_reads_the_kubeconfig_again() {
+    let refuses = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_until(refuses.clone());
+    let login = Login::on(&server, "renew-token-later", TOKEN, TOKEN);
+    give_broken_user(&login, "first", "{token: made-up-old}");
+    let mut screen = login.open(&[]);
+    screen.until("● connected");
+    refuses.store(true, Relaxed);
+    screen.until("then press r.");
+    let file = login.dir.join("config");
+    let text = std::fs::read_to_string(&file).expect("the kubeconfig");
+    std::fs::write(&file, text.replace("made-up-old", NEW_LOGIN)).expect("the kubeconfig");
+    screen.press("r");
+    screen.until("● connected");
+    assert!(login.runs("first").is_empty(), "it has no program");
 }
 
 #[test]

@@ -6,8 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
 use crate::app::{
-    App, RETRY_SECONDS, ReportState, Tab, has_unreadable, kind_state, login_text, report_state,
-    stale_failure,
+    App, RETRY_SECONDS, ReportState, Tab, can_log_in, has_unreadable, kind_state, login_text,
+    report_state, stale_failure,
 };
 use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
@@ -27,7 +27,7 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
             _ => ("◌ loading", t.muted),
         };
     }
-    if app.login_lost {
+    if can_log_in(app) {
         return ("× login expired", t.error);
     }
     let watchers = [&app.nodes_error, &app.pods_error];
