@@ -1676,7 +1676,12 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
         }
         Err(failure) => {
             let failure = failure.of_login(session.cluster().login.is_some());
-            if failure.kind == k8s::ApiFailure::LoginRefused {
+            use k8s::ApiFailure::{LoginExpired, LoginRefused};
+            // Only `r` connects anew: the timer must not run a program the kubeconfig names by then.
+            let is_refused = matches!(failure.kind, LoginExpired | LoginRefused);
+            let cluster = session.cluster();
+            cluster.refused.fetch_or(is_refused, Ordering::Relaxed);
+            if failure.kind == LoginRefused {
                 // Of a tab that was opened while this load ran; `resume_view` asks again.
                 stop_kind(session);
                 stop_reports(session);
@@ -2612,10 +2617,6 @@ fn watch_failure<'a>(app: &App, session: &Session, msg: &'a Msg) -> Option<&'a F
     }
 }
 
-fn no_login(app: &App, session: &Session, msg: &Msg) -> bool {
-    watch_failure(app, session, msg).is_some_and(Failure::waits_for_login)
-}
-
 // Lets the login program run again; `Msg::LoginOpened` then starts the watches. When that cannot be
 // done, only a new connection has a directory that works.
 fn begin_login(session: &Session) {
@@ -2667,9 +2668,14 @@ fn watch_again(app: &mut App, session: &Session) {
 fn take_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     // One of the old watches since `r` must not close what `r` opens.
     let is_old = session.login_opening.get() == Some(session.epoch.get());
-    let lost = !is_old && no_login(app, session, &msg);
+    let lost = watch_failure(app, session, &msg)
+        .filter(|f| !is_old && f.waits_for_login())
+        .map(|f| f.kind.clone());
     let stale = apply_msg(app, session, msg);
-    if lost {
+    if let Some(kind) = lost {
+        if kind == k8s::ApiFailure::LoginRefused {
+            session.cluster().refused.store(true, Ordering::Relaxed);
+        }
         lose_login(app);
         close_login(session);
     }
@@ -2856,6 +2862,13 @@ fn settle(app: &mut App, session: &Session, problems_stale: bool) {
     refresh_follow(app);
     refresh_forwards(app);
     refresh_reports(app);
+    // A whole switch: the kubeconfig may mean another cluster by now, so no unlocked write may stay.
+    let asked = app.login_request || app.retry_now;
+    // Not while the next connection is awaited: that would end the login the user is in.
+    let is_refused = session.connected.get() && session.cluster().refused.load(Ordering::Relaxed);
+    if asked && is_refused {
+        app.switch_request.get_or_insert(retry_target(session));
+    }
     if let Some(context) = app.switch_request.take() {
         switch_context(app, session, context);
     }
@@ -3227,6 +3240,7 @@ mod tests {
             name_clash: false,
             off_current: false,
             login: None,
+            refused: AtomicBool::new(false),
         };
         Session {
             target: RefCell::default(),
@@ -3273,6 +3287,7 @@ mod tests {
             name_clash,
             off_current: false,
             login: None,
+            refused: AtomicBool::new(false),
         }
     }
 
@@ -6897,6 +6912,61 @@ mod tests {
             app.switch_request.as_ref().map(|c| c.name.as_str()),
             Some("dev")
         );
+    }
+
+    #[test]
+    fn r_after_a_refused_login_leaves_the_connection_and_after_a_missing_one_keeps_it() {
+        use k8s::ApiFailure::{LoginNeeded, LoginRefused};
+        for (kinds, anew) in [
+            (vec![LoginNeeded], false),
+            (vec![LoginRefused], true),
+            (vec![LoginRefused, LoginNeeded], true),
+        ] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            *session.target.borrow_mut() = "dev".into();
+            apply_loaded(&mut app, loaded_in("lab"));
+            app.writes_on = true;
+            for kind in kinds {
+                let text = String::new();
+                let failed = KindUpdate::Failed(Failure { kind, text });
+                take_msg(&mut app, &session, Msg::Jobs(0, Box::new(failed)));
+            }
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
+            settle(&mut app, &session, false);
+            assert_eq!(app.overview.is_none(), anew);
+            assert_eq!(app.writes_on, !anew);
+            assert_eq!(session.epoch.get(), u64::from(anew));
+            assert_eq!(session.login_opening.get(), (!anew).then_some(0));
+            assert_eq!(session.target.borrow().name, "dev");
+        }
+    }
+
+    // A list that was opened during the load got its 401 first.
+    #[test]
+    fn a_refused_first_load_is_only_left_with_r_and_nothing_of_it_stays() {
+        use k8s::ApiFailure::{LoginExpired, LoginRefused};
+        for kind in [LoginExpired, LoginRefused] {
+            let session = session();
+            let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+            *session.target.borrow_mut() = "dev".into();
+            (app.login_lost, app.writes_on) = (true, true);
+            let text = String::new();
+            on_loaded(&mut app, &session, Err(Failure { kind, text }));
+            take_msg(&mut app, &session, Msg::Retry(0));
+            settle(&mut app, &session, false);
+            let connects = session.connect_task.borrow().is_some();
+            assert!(!connects, "the timer may run a login program");
+            app.loading = false;
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
+            settle(&mut app, &session, false);
+            assert!(session.connect_task.borrow().is_some());
+            assert_eq!(session.epoch.get(), 1);
+            assert!(!app.login_lost && !app.writes_on && app.failure.is_none());
+            handle_key(&mut app, KeyEvent::from(KeyCode::Char('r')));
+            settle(&mut app, &session, false);
+            assert_eq!(session.epoch.get(), 1, "r ends the login that runs");
+        }
     }
 
     #[test]

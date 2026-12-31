@@ -4793,12 +4793,15 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - A 401 of a log that comes from the kubelet of the node and not from the API server is told by its words and does not lose the login (code review; the words are from the source of Kubernetes, not tried live). The other way: every tab says `Login needed` because of one broken node
   - Also: `Failure::with_login_program` is `Failure::of_login(has_program)` now. A 401 of an old watch between `r` and the new watches does not close the gate again (code review)
 
-- [ ] `r` after a refused login asks the login program for a new one
+- [x] `r` after a refused login asks the login program for a new one
   - Why: the block says to log in again and press `r`, but kube keeps a login until it is over, so `r` sends the refused one again. Tried live with a login that is good until 2099 (2026-12-31): 9 runs at start, still 9 after `r`, 5 more requests. A login without an `expirationTimestamp` is never asked for again (`kube-client-5.3.0/src/client/auth/mod.rs`, read, not tried). Today only another context or a new start helps
   - Uses: `begin_attempt`, `Attempt::Connect` (`src/main.rs`), `ApiFailure::LoginRefused`
   - Produces: `r` after `LoginRefused` connects anew, so the program runs
   - Acceptance: a failing test first: a program that gives a refused login and then a good one is connected after one `r`; a refused token that was changed in the kubeconfig is read again after `r` or the box says why not; `docs/screens.md` says so
   - security-reviewer
+  - Decided by recommendation, user to review:
+    - `r` after a refusal is a whole switch to the same context, also when the server begins to refuse later: an open view, the port-forwards, a drain and unlocked writes end. This changes what the box above did for `r` after a refusal; after a login that only ran out it stays. The other way was built first and taken back after the security review: with the data kept, the kubeconfig may mean another cluster or user by then, and answers of the old connection count against the new one
+    - The try every 30 s without a login program goes on with the old token, because the kubeconfig may name a program by then and only a key may run one (security review). The other way: a changed token is used without `r`
 
 - [ ] A 401 of a write, a drain or a port-forward closes the gate of the login program
   - Why: only a watch or a log closes it (`take_msg`, `src/main.rs`). A write check opens it (`open_for_check`), and when the server refuses the check it stays open: then each connection to an open port-forward runs the program up to twice (`carry`, `src/forward.rs`), and a drain that waits for a pod asks about 17 times (`Run::wait`, `src/evict.rs`). Older than the box of the watches; found by its security review, read and not tried
@@ -4812,6 +4815,13 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Uses: `step`, `watch_with_relist` (`src/k8s/watch.rs`), `forward` (`src/main.rs`), `ApiFailure`
   - Produces: with a login program the runs of failing watches have an end. To decide first: stop after a few failures in a row and wait for `r` (recommended), or leave it and say so here
   - Acceptance: try it live first and count the runs; then a failing test with a server that answers 503 and one that answers 401 without a `code`; without a login program the watches go on as today
+  - security-reviewer
+
+- [ ] A token that is refused while k8rs is open is read again from the kubeconfig
+  - Why: without a login program a watch that gets a 401 goes on with the token of its client, so after a new `oc login` the header stays at `◌ reconnecting` until another context is picked and then this one, or k8rs is started again; `r` does nothing there. Found while building the box of `r`; read in the code, not tried
+  - Uses: `Cluster.refused`, `settle` (`src/main.rs`), `login_again` (`src/app/login.rs`)
+  - Produces: `r` reads the kubeconfig again and goes on with the new token, and the screen says that `r` does this. To decide first: the words, and whether k8rs also does it by itself every 30 s as at the first load
+  - Acceptance: a failing test first: a token that begins to be refused and is changed in the kubeconfig is used after `r`; `docs/screens.md` says so
   - security-reviewer
 
 - [ ] A certificate file that a kubeconfig names cannot hold up a connection

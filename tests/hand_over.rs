@@ -415,6 +415,10 @@ const TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","ki
 // Asked for again before every request.
 const OLD_TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"made-up","expirationTimestamp":"2020-01-01T00:00:00Z"}}'"#;
 
+// kube keeps this one for good.
+const LONG_TOKEN: &str = r#"echo '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"made-up","expirationTimestamp":"2099-01-01T00:00:00Z"}}'"#;
+const NEW_LOGIN: &str = "made-up-new";
+
 const REFUSED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
@@ -477,6 +481,14 @@ impl Login {
             ("XDG_RUNTIME_DIR", run),
         ];
         Screen::open(&[&own, env].concat())
+    }
+
+    // What the program of `context` does from now on.
+    fn change(&self, context: &str, old: &str, new: &str) {
+        let program = self.dir.join(format!("{context}.sh"));
+        let text = std::fs::read_to_string(&program).expect("the program");
+        assert!(text.contains(old), "{text}");
+        std::fs::write(&program, text.replace(old, new)).expect("the program");
     }
 
     fn runs(&self, context: &str) -> Vec<String> {
@@ -815,6 +827,62 @@ fn a_refused_token_without_a_login_program_is_tried_again_by_itself() {
 }
 
 #[test]
+fn r_after_a_refused_login_asks_the_program_for_a_new_one() {
+    for (name, token) in [("long", LONG_TOKEN), ("endless", TOKEN)] {
+        let server = small_cluster_until(Arc::new(AtomicBool::new(true)));
+        let login = Login::on(&server, &format!("renew-{name}"), token, TOKEN);
+        let mut screen = login.open(&[]);
+        screen.until("loading");
+        screen.press("6");
+        screen.until("to try again");
+        login.change("first", "made-up", NEW_LOGIN);
+        screen.press("r");
+        let told = screen.until("● connected");
+        assert!(!told.contains("Login needed."), "{told:?}");
+    }
+}
+
+#[test]
+fn r_after_a_login_that_is_refused_later_asks_the_program_for_a_new_one() {
+    let refuses = Arc::new(AtomicBool::new(false));
+    let server = small_cluster_until(refuses.clone());
+    let login = Login::on(&server, "renew-later", LONG_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    screen.press("6");
+    screen.until("All 2 pods");
+    refuses.store(true, Relaxed);
+    screen.until("Login needed.");
+    let runs = login.settled_runs("first");
+    login.change("first", "echo '{", "exit 1; echo '{");
+    screen.press("r");
+    screen.until("gave no login");
+    assert_eq!(
+        login.runs("first").len(),
+        runs + 1,
+        "one run without a login"
+    );
+    login.change("first", "exit 1; ", "");
+    login.change("first", "made-up", NEW_LOGIN);
+    screen.press("r");
+    screen.until("● connected");
+}
+
+#[test]
+fn r_after_a_refused_token_reads_the_kubeconfig_again() {
+    let server = small_cluster_until(Arc::new(AtomicBool::new(true)));
+    let login = Login::on(&server, "renew-token", TOKEN, TOKEN);
+    give_broken_user(&login, "first", "{token: made-up-old}");
+    let mut screen = login.open(&[]);
+    screen.until("Retrying every 30 s");
+    let file = login.dir.join("config");
+    let text = std::fs::read_to_string(&file).expect("the kubeconfig");
+    std::fs::write(&file, text.replace("made-up-old", NEW_LOGIN)).expect("the kubeconfig");
+    screen.press("r");
+    screen.until("● connected");
+}
+
+#[test]
 fn a_login_that_is_asked_for_again_does_not_get_the_terminal() {
     let login = Login::new("again", OLD_TOKEN, TOKEN);
     let mut screen = login.open(&[]);
@@ -915,11 +983,12 @@ fn small_cluster() -> String {
     small_cluster_until(Arc::default())
 }
 
+const WEB: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-web","resourceVersion":"7"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"busybox","env":[{"name":"A","value":"made-up-value"}]}]}}},"status":{"readyReplicas":2}}"#;
+const VERSION: &str = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
+
 // An API server with one Deployment, lab/web, which has a value k8rs hides. A watch stays silent.
-// While `refuses` is set, the watches end and every request gets a 401.
+// While `refuses` is set, the watches end and every request without `NEW_LOGIN` gets a 401.
 fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
-    const WEB: &str = r#"{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web","namespace":"lab","uid":"u-web","resourceVersion":"7"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":"busybox","env":[{"name":"A","value":"made-up-value"}]}]}}},"status":{"readyReplicas":2}}"#;
-    const VERSION: &str = r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"","gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#;
     let list = |items: &str| {
         format!(
             r#"{{"apiVersion":"v1","kind":"List","metadata":{{"resourceVersion":"1"}},"items":[{items}]}}"#
@@ -944,12 +1013,18 @@ fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
             let request = String::from_utf8_lossy(&request[..read]).into_owned();
             let target = request.split(' ').nth(1).unwrap_or_default();
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
-            if refuses.load(Relaxed) {
+            let is_new = request.contains(NEW_LOGIN);
+            if refuses.load(Relaxed) && !is_new {
                 let _ = stream.write_all(REFUSED);
                 continue;
             }
             if query.contains("watch=true") {
-                hold(stream, refuses.clone());
+                let until = if is_new {
+                    Arc::default()
+                } else {
+                    refuses.clone()
+                };
+                hold(stream, until);
                 continue;
             }
             let mut body = answer(path);

@@ -368,6 +368,7 @@
 - Run a login program whose answer cannot be used only when asked again
 - Run a login program whose login is refused only when asked again
 - End the watches of a refused login instead of running its program again
+- Ask for a new login with r after a refused one
 
 ### Maintenance
 

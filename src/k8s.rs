@@ -6,6 +6,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::Duration;
 
@@ -129,6 +130,8 @@ pub struct Cluster {
     pub off_current: bool,
     // Of a user with a login program.
     pub login: Option<Arc<Gate>>,
+    // The server refused its login, which kube may keep: only a new connection asks for another.
+    pub refused: AtomicBool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1218,6 +1221,7 @@ fn build_clients(target: Target) -> Result<Cluster> {
         namespace,
         certs,
         login: None,
+        refused: AtomicBool::new(false),
     })
 }
 
@@ -2468,6 +2472,7 @@ pub(crate) mod tests {
                 name_clash: false,
                 off_current: false,
                 login: None,
+                refused: AtomicBool::new(false),
             };
             load(&cluster).await.unwrap()
         });
