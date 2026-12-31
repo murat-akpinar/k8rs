@@ -110,7 +110,9 @@ pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overvi
 }
 
 fn age_text(created: Timestamp, now: Timestamp) -> String {
-    match (now.as_second() - created.as_second()).div_euclid(SECONDS_PER_DAY) {
+    // Dates in UTC, as the one it stands beside.
+    let day = |at: Timestamp| at.as_second().div_euclid(SECONDS_PER_DAY);
+    match day(now) - day(created) {
         ..=0 => "today".into(),
         1 => "1 day ago".into(),
         days => format!("{days} days ago"),
@@ -577,6 +579,17 @@ mod tests {
         assert!(!body(120, 22));
         assert!(!body(119, 30));
         assert!(!wide_look(Rect::new(0, 0, 120, 23), 1));
+    }
+
+    #[test]
+    fn age_counts_dates_and_not_24_hours() {
+        let hour = |day, hour: i64| Timestamp::from_second(day * SECONDS_PER_DAY + hour * 3600);
+        let age = |from, to| age_text(from, to);
+        assert_eq!(
+            age(hour(10, 23).unwrap(), hour(11, 1).unwrap()),
+            "1 day ago"
+        );
+        assert_eq!(age(hour(10, 1).unwrap(), hour(10, 23).unwrap()), "today");
     }
 
     #[test]

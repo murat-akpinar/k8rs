@@ -6,7 +6,7 @@ use ratatui::widgets::{Clear, HighlightSpacing, List, ListItem, ListState, Paddi
 
 use super::problems::wrap;
 use super::undo::cells;
-use super::{fit_start, fit_text, popup_block};
+use super::{draw_scrollbar, fit_start, fit_text, popup_block};
 use crate::app::{App, ContextName, ContextPicker};
 use crate::k8s::{ShellCommand, contexts_command};
 use crate::kubeconfigs::{is_usable, shown_file};
@@ -224,7 +224,14 @@ pub fn draw_contexts(frame: &mut Frame, body: Rect, app: &App, p: &ContextPicker
             let line = Line::styled(fit_text(text, room), t.error);
             frame.render_widget(Paragraph::new(line).style(t.popup), names);
         }
-        _ => draw_names(frame, names, app, p, room),
+        _ => {
+            draw_names(frame, names, app, p, room);
+            if p.names.len() > usize::from(names.height) {
+                // On the border: a blank row stands above and below the names.
+                let border = Rect::new(area.x, names.y - 1, area.width, names.height + 2);
+                draw_scrollbar(frame, border, p.at, p.names.len(), t);
+            }
+        }
     }
     let lines = notes(app, p, p.at, room);
     let rows = usize::from(note_rows.saturating_sub(1));

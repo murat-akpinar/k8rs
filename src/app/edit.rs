@@ -20,8 +20,8 @@ const LEFT: &str = "the context was left while you were editing, so nothing was 
 const CHROME_COLUMNS: u16 = 6;
 // The rows of the screen that are not the view's text: see `draw` in `ui.rs`, and its two borders.
 const CHROME_ROWS: u16 = 8;
-// The answer to the dry-run and the empty row under it.
-const HEAD_ROWS: usize = 2;
+// The context, the answer to the dry-run and the empty row under them.
+const HEAD_ROWS: usize = 3;
 
 // Set by a key; the event loop starts the read and clears it.
 pub struct EditRequest {

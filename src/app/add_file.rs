@@ -529,6 +529,22 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_with_ctrl_is_no_text() {
+        let mut a = asking();
+        type_text(&mut a, "/a");
+        for c in ['u', 'w', 'a', 'h'] {
+            handle_key(
+                &mut a,
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+            );
+        }
+        // AltGr on some terminals.
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        handle_key(&mut a, KeyEvent::new(KeyCode::Char('@'), alt_gr));
+        assert_eq!(typed(&a), "/a@");
+    }
+
+    #[test]
     fn a_refused_file_leaves_the_path_and_can_be_tried_again() {
         let mut a = reading();
         answer(&mut a, PATH, Err("why".into()));

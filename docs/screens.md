@@ -3491,6 +3491,8 @@ It goes by the mode of the file alone: read by the group or by everybody. The li
 ╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
 ```
 
+When there are more rows than fit, a scrollbar stands on the right border, as in a table (2026-12-31).
+
 **Under the list, for every row:**
 
 ```text
@@ -3728,7 +3730,7 @@ The row `Context` of the Cluster block on Overview has the same name, cut at its
 
 The `$` line names the file and the context right after `kubectl`: `kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get pods -A`. It is cut on the right as before, and `C` copies all of it. The login sentence has the same two: `Login needed. Run "kubectl --kubeconfig /home/me/clusters/izmir.yaml --context kubernetes-admin@kubernetes get ns" in another terminal, then press r.`
 
-**Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long, its start is cut; where only one row is left, the name and the path are each cut at their start, so both stay readable. The two prompts for a name have a row `File` instead, because the name alone is typed:
+**Dialogs.** The row `Context` of a write dialog has the path after the name: `kubernetes-admin@kubernetes · ~/clusters/izmir.yaml`; when that is too long for its rows, the name and the path are each cut at their start and the name keeps at least a third of the room, so both stay readable (2026-12-31). The two prompts for a name have a row `File` instead, because the name alone is typed:
 
 ```text
 ╭─ Writes are off · kubernetes-admin@kubernetes ───────────────────────╮
@@ -5762,6 +5764,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 - `+` lines are in the ok role, `-` lines in the error role, and the sign is always drawn.
 - Hidden values stay hidden here too, and `v` shows them. One that changed reads `<hidden, changed · v reveals>`.
 - `Enter` sends it, `Esc` throws the changes away.
+- The first row says the context, as in every write dialog; with a file, name and path share the row and each keeps its end (2026-12-31).
 - Under the answer stands what happens to the pods, when the edit touches them: the new pod template in the words of the restart dialog, the number of pods in those of the scale dialog, a rollout that is no longer paused, `The update strategy changes: pods of lab/db that still have an older template are replaced now.`, and `The first pod of lab/db gets the number 1 instead of 0: pods stop and others start.` These lines stay while the changes scroll.
 - A field that is left out while values are hidden (`last-applied-configuration`, one this k8rs does not know) is named when it changed, with its value hidden.
 - What the server sets itself (`status`, `managedFields`, `resourceVersion`, `generation`) is never shown as a change.
@@ -5786,6 +5789,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────────────────────────────────────────────── values hidden ─╮
+│  Context  kind-k8rs                                                                                                  │
 │  ✓ Dry-run passed: Kubernetes would accept this.                                                                     │
 │  The pod template changes. Kubernetes replaces the 2 pods of lab/web with new ones, a few at a time. 2 → 3: one      │
 │  more pod is started.                                                                                                │
@@ -5813,7 +5817,6 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                                                                                                      │
 ╰────────────────────────────────────────────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  $ kubectl edit deployment web -n lab                                                                    kubectl parity
@@ -5827,6 +5830,7 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
   1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis  [6 Resources]
 ────────────────────────────────────────────────────────────────────────────────
 ╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────── values hidden ─╮
+│  Context  kind-k8rs                                                          │
 │  ✓ Dry-run passed: Kubernetes would accept this.                             │
 │  The pod template changes. Kubernetes replaces the 2 pods of lab/web with    │
 │  new ones, a few at a time. 2 → 3: one more pod is started.                  │
@@ -5840,7 +5844,6 @@ In the Certificates report, on a pending request. **Changed 2026-12-29 in an una
 │     selector:                                                                │
 │       matchLabels:                                                           │
 │ ⋯                                                                            │
-│           - <hidden · v reveals>                                             │
 │           - <hidden · v reveals>                                             │
 │           - <hidden · v reveals>                                             │
 ╰────────────────────────────────────────────────────── ⏎ apply   esc discard ─╯
@@ -6208,15 +6211,15 @@ a name clash, alone and with --read-only:
  ⬢ k8rs │ v1.37.0                          kind-k8rs   name clash   ● connected
  ⬢ k8rs │ v1.37.0              kind-k8rs   name clash · read-only   ● connected
 a protected context: writes off, writes on, under --read-only (the whole row is red):
- ⬢ k8rs │ kubernetes v1.37.0                                             prod-eu   PROTECTED · writes off   ● connected
- ⬢ k8rs │ kubernetes v1.37.0                                              prod-eu   PROTECTED · writes ON   ● connected
- ⬢ k8rs │ kubernetes v1.37.0                                              prod-eu   PROTECTED · read-only   ● connected
+ ⬢ k8rs │ cluster https://10.0.0.1:6443  kubernetes v1.37.0              prod-eu   PROTECTED · writes off   ● connected
+ ⬢ k8rs │ cluster https://10.0.0.1:6443  kubernetes v1.37.0               prod-eu   PROTECTED · writes ON   ● connected
+ ⬢ k8rs │ cluster https://10.0.0.1:6443  kubernetes v1.37.0               prod-eu   PROTECTED · read-only   ● connected
  ⬢ k8rs │ v1.37.0                prod-eu   PROTECTED · writes off   ● connected
  ⬢ k8rs │ v1.37.0                 prod-eu   PROTECTED · writes ON   ● connected
  ⬢ k8rs │ v1.37.0                 prod-eu   PROTECTED · read-only   ● connected
 a protected context with a name clash, alone and with --read-only (the whole row is red):
- ⬢ k8rs │ kubernetes v1.37.0                                             prod-eu   PROTECTED · name clash   ● connected
- ⬢ k8rs │ kubernetes v1.37.0                                 prod-eu   PROTECTED · name clash · read-only   ● connected
+ ⬢ k8rs │ cluster https://10.0.0.1:6443  kubernetes v1.37.0              prod-eu   PROTECTED · name clash   ● connected
+ ⬢ k8rs │ cluster https://10.0.0.1:6443  kubernetes v1.37.0  prod-eu   PROTECTED · name clash · read-only   ● connected
  ⬢ k8rs │ v1.37.0                prod-eu   PROTECTED · name clash   ● connected
  ⬢ k8rs │ v1.37.0    prod-eu   PROTECTED · name clash · read-only   ● connected
 ```
@@ -6691,7 +6694,7 @@ When a task of k8rs itself panics, the text of the panic is never on the screen,
 
 ### Terminal too small
 
-Below 80×24 nothing else is drawn. The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward, the path of a kubeconfig file) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.
+Below 80×24 nothing else is drawn, and only `Esc`, `Ctrl+C` and the key of the last line work: nobody would see what another key does (2026-12-31). The message shows the current size and redraws on resize. The last line names the key that quits. While a write runs (`◌ Sending…`, or a drain that is not over) `q` does nothing, and while a text is typed (a filter or a search, the `:` box, a name, a number of pods, the ports of a forward, the path of a kubeconfig file) or a dialog waits to ask for a name `q` does not quit either: the line is then `Ctrl+C  quit`, and `q  quit` again once that is over.
 
 ```text
 

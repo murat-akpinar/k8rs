@@ -4,8 +4,9 @@ use ratatui::text::{Line, Span};
 use super::fit_text;
 use super::guard::{LABEL, TEXT_ROOM, labelled};
 use super::problems::wrap;
-use crate::app::{hard_wrap, place_name};
+use crate::app::{hard_wrap, shown_name};
 use crate::k8s::ContextId;
+use crate::kubeconfigs::shown_file;
 use crate::owner::Before;
 use crate::theme::Theme;
 use crate::undo::{GoBack, Image};
@@ -43,13 +44,13 @@ pub fn fit_start(text: &str, room: usize) -> String {
 // name is in several files.
 pub fn fit_place(id: &ContextId, room: usize) -> String {
     const JOIN: &str = " · ";
-    let place = place_name(id);
-    let Some((name, path)) = id.file.as_ref().and_then(|_| place.rsplit_once(JOIN)) else {
-        return fit_start(&place, room);
+    let name = shown_name(&id.name);
+    let Some(file) = &id.file else {
+        return fit_start(&name, room);
     };
     let room = room.saturating_sub(cells(JOIN));
-    let path = fit_start(path, room - cells(name).min(room / 3));
-    let name = fit_start(name, room - cells(&path));
+    let path = fit_start(&shown_file(file), room - cells(&name).min(room / 3));
+    let name = fit_start(&name, room - cells(&path));
     format!("{name}{JOIN}{path}")
 }
 

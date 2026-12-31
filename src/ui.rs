@@ -4581,6 +4581,20 @@ mod tests {
     }
 
     #[test]
+    fn a_scrollbar_says_that_the_context_picker_has_more_rows() {
+        for (count, more) in [(60, true), (3, false)] {
+            let mut app = clashing(&["why".to_owned()]);
+            let names = (0..count).map(|i| format!("ctx-{i:02}")).collect();
+            let marks = Default::default();
+            crate::app::open_contexts(&mut app, Ok((names, Clashes::new())), marks, "ctx-00");
+            let rows = screen(80, 24, &app);
+            let at = rows.iter().position(|r| r.contains("▶ ctx-00")).unwrap();
+            let all = rows.join("\n");
+            assert_eq!(rows[at - 1..=at + 1].concat().contains('█'), more, "{all}");
+        }
+    }
+
+    #[test]
     fn a_protected_context_is_marked_and_names_its_own_key() {
         let mut app = clashing(&["why".to_owned()]);
         app.marks = crate::marks::Marks::of(&["dev"]);

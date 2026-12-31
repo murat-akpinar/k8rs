@@ -15,7 +15,7 @@ use crate::app::{
 use crate::approve::{NAME_ROOM, NAME_ROWS};
 use crate::audit::told_name;
 use crate::evict::End;
-use crate::k8s::{Mark, bounded};
+use crate::k8s::{ContextId, Mark, bounded};
 use crate::ops::{ObjectRef, Op, Target};
 use crate::theme::Theme;
 
@@ -333,15 +333,23 @@ fn shell_text(op: &Op) -> Option<String> {
     ))
 }
 
+// The name and the path share the rows, so a long path never takes the place of the name.
+fn context_rows(context: &ContextId, most: usize, t: &Theme) -> Vec<Line<'static>> {
+    let place = place_name(context);
+    if hard_wrap(&place, NAME_ROW, NAME_ROW).len() <= most {
+        return name_rows("Context", &place, most, t);
+    }
+    // A wide letter can leave the last cell of a row empty.
+    let room = most * NAME_ROW - (most - 1);
+    name_rows("Context", &undo::fit_place(context, room), most, t)
+}
+
 // Where it happens, what Kubernetes says to it, and the name to type.
 fn asked(app: &App, c: &Confirm, object_most: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let context = app.context_id();
     let few = |rows: usize| rows.min(object_most.saturating_add(1));
-    let mut lines = match few(CONTEXT_ROWS) {
-        0 | 1 => labelled("Context", &[&undo::fit_place(&context, NAME_ROW)], t),
-        most => name_rows("Context", &place_name(&context), most, t),
-    };
+    let mut lines = context_rows(&context, few(CONTEXT_ROWS).max(1), t);
     lines.push(Line::default());
     add_part(&mut lines, answer(c, t));
     if c.has_input() {
@@ -1095,6 +1103,37 @@ pub(super) mod tests {
                 let ends = [" esc cancel ─╯", " esc back ─╯"];
                 let last = |r: &String| ends.iter().any(|end| r.contains(end));
                 assert!(rows.iter().any(last), "{name}: {all}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_path_leaves_the_end_of_the_context_name_on_screen() {
+        let path = "/srv/long-directory-name-for-a-cloud-account/production/kube cfg-prd1.yaml";
+        for end in ["prod-eu-1", "staging-dev-blue"] {
+            for (name, mut a) in every_dialog() {
+                a.raw_context = format!("arn:aws:eks:eu-central-1:123456789012:cluster/{end}");
+                a.kubeconfig = Some(path.into());
+                let rows = screen(80, 24, &a);
+                let context = text_of("Context", &rows);
+                let all = rows.join("\n");
+                assert!(context.contains(&format!("{end} · ")), "{name}: {all}");
+                assert!(context.ends_with("cfg-prd1.yaml"), "{name}: {all}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_with_a_dot_between_words_does_not_pass_for_the_name() {
+        for name in ["prod", "dev"] {
+            let id = ContextId {
+                file: Some("/srv/customers/Cloud · Production/eu/kubeconfig.yaml".into()),
+                name: name.into(),
+            };
+            for room in [24, 40, 55] {
+                let shown = undo::fit_place(&id, room);
+                assert!(shown.starts_with(&format!("{name} · ")), "{room}: {shown}");
+                assert!(shown.ends_with(".yaml"), "{room}: {shown}");
             }
         }
     }

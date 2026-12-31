@@ -5,6 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
 use super::confirm::{APPLY, marked_text, sentence};
+use super::guard::{BORDERS, LABEL, labelled};
+use super::undo::fit_place;
 use super::yaml::cut_note;
 use super::{draw_scrollbar, fit_text, view_block};
 use crate::app::{
@@ -20,6 +22,8 @@ pub const DISCARD: &str = "esc discard";
 const KEPT: &str = "Your text is kept until you close this.";
 const SENDING: &str = "◌ Sending…";
 const GAP: &str = "⋯";
+// What stands before a label.
+const LEAD: usize = 2;
 
 pub fn hints(c: &Confirm) -> Option<Vec<&'static str>> {
     if c.keeps_text() {
@@ -110,8 +114,12 @@ fn head<'a>(app: &App, c: &Confirm) -> Vec<Line<'a>> {
     };
     let told = edit_told(app, c).into_iter();
     let told = told.map(|row| Line::styled(format!("  {row}"), t.text));
-    [answer]
+    let taken = usize::from(BORDERS) + LEAD + LABEL + 1;
+    let room = usize::from(app.width).saturating_sub(taken);
+    let context = fit_place(&app.context_id(), room);
+    labelled("Context", &[context.as_str()], t)
         .into_iter()
+        .chain([answer])
         .chain(told)
         .chain([Line::default()])
         .collect()
@@ -206,11 +214,27 @@ mod tests {
     }
 
     #[test]
+    fn the_changes_say_which_context_they_go_to() {
+        let mut a = changed();
+        a.raw_context = "arn:aws:eks:eu-central-1:123456789012:cluster/prod-eu-1".into();
+        a.kubeconfig =
+            Some("/srv/a-directory-name-for-a-cloud-account/production/kube-cfg.yaml".into());
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = at(&mut a, width, height);
+            let all = rows.join("\n");
+            assert!(rows[4].starts_with("│  Context  "), "{all}");
+            assert!(rows[4].contains("prod-eu-1 · "), "{all}");
+            assert!(rows[4].contains("kube-cfg.yaml "), "{all}");
+        }
+    }
+
+    #[test]
     fn the_changes_are_drawn_as_in_the_mockup_at_80x24() {
         let mut a = changed();
         let rows = at(&mut a, 80, 24);
         let want = [
             "╭─ Edit · Deployment · lab/web · 2 added, 2 removed ─────────── values hidden ─╮",
+            "│  Context  kind-k8rs                                                          ",
             "│  ✓ Dry-run passed: Kubernetes would accept this.                             ",
             "│  2 → 3: one more pod is started.                                             ",
             "│                                                                              ",
@@ -226,7 +250,6 @@ mod tests {
             "│         containers:                                                          ",
             "│         - env:                                                               ",
             "│           - name: PASS                                                       ",
-            "│ -           value: <hidden · v reveals>                                      ",
         ];
         // The last column is the scrollbar.
         for (row, want) in rows.iter().skip(3).zip(want) {

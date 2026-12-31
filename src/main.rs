@@ -75,7 +75,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyModifiers,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, disable_raw_mode, enable_raw_mode};
@@ -2809,9 +2809,28 @@ fn apply_picker_msg(app: &mut App, session: &Session, msg: Msg) {
     }
 }
 
+// In a window that is too small nobody sees what a key does: only those that leave work.
+fn is_unseen(app: &App, msg: &Msg) -> bool {
+    // Before the first draw the size is not known.
+    if app.width == 0 || ui::fits(app.width, app.height) {
+        return false;
+    }
+    let Msg::Terminal(Event::Key(key)) = msg else {
+        return true;
+    };
+    let leaves = match key.code {
+        KeyCode::Esc => true,
+        KeyCode::Char('c') => key.modifiers.contains(KeyModifiers::CONTROL),
+        KeyCode::Char('q') => app::q_quits(app),
+        _ => false,
+    };
+    !leaves
+}
+
 /// Applies one message; true when the Problems list must be recomputed.
 fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
     match msg {
+        Msg::Terminal(Event::Key(_) | Event::Paste(_)) if is_unseen(app, &msg) => {}
         Msg::Terminal(Event::Key(key)) => apply_key(app, session, key),
         Msg::Terminal(Event::Paste(text)) => handle_paste(app, &text),
         Msg::Terminal(_) => {}
@@ -4794,6 +4813,36 @@ mod tests {
 
     fn paste(app: &mut App, text: &str) {
         apply_msg(app, &session(), Msg::Terminal(Event::Paste(text.into())));
+    }
+
+    #[test]
+    fn a_window_that_is_too_small_takes_only_the_keys_that_leave() {
+        let send = |app: &mut App, key: KeyEvent| {
+            apply_msg(app, &session(), Msg::Terminal(Event::Key(key)));
+        };
+        let mut app = with_writes_on(Marks::default());
+        app.contexts_loading = false;
+        (app.width, app.height) = (79, 24);
+        for code in [KeyCode::Char('?'), KeyCode::Char('x'), KeyCode::Enter] {
+            send(&mut app, KeyEvent::from(code));
+        }
+        assert!(!app.help && !app.contexts_loading);
+        app.typing = true;
+        paste(&mut app, "web");
+        send(&mut app, KeyEvent::from(KeyCode::Char('q')));
+        assert!(app.filter.is_empty() && !app.quit);
+        send(&mut app, KeyEvent::from(KeyCode::Esc));
+        assert!(!app.typing, "esc still goes back");
+        app.width = 80;
+        send(&mut app, KeyEvent::from(KeyCode::Char('?')));
+        assert!(app.help);
+        app.width = 79;
+        send(&mut app, KeyEvent::from(KeyCode::Char('q')));
+        assert!(app.quit);
+        app.quit = false;
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        send(&mut app, ctrl_c);
+        assert!(app.quit);
     }
 
     fn drawn(app: &App) -> ratatui::buffer::Buffer {

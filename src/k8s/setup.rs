@@ -155,9 +155,10 @@ fn is_open_to_others(path: &Path) -> bool {
 }
 
 fn read_regular(path: &Path) -> Result<Kubeconfig, String> {
-    let meta = fs::metadata(path).map_err(|err| unreadable(&err))?;
-    if let Some(refused) = refused_by(&meta) {
-        return Err(refused.into());
+    fs::metadata(path).map_err(|err| unreadable(&err))?;
+    // kube reads it without a limit.
+    if let Some(refused) = refused_file(path) {
+        return Err(refused);
     }
     Kubeconfig::read_from(path).map_err(|err| match err {
         KubeconfigError::ReadConfig(err, _) => unreadable(&err),
@@ -178,21 +179,25 @@ fn refused_by(meta: &fs::Metadata) -> Option<&'static str> {
 pub fn check_credential_files(files: Vec<(&'static str, String)>) -> Result<(), String> {
     for (field, path) in files {
         let look = move || refused_file(Path::new(&path));
-        if let Some(why) = answer_within(ADDED_FILE_LIMIT, look).unwrap_or(Some(NO_ANSWER)) {
+        if let Some(why) = answer_within(ADDED_FILE_LIMIT, look).unwrap_or(Some(NO_ANSWER.into())) {
             return Err(format!("the file of {field} in the kubeconfig {why}"));
         }
     }
     Ok(())
 }
 
-// Read as well: a dead mount may still know the size. What cannot be read is left for kube to say.
-fn refused_file(path: &Path) -> Option<&'static str> {
+// Read as well: a dead mount may still know the size, and a file of `/proc` says 0. What cannot be
+// opened is left for kube to say.
+fn refused_file(path: &Path) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
-    refused_by(&meta).or_else(|| {
-        let mut start = fs::File::open(path).ok()?.take(ADDED_FILE_MAX_BYTES + 1);
-        let read = io::copy(&mut start, &mut io::sink()).ok()?;
-        (read > ADDED_FILE_MAX_BYTES).then_some(TOO_LARGE)
-    })
+    if let Some(refused) = refused_by(&meta) {
+        return Some(refused.into());
+    }
+    let mut start = fs::File::open(path).ok()?.take(ADDED_FILE_MAX_BYTES + 1);
+    match io::copy(&mut start, &mut io::sink()) {
+        Ok(read) => (read > ADDED_FILE_MAX_BYTES).then(|| TOO_LARGE.into()),
+        Err(err) => Some(unreadable(&err)),
+    }
 }
 
 fn unreadable(err: &io::Error) -> String {
@@ -705,6 +710,25 @@ mod tests {
         assert_eq!(answer_within(limit, move || never.recv().is_ok()), None);
         assert!(start.elapsed() >= limit, "{:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    // Such a file says that its length is 0; that of `/proc/self/pagemap` has no practical end.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_added_file_that_hides_its_length_is_refused_too() {
+        let link = std::env::temp_dir().join(format!("k8rs-{}-endless", std::process::id()));
+        std::os::unix::fs::symlink("/proc/kallsyms", &link).unwrap();
+        let refused = read_added(&link).err();
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(refused.as_deref(), Some("is larger than 4 MiB"));
+    }
+
+    // Else kube reads on without a limit where the look at the file ended.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_whose_reading_fails_is_refused_and_not_left_to_kube() {
+        let refused = refused_file(Path::new("/proc/self/mem")).unwrap_or_default();
+        assert!(refused.starts_with("could not be read ("), "{refused:?}");
     }
 
     #[test]

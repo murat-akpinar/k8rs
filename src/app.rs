@@ -61,6 +61,7 @@ use contexts::contexts_key;
 pub use contexts::{
     ContextName, ContextPicker, FileRequest, Forgetting, Listed, OwnContexts, aim,
     apply_files_change, open_contexts, place_name, renew_view, reset_for_context, resume_view,
+    shown_name,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};
@@ -697,6 +698,8 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
     }
     match key.code {
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+        // Ctrl+U is no `u`. Some terminals send AltGr as Ctrl+Alt.
+        KeyCode::Char(_) if key.modifiers.contains(KeyModifiers::CONTROL) && !is_alt(key) => {}
         KeyCode::Char('q') if q_quits(app) => app.quit = true,
         KeyCode::Char('C') if q_quits(app) => ask_copy(app, command(app).as_ref()),
         KeyCode::Char('Y') if q_quits(app) => ask_name(app),
@@ -729,6 +732,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         code if app.detail => detail_key(app, code),
         _ => tab_own_key(app, key),
     }
+}
+
+fn is_alt(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::ALT)
 }
 
 // Not while `q` is text, or while a write runs. "Terminal too small" names the key by this too,

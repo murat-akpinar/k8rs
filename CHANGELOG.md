@@ -377,6 +377,7 @@
 - Keep the lines of the block for a context that is gone
 - Name every login of an added file and ask for its end to be read
 - Show a long name whole in the question before a file is added
+- Name the context in every write and refuse a file without an end
 
 ### Maintenance
 
