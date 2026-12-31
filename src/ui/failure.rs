@@ -16,6 +16,9 @@ use crate::theme::Theme;
 pub(super) const NO_LOGIN: &str = "The login program gave no login";
 const BOX_WIDTH: u16 = 64;
 const BOX_FRAME: usize = 4;
+// Two borders, a free row and the row that says when it is tried again.
+const BORDERS_AND_RETRY: usize = 4;
+const DEEPER: &str = "    ";
 // Four text lines and the two borders.
 pub(super) const FALLBACK_HEIGHT: u16 = 6;
 
@@ -165,6 +168,36 @@ pub(super) fn stale_notice(app: &App) -> Option<String> {
     })
 }
 
+// One text is wrapped as it is. Of several lines, each goes on in rows that are deeper than any line
+// starts, or a long name in one could end in a row that reads as the next line.
+fn wrapped(text: &str, room: usize) -> Vec<Vec<String>> {
+    if text.lines().count() < 2 {
+        return vec![wrap(text, "", "", room)];
+    }
+    let part = |line: &str| {
+        let words = line.trim_start();
+        let indent = &line[..line.len() - words.len()];
+        wrap(words, indent, &format!("{indent}{DEEPER}"), room)
+    };
+    text.lines().map(part).collect()
+}
+
+// The longest part gives way, but never the last one: it is the command to check it with.
+fn shortened(mut parts: Vec<Vec<String>>, rows: usize, room: usize) -> Vec<Vec<String>> {
+    while parts.iter().map(Vec::len).sum::<usize>() > rows {
+        let others = parts.iter_mut().rev().skip(1);
+        let longest = others.max_by_key(|part| part.len());
+        let Some(part) = longest.filter(|part| part.len() > 1) else {
+            break;
+        };
+        part.pop();
+        if let Some(last) = part.last_mut() {
+            *last = fit_text(&format!("{last} …"), room);
+        }
+    }
+    parts
+}
+
 // --- START FEATURE: failure-screen ---
 // Shown in place of the tab body when the first load failed. Text comes from `Failure`, which is
 // already stripped and bounded; the server and context come from the kubeconfig and are stripped.
@@ -176,7 +209,9 @@ pub(super) fn draw_failure(frame: &mut Frame, body: Rect, app: &App, failure: &F
     // This text is all the block says, so it is shown whole.
     let lines = match failure.kind {
         ApiFailure::Other(_) | ApiFailure::NoClient | ApiFailure::LoginNeeded => {
-            lines.iter().flat_map(|l| wrap(l, "", "", room)).collect()
+            let parts = lines.iter().flat_map(|text| wrapped(text, room)).collect();
+            let rows = usize::from(body.height).saturating_sub(BORDERS_AND_RETRY);
+            shortened(parts, rows, room).concat()
         }
         _ => lines,
     };

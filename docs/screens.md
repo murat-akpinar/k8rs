@@ -6591,6 +6591,8 @@ context "prod" is not in ~/clusters/izmir.yaml
   Check yourself:  kubectl --kubeconfig /home/me/clusters/izmir.yaml config get-contexts
 ```
 
+A line that is too long for the block goes on in the next row, four cells deeper, so that no name can look like a line of its own. When the block is higher than the screen, the longest of the lines above the command is shortened with `…`; the command is always whole (**added 2026-12-31, user to review**).
+
 A kubeconfig that cannot be used says which part is broken, and never repeats a line of a file, nor the path of a certificate or key: it can be one of a private key, or a key that was written where a path belongs. At start the sentence goes to stderr after `k8rs: `; with k8rs open the same block has it. One sentence each:
 
 ```text

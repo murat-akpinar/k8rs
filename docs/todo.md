@@ -4849,7 +4849,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Decided by recommendation, user to review (2026-12-31): the three sentences in `docs/screens.md`; each file is also read once inside the limit, because a dead mount may still know its size
   - Not done, on purpose: kube reads a `tokenFile` again each minute without a limit, and a file may be swapped between the look and kube's read. Both need a disk that dies while k8rs is open, and k8rs would have to read the token itself. On a dead mount each try leaves one thread behind, as `read_added` does; it is not one of the runtime's
 
-- [ ] The block for a context that is gone keeps its lines
+- [x] The block for a context that is gone keeps its lines
   - Why: `docs/screens.md` ("A context that is gone from an added file") draws the message on four lines. `connect_failure` (`src/main.rs`) sends it through `error_text`, which drops the line breaks, so it reads `Contexts there: kind-k8rs  Check yourself:  kubectl config get-contexts` in one run (seen live at 120×36 and 80×24 with a context of the own kubeconfig, 2026-12-30). The text is also cut at 400 characters, so with many contexts the command at its end is lost
   - Produces: the lines reach `src/ui/failure.rs` as lines, each cleaned on its own; `Check yourself` is there whatever the number of contexts
   - Acceptance: failing tests first, at both sizes: the drawn block has the four lines; with 60 contexts it still has the command; a line break or an escape character in a context name makes no new line

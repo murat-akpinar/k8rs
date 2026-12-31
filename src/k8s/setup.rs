@@ -427,7 +427,8 @@ impl SetupError {
                 let contexts = if available.is_empty() {
                     "none".to_owned()
                 } else {
-                    available.join(", ")
+                    let names: Vec<_> = available.iter().map(|n| bounded(n)).collect();
+                    names.join(", ")
                 };
                 format!(
                     "context \"{}\" is not in {kubeconfig}\n\n  Contexts there: {contexts}\n  \

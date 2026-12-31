@@ -373,6 +373,7 @@
 - Stop a login program that runs in vain and wait longer after a failed list
 - Read the kubeconfig again with r after a token that is refused later
 - Refuse a certificate, key or token file that holds up a connection
+- Keep the lines of the block for a context that is gone
 
 ### Maintenance
 

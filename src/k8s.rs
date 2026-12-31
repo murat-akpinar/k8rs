@@ -1135,7 +1135,7 @@ fn unknown_context(read: &ReadConfig, name: String, file: Option<PathBuf>) -> Se
     SetupError::UnknownContext {
         name,
         kubeconfig: shown.collect::<Vec<_>>().join(":"),
-        available: names.iter().map(|n| bounded(n)).collect(),
+        available: names,
         file,
     }
 }

@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | The block for a context that is gone keeps its lines, and its command with many contexts | [2026-12-31-context-gone-block.md](2026-12-31-context-gone-block.md) |
 | 2026-12-31 | A certificate, key or token file that is a pipe or too large is refused before it is read | [2026-12-31-credential-files.md](2026-12-31-credential-files.md) |
 | 2026-12-31 | A token that is refused while k8rs is open: a notice, and `r` reads the kubeconfig again | [2026-12-31-token-refused-later.md](2026-12-31-token-refused-later.md) |
 | 2026-12-31 | A login program that runs in vain is stopped; a list that fails waits longer each time | [2026-12-31-runs-in-vain.md](2026-12-31-runs-in-vain.md) |
