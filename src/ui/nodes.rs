@@ -4,12 +4,14 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Row, TableState};
 
+use super::analysis::denied_lines;
+use super::resources::{draw_state_block, state_room};
 use super::{
     MARKER_WIDTH, PopupText, WIDE, draw_filter_prompt, draw_message, draw_popup, draw_scrollbar,
     fit_popup, fit_text, format_age, no_match_lines, popup_chrome, selectable_table, titled_block,
 };
-use crate::app::{App, visible_nodes};
-use crate::k8s::NodeRow;
+use crate::app::{App, unread_nodes, visible_nodes};
+use crate::k8s::{ApiFailure, Failure, NodeRow};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
 
@@ -26,6 +28,7 @@ const COLUMNS: [(&str, usize); 10] = [
     ("KERNEL-VERSION", 40),
     ("CONTAINER-RUNTIME", 40),
 ];
+pub(super) const CAN_I_LIST_NODES: &str = "kubectl auth can-i list nodes";
 const SPACING: usize = 1;
 const FRAME_COLUMNS: usize = 2 + MARKER_WIDTH;
 const POPUP_WIDTH: u16 = 80;
@@ -115,6 +118,9 @@ fn title(app: &App, shown: usize) -> String {
 
 pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
     let t = &app.theme;
+    if let Some(failure) = unread_nodes(app) {
+        return draw_unread(frame, area, app, failure);
+    }
     let nodes = visible_nodes(app);
     let mut block = titled_block(title(app, nodes.len()), t);
     if area.width >= WIDE {
@@ -137,6 +143,36 @@ pub(super) fn draw_nodes(frame: &mut Frame, area: Rect, app: &App) {
     if let Some(node) = app.detail.then(|| nodes.get(app.selected)).flatten() {
         draw_detail(frame, inner, below, node, app);
     }
+}
+
+fn draw_unread(frame: &mut Frame, area: Rect, app: &App, failure: &Failure) {
+    if failure.kind == ApiFailure::Denied {
+        return draw_denied(frame, area, app, failure);
+    }
+    let block = titled_block("Nodes", &app.theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = [
+        ("The nodes could not be read.".into(), true),
+        (String::new(), false),
+        (failure.text.clone(), false),
+    ];
+    draw_message(frame, inner, &lines, &app.theme);
+}
+
+fn draw_denied(frame: &mut Frame, area: Rect, app: &App, failure: &Failure) {
+    let block = titled_block("You may not list nodes in the whole cluster", &app.theme);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut lines = denied_lines(
+        fit_text(&failure.text, state_room(inner)),
+        "nodes (core), the whole cluster",
+        "Nodes belong to no namespace; a role in one namespace does not allow it.",
+        &CAN_I_LIST_NODES.into(),
+    )
+    .to_vec();
+    lines.extend([String::new(), "r  try again".into()]);
+    draw_state_block(frame, inner, &lines, app);
 }
 
 // The table and the line of hidden columns; gives back the first row under them.

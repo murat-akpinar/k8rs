@@ -1712,7 +1712,7 @@ fn on_loaded(app: &mut App, session: &Session, result: Result<Loaded, Failure>) 
 }
 
 // The watcher's LIST arrives first as `Listed`, then every change; each update is forwarded
-// into the one channel the event loop blocks on. Pods follow the load's fallback namespace.
+// into the one channel the event loop blocks on. All but the nodes follow the load's fallback namespace.
 fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     stop_watchers(session);
     let _guard = session.runtime.enter();
@@ -1724,7 +1724,7 @@ fn start_watchers(session: &Session, pod_namespace: Option<&str>) {
     let warnings = all.clone().fields(POD_EVENTS);
     let nodes = Api::<Node>::all(client.clone());
     let pods = scoped_api::<Pod>(&client, pod_namespace);
-    let events = Api::<CoreEvent>::all(client.clone());
+    let events = scoped_api::<CoreEvent>(&client, pod_namespace);
     let jobs = scoped_api::<Job>(&client, pod_namespace);
     let hpas = scoped_api::<HorizontalPodAutoscaler>(&client, pod_namespace);
     *session.watch_tasks.borrow_mut() = vec![
@@ -1849,6 +1849,7 @@ fn begin_attempt(session: &Session) {
 fn drop_requests_until_connected(app: &mut App, session: &Session) {
     let refused = |f: &Failure| f.kind == k8s::ApiFailure::LoginRefused;
     if !session.connected.get() || app.failure.as_ref().is_some_and(refused) {
+        app.nodes_request = false;
         app.kind_request = None;
         app.report_request = None;
         app.version_request = false;
@@ -3234,6 +3235,10 @@ fn start_requests(app: &mut App, session: &Session) {
     if std::mem::take(&mut app.login_request) {
         begin_login(session);
     }
+    if std::mem::take(&mut app.nodes_request) {
+        let namespace = app.fallback.as_ref().map(|f| f.namespace.as_str());
+        start_watchers(session, namespace);
+    }
     if std::mem::take(&mut app.relist) {
         session.relist.send_replace(());
     }
@@ -3786,6 +3791,55 @@ mod tests {
         assert!(to.login.is_some());
         session.cluster.replace(Arc::new(to));
         (session, rx, asked)
+    }
+
+    #[test]
+    fn every_watch_but_the_nodes_stays_in_the_fallback_namespace() {
+        let (session, _rx, asked) = refusing_with_program("Unauthorized");
+        start_watchers(&session, Some("shop"));
+        let wait = Duration::from_secs(5);
+        let mut paths: Vec<String> = (0..5)
+            .map(|_| asked.recv_timeout(wait).unwrap())
+            .map(|line| line.split([' ', '?']).nth(1).unwrap().to_owned())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "/api/v1/namespaces/shop/events",
+                "/api/v1/namespaces/shop/pods",
+                "/api/v1/nodes",
+                "/apis/autoscaling/v2/namespaces/shop/horizontalpodautoscalers",
+                "/apis/batch/v1/namespaces/shop/jobs",
+            ]
+        );
+    }
+
+    #[test]
+    fn r_on_the_denied_nodes_reads_them_again_once() {
+        let (session, _rx, asked) = refusing_with_program("Unauthorized");
+        let mut app = App::new(theme(Flavour::Mocha, true), "dev".into(), String::new());
+        app.overview = Some(loaded_in("shop").overview);
+        app.tab = app::Tab::Nodes;
+        let press_r = |app: &mut App| handle_key(app, KeyEvent::from(KeyCode::Char('r')));
+        press_r(&mut app);
+        start_requests(&mut app, &session);
+        assert!(
+            session.watch_tasks.borrow().is_empty(),
+            "nothing was denied"
+        );
+        app.nodes_error = Some(Failure {
+            kind: k8s::ApiFailure::Denied,
+            text: "no".into(),
+        });
+        press_r(&mut app);
+        start_requests(&mut app, &session);
+        let wait = Duration::from_secs(5);
+        let mut paths = (0..5).map(|_| asked.recv_timeout(wait).unwrap());
+        assert!(paths.any(|p| p.contains("/api/v1/nodes")));
+        session.watch_tasks.borrow_mut().clear();
+        start_requests(&mut app, &session);
+        assert!(session.watch_tasks.borrow().is_empty(), "asked for once");
     }
 
     // The login is not over, so no run of the program would show these requests.
@@ -7484,6 +7538,7 @@ mod tests {
                 namespace: namespace.into(),
                 reason: "denied".into(),
             }),
+            nodes_denied: None,
         }
     }
 

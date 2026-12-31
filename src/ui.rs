@@ -35,11 +35,12 @@ use ratatui::widgets::{
 };
 
 use crate::app::{
-    App, Subject, TABS, Tab, aim, asked_forward, entry, hard_wrap, has_unreadable, is_protected,
-    login_notice, login_text, match_ranges, number, offers_approve, offers_cordon, offers_delete,
-    offers_drain, offers_forward, offers_pods_of, offers_restart, offers_run_now, offers_scale,
-    offers_shell, offers_suspend, offers_undo, pod_filter, pod_scope, q_quits, restart_owner,
-    selected_subject, shown_status, table_len, undo_offer, visible_nodes,
+    App, Subject, TABS, Tab, aim, asked_forward, denied_nodes, entry, hard_wrap, has_unreadable,
+    is_protected, login_notice, login_text, match_ranges, number, offers_approve, offers_cordon,
+    offers_delete, offers_drain, offers_forward, offers_pods_of, offers_restart, offers_run_now,
+    offers_scale, offers_shell, offers_suspend, offers_undo, pod_filter, pod_scope, q_quits,
+    restart_owner, selected_subject, shown_status, table_len, undo_offer, unread_nodes,
+    visible_nodes,
 };
 use crate::audit::told_name;
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -56,7 +57,7 @@ use help::draw_help;
 use jump::draw_jump;
 use k8s_openapi::jiff::Timestamp;
 use logs::{PICKER_HINTS, draw_containers, draw_logs};
-use nodes::draw_nodes;
+use nodes::{CAN_I_LIST_NODES, draw_nodes};
 use overview::draw_overview;
 use pods::draw_pods;
 use problems::draw_problems;
@@ -125,6 +126,29 @@ fn asked_command(app: &App) -> Option<ShellCommand> {
     Some(op.kubectl())
 }
 
+// Of every pod the user may read.
+fn read_pods(app: &App) -> ShellCommand {
+    match &app.fallback {
+        None => "kubectl get pods -A".into(),
+        Some(f) => ShellCommand::from("kubectl get pods").namespace(Some(&f.namespace)),
+    }
+}
+
+fn overview_command(app: &App) -> ShellCommand {
+    // `cluster-info` reads the Services of kube-system, and its 403 would end the line.
+    let cluster = match app.fallback {
+        None => "kubectl cluster-info && ",
+        Some(_) => "kubectl version && ",
+    };
+    let nodes = match denied_nodes(app) {
+        None => "kubectl describe nodes && ",
+        Some(_) => "",
+    };
+    ShellCommand::from(cluster)
+        .then(nodes)
+        .join(&read_pods(app))
+}
+
 fn view_command(app: &App) -> ShellCommand {
     match app.tab {
         _ if app.overview.is_none() => "kubectl cluster-info".into(),
@@ -140,9 +164,8 @@ fn view_command(app: &App) -> ShellCommand {
             .log
             .as_ref()
             .map_or_else(ShellCommand::default, logs::command),
-        Tab::Overview => {
-            "kubectl cluster-info && kubectl describe nodes && kubectl get pods -A".into()
-        }
+        Tab::Overview => overview_command(app),
+        Tab::Nodes if denied_nodes(app).is_some() => CAN_I_LIST_NODES.into(),
         Tab::Nodes => match visible_nodes(app).get(app.selected) {
             Some(node) if app.detail => named_command(
                 "kubectl describe node",
@@ -1151,6 +1174,8 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             &["j/k move", "⏎ pick", "esc close", "q quit"]
         }
         Tab::Nodes | Tab::Pods | Tab::Problems if app.detail => &["esc close", "? help", "q quit"],
+        Tab::Nodes if denied_nodes(app).is_some() => &[RETRY_HINT, "1-6 tabs", "? help", "q quit"],
+        Tab::Nodes if unread_nodes(app).is_some() => &["1-6 tabs", "? help", "q quit"],
         Tab::Nodes if table_len(app) == 0 => &["/ filter", "? help", "q quit"],
         Tab::Pods if table_len(app) == 0 => &["/ filter", NAMESPACE_HINT, "? help", "q quit"],
         Tab::Nodes => &[
@@ -1933,6 +1958,108 @@ mod tests {
         }
     }
 
+    // What a RoleBinding in one namespace leaves: its pods, and no node.
+    fn namespace_user() -> App {
+        let mut app = connected();
+        app.nodes_error = Some(broken(ApiFailure::Denied, "nodes is forbidden"));
+        app.scope = Some("shop".into());
+        app.fallback = Some(Fallback {
+            namespace: "shop".into(),
+            reason: "pods is forbidden".into(),
+        });
+        app
+    }
+
+    #[test]
+    fn the_overview_of_a_namespace_user_says_that_nodes_are_not_allowed() {
+        let mut app = namespace_user();
+        both_show(
+            &app,
+            &[
+                "you may not list nodes",
+                "● connected",
+                "$ kubectl version && kubectl get pods -n shop",
+            ],
+        );
+        for (width, height) in [(80, 24), (120, 36)] {
+            let text = screen(width, height, &app).join("\n");
+            assert!(!text.contains("0/0") && !text.contains("0 / 0"), "{text}");
+        }
+        app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(&app, &["could not be read", "◌ reconnecting"]);
+        let node = json!({"metadata": {"name": "n"},
+            "status": {"conditions": [{"type": "Ready", "status": "True"}]}});
+        let listed = KindUpdate::Listed(vec![from_value(node).unwrap()]);
+        crate::app::apply_nodes(&mut app, listed);
+        both_show(&app, &["● connected", "&& kubectl describe nodes &&"]);
+        assert!(screen(80, 24, &app).join("\n").contains(" 1/1 "));
+        assert!(!screen(80, 24, &app).join("\n").contains("may not list"));
+    }
+
+    #[test]
+    fn the_nodes_tab_says_which_right_is_missing() {
+        let mut app = namespace_user();
+        app.tab = Tab::Nodes;
+        let long = format!("nodes is forbidden: {}", "x".repeat(300));
+        app.nodes_error = Some(broken(ApiFailure::Denied, &long));
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let at = rows.iter().position(|r| r.contains("nodes is forbidden"));
+            assert_eq!(
+                rows[at.unwrap() + 1].trim_matches(['│', ' ']),
+                "",
+                "{rows:#?}"
+            );
+        }
+        both_show(
+            &app,
+            &[
+                "a role in one namespace does not allow it.",
+                "─ You may not list nodes in the whole cluster ─",
+                "nodes is forbidden",
+                "Missing permission: list + watch on nodes (core), the whole cluster.",
+                "$ kubectl auth can-i list nodes ",
+                "● connected",
+            ],
+        );
+        let text = screen(80, 24, &app).join("\n");
+        assert!(
+            !text.contains("has no nodes") && !text.contains("stale"),
+            "{text}"
+        );
+        both_show(&app, &["r  try again", "  r try again"]);
+        assert!(!text.contains("/ filter"), "{text}");
+        press(&mut app, '/');
+        assert!(!app.typing, "no prompt is drawn here");
+        app.nodes_error = Some(broken(ApiFailure::Unreachable, "refused"));
+        both_show(&app, &["The nodes could not be read.", "refused"]);
+        assert!(!screen(80, 24, &app).join("\n").contains("has no nodes"));
+        press(&mut app, '/');
+        assert!(!app.typing);
+        app.tab = Tab::Problems;
+        app.pods_listed = true;
+        both_show(
+            &app,
+            &["Note  Nodes could not be read (refused), so node problems"],
+        );
+    }
+
+    #[test]
+    fn problems_of_a_namespace_user_has_a_note_for_the_nodes_and_no_stale_notice() {
+        let mut app = namespace_user();
+        app.tab = Tab::Problems;
+        app.pods_listed = true;
+        both_show(
+            &app,
+            &[
+                "Note  Nodes are denied (403: list + watch), so node problems are not shown.",
+                "● connected",
+                "$ kubectl get pods -n shop",
+            ],
+        );
+        assert!(!screen(80, 24, &app).join("\n").contains("stale"));
+    }
+
     #[test]
     fn a_denied_start_does_not_promise_a_retry_and_a_login_failure_says_to_log_in() {
         let denied = screen(
@@ -2001,6 +2128,7 @@ mod tests {
             text: "x".into(),
         };
         live.pods_error = Some(dropped);
+        live.nodes_listed = true;
         assert!(screen(80, 24, &live)[0].ends_with("◌ reconnecting "));
         live.nodes_error = Some(Failure {
             kind: ApiFailure::Denied,
@@ -2017,6 +2145,7 @@ mod tests {
         };
         let mut live = connected();
         live.resources.listed = true;
+        live.nodes_listed = true;
         for tab in crate::app::TABS {
             live.tab = tab;
             live.nodes_error = None;

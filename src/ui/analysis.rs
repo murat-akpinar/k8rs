@@ -8,7 +8,7 @@ use ratatui::widgets::{Cell, Row, TableState};
 use super::problems::draw_notes;
 use super::resources::{
     MARK_WIDTH, SPACING, TITLE_FRAME, draw_note_row, draw_state_block, draw_summary,
-    hidden_note_for, mark_style, mark_symbol, natural_widths, summary_split,
+    hidden_note_for, mark_style, mark_symbol, natural_widths, state_room, summary_split,
 };
 use super::{
     MARKER_WIDTH, WIDE, draw_message, draw_scrollbar, fit_text, inset, selectable_table, tab_row,
@@ -701,18 +701,28 @@ fn draw_denied(frame: &mut Frame, area: Rect, app: &App, resource: &str, reason:
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let room = table_room(inner);
-    let lines = [
+    let missing = format!("{resource} (core), {scope}");
+    let reason = fit_text(reason, state_room(inner));
+    let lines = denied_lines(reason, &missing, why, &can_i(app, resource));
+    draw_state_block(frame, inner, &lines, app);
+}
+
+pub(super) fn denied_lines(
+    reason: String,
+    missing: &str,
+    why: &str,
+    can_i: &ShellCommand,
+) -> [String; 8] {
+    [
         "Kubernetes answered 403 Forbidden:".into(),
-        fit_text(reason, room),
+        reason,
         String::new(),
-        format!("Missing permission: list + watch on {resource} (core), {scope}."),
+        format!("Missing permission: list + watch on {missing}."),
         why.into(),
         String::new(),
         "Check it yourself:".into(),
-        format!("  {}", can_i(app, resource)),
-    ];
-    draw_state_block(frame, inner, &lines, app);
+        format!("  {can_i}"),
+    ]
 }
 
 fn draw_note(frame: &mut Frame, area: Rect, main: String, more: String, app: &App) {

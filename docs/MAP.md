@@ -141,6 +141,8 @@ Look here before writing something new. If something already does the job, don't
 
 | What it does | Where |
 |---|---|
+| whether the nodes were never read (`unread_nodes`) or may not be (`denied_nodes`); an empty node list alone does not say that a cluster has none | src/app.rs |
+| the `$` text for every pod the user may read (`read_pods`); the lines of a 403 block (`denied_lines`), cut to `state_room` | src/ui.rs, src/ui/analysis.rs, src/ui/resources.rs |
 | whether a failure stands in place of the Resources table (`kind_failed`), so keys of the table do not work | src/app/resources.rs |
 | whether `q` quits now (`q_quits`): not while it is text, or while a write runs; a new text input is added there; for the dialog under the help `dialog_lets_quit` | src/app.rs |
 | role styles for every flavour, 16-colour fallback (`theme`, `truecolor`) | src/theme.rs |

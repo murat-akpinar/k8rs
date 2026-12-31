@@ -6,10 +6,10 @@ use ratatui::widgets::{LineGauge, Padding, Paragraph};
 
 use super::problems::{status_why, style, symbol, target};
 use super::{fit_text, height, styled_title_block, titled_block};
-use crate::app::{App, Report, ReportState, out_of_date, report_state, running_pods};
+use crate::app::{App, Report, ReportState, out_of_date, report_state, running_pods, unread_nodes};
 use crate::capacity::{Share, fullest_node, nearly_full, total};
 use crate::certs::{CertKind, KubeCert, Level, date_text, days_left, days_text, level};
-use crate::k8s::{Overview, PodGroups, bounded};
+use crate::k8s::{ApiFailure, Overview, PodGroups, bounded};
 use crate::rules::{Finding, overview_findings};
 use crate::theme::Theme;
 use k8s_openapi::jiff::Timestamp;
@@ -42,6 +42,7 @@ const ROOM_AMOUNT_WIDE: usize = 20;
 const ROOM_TEXT_NARROW: usize = 17;
 // The corners and the `─ ` and space around a title.
 const TITLE_CHROME: usize = 5;
+const NODES_READY: &str = "Nodes ready";
 const DATE: &str = "%Y-%m-%d";
 const NAME_CAP_WIDE: usize = 30;
 const NAME_CAP_NARROW: usize = 20;
@@ -103,7 +104,7 @@ pub(super) fn draw_overview(frame: &mut Frame, area: Rect, app: &App, o: &Overvi
         .areas(top);
     let [pods, room] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(room_rows)]).areas(right);
-    draw_cluster(frame, left, o, app.now, look);
+    draw_cluster(frame, left, app, o, look);
     draw_pods(frame, pods, &o.counts.pods, look);
     draw_room(frame, room, app, look);
     draw_attention(frame, attention, app, look);
@@ -144,8 +145,8 @@ fn key_value(label: &str, value: String, width: usize, look: Look) -> Line<'stat
     ])
 }
 
-fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, look: Look) {
-    let t = look.t;
+fn draw_cluster(frame: &mut Frame, area: Rect, app: &App, o: &Overview, look: Look) {
+    let (t, now) = (look.t, app.now);
     let block = titled_block("Cluster", t).padding(look.padding());
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -173,7 +174,22 @@ fn draw_cluster(frame: &mut Frame, area: Rect, o: &Overview, now: Timestamp, loo
     .areas(inner);
     frame.render_widget(Paragraph::new(lines), facts);
     let counts = &o.counts;
-    draw_nodes_ready(frame, nodes, counts.nodes_ready, counts.nodes_total, look);
+    match unread_nodes(app) {
+        Some(failure) => {
+            let why = match failure.kind {
+                ApiFailure::Denied => "you may not list nodes",
+                _ => "could not be read",
+            };
+            let line = key_value(NODES_READY, why.into(), width, look);
+            frame.render_widget(line, nodes);
+        }
+        // A denied load counted none.
+        None if app.nodes_listed => {
+            let ready = app.nodes.iter().filter(|n| n.ready).count();
+            draw_nodes_ready(frame, nodes, ready, app.nodes.len(), look);
+        }
+        None => draw_nodes_ready(frame, nodes, counts.nodes_ready, counts.nodes_total, look),
+    }
     let certs_text = cert_lines(&o.certs, now, width, look);
     frame.render_widget(Paragraph::new(certs_text), certs);
 }
@@ -212,7 +228,7 @@ fn draw_nodes_ready(frame: &mut Frame, area: Rect, ready: usize, total: usize, l
     } else {
         ready as f64 / total as f64
     };
-    let label = format!("{:<width$}", "Nodes ready", width = look.label() - 1);
+    let label = format!("{:<width$}", NODES_READY, width = look.label() - 1);
     let widget = LineGauge::default()
         .ratio(ratio)
         .label(Span::styled(label, t.muted))

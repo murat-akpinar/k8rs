@@ -4906,7 +4906,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
 
 From `docs/last-control.md` (2026-12-31). The numbers are those of its findings; the fix and the test to write first stand there under "Fix now". Every box starts with that failing test.
 
-- [ ] A user of one namespace can start k8rs
+- [x] A user of one namespace can start k8rs
   - Finding 1 and 8
   - Also here: the events watch uses the fallback namespace (finding 8). The Overview says that nodes are not allowed, never `0 / 0`
   - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view` sees its pods, Problems and events; what is made for this is deleted by name

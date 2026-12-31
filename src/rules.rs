@@ -378,7 +378,6 @@ const FLAP_WINDOW: SignedDuration = SignedDuration::from_hours(1);
 // What the watch asks for. A field selector has no "or", so it leaves out the frequent reasons no
 // rule reads; `is_rule_event` drops the rest.
 pub const POD_EVENTS: &str = "type=Warning,involvedObject.kind=Pod,reason!=BackOff,reason!=Failed,reason!=FailedScheduling,reason!=PolicyViolation";
-const ALL_WARNINGS: &str = "kubectl get events -A --field-selector type=Warning";
 
 pub fn is_probe_event(e: &CoreEvent) -> bool {
     e.reason.as_deref() == Some(PROBE_FAILED) && e.involved_object.kind.as_deref() == Some("Pod")
@@ -479,15 +478,20 @@ fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str)
     if !line.is_empty() {
         why += &format!("; {line}");
     }
+    let namespace = namespace.map(bounded);
     Finding {
         severity: Severity::Warn,
         kind: Kind::Pod,
-        namespace: namespace.map(bounded),
+        namespace: namespace.clone(),
         name: bounded(name),
         container: None,
         status: PROBE_FAILED.to_owned(),
         why,
-        commands: vec![ALL_WARNINGS.into()],
+        commands: vec![
+            ShellCommand::from("kubectl get events")
+                .join(&namespace_flag(namespace.as_deref()))
+                .then(" --field-selector type=Warning"),
+        ],
     }
 }
 // --- END FEATURE: event-rules ---
@@ -1285,7 +1289,10 @@ mod tests {
             f.why,
             "liveness/readiness probe failing (13x); Liveness probe failed: dial tcp 10.244.0.121:9: connect: connection refused"
         );
-        assert_eq!(f.commands, [ALL_WARNINGS]);
+        assert_eq!(
+            f.commands,
+            ["kubectl get events -n lab --field-selector type=Warning"]
+        );
     }
 
     fn probe_event(extra: serde_json::Value) -> CoreEvent {

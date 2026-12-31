@@ -385,6 +385,11 @@ fn state_block(app: &App, room: usize) -> Option<Block> {
     })
 }
 
+// The width of a line of `draw_state_block`; a longer one goes on in the next row.
+pub(super) fn state_room(inner: Rect) -> usize {
+    usize::from(inner.width.saturating_sub(2 * SIDE_GAP))
+}
+
 pub(super) fn draw_state_block(frame: &mut Frame, inner: Rect, lines: &[String], app: &App) {
     let text: Vec<Line> = lines
         .iter()

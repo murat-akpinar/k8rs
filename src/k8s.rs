@@ -1439,14 +1439,19 @@ pub struct Loaded {
     pub nodes: Vec<NodeRow>,
     pub pods: Vec<PodRow>,
     pub fallback: Option<Fallback>,
+    // Only a 403: any other failure of the node list ends the load.
+    pub nodes_denied: Option<Failure>,
 }
 
 // --- START FEATURE: pods-fallback ---
-// A denied cluster-wide pod list is the one failure that keeps the tool usable: the kubeconfig
-// context's namespace is shown instead and the screen says why. Any other failure is returned.
-fn denied_reason(err: &anyhow::Error) -> Option<String> {
-    let failure = Failure::from_error(err);
-    (failure.kind == ApiFailure::Denied).then_some(failure.text)
+// A denied cluster-wide list keeps the tool usable: for pods the kubeconfig context's namespace is
+// shown instead, nodes are left out, and the screen says why. Any other failure is returned.
+fn denied(err: anyhow::Error) -> Result<Failure> {
+    let failure = Failure::from_error(&err);
+    match failure.kind {
+        ApiFailure::Denied => Ok(failure),
+        _ => Err(err),
+    }
 }
 
 async fn pods_or_fallback(
@@ -1455,19 +1460,29 @@ async fn pods_or_fallback(
 ) -> Result<(Vec<PodRow>, PodGroups, Option<Fallback>)> {
     let reason = match list_pods(&cluster.client, None, now).await {
         Ok((pods, groups)) => return Ok((pods, groups, None)),
-        Err(err) => denied_reason(&err).ok_or(err)?,
+        Err(err) => denied(err)?.text,
     };
     let namespace = cluster.namespace.clone();
     let (pods, groups) = list_pods(&cluster.client, Some(&namespace), now).await?;
     Ok((pods, groups, Some(Fallback { namespace, reason })))
 }
+
+async fn nodes_or_denied(
+    client: &Client,
+    now: Timestamp,
+) -> Result<(Vec<NodeRow>, Counts, Option<Failure>)> {
+    match list_nodes(client, now).await {
+        Ok((nodes, counts)) => Ok((nodes, counts, None)),
+        Err(err) => Ok((Vec::new(), Counts::default(), Some(denied(err)?))),
+    }
+}
 // --- END FEATURE: pods-fallback ---
 
 pub async fn load(cluster: &Cluster) -> Result<Loaded> {
     let now = Timestamp::now();
-    let ((pods, groups, fallback), (nodes, node_counts), overview) = tokio::try_join!(
+    let ((pods, groups, fallback), (nodes, node_counts, nodes_denied), overview) = tokio::try_join!(
         pods_or_fallback(cluster, now),
-        list_nodes(&cluster.client, now),
+        nodes_or_denied(&cluster.client, now),
         fetch_overview(cluster),
     )?;
     let counts = Counts {
@@ -1479,6 +1494,7 @@ pub async fn load(cluster: &Cluster) -> Result<Loaded> {
         nodes,
         pods,
         fallback,
+        nodes_denied,
     })
 }
 
@@ -2560,23 +2576,25 @@ pub(crate) mod tests {
             let status = kube::core::Status::failure("pods is forbidden", "R").with_code(code);
             anyhow!(kube::Error::Api(Box::new(status))).context("list pods")
         };
-        assert_eq!(
-            denied_reason(&status(403)).as_deref(),
-            Some("pods is forbidden")
-        );
-        assert_eq!(denied_reason(&status(401)), None);
-        assert_eq!(denied_reason(&anyhow!("boom")), None);
+        assert_eq!(denied(status(403)).unwrap().text, "pods is forbidden");
+        assert!(denied(status(401)).is_err());
+        assert!(denied(anyhow!("boom")).is_err());
     }
 
     // Answers one request per connection; the pods of `lab` come in two pages.
-    fn answer(path: &str, deny_all_pods: bool) -> (u16, String) {
+    fn answer(path: &str, denied: &[&str]) -> (u16, String) {
         let pod = |name: &str, phase: &str| {
             format!(r#"{{"metadata":{{"name":"{name}"}},"status":{{"phase":"{phase}"}}}}"#)
         };
         let list = |items: &str, next: &str| {
             format!(r#"{{"metadata":{{"continue":"{next}"}},"items":[{items}]}}"#)
         };
-        let body = match path.split('?').next().unwrap_or_default() {
+        let bare = path.split('?').next().unwrap_or_default();
+        if denied.contains(&bare) {
+            let denied = r#"{"kind":"Status","status":"Failure","message":"no","reason":"Forbidden","code":403}"#;
+            return (403, denied.into());
+        }
+        let body = match bare {
             "/version" => r#"{"major":"1","minor":"37","gitVersion":"v1.37.0","gitCommit":"",
                 "gitTreeState":"","buildDate":"","goVersion":"","compiler":"","platform":""}"#
                 .into(),
@@ -2584,10 +2602,6 @@ pub(crate) mod tests {
                 r#"{"metadata":{"name":"n"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#,
                 "",
             ),
-            "/api/v1/pods" if deny_all_pods => {
-                let denied = r#"{"kind":"Status","status":"Failure","message":"no","reason":"Forbidden","code":403}"#;
-                return (403, denied.into());
-            }
             "/api/v1/pods" => list(&pod("all", "Running"), ""),
             "/api/v1/namespaces/lab/pods" if path.contains("continue=") => {
                 list(&pod("a", "Pending"), "")
@@ -2599,7 +2613,7 @@ pub(crate) mod tests {
         (200, body)
     }
 
-    fn serve(listener: &TcpListener, deny_all_pods: bool, paths: &Sender<String>) {
+    fn serve(listener: &TcpListener, denied: &[&str], paths: &Sender<String>) {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             let lines = BufReader::new(stream.try_clone().unwrap()).lines();
@@ -2610,7 +2624,7 @@ pub(crate) mod tests {
             let Some(path) = head.first().and_then(|l| l.split(' ').nth(1)) else {
                 continue;
             };
-            let (code, body) = answer(path, deny_all_pods);
+            let (code, body) = answer(path, denied);
             paths.send(path.to_owned()).unwrap();
             let len = body.len();
             let _ = write!(
@@ -2622,11 +2636,11 @@ pub(crate) mod tests {
     }
 
     // Loads from a local stub API server; the second value is every pod and node LIST it was sent.
-    fn load_from_stub(deny_all_pods: bool) -> (Loaded, Vec<String>) {
+    fn load_from_stub(denied: &'static [&'static str]) -> (Loaded, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = channel();
-        std::thread::spawn(move || serve(&listener, deny_all_pods, &tx));
+        std::thread::spawn(move || serve(&listener, denied, &tx));
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let loaded = runtime.block_on(async {
             let client = Client::try_from(Config::new(url.parse().unwrap())).unwrap();
@@ -2653,7 +2667,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_load_lists_pods_and_nodes_once_for_the_rows_and_the_counts() {
-        let (loaded, lists) = load_from_stub(false);
+        let (loaded, lists) = load_from_stub(&[]);
         assert_eq!(lists.len(), 2, "{lists:?}");
         assert_eq!((loaded.nodes.len(), loaded.pods.len()), (1, 1));
         let counts = &loaded.overview.counts;
@@ -2700,7 +2714,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_denied_pod_list_takes_the_rows_and_the_counts_from_every_page_of_the_namespace() {
-        let (loaded, lists) = load_from_stub(true);
+        let (loaded, lists) = load_from_stub(&["/api/v1/pods"]);
         let lab = lists.iter().filter(|p| p.contains("/namespaces/lab/pods"));
         assert_eq!((lab.count(), lists.len()), (2, 4), "{lists:?}");
         let names: Vec<&str> = loaded.pods.iter().map(|p| p.name.as_str()).collect();
@@ -2709,6 +2723,16 @@ pub(crate) mod tests {
         assert_eq!((pods.running, pods.pending, pods.total()), (1, 1, 2));
         assert_eq!(loaded.overview.counts.nodes_total, 1);
         assert_eq!(loaded.fallback.unwrap().namespace, "lab");
+    }
+
+    #[test]
+    fn a_user_of_one_namespace_gets_its_pods_and_no_nodes() {
+        let denied = &["/api/v1/nodes", "/api/v1/pods", "/api/v1/namespaces"];
+        let (loaded, _) = load_from_stub(denied);
+        assert_eq!((loaded.nodes.len(), loaded.pods.len()), (0, 2));
+        assert_eq!(loaded.fallback.unwrap().namespace, "lab");
+        assert_eq!(loaded.nodes_denied.unwrap().kind, ApiFailure::Denied);
+        assert!(loaded.overview.namespaces.is_err());
     }
 
     #[test]

@@ -280,6 +280,9 @@ pub struct App {
     pub login_request: bool,
     // Set by `r`; the event loop asks the lists with an unreadable object for a new LIST and clears it.
     pub relist: bool,
+    // Set by `r` on nodes the user may not list: a 403 ended their watch. The event loop starts the
+    // watches again and clears it.
+    pub nodes_request: bool,
     pub scope: Option<String>,
     pub filter: String,
     // Pods shows only those of one object, with a filter of its own; `filter` and `scope` wait.
@@ -484,6 +487,17 @@ pub fn apply_nodes(app: &mut App, update: KindUpdate<Node>) {
     });
 }
 
+// The nodes were never read, so an empty list says nothing about the cluster.
+pub fn unread_nodes(app: &App) -> Option<&Failure> {
+    let unread = !app.nodes_listed && app.nodes.is_empty();
+    app.nodes_error.as_ref().filter(|_| unread)
+}
+
+// One list the user may not read, not a tool that stopped.
+pub fn denied_nodes(app: &App) -> Option<&Failure> {
+    unread_nodes(app).filter(|f| f.kind == crate::k8s::ApiFailure::Denied)
+}
+
 pub fn apply_pods(app: &mut App, update: KindUpdate<Pod>) {
     keeping_selection(app, |app| {
         let rows = update.map(|p| PodRow::from(p));
@@ -559,6 +573,7 @@ pub fn apply_loaded(app: &mut App, loaded: Loaded) {
     app.overview = Some(loaded.overview);
     app.drain.stale = true;
     app.nodes = loaded.nodes;
+    app.nodes_error = loaded.nodes_denied;
     app.pods = loaded.pods;
     app.failure = None;
     app.loading = false;
@@ -975,6 +990,9 @@ fn node_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('o') => cordon_key(app),
         KeyCode::Char('i') => drain_key(app),
         KeyCode::Char('P') => open_pods_of(app),
+        KeyCode::Char('r') if denied_nodes(app).is_some() => app.nodes_request = true,
+        // The block in place of the table has no prompt.
+        KeyCode::Char('/') if unread_nodes(app).is_some() => {}
         KeyCode::Char('/') => app.typing = true,
         code => table_key(app, code, visible_nodes(app).len()),
     }
@@ -2429,6 +2447,7 @@ mod tests {
             nodes: vec![],
             pods: vec![pod("shop", "w")],
             fallback,
+            nodes_denied: None,
         }
     }
 
@@ -3895,6 +3914,7 @@ mod tests {
         let mut a = app();
         a.tab = Tab::Problems;
         a.pods_error = Some(refused());
+        a.nodes_listed = true;
         assert_eq!(stale_failure(&a), None);
         a.nodes_error = Some(denied());
         assert_eq!(stale_failure(&a), Some(&denied()));

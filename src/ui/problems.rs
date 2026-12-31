@@ -6,9 +6,9 @@ use ratatui::widgets::{Cell, Paragraph, Row, TableState};
 
 use super::{
     MARKER_WIDTH, PopupText, WIDE, draw_message, draw_popup, draw_scrollbar, fit_popup, fit_text,
-    height, popup_chrome, selectable_table, titled_block,
+    height, popup_chrome, read_pods, selectable_table, titled_block,
 };
-use crate::app::{App, owner_text, running_pods};
+use crate::app::{App, owner_text, running_pods, unread_nodes};
 use crate::k8s::{ApiFailure, ContainerRow, Failure, PodRow, ShellCommand};
 use crate::rules::{Finding, Kind, Severity};
 use crate::theme::Theme;
@@ -27,7 +27,6 @@ const NOTE_LABEL_WIDTH: usize = 5;
 const COLUMN_GAPS: usize = 2;
 const BORDERS: u16 = 2;
 const SIDE_PADDING: u16 = 2;
-const ALL_PODS: &str = "kubectl get pods -A";
 
 pub(super) fn command(app: &App) -> ShellCommand {
     let first = app
@@ -35,7 +34,7 @@ pub(super) fn command(app: &App) -> ShellCommand {
         .findings
         .get(app.selected)
         .and_then(|f| f.commands.first());
-    first.map_or_else(|| ALL_PODS.into(), ShellCommand::clone)
+    first.map_or_else(|| read_pods(app), ShellCommand::clone)
 }
 
 pub(super) fn symbol(severity: Severity) -> &'static str {
@@ -191,7 +190,9 @@ fn notes(app: &App) -> Vec<String> {
         .hpas_error
         .as_ref()
         .map(|f| note_text(f, "HPAs", "stuck HPAs"));
-    events.into_iter().chain(jobs).chain(hpas).collect()
+    let nodes = unread_nodes(app).map(|f| note_text(f, "Nodes", "node problems"));
+    let lists = [nodes, events, jobs, hpas];
+    lists.into_iter().flatten().collect()
 }
 
 // One row per note and `gap` blank ones after them; the rest is the body.

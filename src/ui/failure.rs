@@ -6,8 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
 use crate::app::{
-    App, RETRY_SECONDS, ReportState, Tab, can_log_in, has_unreadable, kind_state, login_text,
-    report_state, stale_failure,
+    App, RETRY_SECONDS, ReportState, Tab, can_log_in, denied_nodes, has_unreadable, kind_state,
+    login_text, report_state, stale_failure,
 };
 use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
@@ -33,15 +33,17 @@ pub(super) fn state(app: &App, t: &Theme) -> (&'static str, Style) {
     if can_log_in(app) {
         return ("× login expired", t.error);
     }
-    let watchers = [&app.nodes_error, &app.pods_error];
+    let nodes = app.nodes_error.as_ref();
+    let nodes = nodes.filter(|_| denied_nodes(app).is_none());
+    let watchers = [nodes, app.pods_error.as_ref()];
     if watchers
         .iter()
-        .any(|f| f.as_ref().is_some_and(|f| f.kind == ApiFailure::Denied))
+        .any(|f| f.is_some_and(|f| f.kind == ApiFailure::Denied))
     {
         return ("× access denied", t.error);
     }
     let dropped = |f: &Failure| f.kind != ApiFailure::Unreadable;
-    if watchers.iter().any(|f| f.as_ref().is_some_and(dropped)) {
+    if watchers.iter().any(|f| f.is_some_and(dropped)) {
         return ("◌ reconnecting", t.warn);
     }
     if let Some(label) = resources_state(app, t).filter(|_| app.tab == Tab::Resources) {

@@ -75,7 +75,7 @@ A tab's number never changes. The final bar has six tabs:
 | `× login expired` (error) | the server refuses the login, or the login program gave none; data on screen may be stale |
 | `◌ data incomplete` (warn) | the watches go on, but one object (a node, pod, Warning event, Job or HPA; on Resources also one of the open kind, on Analysis one of any list the reports read) could not be read, so it may be missing or out of date; `r` asks for a new full list, and only a full list ends this state. A denied or dropped node or pod watch is shown first, and so are the open tab's own loading and error states |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
-| `× access denied` (error) | the first load got a 403 (for example on nodes); the block names what Kubernetes said. A denied pod list is different: see Permission denied |
+| `× access denied` (error) | the first load got a 403 (for example on the pods of the namespace too), or a later one on a list that was read before; the block names what Kubernetes said. A denied pod list of all namespaces and a denied node list are different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
 | `× error` (error) | any other failure, with its text |
 | `read-only` (muted), left of the state | `--read-only` was given |
@@ -236,6 +236,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 - **Certificates** have no block. They are the last rows of the Cluster block: the days left, in the colour of the level (> 30 ok, 8–30 warn, ≤ 7 or expired error), and the date. At 80 columns the date is left out; Analysis, Certificates has it. A certificate that cannot be read shows its error in the same place. With none: `Certificates  none in this kubeconfig` (`none in kubeconfig` at 80 columns).
 - **How full** adds up the Capacity report over all nodes: what pods reserve (their requests), not what they use. Finished pods and pods without a node are left out. One `LineGauge` each for CPU, memory and pods, ok below 90%, warn from 90%, as in Capacity. No new request to the API server.
 - **More than one node:** the title names the fullest node, because the total can look empty while one node is full. The title is warn from 90%.
+- **Nodes denied (403):** `Nodes ready` has `you may not list nodes` in place of the gauge, never `0 / 0`; with another failure before the first list `could not be read`. The `$` line leaves out `kubectl describe nodes`; with pods of one namespace it is `kubectl version && kubectl get pods -n <namespace>`, because `cluster-info` needs a right in kube-system (added 2026-12-31).
 - **States:** pods denied or limited to one namespace, or nodes denied: the missing permission in place of the bars, never a part of the sum. While the lists load: `Reading nodes and pods…`. A list that could not be read: `The pods could not be read.` and the reason. A node that reports no size: `?` for that row. Pods or nodes out of date: the bars are muted and the title says `out of date`.
 - **`$` line:** `kubectl describe nodes` replaces `kubectl get nodes`, because it prints the reserved amounts too.
 - Pods in the Unknown phase add a fifth row to the pods block; at 80 columns the top then takes one row from Needs attention.
@@ -405,6 +406,36 @@ The table shows the `kubectl get nodes -o wide` columns, in the same order and w
  $ kubectl describe node k8rs-control-plane                      kubectl parity
   esc close  ? help  q quit
 ```
+
+### Nodes denied (403)
+
+Added 2026-12-31. A user with a role in one namespace only may never list nodes. The tab says so, and the rest of the app works, so the header stays `● connected`. It is not asked again by itself; `r` asks. With another failure before the first list the tab says `The nodes could not be read.` and the reason. 80×24:
+
+```text
+ ⬢ k8rs │ v1.37.0  scope: ns shop                          viewer   ● connected
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+╭─ You may not list nodes in the whole cluster ────────────────────────────────╮
+│                                                                              │
+│                                                                              │
+│  Kubernetes answered 403 Forbidden:                                          │
+│  nodes is forbidden: User "dev" cannot list resource "nodes" in API group "… │
+│                                                                              │
+│  Missing permission: list + watch on nodes (core), the whole cluster.        │
+│  Nodes belong to no namespace; a role in one namespace does not allow it.    │
+│                                                                              │
+│  Check it yourself:                                                          │
+│    kubectl auth can-i list nodes                                             │
+│                                                                              │
+│  r  try again                                                                │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl auth can-i list nodes                                 kubectl parity
+  r try again  1-6 tabs  ? help  q quit
+```
+
+A node watch that is refused after its list was read keeps the rows, with the notice `live updates stopped, rows may be stale` above them.
 
 ### Filter (`/`)
 
@@ -1262,6 +1293,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 - **Loading:** the block says what is being read. It is not the empty state: nothing is claimed until the first pods list has arrived.
 - **Empty:** shown only after pods (and nodes) have loaded and nothing is flagged: `✓ Nothing needs attention · N pods running`.
 - **Events denied (403):** one `Note` line at the top of the block that names the missing permission (user, 2026-12-24); pod and node findings still show, and what only events tell (probe failures, why a volume is missing) is absent: `some problems`, so that the line fits 80 columns. No retry loop.
+- **Nodes denied (403):** the first `Note` line, `Nodes are denied (403: list + watch), so node problems are not shown.` (added 2026-12-31).
 - **Jobs denied (403):** a second `Note` line, `Jobs are denied (403: list + watch), so failed Jobs are not shown.`; other findings still show. No retry loop.
 - **Jobs unreadable (any other failure):** `Jobs could not be read (<reason>), so failed Jobs may be missing.` It goes away with the next full list, not with a change to one object. With events denied too, each source has its own Note line.
 - **HorizontalPodAutoscalers denied (403):** a `Note` line, `HPAs are denied (403: list + watch), so stuck HPAs are not shown.` (the short name, so it fits 80 columns; user, 2026-12-24); other findings still show. No retry loop.
@@ -6443,7 +6475,7 @@ This is shown only after the list has loaded with zero items. It says the answer
 
 ### Permission denied (403)
 
-A 403 on the cluster-wide list falls back to the kubeconfig context's namespace, then `default`. The header shows the scope in effect, and the block names the missing permission and how to check it. The app keeps running: one denied list disables one view, not the tool.
+A 403 on the cluster-wide list falls back to the kubeconfig context's namespace, then `default`; Warning events, Jobs and HPAs are then read there too. A denied node list leaves out the nodes only (section "Nodes denied"). The header shows the scope in effect, and the block names the missing permission and how to check it. The app keeps running: one denied list disables one view, not the tool.
 
 ```text
  ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0  scope: ns shop                   kind-k8rs   ● connected

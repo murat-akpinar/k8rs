@@ -3,7 +3,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use super::login::login_notice;
 use super::search::{Search, finder, has_prompt, next_match, step_from, step_match};
-use super::{App, Tab, moved, visible_pods};
+use super::{App, Tab, denied_nodes, moved, visible_pods};
 use crate::k8s::{
     ApiFailure, Failure, LOG_STREAMS_MAX, LogBuffer, LogSpec, LogTarget, Origin, RunState,
     default_container, log_targets, tail_for,
@@ -549,10 +549,11 @@ pub fn has_run_by(now: &[LogTarget], name: &str) -> bool {
     now.iter().any(|t| t.name == name && t.has_run())
 }
 
-// A watch the server refused after the first load worked. Its notice takes a row above the tab's body.
+// A watch the server refused after its list was read. Its notice takes a row above the tab's body.
 pub fn stale_failure(app: &App) -> Option<&Failure> {
     let denied = |f: &&Failure| f.kind == ApiFailure::Denied;
-    let nodes = app.nodes_error.as_ref().filter(denied);
+    let read = denied_nodes(app).is_none();
+    let nodes = app.nodes_error.as_ref().filter(denied).filter(|_| read);
     let pods = app.pods_error.as_ref().filter(denied);
     match app.tab {
         Tab::Nodes => nodes,
