@@ -1665,3 +1665,37 @@ fn a_value_that_gets_shorter_when_it_is_cleaned_is_still_marked() {
     let unmarked: Vec<_> = told.iter().filter(|(_, v)| !v.ends_with('…')).collect();
     assert!(unmarked.is_empty(), "cut without a mark: {unmarked:?}");
 }
+
+#[test]
+fn a_condition_that_is_not_known_is_neither_good_nor_bad() {
+    let own = |status: &str| json!([{"type": "example.com/gate", "status": status, "reason": "Set", "message": "as it is"}]);
+    let first = |d: &Describe| flat(&rows(d, "Conditions")[0].1);
+    for status in ["True", "False", "Unknown"] {
+        let want = format!("· example.com/gate  {status} · as it is");
+        let with = json!({"conditions": own(status)});
+        let deployment = from_value(workload("Deployment", json!({}), with.clone())).unwrap();
+        assert_eq!(first(&describe_deployment(&deployment, &[], now())), want);
+        let mut job: Job = read("jobs/broken-job");
+        job.status.as_mut().unwrap().conditions = from_value(own(status)).unwrap();
+        assert_eq!(first(&describe_job(&job, None, &[], now())), want);
+        let mut pvc = claim("data");
+        pvc.status.as_mut().unwrap().conditions = from_value(own(status)).unwrap();
+        assert_eq!(first(&describe_pvc(&pvc, &[], now())), want);
+        let mut pod = fixture("web");
+        pod.status.as_mut().unwrap().conditions = from_value(own(status)).unwrap();
+        assert_eq!(first(&describe_pod(&pod, &[], now())), want);
+        // A gate of the pod itself keeps it from being ready until it is True.
+        pod.spec.as_mut().unwrap().readiness_gates =
+            from_value(json!([{"conditionType": "example.com/gate"}])).unwrap();
+        let gate = first(&describe_pod(&pod, &[], now()));
+        if status == "True" {
+            assert_eq!(gate, want);
+        } else {
+            assert_eq!(gate, "× example.com/gate  as it is");
+        }
+    }
+    let mut pod = fixture("web");
+    pod.status.as_mut().unwrap().conditions =
+        from_value(json!([{"type": "Own", "status": "True"}])).unwrap();
+    assert_eq!(first(&describe_pod(&pod, &[], now())), "· Own  True");
+}

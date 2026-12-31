@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::api::core::v1::{
     ContainerStatus, EnvVar, Event, ExecAction, HTTPGetAction, Lifecycle, Node, NodeCondition, Pod,
-    PodCondition, PodSpec, Probe, ResourceRequirements,
+    PodCondition, PodReadinessGate, PodSpec, Probe, ResourceRequirements,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
@@ -400,25 +400,46 @@ fn containers_section(pod: &Pod) -> Section {
     ("Containers".into(), rows)
 }
 
-const POD_BAD_WHEN_TRUE: [&str; 2] = ["DisruptionTarget", "PodResizePending"];
+const POD_CONDITIONS: Known = (
+    &[
+        "PodScheduled",
+        "PodReadyToStartContainers",
+        "Initialized",
+        "ContainersReady",
+        "Ready",
+    ],
+    &["DisruptionTarget", "PodResizePending"],
+);
 
-fn pod_conditions(conditions: &[PodCondition]) -> Section {
-    let is_ok =
-        |c: &&PodCondition| invert_if_bad(&c.type_, c.status.clone(), &POD_BAD_WHEN_TRUE) == "True";
-    let ok: Vec<String> = conditions
+fn pod_conditions(conditions: &[PodCondition], gates: &[PodReadinessGate]) -> Section {
+    let mark = |c: &PodCondition| {
+        // A gate keeps the pod from being ready until it is True.
+        let holds = c.status != "True" && gates.iter().any(|g| g.condition_type == c.type_);
+        match condition_mark(&c.type_, &c.status, POD_CONDITIONS) {
+            '·' if holds => '×',
+            mark => mark,
+        }
+    };
+    let (ok, rest): (Vec<_>, Vec<_>) = conditions
         .iter()
-        .filter(is_ok)
-        // The space that does not break keeps a mark and its name on one line.
-        .map(|c| format!("✓\u{a0}{}", c.type_))
+        .map(|c| (mark(c), c))
+        .partition(|(mark, _)| *mark == '✓');
+    // The space that does not break keeps a mark and its name on one line.
+    let ok: Vec<String> = ok
+        .iter()
+        .map(|(_, c)| format!("✓\u{a0}{}", c.type_))
         .collect();
     let mut rows = Vec::new();
     if !ok.is_empty() {
         let (key, lines) = long_row("  ", &ok.join("   "));
         rows.push((key, lines.replace('\u{a0}', " ")));
     }
-    for c in conditions.iter().filter(|c| !is_ok(c)) {
-        let message = message_text(c.message.as_deref().or(c.reason.as_deref()));
-        let text = format!("× {}  {message}", c.type_);
+    for (mark, c) in rest {
+        let mut message = message_text(c.message.as_deref().or(c.reason.as_deref()));
+        if mark == '·' {
+            message = neutral_text(&c.status, &message);
+        }
+        let text = format!("{mark} {}  {message}", c.type_);
         rows.push(long_row("  ", text.trim_end()));
     }
     ("Conditions".into(), rows)
@@ -505,7 +526,8 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     sections.extend(why_section(pod, events, now));
     sections.push(containers_section(pod));
     if !conditions.is_empty() {
-        sections.push(pod_conditions(&conditions));
+        let gates = pod.spec.as_ref().and_then(|s| s.readiness_gates.as_deref());
+        sections.push(pod_conditions(&conditions, gates.unwrap_or_default()));
     }
     Describe {
         title: cut_text(&format!("Pod · {}/{}", summary.namespace, summary.name)),
@@ -650,13 +672,13 @@ pub fn describe_node(
 mod gateway;
 mod workloads;
 pub use gateway::describe_gateway_api;
+use workloads::{Known, condition_mark, long_row, neutral_text};
 pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all, wrap};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
     describe_ingress, describe_job, describe_network_policy, describe_pvc, describe_service,
     describe_statefulset, pods_of_job, used_by_section, whole,
 };
-use workloads::{invert_if_bad, long_row};
 
 #[cfg(test)]
 mod tests;

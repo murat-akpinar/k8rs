@@ -17,6 +17,14 @@ const VERSION: &str = "v1";
 const MAX_PARENTS: usize = 32;
 pub(crate) const MAX_LISTENERS: usize = 64;
 // The conditions of the Gateway API types that name a problem when they are "True".
+const GOOD_WHEN_TRUE: [&str; 6] = [
+    "Accepted",
+    "Programmed",
+    "Ready",
+    "ResolvedRefs",
+    "Scheduled",
+    "SupportedVersion",
+];
 const BAD_WHEN_TRUE: [&str; 5] = [
     "Conflicted",
     "Detached",
@@ -92,6 +100,8 @@ pub enum Health {
     Good,
     Bad,
     Unknown,
+    // A type that is not known, so its status says neither.
+    Neutral,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +113,7 @@ pub struct Condition {
     pub why: String,
     // Given for an earlier version of the object than the one now shown.
     pub stale: bool,
-    status: String,
+    pub status: String,
 }
 
 pub(crate) fn conditions(holder: &Value, path: &str, generation: Option<i64>) -> Vec<Condition> {
@@ -116,7 +126,9 @@ pub(crate) fn conditions(holder: &Value, path: &str, generation: Option<i64>) ->
         } else {
             "True"
         };
+        let known = GOOD_WHEN_TRUE.contains(&kind) || BAD_WHEN_TRUE.contains(&kind);
         let health = match status {
+            _ if !known => Health::Neutral,
             "True" | "False" if status == good => Health::Good,
             "True" | "False" => Health::Bad,
             _ => Health::Unknown,

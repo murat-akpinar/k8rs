@@ -4960,7 +4960,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - New sentence, to `docs/screens.md`
   - Acceptance (live): a Service with `targetPort: web` over pods without such a port
 
-- [ ] A condition that k8rs does not know is not marked as good
+- [x] A condition that k8rs does not know is not marked as good
   - Decided 2026-12-31: the user left it to Claude, who took the recommendation. Came up with finding 3
   - Today every condition that is `True` gets `✓` in describe, unless its type is in a list of bad ones, so an unknown bad one looks fine
   - `✓` only for types known to be good; an unknown one gets a neutral mark and its message. To `docs/screens.md`

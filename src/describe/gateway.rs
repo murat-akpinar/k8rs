@@ -5,7 +5,8 @@ use k8s_openapi::serde_json::{Value, from_value};
 use kube::core::DynamicObject;
 
 use super::workloads::{
-    MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, selects_all, wrap_rule,
+    MAX_KEY_COLUMN, finish, head_with_note_keys, long_fact, long_row, neutral_text, selects_all,
+    wrap_rule,
 };
 use super::{Describe, NONE, Row, Section, row, selector_text};
 use crate::audit::{told_name, told_part, told_path};
@@ -16,12 +17,14 @@ use crate::k8s::{
 };
 
 fn condition_text(c: &Condition, width: usize) -> String {
+    let neutral = neutral_text(&c.status, &c.why);
     let (mark, detail) = match c.health {
         // "Accepted  Accepted" says nothing twice.
         ConditionHealth::Good if c.reason == c.kind => ('✓', ""),
         ConditionHealth::Good => ('✓', c.reason.as_str()),
         ConditionHealth::Bad => ('×', c.why.as_str()),
         ConditionHealth::Unknown => ('◷', c.why.as_str()),
+        ConditionHealth::Neutral => ('·', neutral.as_str()),
     };
     let stale = if c.stale {
         " (before the last change)"
@@ -113,7 +116,8 @@ fn listener_rows(
     let status = statuses.iter().take(MAX_LISTENERS).find(mine);
     let all = status.map(|s| conditions(s, "/conditions", generation));
     let all = all.unwrap_or_default();
-    let wrong = all.iter().filter(|c| c.health == ConditionHealth::Bad);
+    let told = [ConditionHealth::Bad, ConditionHealth::Neutral];
+    let wrong = all.iter().filter(|c| told.contains(&c.health));
     wrapped(&cut_text(&text))
         .chain(condition_rows(wrong, "    "))
         .collect()

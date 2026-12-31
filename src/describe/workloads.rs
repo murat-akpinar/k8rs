@@ -84,7 +84,7 @@ fn template_section(template: &PodTemplateSpec) -> Section {
     ("Pod template".into(), rows)
 }
 
-// `(type, status, reason, message)`; a condition that is not "True" is the problem.
+// `(type, status, reason, message)`.
 type Cond = (String, String, Option<String>, Option<String>);
 
 fn cond(
@@ -101,23 +101,45 @@ fn cond(
     )
 }
 
-fn conditions_section(conditions: Vec<Cond>) -> Option<Section> {
+// The types whose meaning is known: good when True, and bad when True.
+pub(super) type Known = (&'static [&'static str], &'static [&'static str]);
+
+// `·` for a type that is not known: its name does not say whether True is good.
+pub(super) fn condition_mark(kind: &str, status: &str, (good, bad): Known) -> char {
+    match (good.contains(&kind), bad.contains(&kind)) {
+        (false, false) => '·',
+        (true, _) if status == "True" => '✓',
+        (_, true) if status == "False" => '✓',
+        _ => '×',
+    }
+}
+
+fn conditions_section(conditions: Vec<Cond>, known: Known) -> Option<Section> {
     let width = conditions.iter().map(|c| c.0.chars().count()).max()?;
     let width = width.min(MAX_KEY_COLUMN);
     let rows = conditions
         .iter()
         .map(|(kind, status, reason, message)| {
-            let ok = status == "True";
-            let detail = match (ok, message.as_deref().filter(|m| !m.is_empty())) {
-                (false, Some(m)) => m,
+            let mark = condition_mark(kind, status, known);
+            let detail = match (mark, message.as_deref().filter(|m| !m.is_empty())) {
+                ('×' | '·', Some(m)) => m,
                 _ => reason.as_deref().unwrap_or_default(),
             };
-            let mark = if ok { '✓' } else { '×' };
+            let detail = if mark == '·' {
+                neutral_text(status, detail)
+            } else {
+                detail.to_owned()
+            };
             let pad = " ".repeat(width.saturating_sub(kind.chars().count()));
             long_row("  ", format!("{mark} {kind}{pad}  {detail}").trim_end())
         })
         .collect();
     Some(("Conditions".into(), rows))
+}
+
+pub(super) fn neutral_text(status: &str, detail: &str) -> String {
+    let sep = if detail.is_empty() { "" } else { " · " };
+    format!("{}{sep}{detail}", cut_text(status))
 }
 
 fn selector(selector: &LabelSelector) -> Row {
@@ -184,16 +206,11 @@ pub fn describe_deployment(obj: &Deployment, events: &[Event], now: Timestamp) -
         row("Strategy", &strategy),
     ];
     let conditions = status.conditions.into_iter().flatten();
-    let conditions = conditions.map(|c| {
-        let kind = c.type_.unwrap_or_default();
-        let status = c.status.unwrap_or_default();
-        let status = invert_if_bad(&kind, status, &DEPLOYMENT_BAD_WHEN_TRUE);
-        cond(Some(kind), Some(status), c.reason, c.message)
-    });
+    let conditions = conditions.map(|c| cond(c.type_, c.status, c.reason, c.message));
     let sections = vec![
         Some(head(&obj.metadata, facts, now)),
         Some(template_section(&spec.template)),
-        conditions_section(conditions.collect()),
+        conditions_section(conditions.collect(), DEPLOYMENT_CONDITIONS),
     ];
     finish("Deployment", &obj.metadata, sections, events, now)
 }
@@ -225,7 +242,7 @@ pub fn describe_statefulset(obj: &StatefulSet, events: &[Event], now: Timestamp)
     let sections = vec![
         Some(head(&obj.metadata, facts, now)),
         Some(template_section(&spec.template)),
-        conditions_section(conditions.collect()),
+        conditions_section(conditions.collect(), (&[], &[])),
     ];
     finish("StatefulSet", &obj.metadata, sections, events, now)
 }
@@ -281,12 +298,11 @@ pub fn describe_daemonset(obj: &DaemonSet, events: &[Event], now: Timestamp) -> 
     let sections = vec![
         Some(head(&obj.metadata, facts, now)),
         Some(template_section(&spec.template)),
-        conditions_section(conditions.collect()),
+        conditions_section(conditions.collect(), (&[], &[])),
     ];
     finish("DaemonSet", &obj.metadata, sections, events, now)
 }
 
-// A Job's `Failed` and `FailureTarget` are the problem when True, so their mark is turned round.
 // Server defaults of the batch API, shown when the object leaves a field unset.
 const DEFAULT_BACKOFF_LIMIT: i32 = 6;
 const DEFAULT_PARALLELISM: i32 = 1;
@@ -294,27 +310,21 @@ const DEFAULT_SUCCESS_HISTORY: i32 = 3;
 const DEFAULT_FAILED_HISTORY: i32 = 1;
 const DEFAULT_CONCURRENCY: &str = "Allow";
 
-const BAD_WHEN_TRUE: [&str; 2] = ["Failed", "FailureTarget"];
-const DEPLOYMENT_BAD_WHEN_TRUE: [&str; 1] = ["ReplicaFailure"];
+const JOB_CONDITIONS: Known = (
+    &["Complete", "SuccessCriteriaMet"],
+    &["Failed", "FailureTarget"],
+);
+const DEPLOYMENT_CONDITIONS: Known = (&["Available", "Progressing"], &["ReplicaFailure"]);
 
-// A condition that is the problem when True has its mark turned round.
-pub(super) fn invert_if_bad(kind: &str, status: String, bad_when_true: &[&str]) -> String {
-    match (bad_when_true.contains(&kind), status.as_str()) {
-        (true, "True") => "False".to_owned(),
-        (true, "False") => "True".to_owned(),
-        _ => status,
-    }
-}
-
-// The HPA is pinned at its minimum or maximum.
-const HPA_BAD_WHEN_TRUE: [&str; 1] = ["ScalingLimited"];
+// `ScalingLimited`: the HPA is pinned at its minimum or maximum.
+const HPA_CONDITIONS: Known = (&["AbleToScale", "ScalingActive"], &["ScalingLimited"]);
 
 fn job_conditions(conditions: Option<Vec<JobCondition>>) -> Option<Section> {
-    let all = conditions.into_iter().flatten().map(|c| {
-        let status = invert_if_bad(&c.type_, c.status, &BAD_WHEN_TRUE);
-        cond(Some(c.type_), Some(status), c.reason, c.message)
-    });
-    conditions_section(all.collect())
+    let all = conditions
+        .into_iter()
+        .flatten()
+        .map(|c| cond(Some(c.type_), Some(c.status), c.reason, c.message));
+    conditions_section(all.collect(), JOB_CONDITIONS)
 }
 
 // The pods whose controller owner is this Job, by uid (a name could belong to an older Job).
@@ -520,13 +530,10 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
         ),
     ];
     let conditions = status.conditions.into_iter().flatten();
-    let conditions = conditions.map(|c| {
-        let status = invert_if_bad(&c.type_, c.status, &HPA_BAD_WHEN_TRUE);
-        cond(Some(c.type_), Some(status), c.reason, c.message)
-    });
+    let conditions = conditions.map(|c| cond(Some(c.type_), Some(c.status), c.reason, c.message));
     let sections = vec![
         Some(head(&hpa.metadata, facts, now)),
-        conditions_section(conditions.collect()),
+        conditions_section(conditions.collect(), HPA_CONDITIONS),
     ];
     finish(
         "HorizontalPodAutoscaler",
@@ -539,13 +546,16 @@ pub fn describe_hpa(hpa: &HorizontalPodAutoscaler, events: &[Event], now: Timest
 
 // `Unused` is True when no pod uses the claim; `FileSystemResizePending` waits for the
 // user to restart a pod, and only a `×` shows its message; the others report a failed resize or change.
-const PVC_BAD_WHEN_TRUE: [&str; 5] = [
-    "Unused",
-    "FileSystemResizePending",
-    "ControllerResizeError",
-    "NodeResizeError",
-    "ModifyVolumeError",
-];
+const PVC_CONDITIONS: Known = (
+    &[],
+    &[
+        "Unused",
+        "FileSystemResizePending",
+        "ControllerResizeError",
+        "NodeResizeError",
+        "ModifyVolumeError",
+    ],
+);
 
 // The facts are the table's own cells, so the two views cannot disagree; but the two names the
 // API does not check are read again, because a cell has lost what they hide.
@@ -571,13 +581,12 @@ pub fn describe_pvc(pvc: &PersistentVolumeClaim, events: &[Event], now: Timestam
         .status
         .iter()
         .flat_map(|s| s.conditions.iter().flatten());
-    let conditions = conditions.cloned().map(|c| {
-        let status = invert_if_bad(&c.type_, c.status, &PVC_BAD_WHEN_TRUE);
-        cond(Some(c.type_), Some(status), c.reason, c.message)
-    });
+    let conditions = conditions
+        .cloned()
+        .map(|c| cond(Some(c.type_), Some(c.status), c.reason, c.message));
     let sections = vec![
         Some(head(&pvc.metadata, facts, now)),
-        conditions_section(conditions.collect()),
+        conditions_section(conditions.collect(), PVC_CONDITIONS),
     ];
     finish(
         "PersistentVolumeClaim",

@@ -77,7 +77,7 @@ fn the_captured_route_has_no_answer_yet() {
 }
 
 #[test]
-fn a_listener_shows_only_the_conditions_that_are_wrong() {
+fn a_listener_shows_only_the_conditions_that_are_wrong_or_not_known() {
     let listener = |name: &str, more: Value| {
         let mut all =
             json!({"name": name, "protocol": "HTTPS", "port": 443, "hostname": "a.example"});
@@ -95,7 +95,7 @@ fn a_listener_shows_only_the_conditions_that_are_wrong() {
     let status = json!({"listeners": [
         {"name": "ok", "conditions": [condition("Conflicted", "False"), condition("Accepted", "True")]},
         {"name": "bad", "conditions": [condition("Conflicted", "True"), condition("ResolvedRefs", "False"),
-            condition("Programmed", "Unknown")]}]});
+            condition("Programmed", "Unknown"), condition("example.com/Own", "False")]}]});
     let d = describe_gateway_api(GatewayKind::Gateway, &object(spec, status), &[], now());
     let all = section_of(&d, "Listeners").join("\n");
     assert_eq!(
@@ -103,8 +103,9 @@ fn a_listener_shows_only_the_conditions_that_are_wrong() {
         "  ok · HTTPS on port 443 · a.example · routes from every namespace\n\
          \u{20} bad · HTTPS on port 443 · a.example · routes from namespaces team=x ·\n\
          \u{20}   certificate web-cert\n\
-         \u{20}   × Conflicted    m\n\
-         \u{20}   × ResolvedRefs  m"
+         \u{20}   × Conflicted       m\n\
+         \u{20}   × ResolvedRefs     m\n\
+         \u{20}   · example.com/Own  False · m"
     );
 }
 
@@ -376,6 +377,21 @@ fn a_condition_from_before_the_last_change_says_so() {
     obj.metadata.generation = Some(2);
     let d = describe_gateway_api(GatewayKind::Class, &obj, &[], now());
     let want = ["  ✓ Accepted  (before the last change)"];
+    assert_eq!(section_of(&d, "Conditions"), want);
+}
+
+#[test]
+fn a_gateway_condition_that_is_not_known_is_neither_good_nor_bad() {
+    let all = json!([{"type": "example.com/Synced", "status": "False", "message": "m"},
+        {"type": "example.com/Seen", "status": "True", "reason": "Yes"},
+        {"type": "example.com/Asked", "status": "Unknown", "message": "m"}]);
+    let obj = object(json!({}), json!({"conditions": all}));
+    let d = describe_gateway_api(GatewayKind::Class, &obj, &[], now());
+    let want = [
+        "  · example.com/Synced  False · m",
+        "  · example.com/Seen    True · Yes",
+        "  · example.com/Asked   Unknown · m",
+    ];
     assert_eq!(section_of(&d, "Conditions"), want);
 }
 
