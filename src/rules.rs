@@ -9,10 +9,12 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
 use crate::audit::told_name;
+use crate::follow::HASH_LABEL;
 use crate::k8s::{
     PRESSURES, ShellCommand, bounded, bounded_message, cut_text, message_text, named_command,
     strip_control,
 };
+use crate::owner::controller;
 
 mod volumes;
 pub use volumes::{is_reported_once, is_volume_event};
@@ -165,7 +167,9 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
         hpas,
     } = *src;
     let over = ended_job_uids(jobs);
-    let kept: Vec<&Pod> = pods.iter().filter(|p| !is_told_by_job(p, &over)).collect();
+    let newest = newest_running(pods);
+    let is_over = |p: &Pod| is_told_by_job(p, &over) || is_replaced(p, &newest);
+    let kept: Vec<&Pod> = pods.iter().filter(|p| !is_over(p)).collect();
     let volume_events = volume_events_by_pod(events);
     let of_pod = |p: &&Pod| {
         let uid = p.metadata.uid.as_deref();
@@ -220,6 +224,57 @@ fn is_told_by_job(pod: &Pod, job_uids: &HashSet<&str>) -> bool {
     let mut owners = pod.metadata.owner_references.iter().flatten();
     pod.metadata.deletion_timestamp.is_none()
         && owners.any(|o| o.kind == "Job" && job_uids.contains(o.uid.as_str()))
+}
+
+// Namespace and name of the Deployment that a pod is a replica of (true), or of a ReplicaSet without
+// one. Not by the ReplicaSet itself: after a new version the replacement belongs to another one.
+type Replicas<'a> = (&'a str, &'a str, bool);
+
+fn replicas_of(pod: &Pod) -> Option<Replicas<'_>> {
+    let owner = controller(&pod.metadata).filter(|o| o.kind == "ReplicaSet")?;
+    let labels = pod.metadata.labels.as_ref();
+    let hash = labels.and_then(|l| l.get(HASH_LABEL));
+    let deployment = hash.and_then(|h| owner.name.strip_suffix(h.as_str())?.strip_suffix('-'));
+    let namespace = pod.metadata.namespace.as_deref()?;
+    let name = deployment.unwrap_or(&owner.name);
+    Some((namespace, name, deployment.is_some()))
+}
+
+fn is_in(pod: &Pod, phase: &str) -> bool {
+    let of = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+    pod.metadata.deletion_timestamp.is_none() && of == Some(phase)
+}
+
+// When the newest running pod of each was made.
+fn newest_running(pods: &[Pod]) -> HashMap<Replicas<'_>, Timestamp> {
+    let mut newest = HashMap::new();
+    for p in pods.iter().filter(|p| is_in(p, "Running")) {
+        if let (Some(of), Some(made)) = (replicas_of(p), &p.metadata.creation_timestamp) {
+            let at = newest.entry(of).or_insert(made.0);
+            *at = made.0.max(*at);
+        }
+    }
+    newest
+}
+
+// Kubernetes does not tell it: the latest time that the pod carries. A pod that its node rejected
+// has only the start.
+fn failed_at(pod: &Pod) -> Option<Timestamp> {
+    let status = pod.status.as_ref();
+    let conditions = status
+        .into_iter()
+        .flat_map(|s| s.conditions.iter().flatten());
+    let changed = conditions.filter_map(|c| c.last_transition_time.as_ref());
+    let started = status.and_then(|s| s.start_time.as_ref());
+    let made = pod.metadata.creation_timestamp.as_ref();
+    changed.chain(started).chain(made).map(|t| t.0).max()
+}
+
+// A failed pod stays behind until somebody deletes it. A replacement in trouble has its own row.
+fn is_replaced(pod: &Pod, newest: &HashMap<Replicas<'_>, Timestamp>) -> bool {
+    let made = replicas_of(pod).and_then(|of| newest.get(&of));
+    let since = failed_at(pod);
+    is_in(pod, "Failed") && made.zip(since).is_some_and(|(made, since)| *made >= since)
 }
 
 // The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs or HPAs.
@@ -2079,6 +2134,92 @@ mod tests {
         loose.metadata.owner_references = None;
         let both = names(&jobs, &[loose]);
         assert_eq!(both.len(), 2, "a pod without that owner keeps its row");
+    }
+
+    #[test]
+    fn a_failed_pod_whose_replacement_runs_gets_no_row() {
+        use k8s_openapi::api::core::v1::PodCondition;
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+        use serde_json::{Value, json};
+        let pod = |name: &str, set: &str, second: u8, status: Value| -> Pod {
+            let hash = set.rsplit('-').next();
+            let pod = serde_json::from_value(json!({"metadata": {
+                "name": name, "namespace": "lab", "labels": {"pod-template-hash": hash},
+                "creationTimestamp": format!("2026-12-31T10:00:{second:02}Z"),
+                "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet",
+                    "name": set, "uid": set, "controller": true}]}, "status": status}));
+            crate::k8s::slim(&pod.unwrap())
+        };
+        let failed = json!({"phase": "Failed", "reason": "OutOfcpu", "message": "m"});
+        let is = |ready: &str| {
+            json!({"phase": "Running",
+            "conditions": [{"type": "Ready", "status": ready}]})
+        };
+        let rows = |old: &Pod, others: &[Pod]| {
+            let pods: Vec<Pod> = [old].into_iter().chain(others).cloned().collect();
+            let src = Sources {
+                pods: &pods,
+                ..Default::default()
+            };
+            problems(&src, at("2026-12-31T10:01:00Z")).findings.len()
+        };
+        let old = pod("old", "web-5f", 10, failed);
+        assert_eq!(rows(&old, &[]), 1);
+        assert_eq!(rows(&old, &[pod("new", "web-5f", 11, is("True"))]), 0);
+        // Rejected and replaced within a second.
+        assert_eq!(rows(&old, &[pod("new", "web-5f", 10, is("True"))]), 0);
+        assert_eq!(
+            rows(&old, &[pod("next", "web-6c", 11, is("True"))]),
+            0,
+            "a new version"
+        );
+        assert_eq!(rows(&old, &[pod("first", "web-5f", 9, is("True"))]), 1);
+        assert_eq!(
+            rows(&old, &[pod("new", "web-5f", 11, is("False"))]),
+            0,
+            "not ready for a moment"
+        );
+        let waiting = json!({"phase": "Pending"});
+        assert_eq!(rows(&old, &[pod("new", "web-5f", 11, waiting)]), 1);
+        assert_eq!(rows(&old, &[pod("new", "api-5f", 11, is("True"))]), 1);
+        let new = || pod("new", "web-5f", 11, is("True"));
+        let mut elsewhere = new();
+        elsewhere.metadata.namespace = Some("prod".into());
+        assert_eq!(rows(&old, &[elsewhere]), 1);
+        let mut leaving = new();
+        leaving.metadata.deletion_timestamp = Some(Time(at("2026-12-31T10:02:00Z")));
+        assert_eq!(rows(&old, &[leaving]), 1);
+        let mut loose = old.clone();
+        loose.metadata.owner_references = None;
+        assert_eq!(rows(&loose, &[new()]), 1);
+        let mut set = old.clone();
+        set.metadata.owner_references.as_mut().unwrap()[0].kind = "DaemonSet".into();
+        assert_eq!(
+            rows(&set, &[new()]),
+            1,
+            "its pod on another node is no replacement"
+        );
+        // Made together, and this one failed much later: the other is no replacement.
+        let mut late = old.clone();
+        late.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            type_: "Ready".into(),
+            status: "False".into(),
+            last_transition_time: Some(Time(at("2026-12-31T10:00:30Z"))),
+            ..Default::default()
+        }]);
+        assert_eq!(rows(&late, &[new()]), 1);
+        assert_eq!(rows(&late, &[pod("new", "web-5f", 30, is("True"))]), 0);
+        // A ReplicaSet of its own beside a Deployment of the same name.
+        let mut alone = old.clone();
+        alone.metadata.labels = None;
+        alone.metadata.owner_references.as_mut().unwrap()[0].name = "web".into();
+        assert_eq!(rows(&alone, &[new()]), 1);
+        let mut its = alone.clone();
+        its.status = new().status;
+        assert_eq!(rows(&alone, &[its]), 0);
+        let mut stuck = old;
+        stuck.metadata.deletion_timestamp = Some(Time(at("2026-12-31T10:00:20Z")));
+        assert_eq!(rows(&stuck, &[new()]), 1, "it does not go away");
     }
 
     #[test]

@@ -4950,7 +4950,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - The pod's message goes with the container's row when the pod has a reason of its own; not for `Evicted`
   - Acceptance (live): a pod with `activeDeadlineSeconds: 5` and `sleep 3600`
 
-- [ ] A rejected pod whose replacement runs is no problem
+- [x] A rejected pod whose replacement runs is no problem
   - Found by the review of finding 5, in the fix of finding 4: a pod of a ReplicaSet that a node rejected (`NodeAffinity`, `OutOfcpu`) stays behind as `Failed` after its replacement runs, and its error row stays until somebody deletes it
   - A pod with a controller gets the row only while the workload lacks a pod; a pod without one keeps it. First find out what the watched lists can tell: Problems has no ReplicaSets
   - Acceptance (live): a Deployment whose pod was rejected once and is replaced leaves no row; a pod without a controller still has one
