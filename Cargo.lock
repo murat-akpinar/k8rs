@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "k8rs"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "crossterm",

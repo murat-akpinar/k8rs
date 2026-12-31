@@ -1,7 +1,13 @@
 [package]
 name = "k8rs"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+keywords = ["kubernetes", "kubectl", "k8s", "tui", "ratatui"]
+categories = ["command-line-utilities"]
+# The images of the README are read from the repository.
+include = ["/src", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 description = "Kubernetes terminal UI that shows the equivalent kubectl command for every view"
 repository = "https://github.com/murat-akpinar/k8rs"
 

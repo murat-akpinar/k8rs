@@ -4,7 +4,6 @@
 
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-1e1e2e?style=flat-square&labelColor=1e1e2e&color=cba6f7)](LICENSE)
 [![Built with Claude Code](https://img.shields.io/badge/built%20with-Claude%20Code-1e1e2e?style=flat-square&labelColor=1e1e2e&color=fab387)](https://claude.com/claude-code)
-[![Status](https://img.shields.io/badge/status-alpha-1e1e2e?style=flat-square&labelColor=1e1e2e&color=f38ba8)](https://github.com/murat-akpinar/k8rs/releases)
 [![crates.io](https://img.shields.io/crates/v/k8rs?style=flat-square&labelColor=1e1e2e&color=f9e2af)](https://crates.io/crates/k8rs)
 [![Rust](https://img.shields.io/badge/Rust-2024-1e1e2e?style=flat-square&labelColor=1e1e2e&color=dea584&logo=rust&logoColor=fff)](https://www.rust-lang.org)
 [![ratatui](https://img.shields.io/badge/ratatui-0.30-1e1e2e?style=flat-square&labelColor=1e1e2e&color=a6e3a1)](https://ratatui.rs)
@@ -19,8 +18,7 @@ It shows the state of a cluster at a glance, in plain language, and next to ever
 view it shows the `kubectl` command that gives the same data, so you learn the CLI
 while you use it.
 
-> **Alpha.** k8rs is still being developed. It changes your cluster only when you confirm it;
-> with `--read-only` it never does.
+> k8rs changes your cluster only when you confirm it; with `--read-only` it never does.
 
 ![k8rs: a tour of the six tabs, the filter, a describe view and the confirmation before a restart](img/tour-2.gif)
 
@@ -58,8 +56,14 @@ while you use it.
 | Resources: a table per kind | A change: asked first, tried with a dry-run |
 | ![Resources: a table per kind](img/screenshots/resources.png) | ![A change: asked first, tried with a dry-run](img/screenshots/restart.png) |
 
-## Build
+## Install
 Needs a stable Rust toolchain (edition 2024).
+
+```sh
+cargo install k8rs --locked
+```
+
+Or from the source:
 
 ```sh
 cargo build --release --locked
@@ -224,4 +228,4 @@ In a dialog `Enter` confirms and `Esc` cancels.
 The details are in [docs/todo.md](docs/todo.md).
 
 ## License
-[GPL-3.0](LICENSE)
+[GPL-3.0-or-later](LICENSE)
