@@ -5086,12 +5086,11 @@ pub mod tests {
                 " needs 2 healthy pods and has 2 currently",
             ),
         ] {
+            let build = |n| format!("The disruption budget x{}{end}", part.repeat(n));
+            crate::k8s::tests::assert_linear(build, |text| assert!(budget_in(text).is_some()));
             let name = format!("x{}", part.repeat(60_000));
             let sentence = format!("The disruption budget {name}{end}");
-            let start = std::time::Instant::now();
             assert!(budget_in(&sentence) == Some(name.as_str()), "{part}");
-            let took = start.elapsed();
-            assert!(took < Duration::from_secs(1), "{part}: {took:?}");
         }
     }
 

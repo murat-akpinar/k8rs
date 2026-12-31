@@ -142,3 +142,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2026-12-31 | The popup of a pod keeps its status at 80×24 | [2026-12-31-popup-status.md](2026-12-31-popup-status.md) |
 | 2026-12-31 | Describe gives no red mark to a normal state | [2026-12-31-normal-state.md](2026-12-31-normal-state.md) |
 | 2026-12-31 | A crash of an init container is told as one | [2026-12-31-init-crash.md](2026-12-31-init-crash.md) |
+| 2026-12-31 | Tests that failed on a busy computer | [2026-12-31-busy-computer.md](2026-12-31-busy-computer.md) |

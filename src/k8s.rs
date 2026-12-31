@@ -3151,14 +3151,16 @@ pub(crate) mod tests {
     // about 16 times as long when linear and 256 when quadratic. The limit is 4 times from both: on
     // a busy machine each size can have its fastest run on another kind of core, 2.6 times slower.
     // The sizes take turns, so a busy moment slows both, and a noisy result gets more rounds.
+    // The small one runs 16 times, so both are interrupted as often when the cores are shared.
     pub(crate) fn assert_linear<T>(build: impl Fn(usize) -> T, run: impl Fn(&T)) {
-        let time = |object| {
+        const GROWTH: u32 = 16;
+        let time = |object, times| {
             let start = std::time::Instant::now();
-            run(object);
-            start.elapsed()
+            (0..times).for_each(|_| run(object));
+            start.elapsed() / times
         };
         let objects = (build(625), build(10_000));
-        assert_linear_times(|| (time(&objects.0), time(&objects.1)));
+        assert_linear_times(|| (time(&objects.0, GROWTH), time(&objects.1, 1)));
     }
 
     fn assert_linear_times(mut round: impl FnMut() -> (Duration, Duration)) {

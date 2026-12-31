@@ -751,6 +751,13 @@ mod tests {
         room: Duration::from_millis(400),
         room_poll: Duration::from_millis(4),
     };
+    // Far longer than a busy computer takes for a drain, so an end that comes sooner did not wait.
+    const LONG: Duration = Duration::from_secs(60);
+    const SOON: Duration = Duration::from_secs(20);
+    const ROOMY: Pace = Pace {
+        room: LONG,
+        ..QUICK
+    };
 
     // A cluster of one node, `worker-2`, that answers like a v1.37.0 server.
     #[derive(Clone, Default)]
@@ -980,7 +987,16 @@ mod tests {
     }
 
     // `halt` is told every step and may answer it.
-    fn run(test: &str, mut fake: Fake, halt: impl Fn(&Progress) -> Option<Halt> + Sync) -> Ran {
+    fn run(test: &str, fake: Fake, halt: impl Fn(&Progress) -> Option<Halt> + Sync) -> Ran {
+        run_at(QUICK, test, fake, halt)
+    }
+
+    fn run_at(
+        pace: Pace,
+        test: &str,
+        mut fake: Fake,
+        halt: impl Fn(&Progress) -> Option<Halt> + Sync,
+    ) -> Ran {
         let runtime = Runtime::new().unwrap();
         let (url, requests) = stub_with(move |request| fake.answer(request));
         let path = scratch(&format!("drain-{test}"));
@@ -994,7 +1010,7 @@ mod tests {
             told.lock().unwrap().push(progress);
         };
         let node = ("worker-2", "u-n");
-        let result = runtime.block_on(drain(&ops, node, halted, QUICK, tell));
+        let result = runtime.block_on(drain(&ops, node, halted, pace, tell));
         let lines = outcomes(&path);
         clean(&path);
         Ran {
@@ -1419,7 +1435,7 @@ mod tests {
             room_after: Some(5),
             ..held(0, 1)
         };
-        let ran = run("room", fake, go);
+        let ran = run_at(ROOMY, "room", fake, go);
         assert_eq!(ran.drained().end, End::Done);
         assert_eq!(
             sent_for(&ran, "b"),
@@ -1459,13 +1475,15 @@ mod tests {
             budgets_fail: Some((2, 403)),
             ..held(0, 1)
         };
-        let ran = run("denied-later", fake, go);
+        let ran = run_at(ROOMY, "denied-later", fake, go);
         assert_eq!(
             ran.headline(),
             "Stopped at shop/b: its budget could not be read.\n\
              you may not list poddisruptionbudgets (403)"
         );
-        assert!(start.elapsed() < Duration::from_millis(350), "at once");
+        assert!(start.elapsed() < SOON, "at once");
+        let waits = ran.told.iter().filter(|p| p.held.is_some());
+        assert_eq!(waits.count(), 1, "not read again after the refusal");
         let fake = Fake {
             budgets_fail: Some((1, 401)),
             ..held(0, 1)
@@ -1498,7 +1516,7 @@ mod tests {
             room_after: Some(4),
             ..held(0, 2)
         };
-        let ran = run("gap", fake, go);
+        let ran = run_at(ROOMY, "gap", fake, go);
         assert_eq!(ran.drained().end, End::Done, "{}", ran.headline());
         assert_eq!(sent_for(&ran, "b"), (2, 1));
     }
@@ -1522,8 +1540,13 @@ mod tests {
         for (how, end) in [(Halt::Stop, End::Stopped), (Halt::Left, End::Left)] {
             let start = std::time::Instant::now();
             let stop = |p: &Progress| p.held.as_ref().map(|_| how);
-            let ran = run(&format!("held-{how:?}"), held(0, 1), stop);
-            assert!(start.elapsed() < Duration::from_millis(350), "{how:?}");
+            // It ends the pause between two reads too.
+            let pace = Pace {
+                room_poll: LONG,
+                ..ROOMY
+            };
+            let ran = run_at(pace, &format!("held-{how:?}"), held(0, 1), stop);
+            assert!(start.elapsed() < SOON, "{how:?}");
             assert_eq!(ran.drained().end, end);
             assert_eq!(sent_for(&ran, "b"), (1, 0));
             assert_eq!(names(&ran.drained().left), ["b", "c"]);

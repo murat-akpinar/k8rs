@@ -5035,12 +5035,13 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
   - Finding 4; the texts of the mockups in `docs/screens.md`
   - Also here: the same for one that cannot start or restarts often, and the name of the container only once in the pod's popup
   - Acceptance (live): `lab/init-crash`
-- [ ] The login tests in `tests/hand_over.rs` do not fail on a busy computer
+- [x] The login tests in `tests/hand_over.rs` do not fail on a busy computer
   - Also `a_budget_that_cannot_be_read_any_more_is_not_called_full` (`src/evict.rs`): its limit of 350 ms was missed twice with both suites side by side; alone 0 of 25 runs failed
   - Also `a_stop_ends_the_wait_for_a_budget_at_once` (`src/evict.rs`): the same limit, missed twice the same way
   - Also `the_time_to_match_grows_with_the_line_only` (`src/app/search.rs`): 66 µs grew to 12 ms once, with a load of 19 on 12 cores (three virtual machines); one suite after the other all passed under the same load
   - Seen 2026-12-31: `an_interrupt_for_the_editor_does_not_end_a_login` takes 3.4 s of its 5 s (`LIMIT`) and failed once while clippy and the unit tests ran beside it; 53 of 53 runs of it alone or six at a time passed
   - Acceptance: the suite passes three times with the unit tests beside it; no test checks less than now
+  - Also here: `a_very_long_budget_name_that_reads_like_the_sentence_is_read_at_once` (`src/ops.rs`), which failed under load too; [record](test/2026-12-31-busy-computer.md)
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`

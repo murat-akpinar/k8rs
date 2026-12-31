@@ -10,6 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(5);
+// For a login program that sleeps: kube runs it up to nine times before the load ends.
+const SLOW_LOGIN: Duration = Duration::from_secs(20);
 // Longer than a run of a login program and the first waits of a watch that is refused.
 const SETTLED: Duration = Duration::from_millis(1200);
 
@@ -755,7 +757,7 @@ fn a_tab_opened_before_a_login_is_refused_does_not_run_the_program_after_it() {
         let mut screen = login.open(&[]);
         screen.until("loading");
         screen.press(tab);
-        screen.until("to try again");
+        screen.until_within(SLOW_LOGIN, "to try again");
         // A read that was on its way still ends its run.
         thread::sleep(SETTLED);
         let runs = login.runs("first").len();
@@ -1052,7 +1054,7 @@ fn an_interrupt_for_the_editor_does_not_end_a_login() {
     let mut screen = login.open(&[]);
     screen.until("credentials");
     switch(&mut screen);
-    screen.until("credentials");
+    screen.until_within(SLOW_LOGIN, "credentials");
     screen.press("q");
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
