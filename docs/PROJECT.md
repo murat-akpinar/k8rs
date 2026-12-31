@@ -106,6 +106,7 @@ Kept under `docs/decisions/`. Current list:
 - 028-runs-in-vain.md — a login program is stopped after 5 failures that each ran it; a list that fails waits longer each time; adds to 011 and 020 (by recommendation 2026-12-31, user to review)
 - 029-question-read-to-its-end.md — the question before a kubeconfig file is added names everything and is added only once all of it was on the screen; supersedes the limit of 5 names in 027 (by recommendation 2026-12-31, user to review)
 - 030-second-event-watch.md — a second watch that is always on, `reason=FailedCreate`, so that a workload whose pods are refused has a row in Problems (by recommendation 2026-12-31, user to review)
+- 031-drain-waits-for-a-budget.md — a drain waits up to 5 minutes for a full budget and tries again at most 3 times; supersedes one sentence of 014 (by recommendation 2026-12-31, user to review)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

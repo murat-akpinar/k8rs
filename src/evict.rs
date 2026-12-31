@@ -5,12 +5,12 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::drain::{
-    NodeDrain, PodRef, ShortBudget, SkipReason, budgets_in_the_way, listed, pods_text, shared_text,
-    short_name,
+    InTheWay, NodeDrain, PodRef, Room, ShortBudget, SkipReason, budgets_in_the_way, listed,
+    pods_text, shared_text, short_name,
 };
 use crate::k8s::{Mark, bounded};
 use crate::ops::{
-    NOTHING, Op, Ops, Outcome, no_line, node_label, object_label, unless, without_lead,
+    NOTHING, Op, Ops, Outcome, is_held, no_line, node_label, object_label, unless, without_lead,
 };
 
 // --- START FEATURE: drain-node ---
@@ -18,6 +18,7 @@ use crate::ops::{
 // sent after a refusal, a stop or a pod that does not go. Every call is an `Op` of its own, so it
 // has its dry-run and its audit lines.
 const LAST_SHOWN: usize = 2;
+const MORE_TRIES: usize = 3;
 
 // How long a pod is waited for: its own grace period and `spare`, within the two others.
 pub struct Pace {
@@ -26,6 +27,9 @@ pub struct Pace {
     spare: Duration,
     poll: Duration,
     slowest_poll: Duration,
+    // How long a pod waits for room in its budget, over all its tries, and how often it is read.
+    room: Duration,
+    room_poll: Duration,
 }
 
 pub const PACE: Pace = Pace {
@@ -34,6 +38,8 @@ pub const PACE: Pace = Pace {
     spare: Duration::from_secs(30),
     poll: Duration::from_secs(1),
     slowest_poll: Duration::from_secs(8),
+    room: Duration::from_mins(5),
+    room_poll: Duration::from_secs(5),
 };
 
 impl Pace {
@@ -74,6 +80,8 @@ pub struct Progress {
     pub now: Option<PodRef>,
     // Since its eviction was accepted, and how long at most.
     pub waited: Option<(Duration, Duration)>,
+    // The same while its budget has no room, with the name of that budget.
+    pub held: Option<(String, Duration, Duration)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +118,7 @@ fn finished_text(n: usize) -> String {
 // The next pod of the budget is asked for as soon as the one before it is gone. The names go last,
 // because a small dialog cuts the end.
 fn short_text(short: &[ShortBudget]) -> Option<String> {
-    const STOPS: &str = "The drain stops if a new pod is not ready yet.";
+    const WAITS: &str = "The drain waits up to 5 minutes for each new pod to be ready.";
     let budgets = match short {
         [] => return None,
         [one] => {
@@ -130,7 +138,7 @@ fn short_text(short: &[ShortBudget]) -> Option<String> {
             )
         }
     };
-    Some(format!("{STOPS} {budgets}"))
+    Some(format!("{WAITS} {budgets}"))
 }
 
 impl Plan {
@@ -167,18 +175,27 @@ impl Plan {
 
     // A budget is only a warning, because it can change while the drain runs.
     pub fn warnings(&self, nowhere_to_go: bool) -> Vec<String> {
-        const STOPS: &str = "The drain will probably stop there.";
-        let (full, shared) = budgets_in_the_way(&self.drain);
-        let held = match full.as_slice() {
+        let InTheWay {
+            full,
+            never,
+            shared,
+        } = budgets_in_the_way(&self.drain);
+        // What the drain does comes first: a small dialog cuts the names at the end.
+        let told = |names: &[String], one: &str, many: &str| match names {
             [] => None,
-            [one] => Some(format!(
-                "The budget {one} allows no eviction right now. {STOPS}"
-            )),
-            many => Some(format!(
-                "The budgets {} allow no eviction right now. {STOPS}",
-                listed(many)
-            )),
+            [name] => Some(format!("{one}: {name}.")),
+            names => Some(format!("{many}: {}.", listed(names))),
         };
+        let never = told(
+            &never,
+            "The drain will stop at a budget that never has room for an eviction",
+            "The drain will stop at budgets that never have room for an eviction",
+        );
+        let held = told(
+            &full,
+            "The drain waits up to 5 minutes at a budget that has no room right now",
+            "The drain waits up to 5 minutes at each budget that has no room right now",
+        );
         let shared = (shared > 0).then(|| {
             let them = if shared == 1 { "it" } else { "them" };
             format!(
@@ -189,13 +206,15 @@ impl Plan {
         let unread = self.unread.as_ref().map(|why| {
             format!(
                 "The budgets could not be checked: {why}. \
-                 The drain stops at the first pod that one of them holds."
+                 The drain may stop at the first pod that one of them holds."
             )
         });
         let waits = nowhere_to_go && !self.drain.report.evicted.is_empty();
         let waits =
             waits.then(|| "No other node can take its pods. The new ones will wait.".to_owned());
-        held.into_iter()
+        never
+            .into_iter()
+            .chain(held)
             .chain(short_text(&self.drain.report.short))
             .chain(shared)
             .chain(unread)
@@ -305,7 +324,7 @@ impl Drained {
         };
         vec![
             format!("{evicted}Still there:\n{}", self.still_there()),
-            "k8rs does not try again by itself. The node stays closed to new pods: \
+            "k8rs does not go on by itself. The node stays closed to new pods: \
              press i to go on later, or o to open it again."
                 .into(),
         ]
@@ -331,6 +350,9 @@ struct Run<'a, T> {
     pace: Pace,
     tell: T,
     at: Progress,
+    // The budgets that never have room, as they were before the first pod went: until its new pod is
+    // made, a budget counts one too few and looks the same.
+    never: Vec<String>,
     unlogged: Option<String>,
 }
 
@@ -396,6 +418,7 @@ impl<T: Fn(Progress)> Run<'_, T> {
             self.told(|at| {
                 at.now = Some(pod.clone());
                 at.waited = None;
+                at.held = None;
                 at.more = last - i - 1;
             });
             if let Some(end) = self.one(pod).await {
@@ -415,35 +438,103 @@ impl<T: Fn(Progress)> Run<'_, T> {
             node: self.node.to_owned(),
             pod: pod.clone(),
         };
-        let checked = match unless_quit(&self.halt, self.ops.check(&op)).await {
+        let mut since = None;
+        for _ in 0..MORE_TRIES {
+            match self.once(&op, pod).await {
+                Some(End::Refused(_, why)) if is_held(&why) => {
+                    let since = *since.get_or_insert_with(Instant::now);
+                    if let Some(end) = self.wait_for_room(&op, pod, why, since).await {
+                        return Some(end);
+                    }
+                }
+                over => return over,
+            }
+        }
+        self.once(&op, pod).await
+    }
+
+    // Only reads. Nothing is on its way, so a stop ends it at once. Nothing is returned once there
+    // is room: the budget may have caught up only just now, so it is read again after a pause first.
+    async fn wait_for_room(
+        &mut self,
+        op: &Op,
+        pod: &PodRef,
+        refused: String,
+        since: Instant,
+    ) -> Option<End> {
+        let over = |why: String| Some(End::Refused(Some(pod.clone()), why));
+        let mut halt = self.halt.clone();
+        let mut budget = None;
+        let mut paused = false;
+        loop {
+            let read = tokio::select! {
+                read = self.ops.room(op) => read,
+                () = halted(&mut halt) => return Some(End::Stopped),
+            };
+            let unread;
+            match read {
+                Ok(Room::Free) if paused => {
+                    self.told(|at| at.held = None);
+                    return None;
+                }
+                Ok(Room::Never(name)) if self.never.contains(&name) => {
+                    return over(format!("the budget {name} never has room for an eviction."));
+                }
+                Ok(Room::Never(name) | Room::Full(name)) => {
+                    (unread, budget) = (None, Some(name));
+                }
+                Ok(Room::Shared) => return over(refused),
+                // The question said already that the budgets may not be read.
+                Err(err) if err.is_denied && !paused => return over(refused),
+                Err(err) if err.is_final => return over(unread_budget(&err.why)),
+                Err(err) => unread = Some(err.why),
+                Ok(Room::Free) => unread = None,
+            }
+            let (waited, limit) = (since.elapsed(), self.pace.room);
+            if waited >= limit {
+                return over(match (unread, budget) {
+                    (Some(why), _) => unread_budget(&why),
+                    (None, Some(name)) => {
+                        format!("the budget {name} had no room for {} s.", limit.as_secs())
+                    }
+                    (None, None) => refused,
+                });
+            }
+            let name = budget.clone().unwrap_or_default();
+            self.told(|at| at.held = Some((name, waited, limit)));
+            tokio::select! {
+                () = tokio::time::sleep(self.pace.room_poll) => paused = true,
+                () = halted(&mut halt) => return Some(End::Stopped),
+            }
+        }
+    }
+
+    // One dry-run and, when that is allowed, one eviction.
+    async fn once(&mut self, op: &Op, pod: &PodRef) -> Option<End> {
+        let checked = match unless_quit(&self.halt, self.ops.check(op)).await {
             Some(Ok(checked)) => Some(checked.verdict),
             Some(Err(err)) => return Some(self.no_log(pod, &err)),
             None => None,
         };
         if let Some(refused) = checked.as_ref().filter(|verdict| !verdict.allowed) {
-            return self.refused(&op, pod, &refused.message).await;
+            return self.refused(op, pod, &refused.message).await;
         }
         if checked.is_none() || is_halted(&self.halt) {
-            let lost = self.ops.cancel(&op).err();
+            let lost = self.ops.cancel(op).err();
             self.keep_unlogged(lost.map(|err| no_line(&err)));
             return Some(End::Stopped);
         }
         let mut halt = self.halt.clone();
-        let outcome = match self.ops.apply_unless(&op, halted(&mut halt)).await {
+        let outcome = match self.ops.apply_unless(op, halted(&mut halt)).await {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return Some(End::Stopped),
             Err(err) => return Some(self.no_log(pod, &err)),
         };
-        if !outcome.ok
-            && let Some(end) = self.refused(&op, pod, &outcome.message).await
-        {
-            return Some(end);
-        }
         self.keep_unlogged(outcome.unlogged());
         if !outcome.ok {
-            return None;
+            return self.refused(op, pod, outcome.reason()).await;
         }
-        self.wait(&op, pod).await
+        self.wait(op, pod).await
     }
 
     fn keep_unlogged(&mut self, line: Option<String>) {
@@ -509,6 +600,10 @@ impl<T: Fn(Progress)> Run<'_, T> {
             }
         }
     }
+}
+
+fn unread_budget(why: &str) -> String {
+    format!("its budget could not be read.\n{}", without_lead(why))
 }
 
 fn reason(err: &anyhow::Error) -> String {
@@ -606,6 +701,7 @@ pub async fn drain(
         pace,
         tell,
         at,
+        never: budgets_in_the_way(&plan.drain).never,
         unlogged: lost_line,
     };
     let end = match stop {
@@ -652,6 +748,8 @@ mod tests {
         spare: Duration::ZERO,
         poll: Duration::from_millis(2),
         slowest_poll: Duration::from_millis(4),
+        room: Duration::from_millis(400),
+        room_poll: Duration::from_millis(4),
     };
 
     // A cluster of one node, `worker-2`, that answers like a v1.37.0 server.
@@ -663,6 +761,14 @@ mod tests {
         late: Option<Value>,
         // The pods of `lab/web`, by the call that is refused: the dry-run or the eviction itself.
         held: Option<(&'static str, bool)>,
+        // What the namespace's budgets are; without any they may not be listed.
+        budgets: Vec<Value>,
+        // How often they are read until the pod above is let go.
+        room_after: Option<usize>,
+        // From the first eviction on they count one pod too few: its new one is not made yet.
+        gap: bool,
+        // From this read of them on there is an answer with this code.
+        budgets_fail: Option<(usize, u16)>,
         // Its eviction gets no answer in time; the dry-run does.
         unanswered: Option<&'static str>,
         // It stays although its eviction was accepted.
@@ -761,8 +867,38 @@ mod tests {
             if request.contains("/nodes/worker-2") {
                 return (200, node(self.closed));
             }
+            if request.contains("/namespaces/shop/poddisruptionbudgets") {
+                if self.budgets.is_empty() {
+                    return (
+                        403,
+                        r#"{"kind":"Status","status":"Failure","reason":"Forbidden","code":403,"message":"no"}"#,
+                    );
+                }
+                if let Some(left) = &mut self.room_after {
+                    *left -= 1;
+                    if *left == 0 {
+                        (self.held, self.room_after) = (None, None);
+                        self.budgets[0]["status"]["disruptionsAllowed"] = json!(1);
+                    }
+                }
+                if let Some((left, code)) = &mut self.budgets_fail {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        return (
+                            *code,
+                            leaked(json!({"kind": "Status", "status": "Failure", "code": *code,
+                                "message": "etcd is slow"})),
+                        );
+                    }
+                }
+                return (200, list("PodDisruptionBudgetList", &self.budgets));
+            }
             if request.contains("/poddisruptionbudgets") {
-                return (200, list("PodDisruptionBudgetList", &[]));
+                let mut budgets = self.budgets.clone();
+                if self.gap {
+                    budgets[0]["status"]["expectedPods"] = json!(3);
+                }
+                return (200, list("PodDisruptionBudgetList", &budgets));
             }
             if request.contains("/pods?") {
                 return (200, list("PodList", &self.pods));
@@ -942,36 +1078,76 @@ mod tests {
         assert_eq!(ran.lines, [format!("dry-run: {says}")]);
     }
 
-    #[test]
-    fn a_line_the_audit_log_did_not_take_is_said_also_when_the_pod_went_anyway() {
+    // The audit log takes no line for the first eviction that `answer` gets, and every line after it.
+    fn line_lost(
+        test: &str,
+        mut answer: impl FnMut(&str) -> (u16, &'static str) + Send + 'static,
+    ) -> Drained {
         let runtime = Runtime::new().unwrap();
-        let path = scratch("drain-line-lost");
+        let path = scratch(&format!("drain-line-lost-{test}"));
         let log = path.clone();
-        let mut fake = Fake::of(vec![pod("a")]);
+        let mut lost = false;
         let (url, _requests) = stub_with(move |request| {
-            let answer = fake.answer(request);
-            if request.starts_with("POST ") && !request.contains("dryRun=All") {
-                std::fs::remove_file(&log).unwrap();
-                std::fs::create_dir(&log).unwrap();
-                return (500, r#"{"message":"etcd is slow","code":500}"#);
-            }
+            let evicts = request.starts_with("POST ") && !request.contains("dryRun=All");
             if log.is_dir() {
                 std::fs::remove_dir(&log).unwrap();
             }
-            answer
+            if evicts && !std::mem::replace(&mut lost, true) {
+                std::fs::remove_file(&log).unwrap();
+                std::fs::create_dir(&log).unwrap();
+            }
+            answer(request)
         });
         let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
         let (_stop, halt) = watch::channel(Halt::Go);
         let node = ("worker-2", "u-n");
         let result = runtime.block_on(drain(&ops, node, halt, QUICK, |_| {}));
-        let drained = result.unwrap().unwrap();
-        assert_eq!(drained.end, End::Done);
-        let told = drained.unlogged.expect("the user is told");
-        assert!(
-            told.starts_with("The audit log has no line for this result: "),
-            "{told}"
-        );
         clean(&path);
+        result.unwrap().unwrap()
+    }
+
+    fn says_lost(drained: &Drained) -> bool {
+        let told = drained.unlogged.as_deref().unwrap_or_default();
+        told.starts_with("The audit log has no line for this result: ")
+    }
+
+    #[test]
+    fn a_line_the_audit_log_did_not_take_is_said_also_when_the_pod_went_anyway() {
+        let mut fake = Fake::of(vec![pod("a")]);
+        let drained = line_lost("gone", move |request| {
+            let answer = fake.answer(request);
+            if request.starts_with("POST ") && !request.contains("dryRun=All") {
+                return (500, r#"{"message":"etcd is slow","code":500}"#);
+            }
+            answer
+        });
+        assert_eq!(drained.end, End::Done);
+        assert!(says_lost(&drained), "{:?}", drained.unlogged);
+    }
+
+    #[test]
+    fn a_line_lost_for_a_refused_eviction_is_said_once() {
+        let mut fake = Fake {
+            held: Some(("b", false)),
+            room_after: Some(3),
+            ..held(0, 1)
+        };
+        let drained = line_lost("again", move |request| fake.answer(request));
+        assert_eq!(drained.end, End::Done);
+        assert!(says_lost(&drained), "{:?}", drained.unlogged);
+
+        let mut fake = Fake {
+            unanswered: Some("a"),
+            ..Fake::of(vec![pod("a")])
+        };
+        let drained = line_lost("ended", move |request| fake.answer(request));
+        assert!(matches!(drained.end, End::Refused(Some(_), _)));
+        assert!(says_lost(&drained), "{:?}", drained.unlogged);
+        let (_, headline) = drained.headline();
+        assert!(
+            !headline.contains("The audit log has no line"),
+            "{headline}"
+        );
     }
 
     type Halted = (
@@ -1101,7 +1277,7 @@ mod tests {
                 labelled("d", "db")
             ]),
             [
-                "The budget shop/c allows no eviction right now. The drain will probably stop there.",
+                "The drain waits up to 5 minutes at a budget that has no room right now: shop/c.",
                 "2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there."
             ]
         );
@@ -1140,13 +1316,13 @@ mod tests {
         assert_eq!(
             warned(&web(2, "True"), &[one()]),
             [
-                "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+                "The drain waits up to 5 minutes for each new pod to be ready. The budget shop/web allows \
                  1 eviction right now and has 2 pods here."
             ]
         );
         assert_eq!(
             warned(&web(3, "True"), &[budget("web", 2, Value::Null)])[0],
-            "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+            "The drain waits up to 5 minutes for each new pod to be ready. The budget shop/web allows \
              2 evictions right now and has 3 pods here."
         );
         assert!(warned(&web(1, "True"), &[one()]).is_empty());
@@ -1161,7 +1337,7 @@ mod tests {
         assert_eq!(
             warned(&both, &[budget("db", 1, Value::Null), one()]),
             [
-                "The drain stops if a new pod is not ready yet. These budgets have too little \
+                "The drain waits up to 5 minutes for each new pod to be ready. These budgets have too little \
                  room for their pods right now: shop/db, shop/web."
             ]
         );
@@ -1169,9 +1345,9 @@ mod tests {
         assert_eq!(
             warned(&both, &[budget("db", 0, Value::Null), one()]),
             [
-                "The budget shop/db allows no eviction right now. The drain will probably stop \
-                 there.",
-                "The drain stops if a new pod is not ready yet. The budget shop/web allows \
+                "The drain waits up to 5 minutes at a budget that has no room right now: \
+                 shop/db.",
+                "The drain waits up to 5 minutes for each new pod to be ready. The budget shop/web allows \
                  1 eviction right now and has 2 pods here."
             ]
         );
@@ -1209,6 +1385,148 @@ mod tests {
             assert!(details.contains("shop/b, shop/c"), "{details}");
             assert!(details.contains("The node stays closed"), "{details}");
             assert!(ran.lines.last().unwrap().starts_with(says));
+        }
+    }
+
+    // `b` is held by the budget `web`, which has `allowed` room and wants `wanted` of its 2 pods.
+    fn held(allowed: i32, wanted: i32) -> Fake {
+        let mut b = pod("b");
+        b["metadata"]["labels"] = json!({"app": "web"});
+        b["status"]["conditions"] = json!([{"type": "Ready", "status": "True"}]);
+        Fake {
+            held: Some(("b", true)),
+            budgets: vec![json!({"metadata": {"namespace": "shop", "name": "web"},
+                "spec": {"selector": {"matchLabels": {"app": "web"}}},
+                "status": {"disruptionsAllowed": allowed, "currentHealthy": 1,
+                    "desiredHealthy": wanted, "expectedPods": 2}})],
+            ..Fake::of(vec![pod("a"), b, pod("c")])
+        }
+    }
+
+    fn sent_for(ran: &Ran, name: &str) -> (usize, usize) {
+        let of = format!("/pods/{name}/eviction?");
+        let sent = ran.sent();
+        let (dry, real): (Vec<&str>, Vec<&str>) = sent
+            .into_iter()
+            .filter(|r| r.contains(&of))
+            .partition(|r| r.contains("dryRun=All"));
+        (dry.len(), real.len())
+    }
+
+    #[test]
+    fn a_pod_waits_for_room_in_its_budget_and_is_then_sent_once() {
+        let fake = Fake {
+            room_after: Some(5),
+            ..held(0, 1)
+        };
+        let ran = run("room", fake, go);
+        assert_eq!(ran.drained().end, End::Done);
+        assert_eq!(
+            sent_for(&ran, "b"),
+            (2, 1),
+            "one more dry-run, one eviction"
+        );
+        let shown = ran.told.iter().filter_map(|p| p.held.as_ref());
+        assert!(shown.clone().count() >= 4 && shown.clone().all(|(name, ..)| name == "shop/web"));
+        let refused = ran
+            .lines
+            .iter()
+            .filter(|l| l.contains("allows no eviction now."));
+        assert_eq!(refused.count(), 1, "{:?}", ran.lines);
+        let after = ran.told.iter().skip_while(|p| p.held.is_none());
+        assert!(
+            after
+                .skip_while(|p| p.held.is_some())
+                .all(|p| p.held.is_none())
+        );
+    }
+
+    #[test]
+    fn a_budget_that_never_has_room_is_not_waited_for() {
+        let ran = run("never", held(0, 2), go);
+        assert_eq!(
+            ran.headline(),
+            "Stopped at shop/b: the budget shop/web never has room for an eviction."
+        );
+        assert_eq!(sent_for(&ran, "b"), (1, 0));
+        assert!(ran.told.iter().all(|p| p.held.is_none()));
+    }
+
+    #[test]
+    fn a_budget_that_cannot_be_read_any_more_is_not_called_full() {
+        let start = std::time::Instant::now();
+        let fake = Fake {
+            budgets_fail: Some((2, 403)),
+            ..held(0, 1)
+        };
+        let ran = run("denied-later", fake, go);
+        assert_eq!(
+            ran.headline(),
+            "Stopped at shop/b: its budget could not be read.\n\
+             you may not list poddisruptionbudgets (403)"
+        );
+        assert!(start.elapsed() < Duration::from_millis(350), "at once");
+        let fake = Fake {
+            budgets_fail: Some((1, 401)),
+            ..held(0, 1)
+        };
+        let headline = run("login-gone", fake, go).headline();
+        let says = "Stopped at shop/b: its budget could not be read.\n";
+        assert!(headline.starts_with(says), "{headline}");
+        for from in [1, 2] {
+            let fake = Fake {
+                budgets_fail: Some((from, 500)),
+                ..held(0, 1)
+            };
+            let ran = run(&format!("unread-{from}"), fake, go);
+            let headline = ran.headline();
+            assert!(
+                headline.starts_with("Stopped at shop/b: its budget could not be read.\n")
+                    && headline.contains("etcd is slow"),
+                "{headline}"
+            );
+            let waits = ran.told.iter().filter(|p| p.held.is_some());
+            assert!(waits.count() > 2, "one failed read does not end it");
+            assert_eq!(sent_for(&ran, "b"), (1, 0));
+        }
+    }
+
+    #[test]
+    fn a_budget_whose_new_pod_is_not_made_yet_is_waited_for() {
+        let fake = Fake {
+            gap: true,
+            room_after: Some(4),
+            ..held(0, 2)
+        };
+        let ran = run("gap", fake, go);
+        assert_eq!(ran.drained().end, End::Done, "{}", ran.headline());
+        assert_eq!(sent_for(&ran, "b"), (2, 1));
+    }
+
+    #[test]
+    fn the_wait_for_a_budget_has_an_end_in_time_and_in_tries() {
+        let ran = run("no-room", held(0, 1), go);
+        let says = "Stopped at shop/b: the budget shop/web had no room for 0 s.";
+        assert_eq!(ran.headline(), says);
+        assert_eq!(sent_for(&ran, "b"), (1, 0), "only read");
+        assert_eq!(names(&ran.drained().left), ["b", "c"]);
+        // The budget says that it has room, the server refuses all the same.
+        let ran = run("tries", held(1, 1), go);
+        let says = "Stopped at shop/b: the budget shop/web allows no eviction now.";
+        assert_eq!(ran.headline(), says);
+        assert_eq!(sent_for(&ran, "b"), (4, 0), "3 more");
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_a_budget_at_once() {
+        for (how, end) in [(Halt::Stop, End::Stopped), (Halt::Left, End::Left)] {
+            let start = std::time::Instant::now();
+            let stop = |p: &Progress| p.held.as_ref().map(|_| how);
+            let ran = run(&format!("held-{how:?}"), held(0, 1), stop);
+            assert!(start.elapsed() < Duration::from_millis(350), "{how:?}");
+            assert_eq!(ran.drained().end, end);
+            assert_eq!(sent_for(&ran, "b"), (1, 0));
+            assert_eq!(names(&ran.drained().left), ["b", "c"]);
         }
     }
 
@@ -1494,18 +1812,16 @@ mod tests {
         assert_eq!(plan.refusal(), None);
         assert_eq!(
             plan.warnings(false),
-            [
-                "The budget shop/web allows no eviction right now. The drain will probably stop there."
-            ]
+            ["The drain waits up to 5 minutes at a budget that has no room right now: shop/web."]
         );
         plan.drain.report.blockers.push(held("db\u{1b}", 2));
         plan.unread = Some("timed out".into());
         assert_eq!(
             plan.warnings(true),
             [
-                "The budgets shop/db\\u{1b}, shop/web allow no eviction right now. The drain will \
-                 probably stop there.",
-                "The budgets could not be checked: timed out. The drain stops at the first pod \
+                "The drain waits up to 5 minutes at each budget that has no room right now: \
+                 shop/db\\u{1b}, shop/web.",
+                "The budgets could not be checked: timed out. The drain may stop at the first pod \
                  that one of them holds.",
                 "No other node can take its pods. The new ones will wait.",
             ]
@@ -1562,7 +1878,7 @@ mod tests {
             [
                 "8 of 14 pods were evicted. Still there:\nshop/a, shop/b, shop/c, shop/d and 2 \
                  more",
-                "k8rs does not try again by itself. The node stays closed to new pods: press i \
+                "k8rs does not go on by itself. The node stays closed to new pods: press i \
                  to go on later, or o to open it again.",
             ]
         );

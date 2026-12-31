@@ -54,6 +54,18 @@ pub struct DrainReport {
     pub skipped: Vec<(PodRef, SkipReason)>,
     pub blockers: Vec<Blocker>,
     pub short: Vec<ShortBudget>,
+    // Those of the budgets in `blockers` that can never have room, as the screen tells them.
+    pub never: Vec<String>,
+}
+
+// Whether the budget of a pod lets it go now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Room {
+    Free,
+    Full(String),
+    Never(String),
+    // More than one budget: no waiting helps.
+    Shared,
 }
 
 // A budget that lets some of its leaving pods go, but not all of them at once.
@@ -109,9 +121,10 @@ fn has_empty_dir(pod: &Pod) -> bool {
     volumes.any(|v| v.empty_dir.is_some())
 }
 
-// The API server evicts a pending or terminating pod without asking its budget.
+// The API server evicts a pending, finished or terminating pod without asking its budget.
 fn asks_budget(pod: &Pod) -> bool {
-    phase(pod) != "Pending" && pod.metadata.deletion_timestamp.is_none()
+    !matches!(phase(pod), "Pending" | "Succeeded" | "Failed")
+        && pod.metadata.deletion_timestamp.is_none()
 }
 
 fn budget_covers(pdb: &PodDisruptionBudget, pod: &Pod) -> bool {
@@ -146,6 +159,37 @@ fn is_full(pdb: &PodDisruptionBudget) -> bool {
     allowed(pdb) <= 0 || seen.unwrap_or(0) < pdb.metadata.generation.unwrap_or(0)
 }
 
+// It wants every pod that it counts, so even with all of them ready none may leave.
+fn is_never_free(pdb: &PodDisruptionBudget) -> bool {
+    let status = pdb.status.clone().unwrap_or_default();
+    let (wanted, all) = (status.desired_healthy, status.expected_pods);
+    let seen = status.observed_generation.unwrap_or(0) >= pdb.metadata.generation.unwrap_or(0);
+    seen && all.is_some_and(|all| all > 0) && wanted >= all
+}
+
+fn budget_label(pdb: &PodDisruptionBudget) -> String {
+    let meta = &pdb.metadata;
+    let namespace = bounded(meta.namespace.as_deref().unwrap_or_default());
+    let name = told_name(meta.name.as_deref().unwrap_or_default());
+    format!("{namespace}/{name}")
+}
+
+pub fn room_for(pod: &Pod, pdbs: &[PodDisruptionBudget]) -> Room {
+    let mut over = pdbs.iter().filter(|b| budget_covers(b, pod));
+    match (over.next(), over.next()) {
+        (Some(_), Some(_)) => Room::Shared,
+        (Some(b), None) if asks_budget(pod) && is_counted(b, pod) && is_full(b) => {
+            let name = cut_text(&budget_label(b));
+            if is_never_free(b) {
+                Room::Never(name)
+            } else {
+                Room::Full(name)
+            }
+        }
+        _ => Room::Free,
+    }
+}
+
 // --- START FEATURE: drain-report ---
 // What `kubectl drain --ignore-daemonsets` would evict, leave or refuse, plus the budgets, which
 // its client dry run does not check. `disruptionsAllowed` is read, never recomputed. `evicted` is
@@ -166,7 +210,7 @@ pub fn drain_report<'a>(
         }
     }
 
-    let (budgets, short) = budget_blockers(&leaving, pdbs);
+    let (budgets, short, never) = budget_blockers(&leaving, pdbs);
     let alone = leaving.iter().filter(|p| controller(&p.metadata).is_none());
     let local = leaving.iter().filter(|p| has_empty_dir(p));
     let blockers = budgets
@@ -180,14 +224,16 @@ pub fn drain_report<'a>(
         skipped,
         blockers,
         short,
+        never,
     }
 }
 
-// The budgets that hold a leaving pod back and those with too little room, in the order they are given.
+// The budgets that hold a leaving pod back, those with too little room, in the order they are given,
+// and those of the first that never have room.
 fn budget_blockers(
     leaving: &[&Pod],
     pdbs: &[PodDisruptionBudget],
-) -> (Vec<Blocker>, Vec<ShortBudget>) {
+) -> (Vec<Blocker>, Vec<ShortBudget>, Vec<String>) {
     debug_assert!(pdbs.is_sorted_by_key(|b| &b.metadata.namespace));
     let mut held: BTreeMap<usize, Vec<PodRef>> = BTreeMap::new();
     let mut let_go: BTreeMap<usize, usize> = BTreeMap::new();
@@ -232,9 +278,12 @@ fn budget_blockers(
             pods,
         })
     };
+    let never = held.keys().map(|i| &pdbs[*i]).filter(|b| is_never_free(b));
+    let never = never.map(budget_label).collect();
     (
         held.into_iter().map(blocker).collect(),
         let_go.into_iter().filter_map(short).collect(),
+        never,
     )
 }
 
@@ -464,9 +513,26 @@ fn in_the_way(rows: &[DrainRow]) -> (BTreeMap<String, usize>, usize) {
     (full, shared)
 }
 
-pub fn budgets_in_the_way(node: &NodeDrain) -> (Vec<String>, usize) {
-    let (full, shared) = in_the_way(&drain_rows(node, Unchecked::Nothing));
-    (full.keys().map(|name| cut_text(name)).collect(), shared)
+#[derive(Debug, Default, PartialEq)]
+pub struct InTheWay {
+    // Full now, and those that never have room.
+    pub full: Vec<String>,
+    pub never: Vec<String>,
+    // How many pods have more than one budget.
+    pub shared: usize,
+}
+
+pub fn budgets_in_the_way(node: &NodeDrain) -> InTheWay {
+    let (all, shared) = in_the_way(&drain_rows(node, Unchecked::Nothing));
+    let (never, full): (Vec<&String>, Vec<&String>) = all
+        .keys()
+        .partition(|name| node.report.never.contains(name));
+    let told = |names: Vec<&String>| names.into_iter().map(|name| cut_text(name)).collect();
+    InTheWay {
+        full: told(full),
+        never: told(never),
+        shared,
+    }
 }
 
 // Its name as the screen tells it.
@@ -722,6 +788,70 @@ mod tests {
             json!({"matchLabels": {"app": "web"}}),
             json!({"disruptionsAllowed": 0}),
         )
+    }
+
+    #[test]
+    fn only_a_budget_that_wants_all_its_pods_never_has_room() {
+        let of = |allowed: i32, wanted: i32, all: Value, seen: i64| {
+            let mut b = budget(
+                json!({"matchLabels": {"app": "web"}}),
+                json!({"disruptionsAllowed": allowed, "currentHealthy": 2,
+                    "desiredHealthy": wanted, "expectedPods": all, "observedGeneration": seen}),
+            );
+            b.metadata.generation = Some(2);
+            b
+        };
+        let labels = |app: &str| {
+            object::<Pod>(
+                json!({"metadata": {"name": "p", "namespace": "lab", "labels": {"app": app}},
+                "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}}),
+            )
+        };
+        let web = labels("web");
+        let (full, never) = (Room::Full("lab/web".into()), Room::Never("lab/web".into()));
+        assert_eq!(room_for(&web, &[of(0, 2, json!(2), 2)]), never);
+        assert_eq!(room_for(&web, &[of(0, 1, json!(2), 2)]), full);
+        assert_eq!(
+            room_for(&web, &[of(0, 2, json!(2), 1)]),
+            full,
+            "not counted yet"
+        );
+        assert_eq!(room_for(&web, &[of(0, 0, json!(0), 2)]), full);
+        assert_eq!(room_for(&web, &[of(0, 2, Value::Null, 2)]), full);
+        assert_eq!(room_for(&web, &[of(1, 1, json!(2), 2)]), Room::Free);
+        assert_eq!(
+            room_for(&labels("db"), &[of(0, 2, json!(2), 2)]),
+            Room::Free
+        );
+        for over in ["Succeeded", "Failed", "Pending"] {
+            let mut pod = web.clone();
+            pod.status.as_mut().unwrap().phase = Some(over.into());
+            assert_eq!(
+                room_for(&pod, &[of(0, 1, json!(2), 2)]),
+                Room::Free,
+                "{over}"
+            );
+        }
+        let two = [of(0, 1, json!(2), 2), of(1, 1, json!(2), 2)];
+        assert_eq!(room_for(&web, &two), Room::Shared);
+    }
+
+    #[test]
+    fn a_report_names_only_the_budgets_that_hold_a_pod_as_never_free() {
+        let of = |name: &str, app: &str| {
+            let mut b = budget(
+                json!({"matchLabels": {"app": app}}),
+                json!({"disruptionsAllowed": 0, "currentHealthy": 1, "desiredHealthy": 1,
+                    "expectedPods": 1}),
+            );
+            b.metadata.name = Some(name.into());
+            b
+        };
+        let web: Pod = object(json!({"metadata": {"name": "p", "namespace": "lab",
+                "labels": {"app": "web"}}, "spec": {"nodeName": "n1"},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}}));
+        let never = report(&[web], &[of("web", "web"), of("db", "db")]).never;
+        assert_eq!(never, ["lab/web"]);
     }
 
     fn report(pods: &[Pod], pdbs: &[PodDisruptionBudget]) -> DrainReport {
@@ -1071,7 +1201,7 @@ mod tests {
                 .text(k8s_openapi::jiff::Timestamp::UNIX_EPOCH),
             budget
         );
-        assert_eq!(budgets_in_the_way(&node).0, [budget]);
+        assert_eq!(budgets_in_the_way(&node).full, [budget]);
         assert_eq!(lost_names(&node).0, format!("lab/{}…", "p".repeat(395)));
     }
 

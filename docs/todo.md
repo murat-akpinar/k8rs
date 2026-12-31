@@ -4983,7 +4983,7 @@ The next six were questions of "The owner's decisions" in the document. Decided 
   - security-reviewer
 - [x] A drain waits as long as the pod may take to stop (finding 15, decision 4)
   - The grace period of the pod that is being deleted plus 30 s, at least 120 s and at most 15 minutes. After it a pod that is still stopping is a warning, not `Timed out`. The dialog shows the limit that was used
-- [ ] A drain waits and tries again when a budget is full (finding 14, decision 3)
+- [x] A drain waits and tries again when a budget is full (finding 14, decision 3)
   - Only after a 429 whose cause is a budget that can be read. Read the budget every 5 s until it has room, then dry-run and send once; at most 5 minutes and 3 more tries for a pod. `Esc` ends the wait at once. The audit log has every try
   - No wait for a budget that can never have room (all its pods are healthy and none may leave): the plan says that the drain will stop there
   - Changes the end of the two warnings of the plan too: "The drain will probably stop there" and "The drain stops if a new pod is not ready yet". Put the first one before the names as well: with four long names a small terminal cuts it off

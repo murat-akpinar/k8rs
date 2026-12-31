@@ -2470,8 +2470,8 @@ pub(super) mod tests {
                 "",
                 "  Stay     1 from DaemonSets",
                 "",
-                "  ◷ The drain stops if a new pod is not ready yet. The budget lab/web",
-                "    allows 1 eviction right now and has 2 pods here.",
+                "  ◷ The drain waits up to 5 minutes for each new pod to be ready. The",
+                "    budget lab/web allows 1 eviction right now and has 2 pods here.",
                 "",
                 "  Context  kind-k8rs",
                 "",
@@ -2523,7 +2523,8 @@ pub(super) mod tests {
         a.confirm.as_mut().unwrap().typed = "worker-2".into();
         let all = screen(80, 24, &a).join("\n");
         for part in [
-            "The drain stops if a new pod is not ready yet.",
+            "The drain waits up to 5 minutes at each budget",
+            "The drain waits up to 5 minutes for each new pod",
             "match more than one budget",
             "No other node can take its pods.",
             "Dry-run passed",
@@ -2592,6 +2593,7 @@ pub(super) mod tests {
                 std::time::Duration::from_millis(12_900),
                 std::time::Duration::from_secs(330),
             )),
+            held: None,
         }
     }
 
@@ -2770,6 +2772,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_drain_that_waits_for_a_budget_names_it_and_how_long() {
+        let state = |budget: &str| {
+            let seconds = std::time::Duration::from_secs;
+            let mut at = progress();
+            at.waited = None;
+            at.held = Some((budget.into(), seconds(12), seconds(300)));
+            let stage = Stage::Draining {
+                at,
+                stopping: false,
+            };
+            let rows = inside(&screen(80, 24, &drain(stage, None)));
+            let row = rows.iter().position(|r| r.contains("-xw2vd")).unwrap();
+            rows[row..row + 2].join("\n")
+        };
+        let says =
+            |state: &str| state.ends_with("\n    waiting for the budget shop/web · 12 s of 300 s");
+        assert!(says(&state("shop/web")), "{}", state("shop/web"));
+        assert!(state("").contains("waiting for its budget · 12 s of 300 s"));
+        let long = state(&format!("shop/{}", "w".repeat(60)));
+        assert!(long.contains("w… · 12 s of 300 s"), "{long}");
+    }
+
+    #[test]
     fn a_long_name_keeps_its_end_and_its_state_goes_to_the_next_row() {
         let name = format!("{}-nhzbc", "p".repeat(52));
         let mut at = progress();
@@ -2830,8 +2855,8 @@ pub(super) mod tests {
                 "  5 of 8 pods were evicted. Still there:",
                 "  shop/db-0, shop/db-1, shop/web-6b8f9d7c5-xw2vd",
                 "",
-                "  k8rs does not try again by itself. The node stays closed to new",
-                "  pods: press i to go on later, or o to open it again.",
+                "  k8rs does not go on by itself. The node stays closed to new pods:",
+                "  press i to go on later, or o to open it again.",
                 "",
                 "╰────────────────────────────────────────────────────────── esc close ─╯",
             ],

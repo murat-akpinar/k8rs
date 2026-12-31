@@ -33,7 +33,7 @@ use crate::audit::{AuditEntry, AuditLog, escape_hidden, name_on_screen, told_nam
 use crate::changes::{Changes, first_pod, settings, told};
 use crate::cronjob::{JobRun, creating, job_body, running_now, suspending};
 use crate::delete;
-use crate::drain::{NodeDrain, PodRef, would_be_lost};
+use crate::drain::{NodeDrain, PodRef, Room, room_for, would_be_lost};
 use crate::evict::{Halt, Plan, unless_quit};
 use crate::follow::rollout;
 use crate::forward::{Forward, Trouble, Tunnel};
@@ -1302,6 +1302,25 @@ impl Ops {
         })
     }
 
+    // Whether the budget of the pod that `op` evicts has room for it; also `Free` once it is gone.
+    pub async fn room(&self, op: &Op) -> Result<Room, RoomUnread> {
+        let object = op.object();
+        let namespace = object.namespace.unwrap_or_default();
+        let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
+        let budgets = Api::<PodDisruptionBudget>::namespaced(self.client.clone(), namespace);
+        let (pod, budgets) = tokio::join!(
+            within(API_TIMEOUT, pods.get_opt(object.name)),
+            list(budgets, ListParams::default(), slim_pdb, API_TIMEOUT),
+        );
+        let (pod, budgets) = (self.heard(pod), self.heard(budgets));
+        let pod = pod.map_err(|err| RoomUnread::of(err, |err| unread(&object, err)))?;
+        let budgets = budgets
+            .map_err(|err| RoomUnread::of(err, |err| not_allowed_or(err, "list", BUDGETS)))?;
+        let same = |p: &Pod| p.metadata.uid.as_deref() == Some(object.uid);
+        let pod = pod.filter(same);
+        Ok(pod.map_or(Room::Free, |pod| room_for(&pod, &budgets)))
+    }
+
     // Whether the object went, or another one has its name now.
     pub async fn is_gone(&self, op: &Op) -> Result<bool, String> {
         self.still_there(op).await.map(|there| there.is_none())
@@ -1905,6 +1924,35 @@ fn budget_in(sentence: &str) -> Option<&str> {
     names.next().is_none().then_some(name)
 }
 
+// Why it is not known whether a budget has room.
+pub struct RoomUnread {
+    pub why: String,
+    // Reading it again does not help.
+    pub is_final: bool,
+    // By a 403.
+    pub is_denied: bool,
+}
+
+impl RoomUnread {
+    fn of(err: kube::Error, tell: impl FnOnce(kube::Error) -> String) -> Self {
+        let kind = classify(&err);
+        Self {
+            is_denied: kind == ApiFailure::Denied,
+            is_final: kind == ApiFailure::LoginExpired || !kind.retries_on_its_own(),
+            why: tell(err),
+        }
+    }
+}
+
+const HELD: &str = "the budget ";
+const NO_ROOM: &str = " allows no eviction now.";
+
+// Whether the refusal of an eviction is the one that `held_by` tells.
+pub fn is_held(message: &str) -> bool {
+    let mut lines = message.lines();
+    lines.any(|line| line.starts_with(HELD) && line.ends_with(NO_ROOM))
+}
+
 // The server names the budget only in a cause. The budgets it forbids with a 403 are in its message.
 fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     let (Op::Evict { pod, .. }, kube::Error::Api(status)) = (op, err) else {
@@ -1914,7 +1962,7 @@ fn held_by(op: &Op, err: &kube::Error) -> Option<String> {
     let cause = causes.find(|c| status.code == TOO_MANY && c.reason == "DisruptionBudget")?;
     let name = name_on_screen(budget_in(&cause.message)?);
     let budget = object_label(&pod.namespace, &name);
-    Some(format!("the budget {budget} allows no eviction now."))
+    Some(format!("{HELD}{budget}{NO_ROOM}"))
 }
 
 // Another Job has the name that was made for this one.
@@ -2039,6 +2087,12 @@ impl Outcome {
     pub fn unlogged(&self) -> Option<String> {
         let line = self.message.lines().find(|line| line.starts_with(NO_LINE));
         line.map(str::to_owned)
+    }
+
+    // The message without that line, which is its last one.
+    pub fn reason(&self) -> &str {
+        let end = self.message.find(NO_LINE).unwrap_or(self.message.len());
+        self.message[..end].trim_end()
     }
 }
 

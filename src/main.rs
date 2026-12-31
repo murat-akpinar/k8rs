@@ -3855,7 +3855,7 @@ mod tests {
         press_r(&mut app);
         start_requests(&mut app, &session);
         let wait = Duration::from_secs(5);
-        let mut paths = (0..5).map(|_| asked.recv_timeout(wait).unwrap());
+        let mut paths = (0..6).map(|_| asked.recv_timeout(wait).unwrap());
         assert!(paths.any(|p| p.contains("/api/v1/nodes")));
         session.watch_tasks.borrow_mut().clear();
         start_requests(&mut app, &session);

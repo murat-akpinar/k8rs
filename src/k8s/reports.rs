@@ -192,6 +192,7 @@ pub fn slim_pdb(pdb: &PodDisruptionBudget) -> PodDisruptionBudget {
             disruptions_allowed: status.and_then(|s| s.disruptions_allowed),
             current_healthy: status.and_then(|s| s.current_healthy),
             desired_healthy: status.and_then(|s| s.desired_healthy),
+            expected_pods: status.and_then(|s| s.expected_pods),
             observed_generation: status.and_then(|s| s.observed_generation),
             ..PodDisruptionBudgetStatus::default()
         }),
@@ -433,7 +434,7 @@ mod tests {
             "spec": {"selector": {"matchLabels": {"app": "web"}},
                 "unhealthyPodEvictionPolicy": "AlwaysAllow"},
             "status": {"disruptionsAllowed": 0, "currentHealthy": 2, "desiredHealthy": 2,
-                "observedGeneration": 3}}));
+                "expectedPods": 2, "observedGeneration": 3}}));
         assert_eq!(slim_pdb(&object(full)), kept);
     }
 

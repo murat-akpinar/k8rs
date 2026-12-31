@@ -5600,8 +5600,8 @@ With a budget that has too little room for the pods that leave:
 │                                                                      │
 │  Stay     1 from DaemonSets                                          │
 │                                                                      │
-│  ◷ The drain stops if a new pod is not ready yet. The budget lab/web │
-│    allows 1 eviction right now and has 2 pods here.                  │
+│  ◷ The drain waits up to 5 minutes for each new pod to be ready. The │
+│    budget lab/web allows 1 eviction right now and has 2 pods here.   │
 │                                                                      │
 │  Context  kind-k8rs                                                  │
 │                                                                      │
@@ -5612,7 +5612,7 @@ With a budget that has too little room for the pods that leave:
 ╰─────────────────────────────────────────────── ⏎ drain   esc cancel ─╯
 ```
 
-Only pods without a controller and pods with emptyDir data refuse a drain. A budget alone does not, because it can change while the drain runs; it is a warning: `◷ The budget lab/web allows no eviction right now. The drain will probably stop there.` Without another node that takes pods: `◷ No other node can take its pods. The new ones will wait.`
+Only pods without a controller and pods with emptyDir data refuse a drain. A budget alone does not, because it can change while the drain runs; it is a warning: `◷ The drain waits up to 5 minutes at a budget that has no room right now: lab/web.` Without another node that takes pods: `◷ No other node can take its pods. The new ones will wait.`
 
 More sentences of the question (user, 2026-12-26):
 
@@ -5621,10 +5621,11 @@ More sentences of the question (user, 2026-12-26):
 | one pod | worker-2 is closed to new pods, then its pod is evicted. Its controller starts a new one on another node. |
 | no pod has to move | worker-2 is closed to new pods. It has no pods that have to move. |
 | the node is closed already (user, 2026-12-26) | worker-2 is closed to new pods already. Its 8 pods are evicted one after the other. Their controllers start new ones on other nodes. · in place of the dry-run: `✓ The node is closed already. Each eviction gets its own dry-run.` |
-| the budgets cannot be read (user, 2026-12-26) | `◷` The budgets could not be checked: you may not list poddisruptionbudgets (403). The drain stops at the first pod that one of them holds. |
-| more than one budget | `◷` The budgets lab/web, lab/db allow no eviction right now. The drain will probably stop there. |
-| a budget that allows fewer evictions than it has ready pods on the node | `◷` The drain stops if a new pod is not ready yet. The budget lab/web allows 1 eviction right now and has 2 pods here. A pod that Kubernetes lets go without counting it is not counted here either. |
-| more than one of those | `◷` The drain stops if a new pod is not ready yet. These budgets have too little room for their pods right now: lab/db, lab/web. In a small terminal a long warning is cut at its end, down to 2 rows, so that the dry-run and the typed name stay in sight. |
+| the budgets cannot be read (user, 2026-12-26) | `◷` The budgets could not be checked: you may not list poddisruptionbudgets (403). The drain may stop at the first pod that one of them holds. |
+| more than one budget | `◷` The drain waits up to 5 minutes at each budget that has no room right now: lab/db, lab/web. |
+| a budget that wants every pod it counts, so that it never has room (2026-12-31, decision 031) | `◷` The drain will stop at a budget that never has room for an eviction: lab/db. · more than one: The drain will stop at budgets that never have room for an eviction: lab/cache, lab/db. |
+| a budget that allows fewer evictions than it has ready pods on the node | `◷` The drain waits up to 5 minutes for each new pod to be ready. The budget lab/web allows 1 eviction right now and has 2 pods here. A pod that Kubernetes lets go without counting it is not counted here either. |
+| more than one of those | `◷` The drain waits up to 5 minutes for each new pod to be ready. These budgets have too little room for their pods right now: lab/db, lab/web. In a small terminal a long warning is cut at its end, down to 2 rows, so that the dry-run and the typed name stay in sight. |
 | pods that more than one budget matches, whatever they allow | `◷` 2 pods match more than one budget, so Kubernetes refuses to evict them. The drain will stop there. |
 | after `Enter`: a pod that would be lost came since | the refused dialog, with the pods as they are now |
 | the pods cannot be read | `×` You may not do this: 403, list pods. · `×` The pods of worker-2 could not be read, so nothing was changed. and the reason (no dry-run) |
@@ -5650,6 +5651,7 @@ While it runs. Each pod is evicted, and k8rs waits until it is gone before the n
 ```
 
 - Until the eviction of a pod is accepted its row says `asking for its eviction` in place of `stopping · 12 s of 330 s`. The second number is the limit for this pod. A long name goes on in the next row, and its state stands under it.
+- When a budget refuses the eviction, the row says `waiting for the budget shop/web · 12 s of 300 s` (a long name of a budget is cut). k8rs reads the budget every 5 s; once it has room there is a new dry-run and eviction, at most 3 more of them and 5 minutes for a pod. `Esc` ends this wait at once. Decision 031.
 - Finished pods go last and are not among the `8 pods`.
 - **`Esc`** stops: the eviction already sent is finished, no other one is sent. The pod that is stopping is then waited for 120 s in all, not longer. The row says `◌ Stopping after shop/web-6b8f9d7c5-xw2vd…`.
 - **`q`, `x`, `?` and the tab keys do nothing** while a drain runs, so it cannot be left half done by accident.
@@ -5671,13 +5673,13 @@ The end, in the same dialog:
 ```text
 ╭─ Drain stopped · Node · worker-2 ────────────────────────────────────╮
 │                                                                      │
-│  × Stopped at shop/db-0: the budget shop/db allows no eviction now.  │
+│  × Stopped at shop/db-0: the budget shop/db had no room for 300 s.   │
 │                                                                      │
 │  5 of 8 pods were evicted. Still there:                              │
 │  shop/db-0, shop/db-1, shop/web-6b8f9d7c5-xw2vd                      │
 │                                                                      │
-│  k8rs does not try again by itself. The node stays closed to new     │
-│  pods: press i to go on later, or o to open it again.                │
+│  k8rs does not go on by itself. The node stays closed to new pods:   │
+│  press i to go on later, or o to open it again.                      │
 │                                                                      │
 ╰────────────────────────────────────────────────────────── esc close ─╯
 ```
@@ -5687,6 +5689,9 @@ The first row for the other ends; the rest is as in "stopped":
 - by `Esc`: `◷ Stopped by you after 5 of 8 pods.`
 - its context was left, by a new login: `◷ Stopped after 5 of 8 pods: its connection was left.` The eviction already sent is finished, no other one is sent; with no dialog any more it is said on the status line (user, 2026-12-29)
 - the pod took longer than its limit; it goes on stopping, so this is a warning: `◷ shop/web-6b8f9d7c5-xw2vd is still stopping after 330 s.`
+- the budget never has room, as the question said: `× Stopped at shop/db-0: the budget shop/db never has room for an eviction.`
+- it may not be read, as the question said, or refused all the tries: `× Stopped at shop/db-0: the budget shop/db allows no eviction now.`
+- it could not be read any more while the drain waited: `× Stopped at shop/db-0: its budget could not be read.` and the reason
 - any other error: `× Stopped at shop/db-0: <reason>.`
 - the pod lost its controller while the drain ran: `× Stopped at shop/db-0: nothing would start it again now.`
 - a pod came while the node was being closed and would be lost: `× Stopped before the first pod: shop/tool came meanwhile and would be lost.`

@@ -1,6 +1,7 @@
 use ratatui::text::{Line, Span};
 
 use super::confirm::{cut_rows, marked_text, sentence};
+use super::fit_text;
 use super::guard::{TEXT_ROOM, labelled, labelled_at};
 use crate::app::hard_wrap;
 use crate::drain::{NAMES_SHOWN, PodRef, SkipReason, budgets_text, lost_names};
@@ -17,6 +18,8 @@ const LEFT_ROWS: usize = NAMES_SHOWN + 1;
 // The two columns before a mark, the mark and the space after it.
 const INDENT: usize = 4;
 const NAME_ROOM: usize = TEXT_ROOM - 2;
+// With the words around it the state then fits in one row.
+const BUDGET_ROOM: usize = 24;
 const NO_FORCE: &str =
     "k8rs has no --force and deletes no local data. Delete or move these pods yourself first.";
 
@@ -88,6 +91,14 @@ fn bar(at: &Progress, t: &Theme) -> Line<'static> {
 }
 
 fn state(at: &Progress) -> String {
+    if let Some((budget, waited, limit)) = &at.held {
+        let budget = match budget.as_str() {
+            "" => "its budget".to_owned(),
+            name => format!("the budget {}", fit_text(name, BUDGET_ROOM)),
+        };
+        let (waited, limit) = (waited.as_secs(), limit.as_secs());
+        return format!("waiting for {budget} · {waited} s of {limit} s");
+    }
     match at.waited {
         None => "asking for its eviction".into(),
         Some((waited, limit)) => {
