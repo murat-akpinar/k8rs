@@ -4936,7 +4936,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - New text, the proposal is in the document. It also has to fit what the box on 429 decides
   - Acceptance: the plan at 80×24 with the new line; `docs/screens.md` has it
 
-- [ ] A Job that succeeded and a container that is done are no problem
+- [x] A Job that succeeded and a container that is done are no problem
   - Finding 7 and 10
   - Acceptance (live): a Job whose first try fails and whose second succeeds leaves no row
 

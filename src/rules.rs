@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::batch::v1::Job;
+use k8s_openapi::api::batch::v1::{Job, JobCondition};
 use k8s_openapi::api::core::v1::{
     Container, ContainerStateTerminated, ContainerStatus, Event as CoreEvent, Node, NodeCondition,
     Pod, PodSpec, PodStatus,
@@ -164,8 +164,8 @@ pub fn problems(src: &Sources<'_>, now: Timestamp) -> Problems {
         jobs,
         hpas,
     } = *src;
-    let failed = failed_job_uids(jobs);
-    let kept: Vec<&Pod> = pods.iter().filter(|p| !owned_by(p, &failed)).collect();
+    let over = ended_job_uids(jobs);
+    let kept: Vec<&Pod> = pods.iter().filter(|p| !is_told_by_job(p, &over)).collect();
     let volume_events = volume_events_by_pod(events);
     let of_pod = |p: &&Pod| {
         let uid = p.metadata.uid.as_deref();
@@ -202,17 +202,24 @@ fn volume_events_by_pod(events: &[CoreEvent]) -> HashMap<&str, Vec<&CoreEvent>> 
     by_pod
 }
 
-fn failed_job_uids(jobs: &[Job]) -> HashSet<&str> {
-    let failed = jobs.iter().filter(|j| !job_findings(j).is_empty());
-    failed.filter_map(|j| j.metadata.uid.as_deref()).collect()
+fn ended_job_uids(jobs: &[Job]) -> HashSet<&str> {
+    let is = |j: &Job, kind| job_condition(j, kind).is_some();
+    let over = jobs.iter().filter(|j| is(j, "Failed") || is(j, "Complete"));
+    over.filter_map(|j| j.metadata.uid.as_deref()).collect()
 }
 
-// The Job's row already says why its pods ended; a row per pod would say it again.
-fn owned_by(pod: &Pod, job_uids: &HashSet<&str>) -> bool {
-    let owners = pod.metadata.owner_references.iter().flatten();
-    owners
-        .clone()
-        .any(|o| o.kind == "Job" && job_uids.contains(o.uid.as_str()))
+fn job_condition<'a>(job: &'a Job, kind: &str) -> Option<&'a JobCondition> {
+    let conditions = job.status.as_ref().and_then(|s| s.conditions.as_deref());
+    let mut all = conditions.unwrap_or_default().iter();
+    all.find(|c| c.type_ == kind && c.status == "True")
+}
+
+// A failed Job's row already says why its pods ended, and one that succeeded got over it. Neither
+// says why a pod does not go away.
+fn is_told_by_job(pod: &Pod, job_uids: &HashSet<&str>) -> bool {
+    let mut owners = pod.metadata.owner_references.iter().flatten();
+    pod.metadata.deletion_timestamp.is_none()
+        && owners.any(|o| o.kind == "Job" && job_uids.contains(o.uid.as_str()))
 }
 
 // The Overview's "Needs attention" counts what `summarise` counts: pods and nodes, not Jobs or HPAs.
@@ -225,14 +232,7 @@ pub fn overview_findings(p: &Problems) -> impl Iterator<Item = &Finding> {
 // --- START FEATURE: job-rules ---
 // Status is the condition's own reason, read and never recomputed. API text goes through bounded or cut_text.
 pub fn job_findings(job: &Job) -> Vec<Finding> {
-    let failed = job
-        .status
-        .as_ref()
-        .and_then(|s| s.conditions.as_deref())
-        .unwrap_or_default()
-        .iter()
-        .find(|c| c.type_ == "Failed" && c.status == "True");
-    let Some(condition) = failed else {
+    let Some(condition) = job_condition(job, "Failed") else {
         return Vec::new();
     };
     let name = bounded(job.metadata.name.as_deref().unwrap_or_default());
@@ -629,6 +629,14 @@ fn exited_cleanly(cs: &ContainerStatus) -> bool {
         .is_some_and(|t| t.exit_code == 0)
 }
 
+// With OnFailure a container that ends well after a retry is done. Its own policy goes before the pod's.
+pub fn always_restarts(pod: &Pod, container: &str) -> bool {
+    let spec = pod.spec.as_ref();
+    let own = spec_container(spec, container).and_then(|c| c.restart_policy.as_deref());
+    let policy = own.or_else(|| spec?.restart_policy.as_deref());
+    policy.is_none_or(|p| p == "Always")
+}
+
 fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref().and_then(|s| s.waiting.as_ref());
     let looping = waiting.and_then(|w| w.reason.as_deref()) == Some(CRASH_LOOP);
@@ -636,7 +644,8 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
         cs.last_state.as_ref().and_then(|s| s.terminated.as_ref())
     } else {
         let t = cs.state.as_ref()?.terminated.as_ref()?;
-        Some(Some(t).filter(|t| t.exit_code != 0 || cs.restart_count > 0)?)
+        let is_again = cs.restart_count > 0 && always_restarts(pod, &cs.name);
+        Some(Some(t).filter(|t| t.exit_code != 0 || is_again)?)
     };
     let status = if looping {
         CRASH_LOOP.to_owned()
@@ -788,7 +797,6 @@ fn logs_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k8s_openapi::api::batch::v1::JobCondition;
 
     #[test]
     fn exit_table_rows() {
@@ -1902,6 +1910,79 @@ mod tests {
         loose.metadata.owner_references = None;
         let both = names(&jobs, &[loose]);
         assert_eq!(both.len(), 2, "a pod without that owner keeps its row");
+    }
+
+    #[test]
+    fn a_job_that_succeeded_leaves_no_row_for_the_try_that_failed() {
+        let job = job_fixture("migrate");
+        let mut pod = job_pod();
+        pod.metadata.owner_references.as_mut().unwrap()[0].uid = job.metadata.uid.clone().unwrap();
+        let found = |job: &Job| {
+            let (jobs, pods) = ([job.clone()], [pod.clone()]);
+            let src = Sources {
+                pods: &pods,
+                jobs: &jobs,
+                ..Default::default()
+            };
+            problems(&src, Timestamp::UNIX_EPOCH).findings.len()
+        };
+        assert_eq!(found(&job), 0);
+        let mut running = job;
+        running.status.as_mut().unwrap().conditions = None;
+        assert_eq!(found(&running), 1, "it is not known yet how it ends");
+    }
+
+    #[test]
+    fn a_container_that_is_done_after_a_retry_is_a_problem_only_when_it_is_started_again() {
+        let found = |policy: Option<&str>, code: i32| {
+            let mut v = serde_json::to_value(fixture("clean-exit")).unwrap();
+            v["spec"]["restartPolicy"] = serde_json::json!(policy);
+            v["status"]["containerStatuses"][0]["restartCount"] = 1.into();
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"terminated": {"exitCode": code, "reason": "x"}});
+            findings(&serde_json::from_value(v).unwrap()).len()
+        };
+        assert_eq!(found(Some("OnFailure"), 0), 0);
+        assert_eq!(found(Some("OnFailure"), 1), 1);
+        assert_eq!(found(Some("Always"), 0), 1);
+        assert_eq!(found(None, 0), 1, "Always is the default");
+    }
+
+    #[test]
+    fn the_restart_policy_of_a_container_goes_before_that_of_its_pod() {
+        let found = |pod: &str, container: &str| {
+            let mut v = serde_json::to_value(fixture("clean-exit")).unwrap();
+            v["spec"]["restartPolicy"] = pod.into();
+            v["spec"]["containers"][0]["restartPolicy"] = container.into();
+            v["status"]["containerStatuses"][0]["restartCount"] = 3.into();
+            v["status"]["containerStatuses"][0]["state"] =
+                serde_json::json!({"terminated": {"exitCode": 0, "reason": "Completed"}});
+            findings(&serde_json::from_value(v).unwrap()).len()
+        };
+        assert_eq!(found("Never", "Always"), 1);
+        assert_eq!(found("Always", "OnFailure"), 0);
+    }
+
+    #[test]
+    fn a_pod_that_does_not_go_away_is_told_although_its_job_ended() {
+        for name in ["migrate", "broken-job"] {
+            let job = job_fixture(name);
+            let mut pod = job_pod();
+            pod.metadata.owner_references.as_mut().unwrap()[0].uid =
+                job.metadata.uid.clone().unwrap();
+            let gone_by = at("2026-12-17T00:00:00Z");
+            pod.metadata.deletion_timestamp = Some(
+                k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(gone_by),
+            );
+            let src = Sources {
+                pods: &[pod],
+                jobs: &[job],
+                ..Default::default()
+            };
+            let found = problems(&src, at("2026-12-17T01:00:00Z")).findings;
+            let stuck = |f: &Finding| f.kind == Kind::Pod && f.status == "Terminating";
+            assert!(found.iter().any(stuck), "{name}: {found:?}");
+        }
     }
 
     #[test]

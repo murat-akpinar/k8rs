@@ -7,7 +7,7 @@ use crate::follow::{HASH_LABEL, belongs_to, has_ended, is_leaving, is_ready};
 use crate::k8s::bounded;
 use crate::ops::object_label;
 use crate::owner::{APPS, Owner, REPLICA_SET, controller};
-use crate::rules::CRASH_LOOP;
+use crate::rules::{CRASH_LOOP, always_restarts};
 use crate::ui::fit_text;
 
 const KIND_MAX: usize = 30;
@@ -121,12 +121,10 @@ fn keeps_crashing(pod: &Pod) -> bool {
     let Some(status) = pod.status.as_ref().filter(|_| !is_over(pod)) else {
         return false;
     };
-    let policy = pod.spec.as_ref().and_then(|s| s.restart_policy.as_deref());
-    let always = policy.is_none_or(|p| p == "Always");
     let crashes = |c: &ContainerStatus, clean_too| is_looping(c) || has_crashed_again(c, clean_too);
     let mut main = status.container_statuses.iter().flatten();
     let mut init = status.init_container_statuses.iter().flatten();
-    main.any(|c| crashes(c, always)) || init.any(|c| crashes(c, false))
+    main.any(|c| crashes(c, always_restarts(pod, &c.name))) || init.any(|c| crashes(c, false))
 }
 
 fn is_over(pod: &Pod) -> bool {
