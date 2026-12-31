@@ -2003,10 +2003,22 @@ async fn listen(op: &Op) -> Result<TcpListener, String> {
     })
 }
 
+// A user with only `get` passes the first check of the server. Its second one, for `create`, gives
+// only what RBAC says: nothing, or the roles it could not read.
+fn names_no_right(err: &kube::Error) -> bool {
+    let kube::Error::Api(status) = err else {
+        return false;
+    };
+    let why = status.message.split_once("\" is forbidden:");
+    status.code == 403
+        && why.is_some_and(|(_, why)| why.trim().is_empty() || why.starts_with(" RBAC: "))
+}
+
 // Which verb a WebSocket needs depends on the server's version.
 fn no_connection(op: &Op, err: kube::Error) -> Refusal {
     let lacks = |verb: &&str| matches!(&err, kube::Error::Api(status) if status.message.contains(&format!("cannot {verb} resource")));
     let verb = [op.right(), "get"].into_iter().find(lacks);
+    let verb = verb.or_else(|| names_no_right(&err).then(|| op.right()));
     match verb {
         Some(verb) => Refusal::NotAllowed(format!(
             "Not allowed: your user needs {verb} on {}.",
@@ -2654,6 +2666,40 @@ pub mod tests {
                 assert!(asked.contains(part), "no {part}: {asked}");
             }
         }
+    }
+
+    // The server lets a user with only `get` in, then asks for `create` itself and gives no reason,
+    // or only the bindings that RBAC could not read.
+    #[test]
+    fn a_refusal_that_names_no_right_is_the_missing_create() {
+        const NO: &str = r#"{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden",
+            "message":"pods \"web-1\" is forbidden: WHY","code":403}"#;
+        const POD: &str = r#"{"metadata":{"name":"web-1","uid":"u-1"}}"#;
+        let body =
+            |why: &str| -> &'static str { Box::leak(NO.replace("WHY", why).into_boxed_str()) };
+        for (nr, why) in [
+            "",
+            "RBAC: role.rbac.authorization.k8s.io \\\"x\\\" not found",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (said, lines, _) = refused_shell(&format!("shell-why-{nr}"), 403, body(why));
+            let text = "Not allowed: your user needs create on pods/exec.";
+            assert_eq!(said, text);
+            assert_eq!(lines, ["sending", text]);
+            let (said, lines, _) =
+                refused_forward(&format!("forward-why-{nr}"), (403, body(why)), (200, POD));
+            let text = "Not allowed: your user needs create on pods/portforward.";
+            assert_eq!(said, text);
+            assert_eq!(lines, ["sending", text]);
+        }
+        // A policy refuses with a 403 too.
+        let (said, ..) = refused_shell("shell-policy", 403, body("no shells here"));
+        assert_eq!(
+            said,
+            "Not done.\npods \"web-1\" is forbidden: no shells here"
+        );
     }
 
     #[test]

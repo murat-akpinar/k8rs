@@ -5021,7 +5021,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] A user of one namespace is not told more than is true
   - Findings 5 and 12: `all namespaces` keeps the one namespace in the title, the `$` line and the header; the Overview says `you may not list namespaces`
   - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view`
-- [ ] A refused shell or port-forward names the missing right
+- [x] A refused shell or port-forward names the missing right
   - Finding 7
   - Acceptance (live): a Role with only `get` on `pods/exec` and `pods/portforward`
 - [ ] The popup of a pod keeps its status at 80×24
@@ -5034,6 +5034,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
   - Finding 4; the texts of the mockups in `docs/screens.md`
   - Acceptance (live): `lab/init-crash`
 - [ ] The login tests in `tests/hand_over.rs` do not fail on a busy computer
+  - Also `a_budget_that_cannot_be_read_any_more_is_not_called_full` (`src/evict.rs`): its limit of 350 ms was missed once with both suites side by side; alone 0 of 25 runs failed
   - Seen 2026-12-31: `an_interrupt_for_the_editor_does_not_end_a_login` takes 3.4 s of its 5 s (`LIMIT`) and failed once while clippy and the unit tests ran beside it; 53 of 53 runs of it alone or six at a time passed
   - Acceptance: the suite passes three times with the unit tests beside it; no test checks less than now
 

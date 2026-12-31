@@ -5799,7 +5799,7 @@ A pod has at most one forward. `w` on a pod that has one asks to stop it:
 ╰─────────────────────────────────────────────── ⏎ stop   esc keep it ─╯
 ```
 
-Another number than a port in place of `Then open` and `Context`: `× Only a number from 1 to 65535.` A port below 1024 that the user may not open: `× Your user may not open port 80 on this computer. Type one from 1024 up.` Without the right: `× Not allowed: your user needs create on pods/portforward.` (or `get`, as the server says). A changed number can be tried again. While it opens: `◌ Opening it…`
+Another number than a port in place of `Then open` and `Context`: `× Only a number from 1 to 65535.` A port below 1024 that the user may not open: `× Your user may not open port 80 on this computer. Type one from 1024 up.` Without the right: `× Not allowed: your user needs create on pods/portforward.` (or `get`, as the server says). A user with only `get` is refused without a named right; that is `create`, here and for a shell. A changed number can be tried again. While it opens: `◌ Opening it…`
 
 On the status line:
 
