@@ -481,14 +481,49 @@ pub fn event_findings(events: &[CoreEvent]) -> Vec<Finding> {
                 .iter()
                 .fold(0i32, |sum, e| sum.saturating_add(event_count(e)));
             let message = group.last().and_then(|e| e.message.as_deref());
-            probe_finding(namespace, name, times, message.unwrap_or_default())
+            let probes = probe_names(&group);
+            probe_finding(
+                (namespace, name),
+                &probes,
+                times,
+                message.unwrap_or_default(),
+            )
         })
         .collect()
 }
 
-fn probe_finding(namespace: Option<&str>, name: &str, times: i32, message: &str) -> Finding {
+// The kubelet starts its message with the kind of the probe.
+fn probe_names(events: &[&CoreEvent]) -> String {
+    const PROBES: [(&str, &str); 3] = [
+        ("startup", "Startup probe "),
+        ("liveness", "Liveness probe "),
+        ("readiness", "Readiness probe "),
+    ];
+    // Put before it once many events differ only in, say, a port.
+    const COMBINED: &str = "(combined from similar events): ";
+    let says = |e: &&CoreEvent, lead| {
+        let message = e.message.as_deref().unwrap_or_default();
+        let message = message.strip_prefix(COMBINED).unwrap_or(message);
+        message.starts_with(lead)
+    };
+    let failed = PROBES
+        .iter()
+        .filter(|(_, lead)| events.iter().any(|e| says(e, lead)));
+    let names: Vec<&str> = failed.map(|(name, _)| *name).collect();
+    if names.is_empty() {
+        return "liveness/readiness".to_owned();
+    }
+    names.join("/")
+}
+
+fn probe_finding(
+    (namespace, name): (Option<&str>, &str),
+    probes: &str,
+    times: i32,
+    message: &str,
+) -> Finding {
     let first_line = message.lines().next().unwrap_or_default().trim();
-    let mut why = format!("liveness/readiness probe failing ({times}x)");
+    let mut why = format!("{probes} probe failing ({times}x)");
     let line = cut_text(first_line);
     if !line.is_empty() {
         why += &format!("; {line}");
@@ -1458,7 +1493,7 @@ mod tests {
         );
         assert_eq!(
             f.why,
-            "liveness/readiness probe failing (13x); Liveness probe failed: dial tcp 10.244.0.121:9: connect: connection refused"
+            "liveness probe failing (13x); Liveness probe failed: dial tcp 10.244.0.121:9: connect: connection refused"
         );
         assert_eq!(
             f.commands,
@@ -1488,6 +1523,41 @@ mod tests {
         assert_eq!(event_count(&bare), 1);
         let f = event_findings(&[bare]).remove(0);
         assert_eq!(f.why, "liveness/readiness probe failing (1x); first");
+    }
+
+    #[test]
+    fn a_failing_probe_is_called_by_its_name() {
+        let why = |messages: &[&str]| {
+            let event = |m: &&str| probe_event(serde_json::json!({"message": m, "count": 2}));
+            let all: Vec<CoreEvent> = messages.iter().map(event).collect();
+            event_findings(&all).remove(0).why
+        };
+        let startup = "Startup probe failed: dial tcp 10.244.0.9:9: connect: connection refused";
+        assert_eq!(
+            why(&[startup]),
+            format!("startup probe failing (2x); {startup}")
+        );
+        let unknown = "Readiness probe errored and resulted in unknown state: rpc error";
+        assert_eq!(
+            why(&[unknown]),
+            format!("readiness probe failing (2x); {unknown}")
+        );
+        // The count is that of both.
+        let both = why(&["Readiness probe failed: a", "Liveness probe failed: b"]);
+        assert!(
+            both.starts_with("liveness/readiness probe failing (4x); "),
+            "{both}"
+        );
+        let both = why(&["Liveness probe failed: b", "Startup probe failed: a"]);
+        assert!(
+            both.starts_with("startup/liveness probe failing (4x); "),
+            "{both}"
+        );
+        let many = why(&["(combined from similar events): Startup probe failed: a"]);
+        assert!(many.starts_with("startup probe failing (2x); "), "{many}");
+        // Not the kubelet's words.
+        let other = why(&["Startupprobe"]);
+        assert_eq!(other, "liveness/readiness probe failing (2x); Startupprobe");
     }
 
     #[test]

@@ -4940,7 +4940,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Finding 7 and 10
   - Acceptance (live): a Job whose first try fails and whose second succeeds leaves no row
 
-- [ ] A failing startup probe is called by its name
+- [x] A failing startup probe is called by its name
   - Finding 9
   - Changes what the test at `src/rules.rs:1286` expects; show the old and the new text
   - Acceptance (live): a pod whose startup probe fails
