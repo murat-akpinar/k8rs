@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2087 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2093 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | Describe marks a bad condition as bad | [2026-12-31-bad-conditions.md](2026-12-31-bad-conditions.md) |
 | 2026-12-31 | The numbers of the Overview follow the cluster | [2026-12-31-overview-numbers.md](2026-12-31-overview-numbers.md) |
 | 2026-12-31 | A user of one namespace can start k8rs | [2026-12-31-namespace-user.md](2026-12-31-namespace-user.md) |
 | 2026-12-31 | The closure of Phase 9: an endless file, the context in a write dialog, the picker, keys in a small window | [2026-12-31-phase-9-closure.md](2026-12-31-phase-9-closure.md) |

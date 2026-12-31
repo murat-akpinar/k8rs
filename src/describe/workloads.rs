@@ -184,7 +184,12 @@ pub fn describe_deployment(obj: &Deployment, events: &[Event], now: Timestamp) -
         row("Strategy", &strategy),
     ];
     let conditions = status.conditions.into_iter().flatten();
-    let conditions = conditions.map(|c| cond(c.type_, c.status, c.reason, c.message));
+    let conditions = conditions.map(|c| {
+        let kind = c.type_.unwrap_or_default();
+        let status = c.status.unwrap_or_default();
+        let status = invert_if_bad(&kind, status, &DEPLOYMENT_BAD_WHEN_TRUE);
+        cond(Some(kind), Some(status), c.reason, c.message)
+    });
     let sections = vec![
         Some(head(&obj.metadata, facts, now)),
         Some(template_section(&spec.template)),
@@ -290,9 +295,10 @@ const DEFAULT_FAILED_HISTORY: i32 = 1;
 const DEFAULT_CONCURRENCY: &str = "Allow";
 
 const BAD_WHEN_TRUE: [&str; 2] = ["Failed", "FailureTarget"];
+const DEPLOYMENT_BAD_WHEN_TRUE: [&str; 1] = ["ReplicaFailure"];
 
 // A condition that is the problem when True has its mark turned round.
-fn invert_if_bad(kind: &str, status: String, bad_when_true: &[&str]) -> String {
+pub(super) fn invert_if_bad(kind: &str, status: String, bad_when_true: &[&str]) -> String {
     match (bad_when_true.contains(&kind), status.as_str()) {
         (true, "True") => "False".to_owned(),
         (true, "False") => "True".to_owned(),

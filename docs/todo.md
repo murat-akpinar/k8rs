@@ -4916,7 +4916,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Pods and nodes from the watched lists, the namespaces read again where the version is
   - Acceptance (live): scale a workload of an own namespace up and down with kubectl; Overview, the Pods tab and kubectl agree without a key
 
-- [ ] Describe marks a bad condition as bad
+- [x] Describe marks a bad condition as bad
   - Finding 3
   - `ReplicaFailure`, `DisruptionTarget`, `PodResizePending`
   - Acceptance (live): a Deployment with a ServiceAccount that does not exist shows `× ReplicaFailure` and the message

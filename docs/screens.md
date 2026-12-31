@@ -3153,7 +3153,7 @@ What each describe shows, after the name, namespace, created time and labels (**
 
 | Kind | Rows | Sections |
 |---|---|---|
-| Deployment | `Selector`, `Replicas` (wanted · updated · ready · available), `Strategy` | `Pod template`, `Conditions`, Events |
+| Deployment | `Selector`, `Replicas` (wanted · updated · ready · available), `Strategy` | `Pod template`, `Conditions` (`ReplicaFailure` is `×` when true), Events |
 | StatefulSet | `Selector`, `Replicas` (wanted · current · updated · ready), `Strategy`, `Service` | `Pod template`, `Conditions` when the object has them, Events |
 | DaemonSet | `Selector`, `Nodes` (wanted · running · ready · updated · available), `Misscheduled` only when above 0, `Node selector`, `Strategy` | `Pod template`, `Conditions` when the object has them, Events |
 | Job | `Selector`, `Completions` (succeeded · wanted), `Parallelism`, `Backoff limit`, `Pods` (active · succeeded · failed), `Suspended` only when true | `Pods` (the names of the Job's pods from the pod watch, found by controller owner uid, or `none`; the section is left out when the pod list cannot say), `Pod template`, `Conditions` (`Failed` and `FailureTarget` are `×` when true), Events |
@@ -4414,7 +4414,7 @@ Without a match only the prompt differs: ` / zzz   no match`.
 
 Plain language, in k8rs's own wording, like the Resources describe: facts first, conditions with `✓` (fine) and `×` (not), then events. It is not `kubectl describe`'s output; the `$` line names that command. A pod's "What it means" is the `why` sentence of its finding, the same text as the popup, and the section is left out for a pod no rule flags.
 
-- **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions, Network policies, Events.
+- **Pod sections:** Name, Namespace, Node and pod IP, Created, Labels (a row only when there are some), Status and QoS, What it means, Containers (init containers marked `init`; each with image, requests and limits, state, last run, restarts, ready), Conditions (`DisruptionTarget` and `PodResizePending` are `×` when true), Network policies, Events.
 - **Node sections:** Name, Roles, Created, Status and kubelet version, Addresses, System, Taints, Capacity (allocatable is shown only where it differs), the number of pods on it, Conditions (a good condition is `✓` whatever its raw value: `✓ MemoryPressure  no`), Events.
 - **Events table:** columns TYPE, REASON, AGE, FROM, MESSAGE; the events of this object only, oldest first like kubectl. AGE is the last time seen, with `(x19)` when the event repeated. `Warning` is in the warn colour and the word is always there. FROM is cut at 28 characters with `…`, so a long source never pushes MESSAGE off the screen (user, 2026-12-24). MESSAGE is cut with `…`, and what follows the `?` of an address in it, or a command it repeats, is always `…`, as in Problems; the same holds for "What it means" (user, 2026-12-24).
 - **Events states.** The view opens at once and the events section fills in: `Events  ◌ reading…` while they load, `Events  none` when there are none, and `Events  × cannot be read: 403 Forbidden (list + watch events in demo)` (user, 2026-12-25) when denied. The rest of the view stays.

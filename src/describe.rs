@@ -399,8 +399,11 @@ fn containers_section(pod: &Pod) -> Section {
     ("Containers".into(), rows)
 }
 
+const POD_BAD_WHEN_TRUE: [&str; 2] = ["DisruptionTarget", "PodResizePending"];
+
 fn pod_conditions(conditions: &[PodCondition]) -> Section {
-    let is_ok = |c: &&PodCondition| c.status == "True";
+    let is_ok =
+        |c: &&PodCondition| invert_if_bad(&c.type_, c.status.clone(), &POD_BAD_WHEN_TRUE) == "True";
     let ok: Vec<String> = conditions
         .iter()
         .filter(is_ok)
@@ -644,13 +647,13 @@ pub fn describe_node(
 mod gateway;
 mod workloads;
 pub use gateway::describe_gateway_api;
-use workloads::long_row;
 pub(crate) use workloads::{backend_text, limit_text, policy_types, selects_all, wrap};
 pub use workloads::{
     describe_configmap, describe_cronjob, describe_daemonset, describe_deployment, describe_hpa,
     describe_ingress, describe_job, describe_network_policy, describe_pvc, describe_service,
     describe_statefulset, pods_of_job, used_by_section, whole,
 };
+use workloads::{invert_if_bad, long_row};
 
 #[cfg(test)]
 mod tests;

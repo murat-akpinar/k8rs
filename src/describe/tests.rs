@@ -541,6 +541,58 @@ fn a_deployment_says_replicas_strategy_template_and_conditions() {
 }
 
 #[test]
+fn a_deployment_that_cannot_create_its_pods_says_why() {
+    let shown = |status: &str| {
+        let obj: Deployment = from_value(workload(
+            "Deployment",
+            json!({"replicas": 1}),
+            json!({"conditions": [
+                {"type": "ReplicaFailure", "status": status, "reason": "FailedCreate",
+                 "message": "serviceaccount \"nobody\" not found"}]}),
+        ))
+        .unwrap();
+        let d = describe_deployment(&obj, &[], now());
+        flat(&rows(&d, "Conditions")[0].1)
+    };
+    assert_eq!(
+        shown("True"),
+        "× ReplicaFailure  serviceaccount \"nobody\" not found"
+    );
+    assert_eq!(shown("False"), "✓ ReplicaFailure  FailedCreate");
+    assert!(shown("Unknown").starts_with("× ReplicaFailure"));
+}
+
+#[test]
+fn a_pod_condition_that_is_bad_when_true_is_marked_bad() {
+    let shown = |status: &str| {
+        let mut pod = fixture("web");
+        pod.status.as_mut().unwrap().conditions = from_value(json!([
+            {"type": "Ready", "status": "True"},
+            {"type": "DisruptionTarget", "status": status, "reason": "EvictionByEvictionAPI",
+             "message": "Eviction API: evicting"},
+            {"type": "PodResizePending", "status": status, "reason": "Infeasible",
+             "message": "Node didn't have enough capacity"}]))
+        .unwrap();
+        let d = describe_pod(&pod, &[], now());
+        let all = rows(&d, "Conditions").iter();
+        all.map(|(_, v)| flat(v).trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown("True"),
+        [
+            "✓ Ready",
+            "× DisruptionTarget  Eviction API: evicting",
+            "× PodResizePending  Node didn't have enough capacity",
+        ]
+    );
+    assert_eq!(
+        shown("False"),
+        ["✓ Ready   ✓ DisruptionTarget   ✓ PodResizePending"]
+    );
+}
+
+#[test]
 fn a_statefulset_names_its_service_and_current_replicas() {
     let obj: StatefulSet = from_value(workload(
         "StatefulSet",
