@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Fixes
-
-- Do not show three normal states as errors
-
 ## 2.0.0 — 2026-12-31
 
 ### Documentation
@@ -421,6 +415,7 @@
 - Drop the row of a replaced pod also when the clock of its node is ahead
 - Keep a late failure from closing the login that r opened
 - List a kind in all namespaces also for a user without all pods
+- Do not show three normal states as errors
 
 ### Maintenance
 
