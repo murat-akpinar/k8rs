@@ -218,6 +218,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 7: Find and move around (search, sort, label filter)
 - [x] Phase 8: Log time window, copy, CronJob actions
 - [x] Phase 9: Several kubeconfigs at once
+- [x] Phase 10: Clearer findings, users of one namespace, a drain that waits for a budget
 
 The details are in [docs/todo.md](docs/todo.md).
 

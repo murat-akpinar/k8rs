@@ -222,6 +222,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 - [x] Faz 7: Arama ve gezinme (arama, sıralama, etiket filtresi)
 - [x] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [x] Faz 9: Aynı anda birden fazla kubeconfig
+- [x] Faz 10: Daha açık bulgular, tek namespace yetkisi olan kullanıcılar, budget bekleyen drain
 
 Ayrıntılar [docs/todo.md](docs/todo.md) dosyasında.
 

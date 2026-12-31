@@ -10,6 +10,7 @@ Bookmarks. Updated in the same commit whenever a file is added, moved or deleted
 - `docs/test/README.md` → bookmark page of the tests: suites, commands, backup and restore, and one record per tested change
 - `docs/last.md` → what three reviews found before the closure of Phase 9, and what was done about it
 - `docs/last-control.md` → what two Kubernetes experts and a manager found in the whole app after Phase 9; the boxes of Phase 10 come from it
+- `docs/last-control-2.md` → the same control done again: which findings are gone, and the new ones, boxes of Phase 10 too
 - `tests/closed_terminal.rs` → runs the built binary with a stderr that cannot be written
 - `tests/hand_over.rs` → runs the built binary in a terminal of its own (`script`), gives that terminal to another program (`K8RS_TEST_HAND_OVER`, debug builds only), and checks what a login program gets
 - `tests/start.rs` → runs the built binary and checks what it says when it starts with only added kubeconfig files, with `--context`, and with a kubeconfig from a pipe

@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2174 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2176 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -143,3 +143,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2026-12-31 | Describe gives no red mark to a normal state | [2026-12-31-normal-state.md](2026-12-31-normal-state.md) |
 | 2026-12-31 | A crash of an init container is told as one | [2026-12-31-init-crash.md](2026-12-31-init-crash.md) |
 | 2026-12-31 | Tests that failed on a busy computer | [2026-12-31-busy-computer.md](2026-12-31-busy-computer.md) |
+| 2026-12-31 | The closure of Phase 10: every screen the phase changed, at both sizes | [2026-12-31-phase-10-closure.md](2026-12-31-phase-10-closure.md) |

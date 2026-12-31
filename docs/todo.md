@@ -5043,6 +5043,11 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
   - Acceptance: the suite passes three times with the unit tests beside it; no test checks less than now
   - Also here: `a_very_long_budget_name_that_reads_like_the_sentence_is_read_at_once` (`src/ops.rs`), which failed under load too; [record](test/2026-12-31-busy-computer.md)
 
-- [ ] Phase closure: security and tests
-  - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
+- [x] Phase closure: security and tests
+  - Checked 2026-12-31; what was run and compared is in `docs/test/2026-12-31-phase-10-closure.md`
+    - tests, clippy, format, `cargo deny check`: exit 0. Line coverage 98.70%, no file under 80%
+    - only `src/ops.rs` has `disallowed_methods`; no `Method::` elsewhere; no `TODO`; every marker is in `docs/MAP.md`; no new dependency. The one hit of the secret scan is a made-up test value
+    - `security-reviewer` over the phase: PASS
+    - `code-review` over the phase: two findings, both fixed with a test (`all namespaces` on Resources, a rejected pod and the clock of its node). A login test that failed once led to a third fix, a late failure after `r`. `code-review` and `security-reviewer` over the fixes too
+    - the screens of the phase compared with `docs/screens.md`: no difference. What was not tried again is in the record
   - Commit title: `chore: close phase 10`; no tag and no release
