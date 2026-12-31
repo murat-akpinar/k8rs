@@ -388,6 +388,7 @@
 - Warn before a drain when a budget has room for fewer pods than leave
 - Leave out of Problems what a succeeded Job or a done container left behind
 - Call a failing startup probe by its name
+- Say that a pod was stopped at its deadline
 
 ### Maintenance
 

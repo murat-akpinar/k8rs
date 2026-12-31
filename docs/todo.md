@@ -4945,7 +4945,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Changes what the test at `src/rules.rs:1286` expects; show the old and the new text
   - Acceptance (live): a pod whose startup probe fails
 
-- [ ] A pod stopped at its deadline is told so
+- [x] A pod stopped at its deadline is told so
   - Found while trying finding 4: a pod with `activeDeadlineSeconds` ends as `DeadlineExceeded`, and Problems says "it was killed; the code does not say by whom", although the pod's own message says it
   - The pod's message goes with the container's row when the pod has a reason of its own; not for `Evicted`
   - Acceptance (live): a pod with `activeDeadlineSeconds: 5` and `sleep 3600`

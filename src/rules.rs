@@ -607,13 +607,17 @@ fn unschedulable_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
     })
 }
 
-// A pod that ended without a container to blame, most often because the node did not take it.
-fn rejected_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
+// Why a pod failed as a whole, when Kubernetes says so.
+fn failed_reason(status: &PodStatus) -> Option<&str> {
     let reason = status.reason.as_deref().filter(|r| !r.is_empty())?;
     // Both stay behind after their replacement runs; Waste tells of the evicted ones that pile up.
-    if status.phase.as_deref() != Some("Failed") || [EVICTED, NODE_SHUT_DOWN].contains(&reason) {
-        return None;
-    }
+    let is_told = status.phase.as_deref() == Some("Failed");
+    (is_told && ![EVICTED, NODE_SHUT_DOWN].contains(&reason)).then_some(reason)
+}
+
+// A pod that ended without a container to blame, most often because the node did not take it.
+fn rejected_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
+    let reason = failed_reason(status)?;
     let message = bounded_message(status.message.as_deref());
     Some(Diagnosis {
         severity: Severity::Error,
@@ -672,6 +676,40 @@ pub fn always_restarts(pod: &Pod, container: &str) -> bool {
     policy.is_none_or(|p| p == "Always")
 }
 
+// The containers still running when a pod is stopped end within its grace period of each other.
+fn ended_with_pod(pod: &Pod, run: &ContainerStateTerminated) -> bool {
+    const DEFAULT_GRACE: i64 = 30;
+    let grace = pod.spec.as_ref();
+    let grace = grace.and_then(|s| s.termination_grace_period_seconds);
+    let grace = SignedDuration::from_secs(grace.unwrap_or(DEFAULT_GRACE));
+    let all = pod.status.iter().flat_map(|s| &s.container_statuses);
+    let ends = all.flatten().filter_map(|cs| {
+        let ended = cs.state.as_ref()?.terminated.as_ref()?;
+        Some(ended.finished_at.as_ref()?.0)
+    });
+    let end = run.finished_at.as_ref().map(|t| t.0);
+    end.is_some_and(|end| {
+        ends.max()
+            .is_none_or(|last| last.duration_since(end) <= grace)
+    })
+}
+
+// The exit code of a container that was stopped does not say by whom; the pod can.
+fn with_pod_message(why: String, pod: &Pod, run: &ContainerStateTerminated) -> String {
+    let status = pod.status.as_ref().filter(|s| failed_reason(s).is_some());
+    let message = bounded_message(status.and_then(|s| s.message.as_deref()));
+    if message.is_empty() {
+        return why;
+    }
+    let by_itself = [Some(OOM_KILLED), Some(STATUS_UNKNOWN)].contains(&run.reason.as_deref());
+    match run.exit_code {
+        code @ (137 | 143) if !by_itself && ended_with_pod(pod, run) => {
+            format!("it was stopped (exit code {code}): {message}")
+        }
+        _ => format!("{why}; {message}"),
+    }
+}
+
 fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
     let waiting = cs.state.as_ref().and_then(|s| s.waiting.as_ref());
     let looping = waiting.and_then(|w| w.reason.as_deref()) == Some(CRASH_LOOP);
@@ -697,6 +735,8 @@ fn exit_diagnosis(pod: &Pod, cs: &ContainerStatus) -> Option<Diagnosis> {
             Some(t) if t.exit_code == 0 => format!("{why} and is started again"),
             _ => format!("{why}; {BACK_OFF_NOTE}"),
         };
+    } else if let Some(run) = run {
+        why = with_pod_message(why, pod, run);
     }
     Some(Diagnosis {
         severity: Severity::Error,
@@ -937,6 +977,65 @@ mod tests {
         let found = findings(&pod);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].why, "it crashed (exit code 1)");
+    }
+
+    #[test]
+    fn a_pod_stopped_at_its_deadline_says_who_stopped_its_container() {
+        let why = |reason: &str, code: i32, of_run: &str| {
+            let mut v = serde_json::to_value(fixture("killed")).unwrap();
+            v["status"]["phase"] = "Failed".into();
+            v["status"]["reason"] = reason.into();
+            v["status"]["message"] =
+                "Pod was active on the node longer than the specified deadline".into();
+            let run = serde_json::json!({"exitCode": code, "reason": of_run,
+                "finishedAt": "2026-12-31T12:45:27Z"});
+            v["status"]["containerStatuses"][0]["state"] = serde_json::json!({"terminated": run});
+            findings(&serde_json::from_value(v).unwrap()).remove(0).why
+        };
+        const LATE: &str = "Pod was active on the node longer than the specified deadline";
+        for code in [137, 143] {
+            assert_eq!(
+                why("DeadlineExceeded", code, "Error"),
+                format!("it was stopped (exit code {code}): {LATE}")
+            );
+        }
+        // What the container did by itself comes first.
+        assert_eq!(
+            why("DeadlineExceeded", 1, "Error"),
+            format!("it crashed (exit code 1); {LATE}")
+        );
+        let oom = why("DeadlineExceeded", 137, "OOMKilled");
+        assert!(oom.starts_with("it ran out of memory"), "{oom}");
+        let evicted = why("Evicted", 143, "Error");
+        assert_eq!(evicted, "it was stopped (exit code 143)");
+    }
+
+    #[test]
+    fn a_container_killed_long_before_the_deadline_was_not_stopped_by_it() {
+        let whys = |grace: Option<i64>, early: Option<&str>| -> Vec<String> {
+            let mut v = serde_json::to_value(fixture("killed")).unwrap();
+            v["spec"]["terminationGracePeriodSeconds"] = serde_json::json!(grace);
+            v["status"]["phase"] = "Failed".into();
+            v["status"]["reason"] = "DeadlineExceeded".into();
+            v["status"]["message"] = "too late".into();
+            let status = |name: &str, end: Option<&str>| {
+                serde_json::json!({"name": name, "image": "", "imageID": "", "ready": false,
+                    "restartCount": 0, "state": {"terminated":
+                        {"exitCode": 137, "reason": "Error", "finishedAt": end}}})
+            };
+            v["status"]["containerStatuses"] = serde_json::json!([
+                status("a", early),
+                status("b", Some("2026-12-31T12:45:27Z"))
+            ]);
+            let found = findings(&serde_json::from_value(v).unwrap());
+            found.into_iter().map(|f| f.why).collect()
+        };
+        let by_deadline = "it was stopped (exit code 137): too late";
+        let unknown = "it was killed; the code does not say by whom (exit code 137); too late";
+        let early = Some("2026-12-31T12:44:50Z");
+        assert_eq!(whys(None, early), [unknown, by_deadline]);
+        assert_eq!(whys(Some(60), early), [by_deadline, by_deadline]);
+        assert_eq!(whys(None, None), [unknown, by_deadline]);
     }
 
     #[test]
