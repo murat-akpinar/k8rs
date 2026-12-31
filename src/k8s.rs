@@ -846,6 +846,8 @@ pub fn list_contexts() -> Result<(Vec<String>, Clashes), SetupError> {
 pub struct AddedContexts {
     pub path: PathBuf,
     pub names: Result<Vec<String>, String>,
+    // Other users of this computer can read the file, by its mode.
+    pub open_to_others: bool,
 }
 
 // What the file that is to be added logs in with, or why it cannot be added. Reads files, so off the
@@ -875,20 +877,30 @@ fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Login
 const NO_CONTEXTS: &str = "has no contexts";
 
 pub fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
-    list_files(files, setup::read_added)
+    list_files(files, setup::read_with_mode)
 }
 
 fn list_files(
     files: &[AddedFile],
-    read: impl Fn(&Path) -> Result<Kubeconfig, String> + Sync,
+    read: impl Fn(&Path) -> (Result<Kubeconfig, String>, bool) + Sync,
 ) -> Vec<AddedContexts> {
-    let names = |path: &Path| {
-        let names = context_names(&read(path)?);
+    let names = |config: Kubeconfig| {
+        let names = context_names(&config);
         let is_empty = names.is_empty();
         (!is_empty).then_some(names).ok_or(NO_CONTEXTS.into())
     };
-    let listed = read_each(files, names).into_iter();
-    let listed = listed.map(|(path, names)| AddedContexts { path, names });
+    let look = |path: &Path| {
+        let (config, open_to_others) = read(path);
+        Ok((config.and_then(names), open_to_others))
+    };
+    let listed = read_each(files, look).into_iter().map(|(path, looked)| {
+        let (names, open_to_others) = looked.unwrap_or_else(|why| (Err(why), false));
+        AddedContexts {
+            path,
+            names,
+            open_to_others,
+        }
+    });
     listed.collect()
 }
 
@@ -1759,6 +1771,43 @@ pub(crate) mod tests {
         assert_eq!(names, expected);
     }
 
+    #[test]
+    fn an_added_file_that_others_can_read_is_told_by_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let good = AddedFile::new("mode", &admin_config("https://a:6443", ""));
+        let broken = AddedFile::new("mode-broken", "users: s3cretvalue12345\n");
+        let link = good.0.with_file_name("link.yaml");
+        std::os::unix::fs::symlink(&good.0, &link).unwrap();
+        let is_open = |file: &Path, mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(file, mode).unwrap();
+            list_added(&[line(file)])[0].open_to_others
+        };
+        for (mode, expected) in [
+            (0o644, true),
+            (0o640, true),
+            (0o604, true),
+            (0o600, false),
+            (0o400, false),
+            (0o611, false),
+        ] {
+            assert_eq!(is_open(&good.0, mode), expected, "{mode:o}");
+            assert_eq!(is_open(&broken.0, mode), expected, "broken, {mode:o}");
+        }
+        assert!(is_open(&link, 0o644), "a link has the mode of its target");
+        let others = [
+            line("/nonexistent/c.yaml"),
+            line(good.0.parent().unwrap()),
+            kubeconfigs::AddedFile {
+                problem: Some("is not a path that k8rs can use".into()),
+                ..line(&good.0)
+            },
+        ];
+        for file in list_added(&others) {
+            assert!(!file.open_to_others, "{:?}", file.names);
+        }
+    }
+
     fn own(paths: &[&Path]) -> OwnFiles {
         OwnFiles {
             env: Some(std::env::join_paths(paths).unwrap()),
@@ -2002,7 +2051,7 @@ pub(crate) mod tests {
             let (_open, never) = std::sync::mpsc::channel::<()>();
             let answer = setup::answer_within(limit, move || never.recv().is_ok());
             assert_eq!(answer, None);
-            Err("gave no answer in 2 s".to_owned())
+            (Err("gave no answer in 2 s".to_owned()), false)
         };
         let start = std::time::Instant::now();
         let listed = list_files(&files, read);
@@ -2014,7 +2063,7 @@ pub(crate) mod tests {
     // A panic in the thread would leave the picker waiting for ever.
     #[test]
     fn a_file_whose_read_panics_is_a_row_with_a_reason() {
-        let read = |_: &Path| -> Result<Kubeconfig, String> { panic!("made up") };
+        let read = |_: &Path| -> (Result<Kubeconfig, String>, bool) { panic!("made up") };
         let listed = list_files(&[line("/c/a.yaml")], read);
         let names: Vec<_> = listed.into_iter().map(|l| l.names).collect();
         assert_eq!(names, [Err("could not be read".to_owned())]);

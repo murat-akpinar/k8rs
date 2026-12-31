@@ -114,6 +114,12 @@ k8rs --read-only          # never changes the cluster
 Inside k8rs, `x` lists every context and switches to the one you pick. `p` in that
 list protects a context: writes stay off there until you type its name.
 
+`A` in that list adds a kubeconfig file by its path, without touching `$KUBECONFIG`. Its contexts
+stand under your own with the path beside them, also after the next start. k8rs connects to each
+through that file alone, so two files may use the same names. If the file runs a login program or
+names a token file, k8rs shows that and asks first. `D` takes the file off the list; the file itself
+stays. Without a kubeconfig of your own, k8rs starts with the first added file that works.
+
 ## Safety
 - **Every change is confirmed.** The dialog says in plain words what will happen. To delete a pod,
   drain a node, approve a certificate request or make a scale that deletes disks you also type its name.
@@ -125,12 +131,15 @@ list protects a context: writes stay off there until you type its name.
 - **`--read-only`** turns every change off, shell and port-forward included, whatever is pressed.
 - **Protected contexts** (`x`, then `p`) start with changes off. Typing the context's name turns
   them on until you leave that context or quit.
+- **Added kubeconfig files** (`x`, then `A`): all their contexts start protected. k8rs keeps only the
+  path of the file, and the name of a context whose protection you take off; never a credential. The
+  list warns about a file that other users of the computer can read.
 - **Audit log:** each attempt, also a refused or cancelled one, is written to
   `~/.local/state/k8rs/audit.log` (or under `$XDG_STATE_HOME`). If the log cannot be written, the
   change is not made.
 - **Hidden values:** environment variables, commands and arguments, and ConfigMap values are hidden
   in the YAML view until you press `v`. There is no view for Secrets. Logs are shown as they are.
-- **Credentials** come only from your kubeconfig. k8rs never turns TLS verification off by itself.
+- **Credentials** come only from your kubeconfig and the files you add. k8rs never turns TLS verification off by itself.
 
 ## Keys
 `?` shows the keys that work on the current screen.
@@ -177,6 +186,8 @@ list protects a context: writes stay off there until you type its name.
 | `S` | only the last 5m, 15m, 1h or 24h, then all again | log view |
 | `v` | show / hide hidden values | YAML view, changes of an edit |
 | `p` | protect / unprotect a context | context list |
+| `A` | add a kubeconfig file | context list |
+| `D` | take an added file off the list; the file stays | context list |
 
 **Changing the cluster** (off with `--read-only`)
 

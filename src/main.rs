@@ -3964,6 +3964,7 @@ mod tests {
         let file = |path: &&str| crate::k8s::AddedContexts {
             path: path.into(),
             names: Ok(vec!["dev".into()]),
+            open_to_others: false,
         };
         (files.iter().map(file).collect(), None)
     }

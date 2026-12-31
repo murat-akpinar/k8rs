@@ -1392,6 +1392,7 @@ mod tests {
             names: names
                 .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
                 .map_err(str::to_owned),
+            open_to_others: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -1470,6 +1471,32 @@ mod tests {
         press(&mut a, KeyCode::Char('p'));
         let prompt = a.name_prompt.as_ref().unwrap();
         assert!(!prompt.name_clash && prompt.id == of_file("/c/b.yaml", "dev"));
+    }
+
+    #[test]
+    fn a_file_that_others_can_read_is_warned_about_and_can_still_be_changed_and_picked() {
+        let read = |files: &[(&str, Result<&[&str], &str>)]| {
+            let (mut listed, problem) = added_files(files);
+            listed.iter_mut().for_each(|f| f.open_to_others = true);
+            let mut a = app();
+            open_contexts(&mut a, Ok(Default::default()), (listed, problem), "");
+            a
+        };
+        let mut a = read(&[("/c/a.yaml", Ok(&["dev"]))]);
+        let name = &a.contexts.as_ref().unwrap().names[0];
+        assert!(name.exposed.is_some() && name.warnings.is_empty());
+        press(&mut a, KeyCode::Char('p'));
+        assert!(!a.name_prompt.as_ref().unwrap().name_clash);
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.switch_request, Some(of_file("/c/a.yaml", "dev")));
+        // The list may hold a secret, so no path without contexts is named.
+        let a = read(&[
+            ("/c/a.yaml", Err("is not valid YAML")),
+            ("secret", Err("is not a path that k8rs can use")),
+        ]);
+        let names = &a.contexts.as_ref().unwrap().names;
+        assert!(names.iter().all(|n| n.is_hidden && n.exposed.is_none()));
     }
 
     #[test]

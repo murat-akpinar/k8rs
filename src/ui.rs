@@ -4656,6 +4656,7 @@ mod tests {
             names: names
                 .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
                 .map_err(str::to_owned),
+            open_to_others: false,
         }
     }
 
@@ -4699,6 +4700,38 @@ mod tests {
             assert!(!all.contains("is not there"), "{all}");
             let dollar = " $ kubectl --kubeconfig /m/clusters/izmir.yaml config get-contexts";
             assert!(rows[rows.len() - 2].starts_with(dollar), "{all}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_others_can_read_has_a_line_under_each_of_its_rows() {
+        let mut app = on_pods();
+        let open = |mut file: crate::k8s::AddedContexts| {
+            file.open_to_others = true;
+            file
+        };
+        let files = vec![
+            added("/m/clusters/ankara.yaml", Ok(&["dev"])),
+            open(added("/m/clusters/izmir.yaml", Ok(&["dev", "prod"]))),
+            open(added("/m/clusters/old.yaml", Err("is not valid YAML"))),
+        ];
+        let own = Ok((vec!["kind-k8rs".into()], Clashes::new()));
+        crate::app::open_contexts(&mut app, own, (files, None), "kind-k8rs");
+        for (width, height) in [(80, 24), (120, 36)] {
+            for (at, file) in [(2, "izmir"), (3, "izmir"), (4, "old")] {
+                app.contexts.as_mut().unwrap().at = at;
+                let all = screen(width, height, &app).join("\n");
+                let first =
+                    format!("│  ! Other users of this computer can read /m/clusters/{file}.yaml. ");
+                assert!(all.contains(&first), "{all}");
+                assert!(all.contains("│    chmod 600 closes it. "), "{all}");
+                assert!(!all.contains("name clash"), "{all}");
+            }
+            for at in [0, 1] {
+                app.contexts.as_mut().unwrap().at = at;
+                let all = screen(width, height, &app).join("\n");
+                assert!(!all.contains("Other users"), "{all}");
+            }
         }
     }
 

@@ -3458,6 +3458,8 @@ A file that other users can read:
 ╰──────────────── ⏎ pick  p unprotect  A add file  D remove file  esc ─╯
 ```
 
+It goes by the mode of the file alone: read by the group or by everybody. The line stands on every row of the file, also under the `×` line of one that cannot be used, and it changes nothing else: `Enter`, `p` and writes work as before. A row that is not shown, because it may hold a secret, has no such line, nor has a file that gave no answer in 2 s (**all but the first sentence added 2026-12-31 in an unattended run, user to review**).
+
 `p` on a name that is marked itself. This line and the next one go away with the next key:
 
 ```text

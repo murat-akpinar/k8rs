@@ -4762,7 +4762,7 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Also: the answer to an add is its own `Msg::FileAdded`, not `Msg::FilesChanged`, so it cannot be taken for that of a `D`. A look at a file has an id (`App.look_ids`), so an older answer for the same path does not count: `FileRequest::Look`, `MarkJob::Look` and `Msg::FileLooked` carry it. `FileLooked` and `AddStage::Programs` hold `Logins` (programs and token files) instead of a list of programs. `MarksFile::drop_exceptions` and `AddedFiles::add` are as planned
   - The older tests of the picker's border and key line expect `A add file` now; besides those at `src/ui.rs:4420-4539` also the three of rows with `D remove file`. At 80 columns such a row has no room for `esc close`, as `docs/screens.md` draws it
 
-- [ ] The picker warns about a file that others can read, and the READMEs tell of added files
+- [x] The picker warns about a file that others can read, and the READMEs tell of added files
   - Files: `src/k8s.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `README.md`, `README_TR.md`
   - Uses: `list_added`, `noted` (`src/ui/contexts.rs`)
   - Produces: `AddedContexts.open_to_others: bool` (mode & 0o044), and from it a `!` line for every row of that file. A warning, not a refusal: the file still connects
@@ -4770,6 +4770,13 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
   - Acceptance: a failing test first: modes 644, 640 and 604 give the line, 600 and 400 do not; it is no `name clash`, and writes can be turned on there
   - Acceptance (live, 80×24 and 120×36): `chmod 644 "$d/a.yaml"`: the line shows, and is gone after `chmod 600` and `x` again
   - security-reviewer
+  - Decided by recommendation (unattended run), user to review:
+    - The line goes by the mode of the file alone, as decision 026 and the mockup have it, so a 0644 file in a home directory that is closed to others (0700) is warned about too (code review). The other way: check every directory above it, which says nothing about a copy or a directory that is opened later
+    - The line stands on the row of a file that cannot be used too (`is not valid YAML`), under its `×` line: a broken kubeconfig may still hold a key. The other way: only on rows with a context
+    - A row that is not shown, because the list may hold a secret, has no line, as the line names the path. The other way: a line without the path, which helps nobody to find the file
+    - A file that gave no answer in 2 s has no line. The other way: ask for the mode apart from the content, for a disk that answers the one and not the other
+    - "Safety" also says that the name of a context is kept once its protection is taken off, because `unprotected-contexts` has it. The box asked for "only their path", which is not the whole of it
+  - Also: a link is judged by the file it leads to; a directory gets no line
 
 - [ ] A refused login does not make the open watches run the login program without an end
   - Why: once k8rs is connected, a 401 of a watch is `LoginExpired`, which goes on (`step`, `src/k8s/watch.rs`), and kube runs the program for each new request when its login is over. Tried live with a server that begins to refuse (2026-12-31): 144 runs in 36 s, about 4 in a second, on Overview and on Resources; each may open a browser. The header says `◌ reconnecting`. A list on Resources is also asked for again every 30 s (`apply_kind`, `src/app/resources.rs`). Found while building the box above; older than it

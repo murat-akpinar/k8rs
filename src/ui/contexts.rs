@@ -142,7 +142,8 @@ pub(super) fn noted(mark: &str, text: &str, style: Style, room: usize) -> Vec<Li
 }
 
 // Why the last key did nothing, what is wrong with the row's file, the marks files, the own
-// kubeconfig and the list of added files first, then why the name is in doubt.
+// kubeconfig and the list of added files first, then why the name is in doubt and
+// who can read its file.
 fn notes(app: &App, p: &ContextPicker, at: usize, room: usize) -> Vec<Line<'static>> {
     let t = &app.theme;
     let name = p.names.get(at);
@@ -153,7 +154,9 @@ fn notes(app: &App, p: &ContextPicker, at: usize, room: usize) -> Vec<Line<'stat
     let failed = failed.chain(&app.file_error);
     let failed = failed.chain(own_error).chain(&p.list_error);
     let failed = failed.flat_map(|text| noted("×", text, t.error, room));
-    let doubts = name.into_iter().flat_map(|n| &n.warnings);
+    let doubts = name
+        .into_iter()
+        .flat_map(|n| n.warnings.iter().chain(&n.exposed));
     let doubts = doubts.chain(&p.list_warning);
     let doubts = doubts.flat_map(|text| noted("!", text, t.warn, room));
     failed.chain(doubts).collect()

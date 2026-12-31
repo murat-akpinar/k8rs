@@ -33,6 +33,8 @@ pub struct ContextName {
     pub warnings: Vec<String>,
     // The row is a file without contexts: why it has none.
     pub problem: Option<String>,
+    // Other users can read its file. No doubt about the context, so writes stay possible.
+    pub exposed: Option<String>,
     // Its path is shown nowhere.
     pub is_hidden: bool,
 }
@@ -117,7 +119,16 @@ pub type Listed = (Vec<AddedContexts>, Option<String>);
 
 // `Clashes` go by the name and are only of the user's own kubeconfig (decision 026).
 fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
-    let AddedContexts { path, names } = added;
+    let AddedContexts {
+        path,
+        names,
+        open_to_others,
+    } = added;
+    let is_hidden = is_suspect && names.is_err();
+    let exposed = (open_to_others && !is_hidden).then(|| {
+        let file = told_file(&path);
+        format!("Other users of this computer can read {file}. chmod 600 closes it.")
+    });
     let row = |name: String, shown, problem: Option<String>| ContextName {
         id: ContextId {
             file: Some(path.clone()),
@@ -125,7 +136,8 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
         },
         shown,
         warnings: Vec::new(),
-        is_hidden: is_suspect && problem.is_some(),
+        exposed: exposed.clone(),
+        is_hidden,
         problem,
     };
     let reason = match names {
@@ -176,6 +188,7 @@ pub fn open_contexts(
         warnings: clashes.get(&raw).cloned().unwrap_or_default(),
         id: raw.into(),
         problem: None,
+        exposed: None,
         is_hidden: false,
     });
     let (files, list_problem) = added;

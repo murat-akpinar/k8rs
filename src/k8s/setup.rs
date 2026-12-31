@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -111,6 +112,8 @@ fn with_directory(file: &Path) -> String {
 // has a word of the file, nor kube's own text, which names a command for another file.
 const ADDED_FILE_LIMIT: Duration = Duration::from_secs(2);
 const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+// Read by the group or by everybody.
+const READ_BY_OTHERS: u32 = 0o044;
 const NOT_YAML: &str = "is not valid YAML";
 const NO_ANSWER: &str = "gave no answer in 2 s";
 
@@ -129,11 +132,23 @@ pub fn answer_within<T: Send + 'static>(
 
 // The reason follows the path of the file in a sentence.
 pub fn read_added(path: &Path) -> Result<Kubeconfig, String> {
+    read_with_mode(path).0
+}
+
+// Also whether other users can read the file, under the same limit of time.
+pub fn read_with_mode(path: &Path) -> (Result<Kubeconfig, String>, bool) {
     let path = path.to_path_buf();
-    // kube panics on some broken text; without this it would read as a slow disk.
-    let read =
-        move || catch_unwind(|| read_regular(&path)).unwrap_or_else(|_| Err(NOT_YAML.into()));
-    answer_within(ADDED_FILE_LIMIT, read).unwrap_or_else(|| Err(NO_ANSWER.into()))
+    let read = move || {
+        // kube panics on some broken text; without this it would read as a slow disk.
+        let config = catch_unwind(|| read_regular(&path));
+        let config = config.unwrap_or_else(|_| Err(NOT_YAML.into()));
+        (config, is_open_to_others(&path))
+    };
+    answer_within(ADDED_FILE_LIMIT, read).unwrap_or_else(|| (Err(NO_ANSWER.into()), false))
+}
+
+fn is_open_to_others(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & READ_BY_OTHERS != 0)
 }
 
 fn read_regular(path: &Path) -> Result<Kubeconfig, String> {

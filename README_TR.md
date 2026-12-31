@@ -116,6 +116,13 @@ k8rs --read-only          # kümeyi hiç değiştirmez
 k8rs içinde `x` bütün context'leri listeler ve seçtiğinize geçer. O listede `p` bir
 context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 
+O listede `A`, `$KUBECONFIG`'e dokunmadan, yolunu yazdığınız bir kubeconfig dosyasını ekler.
+Context'leri sizinkilerin altında, yanlarında dosyanın yoluyla durur; sonraki açılışta da oradadır.
+k8rs her birine yalnızca o dosyayla bağlanır, bu yüzden iki dosya aynı adları kullanabilir. Dosya bir
+giriş programı çalıştırıyorsa veya bir token dosyası gösteriyorsa, k8rs bunu gösterir ve önce sorar.
+`D` dosyayı listeden çıkarır; dosyanın kendisi kalır. Kendi kubeconfig'iniz yoksa k8rs, eklenen
+dosyalardan çalışan ilkiyle açılır.
+
 ## Güvenlik
 - **Her değişiklik onay ister.** Pencere ne olacağını sade bir dille söyler. Pod silmek, node drain
   etmek, sertifika isteği onaylamak veya disk silen bir ölçekleme yapmak için adını da yazarsınız.
@@ -127,13 +134,16 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
   yönlendirme de buna dahildir.
 - **Korunan context'lerde** (`x`, sonra `p`) değişiklikler kapalı başlar. Context'in adını yazınca,
   o context'ten ayrılana veya çıkana kadar açılır.
+- **Eklenen kubeconfig dosyalarının** (`x`, sonra `A`) bütün context'leri korumalı başlar. k8rs
+  yalnızca dosyanın yolunu ve korumasını kaldırdığınız context'in adını saklar; kimlik bilgisi
+  saklamaz. Bilgisayardaki başka kullanıcıların okuyabildiği bir dosya için liste sizi uyarır.
 - **Denetim günlüğü:** her deneme, reddedilen ve vazgeçilenler de dahil,
   `~/.local/state/k8rs/audit.log` dosyasına (veya `$XDG_STATE_HOME` altına) yazılır. Günlüğe
   yazılamıyorsa değişiklik yapılmaz.
 - **Gizli değerler:** ortam değişkenleri, komutlar ve argümanları ile ConfigMap değerleri YAML
   görünümünde `v` tuşuna basana kadar gizlidir. Secret'lar için bir görünüm yoktur. Loglar olduğu
   gibi gösterilir.
-- **Kimlik bilgileri** yalnızca kubeconfig'inizden gelir. k8rs TLS doğrulamasını kendiliğinden hiçbir zaman kapatmaz.
+- **Kimlik bilgileri** yalnızca kubeconfig'inizden ve eklediğiniz dosyalardan gelir. k8rs TLS doğrulamasını kendiliğinden hiçbir zaman kapatmaz.
 
 ## Kısayollar
 `?` o anki ekranda çalışan tuşları gösterir.
@@ -180,6 +190,8 @@ context'i korumaya alır: adını yazana kadar orada değişiklik yapılamaz.
 | `S` | yalnız son 5m, 15m, 1h veya 24h, sonra yine hepsi | log görünümü |
 | `v` | gizli değerleri göster / gizle | YAML görünümü, düzenlemenin değişiklikleri |
 | `p` | context'i koru / korumayı kaldır | context listesi |
+| `A` | kubeconfig dosyası ekle | context listesi |
+| `D` | eklenen dosyayı listeden çıkar; dosya kalır | context listesi |
 
 **Kümeyi değiştirmek** (`--read-only` ile kapalı)
 
