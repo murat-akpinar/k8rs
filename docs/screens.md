@@ -75,7 +75,7 @@ A tab's number never changes. The final bar has six tabs:
 | `× login expired` (error) | the server refuses the login, or the login program gave none; data on screen may be stale |
 | `◌ data incomplete` (warn) | the watches go on, but one object (a node, pod, Warning event, Job or HPA; on Resources also one of the open kind, on Analysis one of any list the reports read) could not be read, so it may be missing or out of date; `r` asks for a new full list, and only a full list ends this state. A denied or dropped node or pod watch is shown first, and so are the open tab's own loading and error states |
 | `× unreachable` (error) | the API server cannot be reached; retried forever, never an exit |
-| `× access denied` (error) | the first load got a 403 (for example on the pods of the namespace too), or a later one on a list that was read before; the block names what Kubernetes said. A denied pod list of all namespaces and a denied node list are different: see Permission denied |
+| `× access denied` (error) | the first load got a 403 (for example on the pods of the namespace too: section "Permission denied"), or a later one on a list that was read before; the block names what Kubernetes said. A denied pod list of all namespaces and a denied node list are different: see Permission denied |
 | `× not found` (error) | the API server answered 404; the address may not be a Kubernetes API server |
 | `× error` (error) | any other failure, with its text |
 | `read-only` (muted), left of the state | `--read-only` was given |
@@ -6584,6 +6584,74 @@ A 403 on the cluster-wide list falls back to the kubeconfig context's namespace,
 ────────────────────────────────────────────────────────────────────────────────
  $ kubectl get pods -n shop                                      kubectl parity
   1-4 tabs  j/k move  ⏎ detail  / filter  n namespace  ? help  q quit
+```
+
+**When that namespace is denied too** (added 2026-12-31, decided by Claude, user to review), the first load has failed: no tab has data and the header says `× access denied`. The block names the namespace that was tried (`default` when the context names none) and gives the command that writes another one into the kubeconfig. `<namespace>` is for the user to replace. The same command is the `$` line, the one place where that line is not the read of the view, so `C` copies it whole. `r` reads the kubeconfig again. The command names the context, with `--kubeconfig` and `--context` as every `$` line; a context name that is not safe to show gives `--current`, or for an added file and for a context that is not the current one `kubectl config get-contexts`. Nothing in the block is cut unless it does not fit the screen, and then never the command. A 403 of another read of the first load keeps `You may not read this cluster`.
+
+```text
+ ⬢ k8rs │ cluster https://127.0.0.1:45523                                                       onens   × access denied
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+                            ╭─ You may not list pods here (403 Forbidden) ─────────────────╮
+                            │ k8rs tried all namespaces, then namespace default.           │
+                            │ Without a role, ask for one: list and watch on pods.         │
+                            │                                                              │
+                            │ With a role in another namespace, name it with this command  │
+                            │ (C copies it), then press r:                                 │
+                            │ kubectl config set-context onens --namespace=<namespace>     │
+                            │                                                              │
+                            │ Press r to try again                                         │
+                            ╰──────────────────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config set-context onens --namespace=<namespace>                                              kubectl parity
+  r retry now   ? help   q quit
+```
+
+```text
+ ⬢ k8rs │                                               onens   × access denied
+  1 Overview   2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+        ╭─ You may not list pods here (403 Forbidden) ─────────────────╮
+        │ k8rs tried all namespaces, then namespace default.           │
+        │ Without a role, ask for one: list and watch on pods.         │
+        │                                                              │
+        │ With a role in another namespace, name it with this command  │
+        │ (C copies it), then press r:                                 │
+        │ kubectl config set-context onens --namespace=<namespace>     │
+        │                                                              │
+        │ Press r to try again                                         │
+        ╰──────────────────────────────────────────────────────────────╯
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl config set-context onens --namespace=<namespace>      kubectl parity
+  r retry now  ? help  q quit
 ```
 
 ### Login program

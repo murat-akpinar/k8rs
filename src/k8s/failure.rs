@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::{self, Display, Formatter};
 use std::iter::successors;
 
 use kube::client::AuthError;
@@ -17,6 +18,8 @@ pub enum ApiFailure {
     // The client could not be built, after a login program ran or most likely because of the token.
     NoClient,
     Denied,
+    // Of the pods, first in all namespaces and then in this one.
+    DeniedIn(String),
     NotFound,
     Unreachable,
     // One object the open watch could not read; the watch itself goes on.
@@ -30,8 +33,23 @@ impl ApiFailure {
     pub fn retries_on_its_own(&self) -> bool {
         !matches!(
             self,
-            Self::Denied | Self::NotFound | Self::LoginNeeded | Self::LoginRefused | Self::NoClient
+            Self::Denied
+                | Self::DeniedIn(_)
+                | Self::NotFound
+                | Self::LoginNeeded
+                | Self::LoginRefused
+                | Self::NoClient
         )
+    }
+}
+
+// On the error of a pod list: the namespace it was read in after all of them were denied.
+#[derive(Debug)]
+pub struct TriedIn(pub String);
+
+impl Display for TriedIn {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "list pods in namespace {}", self.0)
     }
 }
 
@@ -104,7 +122,7 @@ pub enum Loaded<T> {
 
 pub fn loaded_failure<T>(failure: &Failure, verb: &str, resource: &str) -> Loaded<T> {
     match failure.kind {
-        ApiFailure::Denied => Loaded::Denied {
+        ApiFailure::Denied | ApiFailure::DeniedIn(_) => Loaded::Denied {
             verb: verb.into(),
             resource: resource.into(),
         },
@@ -185,7 +203,10 @@ impl Failure {
             };
             return Self { kind, text };
         };
-        let kind = classify(kube);
+        let kind = match (classify(kube), err.downcast_ref::<TriedIn>()) {
+            (ApiFailure::Denied, Some(tried)) => ApiFailure::DeniedIn(tried.0.clone()),
+            (kind, _) => kind,
+        };
         let text = match kube {
             kube::Error::Api(status) if !status.message.is_empty() => {
                 bounded_message(Some(&status.message))

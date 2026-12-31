@@ -5001,7 +5001,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] `r` on a failed first load reads the kubeconfig again
   - Finding 6; the box on finding 1 needs it
   - Acceptance (live): a kubeconfig with a wrong port, corrected while k8rs runs, then `r`
-- [ ] A user of one namespace whose context does not name it is told what helps
+- [x] A user of one namespace whose context does not name it is told what helps
   - Finding 1, major. Decided 2026-12-31 (left to Claude by the user): the block says which namespaces were tried and the `kubectl config set-context` line that helps, then `r`. No option `--namespace`; only if such users turn out to be common
   - New text, to `docs/screens.md`
   - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view`, no namespace in the context; the line pasted, then `r`
@@ -5030,6 +5030,9 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [ ] A crash of an init container is told as one
   - Finding 4; the texts of the mockups in `docs/screens.md`
   - Acceptance (live): `lab/init-crash`
+- [ ] The login tests in `tests/hand_over.rs` do not fail on a busy computer
+  - Seen 2026-12-31: `an_interrupt_for_the_editor_does_not_end_a_login` takes 3.4 s of its 5 s (`LIMIT`) and failed once while clippy and the unit tests ran beside it; 53 of 53 runs of it alone or six at a time passed
+  - Acceptance: the suite passes three times with the unit tests beside it; no test checks less than now
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`

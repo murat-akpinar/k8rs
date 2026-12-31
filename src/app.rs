@@ -63,8 +63,8 @@ pub use confirm::{
 use contexts::contexts_key;
 pub use contexts::{
     ContextName, ContextPicker, FileRequest, Forgetting, Listed, OwnContexts, aim,
-    apply_files_change, open_contexts, place_name, renew_view, reset_for_context, resume_view,
-    shown_name,
+    apply_files_change, namespace_command, open_contexts, place_name, renew_view,
+    reset_for_context, resume_view, shown_name,
 };
 use copy::{ask_copy, ask_name};
 pub use copy::{copy_told, object_name};

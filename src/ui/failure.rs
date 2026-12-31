@@ -6,8 +6,8 @@ use ratatui::widgets::{Clear, Paragraph};
 
 use super::{fit_text, titled_block};
 use crate::app::{
-    App, RETRY_SECONDS, ReportState, Tab, can_log_in, denied_nodes, has_unreadable, kind_state,
-    login_text, report_state, stale_failure,
+    App, RETRY_SECONDS, ReportState, Tab, aim, can_log_in, denied_nodes, has_unreadable,
+    kind_state, login_text, namespace_command, report_state, stale_failure,
 };
 use crate::describe::wrap;
 use crate::k8s::{ApiFailure, Failure, Fallback, KindLoaded};
@@ -74,7 +74,7 @@ fn failed_state(failure: Option<&Failure>, t: &Theme) -> (&'static str, Style) {
         Some(ApiFailure::LoginExpired | ApiFailure::LoginNeeded | ApiFailure::LoginRefused) => {
             "× login expired"
         }
-        Some(ApiFailure::Denied) => "× access denied",
+        Some(ApiFailure::Denied | ApiFailure::DeniedIn(_)) => "× access denied",
         Some(ApiFailure::NotFound) => "× not found",
         _ => "× error",
     };
@@ -104,6 +104,18 @@ fn login_expired_lines(server: &str, context: &str) -> Vec<String> {
     ]
 }
 
+// The command is last, because `shortened` never cuts there.
+fn denied_in_lines(app: &App, namespace: &str) -> Vec<String> {
+    vec![
+        format!("k8rs tried all namespaces, then namespace {namespace}."),
+        "Without a role, ask for one: list and watch on pods.".into(),
+        String::new(),
+        "With a role in another namespace, name it with this command (C copies it), then press r:"
+            .into(),
+        aim(app, namespace_command(app)).to_string(),
+    ]
+}
+
 fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
     let (server, context) = (&app.server, &app.context);
     let text = failure.text.clone();
@@ -117,6 +129,10 @@ fn content(app: &App, failure: &Failure) -> (&'static str, Vec<String>) {
             login_expired_lines(server, context),
         ),
         ApiFailure::LoginNeeded => (NO_LOGIN, vec![login_text(app)]),
+        ApiFailure::DeniedIn(namespace) => (
+            "You may not list pods here (403 Forbidden)",
+            denied_in_lines(app, namespace),
+        ),
         ApiFailure::Denied => (
             "You may not read this cluster",
             vec![
@@ -210,7 +226,10 @@ pub(super) fn draw_failure(frame: &mut Frame, body: Rect, app: &App, failure: &F
     let room = usize::from(width).saturating_sub(BOX_FRAME);
     // This text is all the block says, so it is shown whole.
     let lines = match failure.kind {
-        ApiFailure::Other(_) | ApiFailure::NoClient | ApiFailure::LoginNeeded => {
+        ApiFailure::DeniedIn(_)
+        | ApiFailure::Other(_)
+        | ApiFailure::NoClient
+        | ApiFailure::LoginNeeded => {
             let parts = lines.iter().flat_map(|text| wrapped(text, room)).collect();
             let rows = usize::from(body.height).saturating_sub(BORDERS_AND_RETRY);
             shortened(parts, rows, room).concat()

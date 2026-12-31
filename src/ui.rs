@@ -36,11 +36,11 @@ use ratatui::widgets::{
 
 use crate::app::{
     App, Subject, TABS, Tab, aim, asked_forward, denied_nodes, entry, hard_wrap, has_unreadable,
-    is_protected, login_notice, login_text, match_ranges, number, offers_approve, offers_cordon,
-    offers_delete, offers_drain, offers_forward, offers_pods_of, offers_restart, offers_run_now,
-    offers_scale, offers_shell, offers_suspend, offers_undo, pod_filter, pod_scope, q_quits,
-    restart_owner, selected_subject, shown_status, table_len, undo_offer, unread_nodes,
-    visible_nodes,
+    is_protected, login_notice, login_text, match_ranges, namespace_command, number,
+    offers_approve, offers_cordon, offers_delete, offers_drain, offers_forward, offers_pods_of,
+    offers_restart, offers_run_now, offers_scale, offers_shell, offers_suspend, offers_undo,
+    pod_filter, pod_scope, q_quits, restart_owner, selected_subject, shown_status, table_len,
+    undo_offer, unread_nodes, visible_nodes,
 };
 use crate::audit::told_name;
 use crate::k8s::{RowFilter, ShellCommand, filtered_list, named_command, strip_control};
@@ -149,9 +149,17 @@ fn overview_command(app: &App) -> ShellCommand {
         .join(&read_pods(app))
 }
 
+// After a denied namespace not the read, which failed, but the line that helps: `C` copies it.
+fn first_load_command(app: &App) -> ShellCommand {
+    match app.failure.as_ref().map(|f| &f.kind) {
+        Some(crate::k8s::ApiFailure::DeniedIn(_)) => namespace_command(app),
+        _ => "kubectl cluster-info".into(),
+    }
+}
+
 fn view_command(app: &App) -> ShellCommand {
     match app.tab {
-        _ if app.overview.is_none() => "kubectl cluster-info".into(),
+        _ if app.overview.is_none() => first_load_command(app),
         _ if app.yaml.is_some() => app
             .yaml
             .as_ref()
@@ -2088,6 +2096,76 @@ mod tests {
         let login = screen(80, 24, &failed(ApiFailure::LoginExpired, "x")).join("\n");
         assert!(login.contains("Your login has expired"));
         assert!(login.contains("Retrying every 30 s"));
+    }
+
+    #[test]
+    fn a_user_whose_context_names_no_namespace_is_told_the_line_that_helps() {
+        let mut app = failed(ApiFailure::DeniedIn("default".into()), "pods is forbidden");
+        app.raw_context = "kind-k8rs".into();
+        let line = "kubectl config set-context kind-k8rs --namespace=<namespace>";
+        both_show(
+            &app,
+            &[
+                "× access denied",
+                "─ You may not list pods here (403 Forbidden) ─",
+                "k8rs tried all namespaces, then namespace default.",
+                line,
+                "then press r",
+                "Press r to try again",
+            ],
+        );
+        assert_eq!(dollar(&app), line);
+        let text = screen(80, 24, &app).join("\n");
+        assert!(!text.contains("Retrying every"), "{text}");
+        assert_eq!(text.matches(line).count(), 2, "{text}");
+        key(&mut app, ratatui::crossterm::event::KeyCode::Char('C'));
+        assert_eq!(app.copy_request.as_deref(), Some(line));
+    }
+
+    #[test]
+    fn the_line_that_names_the_namespace_goes_to_the_open_context() {
+        let denied = || failed(ApiFailure::DeniedIn("default".into()), "no");
+        let current = "kubectl config set-context --current --namespace=<namespace>";
+        for (name, want) in [
+            (
+                "a; b",
+                "kubectl config set-context 'a; b' --namespace=<namespace>",
+            ),
+            (
+                "-x",
+                "kubectl config set-context --namespace=<namespace> -- -x",
+            ),
+            ("", current),
+            ("de\u{200b}v", current),
+        ] {
+            let mut app = denied();
+            app.raw_context = name.into();
+            assert_eq!(dollar(&app), want);
+        }
+        assert_eq!(
+            dollar(&in_file(denied(), "dev")),
+            "kubectl --kubeconfig /srv/izmir.yaml --context dev config set-context dev \
+             --namespace=<namespace>"
+        );
+        let hidden = in_file(denied(), "de\u{200b}v");
+        assert_eq!(
+            dollar(&hidden),
+            "kubectl --kubeconfig /srv/izmir.yaml config get-contexts"
+        );
+    }
+
+    #[test]
+    fn a_long_line_that_names_the_namespace_is_never_cut_in_the_block() {
+        let mut app = failed(ApiFailure::DeniedIn("n".repeat(63)), "no");
+        app.kubeconfig = Some(format!("/srv/{}/izmir.yaml", "d".repeat(85)).into());
+        app.raw_context = "c".repeat(50);
+        for (width, height) in [(80, 24), (120, 36)] {
+            let rows = screen(width, height, &app);
+            let text = rows[..height as usize - 3].join("\n");
+            assert!(text.contains("--namespace=<namespace>"), "{text}");
+            assert!(text.contains("Press r to try again"), "{text}");
+            assert!(!text.contains('…'), "{text}");
+        }
     }
 
     #[test]

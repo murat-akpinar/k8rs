@@ -71,6 +71,7 @@ pub use events::{
     trim_event_rows, trim_events, trim_events_keeping,
 };
 pub use failure::Loaded as KindLoaded;
+use failure::TriedIn;
 pub use failure::{ApiFailure, Failure, classify, loaded_failure};
 pub(crate) use gateway::{
     Condition, Health as ConditionHealth, MAX_LISTENERS, addresses, conditions, hostnames, items,
@@ -1470,7 +1471,9 @@ async fn pods_or_fallback(
         Err(err) => denied(err)?.text,
     };
     let namespace = cluster.namespace.clone();
-    let (pods, groups) = list_pods(&cluster.client, Some(&namespace), now).await?;
+    let (pods, groups) = list_pods(&cluster.client, Some(&namespace), now)
+        .await
+        .with_context(|| TriedIn(namespace.clone()))?;
     Ok((pods, groups, Some(Fallback { namespace, reason })))
 }
 
@@ -2647,6 +2650,11 @@ pub(crate) mod tests {
 
     // Loads from a local stub API server; the second value is every pod and node LIST it was sent.
     fn load_from_stub(denied: &'static [&'static str]) -> (Loaded, Vec<String>) {
+        let (loaded, lists) = try_load_from_stub(denied);
+        (loaded.unwrap(), lists)
+    }
+
+    fn try_load_from_stub(denied: &'static [&'static str]) -> (Result<Loaded>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = channel();
@@ -2667,7 +2675,7 @@ pub(crate) mod tests {
                 login: None,
                 refused: AtomicBool::new(false),
             };
-            load(&cluster).await.unwrap()
+            load(&cluster).await
         });
         let is_counted = |p: &String| p.contains("/pods") || p.contains("/nodes");
         let mut lists: Vec<String> = rx.try_iter().filter(is_counted).collect();
@@ -2760,6 +2768,19 @@ pub(crate) mod tests {
         assert_eq!(loaded.fallback.unwrap().namespace, "lab");
         assert_eq!(loaded.nodes_denied.unwrap().kind, ApiFailure::Denied);
         assert!(loaded.overview.namespaces.is_err());
+    }
+
+    #[test]
+    fn pods_denied_in_the_namespace_too_name_the_one_that_was_tried() {
+        let failure = |denied| {
+            let err = try_load_from_stub(denied).0.err().unwrap();
+            Failure::from_error(&err)
+        };
+        let both = failure(&["/api/v1/pods", "/api/v1/namespaces/lab/pods"]);
+        assert_eq!(both.kind, ApiFailure::DeniedIn("lab".into()));
+        assert_eq!(both.text, "no");
+        assert!(!both.kind.retries_on_its_own());
+        assert_eq!(failure(&["/version"]).kind, ApiFailure::Denied);
     }
 
     #[test]

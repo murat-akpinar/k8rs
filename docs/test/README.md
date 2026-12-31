@@ -16,7 +16,7 @@ Counts of 2026-12-31.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2148 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| unit tests in `src/` | 2151 | rows, findings, keys, drawing, writes against a fake API server | nothing |
 | [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A user of one namespace whose context does not name it is told what helps | [2026-12-31-namespace-not-named.md](2026-12-31-namespace-not-named.md) |
 | 2026-12-31 | `r` on a failed first load reads the kubeconfig again | [2026-12-31-r-reads-kubeconfig.md](2026-12-31-r-reads-kubeconfig.md) |
 | 2026-12-31 | A drain waits and tries again when a budget is full | [2026-12-31-drain-budget.md](2026-12-31-drain-budget.md) |
 | 2026-12-31 | A drain waits as long as the pod may take to stop | [2026-12-31-drain-wait.md](2026-12-31-drain-wait.md) |

@@ -13,6 +13,7 @@ use super::yaml::restart as restart_yaml;
 use super::{App, Resources, Tab, moved, request_kind, request_reports};
 use crate::k8s::{
     AddedContexts, Clashes, ContextId, Mark, ShellCommand, bounded, contexts_command, is_ambiguous,
+    named_command,
 };
 use crate::kubeconfigs::{is_suspect, shown_file, told_file};
 use crate::marks::Marks;
@@ -112,6 +113,18 @@ pub fn aim(app: &App, command: ShellCommand) -> ShellCommand {
         return contexts_command(app.kubeconfig.as_deref());
     }
     command.to_cluster(&flags)
+}
+
+// For a user whose pods are in a namespace the open context does not name. By its name: the current
+// context may have become another one since. Not aimed yet.
+pub fn namespace_command(app: &App) -> ShellCommand {
+    let base = "kubectl config set-context";
+    let flag = " --namespace=<namespace>";
+    let name = &app.raw_context;
+    if name.is_empty() || is_ambiguous(name) {
+        return ShellCommand::from(base).then(" --current").then(flag);
+    }
+    named_command(base, &[name], flag.into())
 }
 
 pub type OwnContexts = Result<(Vec<String>, Clashes), String>;
