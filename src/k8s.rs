@@ -17,7 +17,10 @@ use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::serde::de::{DeserializeOwned, IgnoredAny};
 use k8s_openapi::serde_json::Deserializer;
 use kube::api::ListParams;
-use kube::config::{AuthProviderConfig, KubeConfigOptions, Kubeconfig};
+use kube::config::{
+    AuthInfo, AuthProviderConfig, Cluster as ClusterEntry, Context as ContextEntry,
+    KubeConfigOptions, Kubeconfig,
+};
 use kube::core::{NamespaceResourceScope, Selector, SelectorExt};
 use kube::{Api, Client, Config, Resource};
 use ratatui::buffer::CellWidth;
@@ -1039,7 +1042,11 @@ async fn check_client(id: &ContextId) -> Result<(), SetupError> {
     let user = &mut target.config.auth_info;
     user.exec = user.exec.take().filter(|exec| exec.command.is_none());
     let runs = |p: &AuthProviderConfig| p.name == "gcp" && p.config.contains_key("cmd-path");
-    user.auth_provider = user.auth_provider.take().filter(|p| !runs(p));
+    if user.auth_provider.as_ref().is_some_and(runs) {
+        user.auth_provider = None;
+        // Read only without a provider, so nobody looked at it.
+        user.token_file = None;
+    }
     build_cluster(target)?;
     Ok(())
 }
@@ -1161,6 +1168,12 @@ async fn read_target(context: Option<&ContextId>) -> Result<Target, SetupError> 
         .ok_or_else(|| anyhow!(MISWRITTEN_SERVER))?;
     let proxy_has_fragment = has_fragment(proxy_addresses(&kubeconfig));
     let off_current = is_off_current(&kubeconfig, &context);
+    let files = credential_files(&kubeconfig, &context);
+    // Waits for the disk, as above.
+    tokio::task::spawn_blocking(|| setup::check_credential_files(files))
+        .await
+        .context("could not read the files of the kubeconfig")?
+        .map_err(|reason| anyhow!(reason))?;
     let config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .with_context(|| format!("could not load context '{}'", bounded(&context)))?;
@@ -1259,11 +1272,52 @@ pub async fn reconnect(context: &ContextId, waits: impl FnOnce()) -> Result<Clus
 // As written, not `Config::cluster_url`: the parser drops what follows a `#`, which may be the
 // rest of a password.
 fn server_of<'a>(kubeconfig: &'a Kubeconfig, context: &str) -> Option<&'a str> {
+    let context = context_of(kubeconfig, context)?;
+    cluster_of(kubeconfig, context)?.server.as_deref()
+}
+
+fn context_of<'a>(kubeconfig: &'a Kubeconfig, name: &str) -> Option<&'a ContextEntry> {
     let mut contexts = kubeconfig.contexts.iter();
-    let context = contexts.find(|c| c.name == context)?.context.as_ref()?;
+    contexts.find(|c| c.name == name)?.context.as_ref()
+}
+
+fn cluster_of<'a>(kubeconfig: &'a Kubeconfig, context: &ContextEntry) -> Option<&'a ClusterEntry> {
     let mut clusters = kubeconfig.clusters.iter();
     let cluster = clusters.find(|c| c.name == context.cluster)?;
-    cluster.cluster.as_ref()?.server.as_deref()
+    cluster.cluster.as_ref()
+}
+
+// The field and the path of each file that kube reads for this context. It reads none whose content
+// stands in the kubeconfig too, nor a token file beside another login.
+fn credential_files(kubeconfig: &Kubeconfig, context: &str) -> Vec<(&'static str, String)> {
+    let Some(context) = context_of(kubeconfig, context) else {
+        return Vec::new();
+    };
+    let cluster = cluster_of(kubeconfig, context);
+    let ca = cluster.filter(|c| c.certificate_authority_data.is_none());
+    let mut users = kubeconfig.auth_infos.iter();
+    let user = users.find(|u| Some(&u.name) == context.user.as_ref());
+    let user = user.and_then(|u| u.auth_info.as_ref());
+    let cert = user.filter(|u| u.client_certificate_data.is_none());
+    let key = user.filter(|u| u.client_key_data.is_none());
+    let has_password = |u: &AuthInfo| u.username.is_some() && u.password.is_some();
+    let token = user.filter(|u| u.token.is_none() && !has_password(u) && u.auth_provider.is_none());
+    let files = [
+        (
+            "certificate-authority",
+            ca.and_then(|c| c.certificate_authority.as_ref()),
+        ),
+        (
+            "client-certificate",
+            cert.and_then(|u| u.client_certificate.as_ref()),
+        ),
+        ("client-key", key.and_then(|u| u.client_key.as_ref())),
+        ("tokenFile", token.and_then(|u| u.token_file.as_ref())),
+    ];
+    let named = files.into_iter();
+    named
+        .filter_map(|(field, path)| Some((field, path?.clone())))
+        .collect()
 }
 
 const MISWRITTEN_SERVER: &str = "the server address in the kubeconfig may contain a badly written password; write / ? # @ in it as %2F %3F %23 %40";
@@ -2227,6 +2281,121 @@ pub(crate) mod tests {
         );
         let missing = "client-certificate-data: ''";
         assert_eq!(told("", missing), "the kubeconfig has no client-key");
+    }
+
+    fn make_fifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success());
+    }
+
+    // What the cluster and the user name in each of the fields, all as a file `f` beside the config.
+    const FILE_FIELDS: [(&str, &str, &str); 4] = [
+        ("certificate-authority", ", certificate-authority: f", ""),
+        (
+            "client-certificate",
+            "",
+            "client-certificate: f, client-key-data: ''",
+        ),
+        (
+            "client-key",
+            "",
+            "client-certificate-data: '', client-key: f",
+        ),
+        ("tokenFile", "", "tokenFile: f"),
+    ];
+
+    fn config_with(cluster: &str, user: &str) -> String {
+        admin_config("https://a:6443", cluster).replace("user: {}", &format!("user: {{{user}}}"))
+    }
+
+    // Why no client can be made; empty when one can. None after 3 s.
+    fn told_in_time(file: &AddedFile) -> Option<String> {
+        let context = ContextId {
+            file: Some(file.0.clone()),
+            name: "admin".into(),
+        };
+        setup::answer_within(Duration::from_secs(3), move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let built = runtime.block_on(async {
+                let target = read_target(Some(&context)).await?;
+                Ok::<_, SetupError>(build_cluster(target)?)
+            });
+            built.err().map(|err| err.message()).unwrap_or_default()
+        })
+    }
+
+    #[test]
+    fn a_pipe_in_the_place_of_a_credential_file_does_not_hold_up_a_connection() {
+        for (field, cluster, user) in FILE_FIELDS {
+            let file = AddedFile::new(&format!("pipe-{field}"), &config_with(cluster, user));
+            make_fifo(&file.0.with_file_name("f"));
+            let expected = format!("the file of {field} in the kubeconfig is not a regular file");
+            assert_eq!(told_in_time(&file), Some(expected), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_credential_file_of_more_than_4_mib_is_refused() {
+        const MAX: u64 = 4 * 1024 * 1024;
+        for (field, cluster, user) in FILE_FIELDS {
+            let file = AddedFile::new(&format!("large-{field}"), &config_with(cluster, user));
+            let large = std::fs::File::create(file.0.with_file_name("f")).unwrap();
+            let expected = format!("the file of {field} in the kubeconfig is larger than 4 MiB");
+            large.set_len(MAX + 1).unwrap();
+            assert_eq!(told_in_time(&file), Some(expected.clone()), "{field}");
+            large.set_len(MAX).unwrap();
+            assert_ne!(told_in_time(&file), Some(expected), "{field}");
+        }
+    }
+
+    // kube does not read a file whose content stands in the kubeconfig too.
+    #[test]
+    fn a_pipe_that_the_chosen_context_does_not_use_changes_nothing() {
+        let other = config_with("", "")
+            + "- name: other\n  user: {client-certificate: f, client-key: f, tokenFile: f}\n";
+        let clusters = "clusters:\n- name: other\n  cluster: {server: 'https://b', certificate-authority: f}\n";
+        let other = other.replace("clusters:\n", clusters).replace(
+            "contexts:\n",
+            "contexts:\n- name: other\n  context: {cluster: other, user: other}\n",
+        );
+        let beside = [
+            config_with("", "token: MadeUpToken, tokenFile: f"),
+            config_with("", "username: a, password: MadeUp, tokenFile: f"),
+            config_with(
+                "",
+                "auth-provider: {name: oidc, config: {id-token: MadeUp}}, tokenFile: f",
+            ),
+        ];
+        for (n, text) in [other].into_iter().chain(beside).enumerate() {
+            let file = AddedFile::new(&format!("pipe-unused-{n}"), &text);
+            make_fifo(&file.0.with_file_name("f"));
+            assert_eq!(told_in_time(&file).as_deref(), Some(""), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_token_file_beside_a_login_program_does_not_hold_up_the_start() {
+        let user = "auth-provider: {name: gcp, config: {cmd-path: /nonexistent/p}}, tokenFile: f";
+        let file = AddedFile::new("start-provider", &config_with("", user));
+        make_fifo(&file.0.with_file_name("f"));
+        let files = vec![line(&file.0)];
+        let start = || started(own(&[Path::new(NO_FILE)]), files);
+        let id = setup::answer_within(Duration::from_secs(3), start);
+        let id = id.expect("an answer within 3 s");
+        assert_eq!(id.and_then(|id| id.file), Some(file.0.clone()));
+    }
+
+    #[test]
+    fn a_pipe_in_the_first_added_file_does_not_hold_up_the_start() {
+        let bad = config_with("", "client-certificate: f, client-key: f");
+        let bad = AddedFile::new("start-pipe", &bad);
+        make_fifo(&bad.0.with_file_name("f"));
+        let good = AddedFile::new("start-after-pipe", &admin_config("https://a:6443", ""));
+        let files = vec![line(&bad.0), line(&good.0)];
+        let start = || started(own(&[Path::new(NO_FILE)]), files);
+        let id = setup::answer_within(Duration::from_secs(3), start);
+        let id = id.expect("an answer within 3 s");
+        assert_eq!(id.and_then(|id| id.file), Some(good.0.clone()));
     }
 
     #[test]

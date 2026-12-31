@@ -6604,6 +6604,14 @@ the kubeconfig has no client-key
 
 The last three are said of `client-certificate` and the first two of them of `certificate-authority` too.
 
+Before the client is built, k8rs looks at the files that the chosen context uses (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`), each for at most 2 s. The sentence names the field, never the path (**added 2026-12-31, user to review**):
+
+```text
+the file of client-key in the kubeconfig is not a regular file
+the file of client-key in the kubeconfig is larger than 4 MiB
+the file of client-key in the kubeconfig gave no answer in 2 s
+```
+
 A token that cannot be sent, for example with a line break at its end, from the kubeconfig or from a login program, ends the connecting in the same places. The token is not repeated, and k8rs does not try again by itself, because each try may run a login program: the block says `Press r to try again`.
 
 ```text

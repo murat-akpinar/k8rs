@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
@@ -116,6 +117,8 @@ const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const READ_BY_OTHERS: u32 = 0o044;
 const NOT_YAML: &str = "is not valid YAML";
 const NO_ANSWER: &str = "gave no answer in 2 s";
+const NO_FILE: &str = "is not a regular file";
+const TOO_LARGE: &str = "is larger than 4 MiB";
 
 // A read on a dead network mount cannot be ended, so its thread is left behind.
 pub fn answer_within<T: Send + 'static>(
@@ -153,16 +156,42 @@ fn is_open_to_others(path: &Path) -> bool {
 
 fn read_regular(path: &Path) -> Result<Kubeconfig, String> {
     let meta = fs::metadata(path).map_err(|err| unreadable(&err))?;
-    // Opening a pipe would wait for ever.
-    if !meta.is_file() {
-        return Err("is not a regular file".into());
-    }
-    if meta.len() > ADDED_FILE_MAX_BYTES {
-        return Err("is larger than 4 MiB".into());
+    if let Some(refused) = refused_by(&meta) {
+        return Err(refused.into());
     }
     Kubeconfig::read_from(path).map_err(|err| match err {
         KubeconfigError::ReadConfig(err, _) => unreadable(&err),
         _ => NOT_YAML.into(),
+    })
+}
+
+// Opening a pipe would wait for ever.
+fn refused_by(meta: &fs::Metadata) -> Option<&'static str> {
+    match meta.is_file() {
+        false => Some(NO_FILE),
+        true => (meta.len() > ADDED_FILE_MAX_BYTES).then_some(TOO_LARGE),
+    }
+}
+
+// kube reads the files that a kubeconfig names without a limit of time or size. Only the field is
+// told: a key that was written in the place of a path would be shown with the path.
+pub fn check_credential_files(files: Vec<(&'static str, String)>) -> Result<(), String> {
+    for (field, path) in files {
+        let look = move || refused_file(Path::new(&path));
+        if let Some(why) = answer_within(ADDED_FILE_LIMIT, look).unwrap_or(Some(NO_ANSWER)) {
+            return Err(format!("the file of {field} in the kubeconfig {why}"));
+        }
+    }
+    Ok(())
+}
+
+// Read as well: a dead mount may still know the size. What cannot be read is left for kube to say.
+fn refused_file(path: &Path) -> Option<&'static str> {
+    let meta = fs::metadata(path).ok()?;
+    refused_by(&meta).or_else(|| {
+        let mut start = fs::File::open(path).ok()?.take(ADDED_FILE_MAX_BYTES + 1);
+        let read = io::copy(&mut start, &mut io::sink()).ok()?;
+        (read > ADDED_FILE_MAX_BYTES).then_some(TOO_LARGE)
     })
 }
 
