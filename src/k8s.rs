@@ -2653,7 +2653,9 @@ pub(crate) mod tests {
         (loaded.unwrap(), lists)
     }
 
-    fn try_load_from_stub(denied: &'static [&'static str]) -> (Result<Loaded>, Vec<String>) {
+    pub(crate) fn try_load_from_stub(
+        denied: &'static [&'static str],
+    ) -> (Result<Loaded>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = channel();

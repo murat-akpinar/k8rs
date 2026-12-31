@@ -5061,7 +5061,7 @@ For both helper boxes:
 - If a helper finds a real fault: a small one with a clear answer is fixed in this session as a `fix` commit of its own, before the commit of the helper, with a small test beside the code. One that needs a new text, a decision or more than one place to change becomes a box before the closure, and the case stays out of the helper with a `// TODO:` that names the box. The expected value is never changed to fit the screen
 - The older tests stay as they are
 
-- [ ] Every tab is right for users with different rights
+- [x] Every tab is right for users with different rights
   - Why: f1c699a, cbb6d3a, 5c87848, db70fd6 and af980f3 were each found by hand. `namespace_user()` (`src/ui.rs`) is one user, with a state set by hand, so it cannot notice a load that ends at a 403
   - Uses: `try_load_from_stub` (`src/k8s.rs`, made `pub(crate)`), `Failure::from_error`, and the helpers of the tests in `src/ui.rs`. From `src/app.rs`: `apply_loaded`, `apply_load_failure`, `apply_nodes`, `apply_pods`, `apply_events`, `apply_creates`, `apply_jobs`, `apply_hpas`, `refresh_problems`. From `src/app/`: `apply_kind`, `apply_reports`, `refresh_reports`
   - Produces, in `mod tests` of `src/ui.rs`, for the next box too: `every_view(app: &mut App, answer: &mut dyn FnMut(&mut App), look: &mut dyn FnMut(&mut App))`. It goes with real keys through `1` to `4`, every report of `REPORTS` and every kind of `KINDS`; `answer` answers what the app asked for, `look` checks

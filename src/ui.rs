@@ -1319,6 +1319,8 @@ mod tests {
     use kube::api::DynamicObject;
     use ratatui::{Terminal, backend::TestBackend};
 
+    mod limited_rights;
+
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| draw(f, app)).unwrap();
@@ -3139,6 +3141,33 @@ mod tests {
     fn right(app: &mut App) {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         crate::app::handle_key(app, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    }
+
+    // Every tab, report and kind, by the keys of the user. `answer` gives what the app asked for.
+    fn every_view(app: &mut App, answer: &mut dyn FnMut(&mut App), look: &mut dyn FnMut(&mut App)) {
+        use ratatui::crossterm::event::KeyCode::Left;
+        for tab in ['1', '2', '3', '4'] {
+            press(app, tab);
+            answer(app);
+            look(app);
+        }
+        press(app, '5');
+        for report in crate::app::REPORTS {
+            assert!(app.report == report);
+            answer(app);
+            look(app);
+            right(app);
+        }
+        press(app, '6');
+        for _ in crate::k8s::KINDS {
+            press_key(app, Left);
+        }
+        for kind in crate::k8s::KINDS {
+            assert_eq!(app.resources.kind, kind.id);
+            answer(app);
+            look(app);
+            right(app);
+        }
     }
 
     // `n0` has room, `n1` is almost out of CPU and has a container without limits.
@@ -9337,8 +9366,11 @@ mod tests {
 
     // What the view says, without its frame and with its rows joined; not the `$` line.
     fn said(width: u16, height: u16, app: &App) -> String {
-        let rows = screen(width, height, app);
-        let body = rows[3..usize::from(height) - 3].join(" ");
+        said_in(&screen(width, height, app))
+    }
+
+    fn said_in(rows: &[String]) -> String {
+        let body = rows[3..rows.len() - 3].join(" ");
         let words = body.split(|c: char| c.is_whitespace() || c == '│');
         words
             .filter(|w| !matches!(*w, "" | "\\"))
