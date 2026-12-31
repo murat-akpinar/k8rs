@@ -274,13 +274,16 @@ fn container_of<'a>(pod: &'a PodRow, f: &Finding) -> Option<&'a ContainerRow> {
     }
 }
 
+// True of what waits, what failed, a node and a Job alike.
+pub(super) const EVENTS_PURPOSE: &str = "its Events list says what happened to it";
+
 fn purpose(command: &str) -> &'static str {
     match command {
         c if c.contains("--previous") => "shows the output of the run that was stopped",
         c if c.contains("jsonpath") => "lists what is holding the pod back",
         c if c.starts_with("kubectl get events") => "lists every warning Kubernetes recorded",
         c if c.starts_with("kubectl logs") => "shows what the container printed",
-        _ => "its Events list says what Kubernetes is waiting on",
+        _ => EVENTS_PURPOSE,
     }
 }
 
@@ -483,6 +486,8 @@ mod tests {
             purpose("kubectl get pod a -o jsonpath='{.metadata.finalizers}'").contains("holding")
         );
         assert!(purpose("kubectl describe pod a").contains("Events"));
+        // Said of a pod that was rejected, a node and a Job too: none of them waits.
+        assert!(!purpose("kubectl describe pod a").contains("waiting"));
     }
 
     #[test]

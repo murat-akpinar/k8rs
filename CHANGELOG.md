@@ -383,6 +383,7 @@
 - Start for a user who may read only one namespace
 - Count the pods and namespaces of the Overview from the running cluster
 - Mark a failing condition as bad in describe
+- Show why a node rejected a pod in Problems
 
 ### Maintenance
 

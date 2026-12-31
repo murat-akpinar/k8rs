@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | A pod that the node rejects has a row in Problems | [2026-12-31-rejected-pods.md](2026-12-31-rejected-pods.md) |
 | 2026-12-31 | Describe marks a bad condition as bad | [2026-12-31-bad-conditions.md](2026-12-31-bad-conditions.md) |
 | 2026-12-31 | The numbers of the Overview follow the cluster | [2026-12-31-overview-numbers.md](2026-12-31-overview-numbers.md) |
 | 2026-12-31 | A user of one namespace can start k8rs | [2026-12-31-namespace-user.md](2026-12-31-namespace-user.md) |

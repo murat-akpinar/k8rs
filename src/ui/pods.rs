@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::TableState;
 use ratatui::widgets::{Cell, Clear, HighlightSpacing, List, ListState, Padding, Row};
 
-use super::problems::{sentence, wrap};
+use super::problems::{EVENTS_PURPOSE, sentence, wrap};
 use super::resources::TITLE_FRAME;
 use super::{
     MARKER_WIDTH, NAMESPACE_HINT, PopupText, WIDE, back_hint, draw_filter_prompt, draw_message,
@@ -335,10 +335,7 @@ fn next_step(pod: &PodRow) -> (ShellCommand, &'static str) {
     match pod.health {
         Health::Failing if crashed => (logs.then(" --previous"), "shows why the last run crashed"),
         Health::Fine | Health::Done => (logs, "shows what the container printed"),
-        _ => (
-            describe_command(pod),
-            "its Events list says what Kubernetes is waiting on",
-        ),
+        _ => (describe_command(pod), EVENTS_PURPOSE),
     }
 }
 
@@ -517,6 +514,10 @@ mod tests {
         assert_eq!(next_step(&pod).0, "kubectl logs api -n demo --previous");
         pod.containers[0].last_run = None;
         assert_eq!(next_step(&pod).0, "kubectl describe pod api -n demo");
+        assert_eq!(
+            next_step(&pod).1,
+            "its Events list says what happened to it"
+        );
         pod.health = Health::Fine;
         pod.containers.push(Default::default());
         assert_eq!(

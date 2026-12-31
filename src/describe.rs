@@ -503,7 +503,9 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     let mut sections = vec![(String::new(), rows)];
     sections.extend(why_section(pod, events, now));
     sections.push(containers_section(pod));
-    sections.push(pod_conditions(&conditions));
+    if !conditions.is_empty() {
+        sections.push(pod_conditions(&conditions));
+    }
     Describe {
         title: cut_text(&format!("Pod · {}/{}", summary.namespace, summary.name)),
         sections,

@@ -4921,7 +4921,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - `ReplicaFailure`, `DisruptionTarget`, `PodResizePending`
   - Acceptance (live): a Deployment with a ServiceAccount that does not exist shows `× ReplicaFailure` and the message
 
-- [ ] A pod that the node rejects has a row in Problems
+- [x] A pod that the node rejects has a row in Problems
   - Finding 4
   - The message of the server goes through the usual cleaning and cut
   - Acceptance (live): a pod with `nodeName` set that asks for more CPU than is free is `OutOfcpu` with its reason
@@ -4945,12 +4945,23 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Changes what the test at `src/rules.rs:1286` expects; show the old and the new text
   - Acceptance (live): a pod whose startup probe fails
 
+- [ ] A pod stopped at its deadline is told so
+  - Found while trying finding 4: a pod with `activeDeadlineSeconds` ends as `DeadlineExceeded`, and Problems says "it was killed; the code does not say by whom", although the pod's own message says it
+  - The pod's message goes with the container's row when the pod has a reason of its own; not for `Evicted`
+  - Acceptance (live): a pod with `activeDeadlineSeconds: 5` and `sleep 3600`
+
 - [ ] A Service whose named port no pod has is not marked as good
   - Finding 11
   - New sentence, to `docs/screens.md`
   - Acceptance (live): a Service with `targetPort: web` over pods without such a port
 
-The next seven wait for the user: six are questions of "The owner's decisions" in the document, the one on unknown conditions came up with finding 3. The answer is written here before the code.
+- [ ] A condition that k8rs does not know is not marked as good
+  - Decided 2026-12-31: the user left it to Claude, who took the recommendation. Came up with finding 3
+  - Today every condition that is `True` gets `✓` in describe, unless its type is in a list of bad ones, so an unknown bad one looks fine
+  - `✓` only for types known to be good; an unknown one gets a neutral mark and its message. To `docs/screens.md`
+  - Acceptance (live): a pod with a readiness gate of an own type, set to `True`, has the neutral mark
+
+The next six wait for the user: they are questions of "The owner's decisions" in the document. The answer is written here before the code.
 
 - [ ] Decide: a drain waits and tries again when a budget is full (finding 14, decision 3)
   - Recommended: after a 429 read the budget until it has room, then dry-run and send; at most 5 minutes for a pod, `Esc` stops. A new decision file that supersedes one sentence of 014
@@ -4964,9 +4975,6 @@ The next seven wait for the user: six are questions of "The owner's decisions" i
   - Recommended: the grace period of the pod plus 30 s, at least 120 s
 - [ ] Decide: a warning event is shown whole in describe (finding 16, decision 6)
   - Recommended: wrap it, as conditions are wrapped
-- [ ] Decide: a condition that k8rs does not know is not marked as good
-  - Today every condition that is `True` gets `✓` in describe, unless its type is in a list of bad ones, so an unknown bad one looks fine (the cause of finding 3)
-  - Recommended: `✓` only for types known to be good; an unknown one gets a neutral mark and its message. Changes the screen, to `docs/screens.md`
 - [ ] Decide: nine texts that are not quite true (finding 17, decision 7)
   - Recommended: all nine, as in the table of the document
 

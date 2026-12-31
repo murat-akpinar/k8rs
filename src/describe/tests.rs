@@ -563,6 +563,22 @@ fn a_deployment_that_cannot_create_its_pods_says_why() {
 }
 
 #[test]
+fn a_rejected_pod_says_why_and_has_no_empty_conditions_section() {
+    let pod = from_value(json!({"metadata": {"name": "greedy", "namespace": "lab"},
+        "status": {"phase": "Failed", "reason": "OutOfcpu",
+            "message": "Pod was rejected: Node didn't have enough resource: cpu"}}))
+    .unwrap();
+    let d = describe_pod(&pod, &[], now());
+    let why = &rows(&d, "What it means")[0].1;
+    assert_eq!(
+        flat(why).trim(),
+        "Pod was rejected: Node didn't have enough resource: cpu"
+    );
+    let titles: Vec<&str> = d.sections.iter().map(|(t, _)| t.as_str()).collect();
+    assert!(!titles.contains(&"Conditions"), "{titles:?}");
+}
+
+#[test]
 fn a_pod_condition_that_is_bad_when_true_is_marked_bad() {
     let shown = |status: &str| {
         let mut pod = fixture("web");

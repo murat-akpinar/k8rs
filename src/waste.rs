@@ -8,6 +8,7 @@ use crate::drain::{phase, rank};
 use crate::k8s::{
     Mark, ShellCommand, Summary, bounded, cut_text, matches_no_pod, named_command, plain,
 };
+use crate::rules::EVICTED;
 
 // From this many evicted pods on, a namespace gets a row.
 const EVICTED_PILE: usize = 5;
@@ -180,7 +181,7 @@ fn unbound(pvc: &PersistentVolumeClaim) -> Option<WasteRow> {
 
 fn is_evicted(pod: &Pod) -> bool {
     let reason = pod.status.as_ref().and_then(|s| s.reason.as_deref());
-    phase(pod) == "Failed" && reason == Some("Evicted")
+    phase(pod) == "Failed" && reason == Some(EVICTED)
 }
 
 fn evicted_piles(pods: &[Pod]) -> impl Iterator<Item = WasteRow> {

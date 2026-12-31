@@ -17,6 +17,9 @@ mod volumes;
 pub use volumes::{is_reported_once, is_volume_event};
 
 const UNSCHEDULABLE: &str = "Unschedulable";
+pub const EVICTED: &str = "Evicted";
+// The kubelet's reason for a pod it stopped because its node shuts down.
+const NODE_SHUT_DOWN: &str = "Terminated";
 const OOM_KILLED: &str = "OOMKilled";
 const STATUS_UNKNOWN: &str = "ContainerStatusUnknown";
 
@@ -107,7 +110,8 @@ pub fn pod_findings(pod: &Pod, now: Timestamp) -> Vec<Finding> {
         .collect();
     if found.is_empty() {
         let slow = volumes::slow_start_diagnosis(pod, now);
-        found.extend(slow.map(|d| pod_finding(pod, d, None)));
+        let d = slow.or_else(|| rejected_diagnosis(status));
+        found.extend(d.map(|d| pod_finding(pod, d, None)));
     }
     found
 }
@@ -557,6 +561,26 @@ fn unschedulable_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
     })
 }
 
+// A pod that ended without a container to blame, most often because the node did not take it.
+fn rejected_diagnosis(status: &PodStatus) -> Option<Diagnosis> {
+    let reason = status.reason.as_deref().filter(|r| !r.is_empty())?;
+    // Both stay behind after their replacement runs; Waste tells of the evicted ones that pile up.
+    if status.phase.as_deref() != Some("Failed") || [EVICTED, NODE_SHUT_DOWN].contains(&reason) {
+        return None;
+    }
+    let message = bounded_message(status.message.as_deref());
+    Some(Diagnosis {
+        severity: Severity::Error,
+        status: reason.to_owned(),
+        why: if message.is_empty() {
+            "the pod failed; Kubernetes gives no message".to_owned()
+        } else {
+            message
+        },
+        describe: true,
+    })
+}
+
 fn stuck_finding(pod: &Pod) -> Finding {
     let finalizers = pod.metadata.finalizers.iter().flatten().collect::<Vec<_>>();
     let holder = match finalizers.as_slice() {
@@ -798,6 +822,53 @@ mod tests {
         let mut f = findings(&fixture(name));
         assert_eq!(f.len(), 1, "{name}: {f:?}");
         f.remove(0)
+    }
+
+    fn ended(phase: &str, reason: &str, message: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "greedy", "namespace": "lab"},
+            "status": {"phase": phase, "reason": reason, "message": message}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pod_the_node_rejected_is_an_error_with_the_message_of_the_server() {
+        let message = "Pod was rejected: Node didn't have enough resource: cpu, requested: 1000000, used: 950, capacity: 16000";
+        let found = findings(&crate::k8s::slim(&ended("Failed", "OutOfcpu", message)));
+        assert_eq!(found.len(), 1, "{found:?}");
+        let f = &found[0];
+        assert_eq!(
+            (f.severity, f.kind, f.status.as_str(), f.why.as_str()),
+            (Severity::Error, Kind::Pod, "OutOfcpu", message)
+        );
+        assert_eq!(f.commands, ["kubectl describe pod greedy -n lab"]);
+        let silent = findings(&ended("Failed", "NodeAffinity", ""));
+        assert_eq!(silent[0].why, "the pod failed; Kubernetes gives no message");
+    }
+
+    #[test]
+    fn a_pod_moved_off_its_node_and_one_that_did_not_fail_get_no_row_from_their_reason() {
+        for (phase, reason) in [
+            ("Failed", "Evicted"),
+            ("Failed", "Terminated"),
+            ("Failed", ""),
+            ("Running", "OutOfcpu"),
+            ("Succeeded", "OutOfcpu"),
+        ] {
+            let found = findings(&ended(phase, reason, "m"));
+            assert!(found.is_empty(), "{phase} {reason}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_container_that_failed_says_more_than_the_reason_of_its_pod() {
+        let mut pod = fixture("crash");
+        let status = pod.status.as_mut().unwrap();
+        status.phase = Some("Failed".into());
+        status.reason = Some("DeadlineExceeded".into());
+        let found = findings(&pod);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].why, "it crashed (exit code 1)");
     }
 
     #[test]
@@ -1830,6 +1901,7 @@ mod tests {
                     "reason": UNSCHEDULABLE, "message": message}]}}))
                 .unwrap();
             hides_the_query(&pod_findings(&pod, now));
+            hides_the_query(&findings(&ended("Failed", "OutOfcpu", &message)));
         }
     }
 
@@ -1855,9 +1927,12 @@ mod tests {
         let hpa = hpa_findings(&crate::k8s::slim_hpa(&hpa)).remove(0);
         let probe = probe_event(serde_json::json!({"message": long}));
         let probe = event_findings(&[crate::k8s::slim_event(&probe)]).remove(0);
+        let rejected = findings(&ended("Failed", &long, &long)).remove(0);
         let unmarked: Vec<_> = [
             ("waiting status", waiting(&long, "m").status),
             ("waiting why", waiting("Odd", &long).why),
+            ("rejected status", rejected.status),
+            ("rejected why", rejected.why),
             ("job status", job.status),
             ("job why", job.why),
             ("hpa status", hpa.status),
