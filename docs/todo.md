@@ -5127,7 +5127,7 @@ For both helper boxes:
   - Acceptance: `docs/MAP.md` → Shared helpers has the set, with the line "a normal state that was shown as a problem is added here first"; a record in `docs/test/` as in the box above, and its row in `docs/test/README.md`
   - Commit title: `test: check that no normal state has a red mark`
 
-- [ ] Phase closure: security and tests
+- [x] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
   - Also for this phase:
     - outside test code, `git diff <last closure commit>..HEAD -- src` has only the changes of `fix` commits, none of a fault that was put back
@@ -5136,5 +5136,5 @@ For both helper boxes:
     - each `fix` commit of the phase was found by a helper, or the record says why the helper could not see it
     - no screen is compared when no `fix` changed one; else that screen, at both sizes
   - `docs/test/README.md`: the counts of the suites; both READMEs: Phase 11 is ticked in the roadmap
-  - The record is `docs/test/<date>-phase-11-closure.md`
+  - Checked 2027-01-01; the record is `docs/test/2027-01-01-phase-11-closure.md`
   - Commit title: `chore: close phase 11`; no tag and no release

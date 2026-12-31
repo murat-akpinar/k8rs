@@ -223,7 +223,7 @@ Pencerelerde `Enter` onaylar, `Esc` vazgeçer.
 - [x] Faz 8: Loglarda zaman aralığı, kopyalama, CronJob işlemleri
 - [x] Faz 9: Aynı anda birden fazla kubeconfig
 - [x] Faz 10: Daha açık bulgular, tek namespace yetkisi olan kullanıcılar, budget bekleyen drain
-- [ ] Faz 11: Farklı yetkili kullanıcılar ve normal durumlar için testler
+- [x] Faz 11: Farklı yetkili kullanıcılar ve normal durumlar için testler
 
 Ayrıntılar [docs/todo.md](docs/todo.md) dosyasında.
 

@@ -146,3 +146,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2026-12-31 | The closure of Phase 10: every screen the phase changed, at both sizes | [2026-12-31-phase-10-closure.md](2026-12-31-phase-10-closure.md) |
 | 2027-01-01 | Every tab for users with different rights | [2027-01-01-limited-rights.md](2027-01-01-limited-rights.md) |
 | 2027-01-01 | No normal state has a red mark | [2027-01-01-normal-states.md](2027-01-01-normal-states.md) |
+| 2027-01-01 | The closure of Phase 11 | [2027-01-01-phase-11-closure.md](2027-01-01-phase-11-closure.md) |
