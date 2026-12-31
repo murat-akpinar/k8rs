@@ -14,7 +14,7 @@ use crate::cert_report::CertRow;
 use crate::forward::End;
 use crate::k8s::{
     ContextId, Failure, Fallback, Health, KindUpdate, Loaded, NodeRow, Overview, PodRow,
-    ReportData, RowFilter, TableRow, apply_update, apply_watched, by_key, strip_control,
+    ReportData, RowFilter, TableRow, apply_update, apply_watched, by_key, strip_control, summarise,
     trim_events_keeping,
 };
 use crate::marks::Marks;
@@ -106,9 +106,10 @@ pub use pods_of::tests as pods_of_tests;
 pub use pods_of::{PodPick, PodsOf, offers_pods_of, pod_filter, pod_scope};
 use pods_of::{leave_pods_of, open_pods_of};
 pub use reports::{
-    Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_reports, apply_version,
-    certificates_unread, judged_ingresses, no_cert_manager, open_rows, out_of_date,
-    refresh_reports, report_state, retry_version, unchecked, wants_version_retry, waste_unread,
+    Drain, REPORTS, Report, ReportRequest, ReportState, api_version, apply_namespaces,
+    apply_reports, apply_version, certificates_unread, judged_ingresses, no_cert_manager,
+    open_rows, out_of_date, refresh_reports, report_state, retry_version, unchecked,
+    wants_version_retry, waste_unread,
 };
 use reports::{
     analysis_key, ask_for_newer_kubelets, close_node, close_reports, report_keys, report_len,
@@ -557,6 +558,10 @@ pub fn refresh_problems(app: &mut App, now: Timestamp) {
         };
         app.problems = problems(&sources, now);
     });
+    // Until the watch has listed, the groups of the load stand. The nodes are counted when drawn.
+    if let Some(o) = app.overview.as_mut().filter(|_| app.pods_listed) {
+        o.counts.pods = summarise(&[], &app.pod_objs, now).pods;
+    }
 }
 
 // How long the event loop may sleep before a finding appears on its own; None = until an event.
@@ -4005,6 +4010,33 @@ mod tests {
         let later = "2026-12-14T11:00:00Z".parse().unwrap();
         a.problems.next_wake = Some(now);
         assert_eq!(wake_in(&a, later), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn the_pod_groups_of_the_overview_follow_the_watched_pods() {
+        let mut a = app();
+        let mut loaded = loaded_with(None);
+        loaded.overview.counts.pods.running = 1;
+        apply_loaded(&mut a, loaded);
+        let now = Timestamp::UNIX_EPOCH;
+        let groups = |a: &App| {
+            let pods = &a.overview.as_ref().unwrap().counts.pods;
+            (pods.running, pods.failing, pods.total())
+        };
+        refresh_problems(&mut a, now);
+        assert_eq!(groups(&a), (1, 0, 1), "the watch has not listed yet");
+        let mut healthy = pod_json("a", None);
+        healthy.status.as_mut().unwrap().container_statuses = None;
+        let listed = vec![healthy, pod_json("b", None), pod_json("c", None)];
+        apply_pods(&mut a, KindUpdate::Listed(listed));
+        refresh_problems(&mut a, now);
+        assert_eq!(groups(&a), (1, 2, 3));
+        apply_pods(&mut a, KindUpdate::Deleted(pod_json("b", None)));
+        refresh_problems(&mut a, now);
+        assert_eq!(groups(&a), (1, 1, 2));
+        apply_pods(&mut a, KindUpdate::Listed(vec![]));
+        refresh_problems(&mut a, now);
+        assert_eq!(groups(&a), (0, 0, 0));
     }
 
     fn second(s: i64) -> Option<Timestamp> {

@@ -239,6 +239,7 @@ The 120-column layout is used only when the Needs attention block keeps at least
 - **Nodes denied (403):** `Nodes ready` has `you may not list nodes` in place of the gauge, never `0 / 0`; with another failure before the first list `could not be read`. The `$` line leaves out `kubectl describe nodes`; with pods of one namespace it is `kubectl version && kubectl get pods -n <namespace>`, because `cluster-info` needs a right in kube-system (added 2026-12-31).
 - **States:** pods denied or limited to one namespace, or nodes denied: the missing permission in place of the bars, never a part of the sum. While the lists load: `Reading nodes and pods…`. A list that could not be read: `The pods could not be read.` and the reason. A node that reports no size: `?` for that row. Pods or nodes out of date: the bars are muted and the title says `out of date`.
 - **`$` line:** `kubectl describe nodes` replaces `kubectl get nodes`, because it prints the reserved amounts too.
+- **The numbers follow the cluster** (added 2026-12-31): pods and nodes come from the watched lists, so they change without a key. The namespaces are not watched; they are read again with the version of the API server, which is when Analysis opens or reads its lists again.
 - Pods in the Unknown phase add a fifth row to the pods block; at 80 columns the top then takes one row from Needs attention.
 
 ```text

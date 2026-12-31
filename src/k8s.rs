@@ -1408,6 +1408,13 @@ pub async fn read_version_again(client: &Client, limit: Duration) -> Option<Stri
     read.ok()?.ok().filter(|v| !v.is_empty())
 }
 
+// `None` keeps the last known names, as for the version.
+pub async fn read_namespaces_again(client: &Client, limit: Duration) -> Option<Vec<String>> {
+    let namespaces = Api::<Namespace>::all(client.clone());
+    let read = tokio::time::timeout(limit, namespace_names(&namespaces)).await;
+    read.ok()?.ok()
+}
+
 // `load` fills in the counts, from the lists the rows come from.
 async fn fetch_overview(cluster: &Cluster) -> Result<Overview> {
     let client = &cluster.client;
@@ -2607,7 +2614,10 @@ pub(crate) mod tests {
                 list(&pod("a", "Pending"), "")
             }
             "/api/v1/namespaces/lab/pods" => list(&pod("b", "Running"), "next"),
-            "/api/v1/namespaces" => list("", ""),
+            "/api/v1/namespaces" => list(
+                r#"{"metadata":{"name":"shop"}},{"metadata":{"name":"lab"}}"#,
+                "",
+            ),
             _ => r#"{"metadata":{"name":"kube-system"}}"#.into(),
         };
         (200, body)
@@ -2710,6 +2720,23 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         assert_eq!(version_from(None, Duration::from_millis(200)), None);
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_second_namespace_read_gives_the_names_or_nothing() {
+        let read = |denied: &'static [&'static str]| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let (tx, _rx) = channel();
+            std::thread::spawn(move || serve(&listener, denied, &tx));
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let client = Client::try_from(Config::new(url.parse().unwrap())).unwrap();
+                read_namespaces_again(&client, Duration::from_secs(20)).await
+            })
+        };
+        assert_eq!(read(&[]), Some(vec!["lab".into(), "shop".into()]));
+        assert_eq!(read(&["/api/v1/namespaces"]), None);
     }
 
     #[test]

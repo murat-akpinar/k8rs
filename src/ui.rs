@@ -1997,6 +1997,20 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_counts_a_node_that_stops_being_ready() {
+        let mut app = connected();
+        let node = |ready: &str| {
+            let node = json!({"metadata": {"name": "n"},
+                "status": {"conditions": [{"type": "Ready", "status": ready}]}});
+            from_value(node).unwrap()
+        };
+        crate::app::apply_nodes(&mut app, KindUpdate::Listed(vec![node("True")]));
+        assert!(screen(80, 24, &app).join("\n").contains(" 1/1 "));
+        crate::app::apply_nodes(&mut app, KindUpdate::Applied(node("False")));
+        assert!(screen(80, 24, &app).join("\n").contains(" 0/1 "));
+    }
+
+    #[test]
     fn the_nodes_tab_says_which_right_is_missing() {
         let mut app = namespace_user();
         app.tab = Tab::Nodes;

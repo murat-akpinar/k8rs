@@ -4911,7 +4911,7 @@ From `docs/last-control.md` (2026-12-31). The numbers are those of its findings;
   - Also here: the events watch uses the fallback namespace (finding 8). The Overview says that nodes are not allowed, never `0 / 0`
   - Acceptance (live, 80×24 and 120×36): a ServiceAccount with only a RoleBinding to `view` sees its pods, Problems and events; what is made for this is deleted by name
 
-- [ ] The numbers of the Overview follow the cluster
+- [x] The numbers of the Overview follow the cluster
   - Finding 2
   - Pods and nodes from the watched lists, the namespaces read again where the version is
   - Acceptance (live): scale a workload of an own namespace up and down with kubectl; Overview, the Pods tab and kubectl agree without a key

@@ -87,10 +87,10 @@ use crate::app::{
     OpAnswer, OpRequest, OwnerRequest, RETRY_SECONDS, ReportRequest, ScaleRequest, Step, Subject,
     YamlRequest, apply_current_pods, apply_describe, apply_events, apply_file_added,
     apply_files_change, apply_followed, apply_hpas, apply_jobs, apply_kind, apply_load_failure,
-    apply_loaded, apply_log, apply_looked, apply_mark_change, apply_marks, apply_nodes, apply_op,
-    apply_owner, apply_pods, apply_reports, apply_standing, apply_version, apply_yaml,
-    cancel_confirm, connect_ops, copy_told, fit_question, forward_failed, forward_over, handle_key,
-    handle_paste, open_contexts, ops_for, place_name, refresh_follow, refresh_forwards,
+    apply_loaded, apply_log, apply_looked, apply_mark_change, apply_marks, apply_namespaces,
+    apply_nodes, apply_op, apply_owner, apply_pods, apply_reports, apply_standing, apply_version,
+    apply_yaml, cancel_confirm, connect_ops, copy_told, fit_question, forward_failed, forward_over,
+    handle_key, handle_paste, open_contexts, ops_for, place_name, refresh_follow, refresh_forwards,
     refresh_owner, refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view,
     retry_kind, retry_version, saw_confirm, saw_question, saw_status, say, shell_over, wake_in,
     wants_retry, wants_version_retry, write_ops, writes_off,
@@ -116,7 +116,7 @@ use crate::k8s::{
     slim_event_saying_cut, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy,
     slim_pvc, slim_service, start_context, stream_logs, watch_kind, watch_with_relist,
 };
-use crate::k8s::{read_version_again, strip_control};
+use crate::k8s::{read_namespaces_again, read_version_again, strip_control};
 use crate::kubeconfigs::{Added, AddedFiles};
 use crate::login::{Gate, InVain};
 use crate::marks::{Marks, MarksFile};
@@ -267,6 +267,8 @@ enum Msg {
     // `None` when the read failed.
     Version(u64, Option<String>),
     VersionRetry(u64),
+    // Read with the version, and only sent when the read succeeded.
+    Namespaces(u64, Vec<String>),
     Stop,
     // What the marks file holds now.
     Marks(Marks),
@@ -418,9 +420,17 @@ fn begin_version(session: &Session) {
     let (cluster, tx) = (session.cluster(), session.tx.clone());
     let epoch = session.epoch.get();
     let handle = session.runtime.spawn(async move {
-        let version = read_version_again(&cluster.client, API_TIMEOUT).await;
-        // A closed channel means the UI has already exited.
-        let _ = tx.send(Msg::Version(epoch, version));
+        // Each is sent when it is there; a closed channel means the UI has already exited.
+        let version = async {
+            let version = read_version_again(&cluster.client, API_TIMEOUT).await;
+            let _ = tx.send(Msg::Version(epoch, version));
+        };
+        let namespaces = async {
+            if let Some(names) = read_namespaces_again(&cluster.client, API_TIMEOUT).await {
+                let _ = tx.send(Msg::Namespaces(epoch, names));
+            }
+        };
+        tokio::join!(version, namespaces);
     });
     *session.version_task.borrow_mut() = Some(handle);
 }
@@ -2748,7 +2758,8 @@ fn of_left_context(session: &Session, msg: &Msg) -> bool {
     | Msg::LoginGone(epoch)
     | Msg::Retry(epoch)
     | Msg::Version(epoch, _)
-    | Msg::VersionRetry(epoch)) = msg
+    | Msg::VersionRetry(epoch)
+    | Msg::Namespaces(epoch, _)) = msg
     else {
         return false;
     };
@@ -2859,6 +2870,7 @@ fn apply_msg(app: &mut App, session: &Session, msg: Msg) -> bool {
         Msg::Retry(_) if wants_retry(app, true) => begin_attempt(session),
         Msg::Version(_, version) => on_version(app, session, version),
         Msg::VersionRetry(_) => retry_version(app),
+        Msg::Namespaces(_, names) => apply_namespaces(app, names),
         Msg::Stop => app.quit = true,
         Msg::Draft(id, draft) => on_draft(app, session, id, draft),
         Msg::Edited(epoch, over) => {
@@ -7574,6 +7586,23 @@ mod tests {
         assert!(app.version_retry_pending, "a timer of the old context");
         apply_msg(&mut app, &session, Msg::Version(0, Some("v1.20.0".into())));
         assert_eq!(app::api_version(&app), "v1.38.0");
+    }
+
+    #[test]
+    fn namespaces_read_again_are_counted_unless_their_context_was_left() {
+        let session = session();
+        let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
+        app.overview = Some(loaded_in("shop").overview);
+        let names = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let read = |epoch, list: &[&str]| Msg::Namespaces(epoch, names(list));
+        apply_msg(&mut app, &session, read(0, &["lab", "shop"]));
+        assert_eq!(app::namespaces(&app), ["lab", "shop"]);
+        app.overview.as_mut().unwrap().namespaces = Err("forbidden".into());
+        apply_msg(&mut app, &session, read(0, &["lab"]));
+        assert_eq!(app::namespaces(&app), ["lab"], "allowed by now");
+        session.epoch.set(1);
+        apply_msg(&mut app, &session, read(0, &["old"]));
+        assert_eq!(app::namespaces(&app), ["lab"]);
     }
 
     #[test]

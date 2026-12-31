@@ -380,6 +380,7 @@
 - Show a long name whole in the question before a file is added
 - Name the context in every write and refuse a file without an end
 - Start for a user who may read only one namespace
+- Count the pods and namespaces of the Overview from the running cluster
 
 ### Maintenance
 

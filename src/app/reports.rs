@@ -147,6 +147,12 @@ pub fn apply_version(app: &mut App, version: String) {
     }
 }
 
+pub fn apply_namespaces(app: &mut App, names: Vec<String>) {
+    if let Some(o) = app.overview.as_mut() {
+        o.namespaces = Ok(names);
+    }
+}
+
 fn newer_kubelets(app: &App, nodes: &[Node]) -> BTreeSet<String> {
     let kubelets = nodes.iter().map(kubelet_version);
     kubelets

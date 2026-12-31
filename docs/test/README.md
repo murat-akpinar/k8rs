@@ -105,6 +105,7 @@ Newest first. One file for each tested change: what, how, result.
 
 | Date | Change | Record |
 |---|---|---|
+| 2026-12-31 | The numbers of the Overview follow the cluster | [2026-12-31-overview-numbers.md](2026-12-31-overview-numbers.md) |
 | 2026-12-31 | A user of one namespace can start k8rs | [2026-12-31-namespace-user.md](2026-12-31-namespace-user.md) |
 | 2026-12-31 | The closure of Phase 9: an endless file, the context in a write dialog, the picker, keys in a small window | [2026-12-31-phase-9-closure.md](2026-12-31-phase-9-closure.md) |
 | 2026-12-31 | The question before a file is added shows a long name whole | [2026-12-31-question-long-names.md](2026-12-31-question-long-names.md) |
