@@ -93,7 +93,7 @@ use crate::app::{
     open_contexts, ops_for, place_name, refresh_follow, refresh_forwards, refresh_owner,
     refresh_problems, refresh_reports, renew_view, reset_for_context, resume_view, retry_kind,
     retry_version, saw_confirm, saw_question, saw_status, say, shell_over, wake_in, wants_retry,
-    wants_version_retry, writes_off,
+    wants_version_retry, write_ops, writes_off,
 };
 use crate::app::{
     EditRequest, EditStart, FileRequest, Listed, MarkRequest, OwnContexts, edit_over, edit_refused,
@@ -118,7 +118,7 @@ use crate::k8s::{
 };
 use crate::kubeconfigs::{Added, AddedFiles};
 use crate::marks::{Marks, MarksFile};
-use crate::ops::{Checked, Edited, Op, Ops, Target, current_object};
+use crate::ops::{Checked, Edited, Op, Ops, Target};
 use crate::owner::{Owner, Standing, owned_replica_sets, read_owner, read_standing};
 use crate::rules::POD_EVENTS;
 use crate::shell::{End, Over, Shell};
@@ -777,27 +777,35 @@ fn begin_owner(session: &Session, request: OwnerRequest) {
 }
 
 // As `begin_owner`: a late answer is dropped by its id.
-fn begin_current_pods(session: &Session, request: ScaleRequest) {
+fn begin_current_pods(app: &App, session: &Session, request: ScaleRequest) {
+    let Some(ops) = write_ops(app) else {
+        return;
+    };
     let (cluster, tx) = (session.cluster(), session.tx.clone());
     session.runtime.spawn(async move {
-        let now = ops::current_pods(&cluster.client, &request.target).await;
+        open_for_key(cluster).await;
+        let now = ops.current_pods(&request.target).await;
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::CurrentPods(request.id, now));
     });
 }
 
 // As `begin_owner`. A draft nobody takes removes its file.
-fn begin_edit(session: &Session, request: EditRequest) {
+fn begin_edit(app: &App, session: &Session, request: EditRequest) {
+    let Some(ops) = write_ops(app) else {
+        return;
+    };
     let (cluster, tx) = (session.cluster(), session.tx.clone());
     session.runtime.spawn(async move {
-        let draft = write_draft(&cluster.client, &request.target).await;
+        open_for_key(cluster).await;
+        let draft = write_draft(&ops, &request.target).await;
         // A closed channel means the UI has already exited.
         let _ = tx.send(Msg::Draft(request.id, draft));
     });
 }
 
-async fn write_draft(client: &Client, target: &Target) -> Result<(EditStart, Draft), String> {
-    let (object, name) = (current_object(client, target).await?, target.label());
+async fn write_draft(ops: &Ops, target: &Target) -> Result<(EditStart, Draft), String> {
+    let (object, name) = (ops.current_object(target).await?, target.label());
     let failed = |err: anyhow::Error| format!("{name}: {err:#}");
     let from = k8s_openapi::serde_json::to_value(&object).map_err(|err| failed(err.into()))?;
     let made = tokio::task::spawn_blocking(move || edit_file(&object)).await;
@@ -838,7 +846,9 @@ fn begin_op(app: &App, session: &Session, request: OpRequest) {
     let (halt, halted) = watch::channel(Halt::Go);
     let (shells, forwards) = (session.shells.clone(), session.forwards.clone());
     let (run, cut) = abortable(async move {
-        open_for_check(cluster.clone(), step).await;
+        if step == Step::Check {
+            open_for_key(cluster.clone()).await;
+        }
         let answer = match (&op, step) {
             (Op::Drain { node, uid }, Step::Send) => {
                 run_drain(&ops, (node, uid), halted, (id, &tx)).await
@@ -2640,12 +2650,10 @@ fn open_login(cluster: &Cluster) -> bool {
         .is_none_or(|gate| gate.open().is_ok())
 }
 
-// A key asked for the check, so a program that gave no login before may run once more.
-async fn open_for_check(cluster: Arc<Cluster>, step: Step) {
-    if step == Step::Check {
-        // When it fails, the check says that there is no login.
-        let _ = tokio::task::spawn_blocking(move || open_login(&cluster)).await;
-    }
+// A key asked for what comes next, so a program that gave no login before may run once more.
+async fn open_for_key(cluster: Arc<Cluster>) {
+    // When it fails, the read or the check says that there is no login.
+    let _ = tokio::task::spawn_blocking(move || open_login(&cluster)).await;
 }
 
 fn close_login(session: &Session) {
@@ -3171,10 +3179,10 @@ fn start_requests(app: &mut App, session: &Session) {
         begin_owner(session, request);
     }
     if let Some(request) = app.scale_request.take() {
-        begin_current_pods(session, request);
+        begin_current_pods(app, session, request);
     }
     if let Some(request) = app.edit_request.take() {
-        begin_edit(session, request);
+        begin_edit(app, session, request);
     }
     start_ops(app, session);
     for (id, end) in std::mem::take(&mut app.forward_ends) {
@@ -3197,7 +3205,7 @@ fn start_requests(app: &mut App, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
+    use crate::app::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops};
     use crate::drain::PodRef;
     use crate::forward::tests::{comes_free, free_port, is_free};
     use crate::k8s::KindLoaded;
@@ -4658,8 +4666,11 @@ mod tests {
 
     #[test]
     fn the_watch_of_every_kind_and_report_list_hears_the_request_for_a_new_list() {
+        // A watch that nobody listens to ends at its first failure.
+        let (tx, _listens) = mpsc::channel();
         for entry in crate::k8s::KINDS {
-            let session = session();
+            let mut session = session();
+            session.tx = tx.clone();
             let request = KindRequest {
                 id: 1,
                 kind: entry.id,
@@ -4668,7 +4679,8 @@ mod tests {
             begin_kind(&session, request);
             assert_eq!(session.relist.receiver_count(), 1, "{}", entry.title);
         }
-        let session = session();
+        let mut session = session();
+        session.tx = tx;
         let request = ReportRequest {
             id: 1,
             namespace: None,

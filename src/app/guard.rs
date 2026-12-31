@@ -74,6 +74,7 @@ pub fn connect_ops(app: &mut App, cluster: &Cluster) {
         let client = cluster.watch_client.clone();
         let ops = Ops::new(cluster.context.clone(), client, AuditLog::new(path));
         let ops = ops.with_off_current(cluster.off_current);
+        let ops = ops.with_login(cluster.login.as_ref());
         Arc::new(ops.with_shells(cluster.shell_client.clone()))
     });
 }

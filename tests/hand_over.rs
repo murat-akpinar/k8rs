@@ -780,6 +780,57 @@ fn a_server_that_begins_to_refuse_ends_the_watches_of_overview() {
     ends_in_the_notice_and_waits_for_r("overview", &[]);
 }
 
+// Its watches stay open, so only what the drain asks can close the gate of the login program.
+#[test]
+fn a_drain_that_is_refused_while_it_waits_does_not_run_the_program_again_and_again() {
+    let refuses = Arc::new(AtomicBool::new(false));
+    let server = draining_cluster(refuses.clone());
+    let login = Login::on(&server, "drain", OLD_TOKEN, TOKEN);
+    let mut screen = login.open(&[]);
+    screen.until("connected");
+    screen.press("2");
+    screen.until("drain");
+    screen.press("i");
+    screen.until("Dry-run passed");
+    screen.press("worker-2\r");
+    screen.until("stopping");
+    refuses.store(true, Relaxed);
+    // It asks after 1 s, and then after 2, 4 and 8 s more.
+    thread::sleep(Duration::from_secs(2));
+    let runs = login.runs("first").len();
+    thread::sleep(Duration::from_millis(5500));
+    assert_eq!(
+        login.runs("first").len(),
+        runs,
+        "each poll runs the program"
+    );
+}
+
+// The files that let the login program run.
+fn open_gates(login: &Login) -> Vec<std::path::PathBuf> {
+    let all = std::fs::read_dir(&login.dir).expect("the directory");
+    let gates = all.flatten().map(|entry| entry.path().join("open"));
+    gates.filter(|file| file.exists()).collect()
+}
+
+// Both read the object before the check that opens the gate for other writes.
+#[test]
+fn scale_and_edit_let_the_program_run_again() {
+    for key in ["s", "m"] {
+        let login = Login::on(&small_cluster(), &format!("key-{key}"), OLD_TOKEN, TOKEN);
+        let mut screen = login.open(&[("KUBE_EDITOR", ""), ("EDITOR", "true")]);
+        screen.until("connected");
+        screen.press("6");
+        screen.until("All 2 pods");
+        let runs = login.settled_runs("first");
+        for file in open_gates(&login) {
+            std::fs::remove_file(file).expect("a closed gate");
+        }
+        screen.press(key);
+        assert!(login.settled_runs("first") > runs, "{key} runs nothing");
+    }
+}
+
 #[test]
 fn a_server_that_begins_to_refuse_ends_the_list_of_resources() {
     ends_in_the_notice_and_waits_for_r("list", &["6"]);
@@ -997,7 +1048,7 @@ fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
     let (none, all) = (list(""), list(WEB));
     let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
     let address = server.local_addr().expect("its address");
-    let answer = move |path: &str| match path {
+    let body_of = move |path: &str| match path {
         "/version" => VERSION.to_owned(),
         "/apis/apps/v1/deployments" => all.clone(),
         "/apis/apps/v1/namespaces/lab/deployments/web" => WEB.to_owned(),
@@ -1027,18 +1078,74 @@ fn small_cluster_until(refuses: Arc<AtomicBool>) -> String {
                 hold(stream, until);
                 continue;
             }
-            let mut body = answer(path);
+            let mut body = body_of(path);
             if request.starts_with("PUT") {
                 body = sent_body(&mut stream, request);
             }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            answer(&mut stream, &body);
         }
     });
     format!("http://{address}")
+}
+
+// An API server with one node and one pod on it, which stays although its eviction is accepted.
+// While `refuses` is set, every request but a watch gets a 401; the watches stay silent.
+fn draining_cluster(refuses: Arc<AtomicBool>) -> String {
+    const NODE: &str = r#"{"apiVersion":"v1","kind":"Node","metadata":{"name":"worker-2","uid":"u-n"},"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}"#;
+    const POD: &str = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"namespace":"lab","name":"web-1","uid":"u-p","ownerReferences":[{"apiVersion":"apps/v1","kind":"StatefulSet","name":"web","uid":"u-w","controller":true}]},"spec":{"nodeName":"worker-2","containers":[]},"status":{"phase":"Running"}}"#;
+    let list = |items: &str| {
+        format!(
+            r#"{{"apiVersion":"v1","kind":"List","metadata":{{"resourceVersion":"1"}},"items":[{items}]}}"#
+        )
+    };
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = server.local_addr().expect("its address");
+    thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            let target = request.split(' ').nth(1).unwrap_or_default();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            if query.contains("watch=true") {
+                hold(stream, Arc::default());
+                continue;
+            }
+            if refuses.load(Relaxed) {
+                let _ = stream.write_all(REFUSED);
+                continue;
+            }
+            let body = match path {
+                "/version" => VERSION.to_owned(),
+                "/api/v1/nodes" => list(NODE),
+                "/api/v1/nodes/worker-2" => NODE.to_owned(),
+                "/api/v1/pods" => list(POD),
+                "/api/v1/namespaces/lab/pods/web-1" => POD.to_owned(),
+                "/api/v1/namespaces/lab/pods/web-1/eviction" => {
+                    r#"{"kind":"Status","apiVersion":"v1","status":"Success","code":201}"#
+                        .to_owned()
+                }
+                "/api/v1/namespaces/kube-system" => {
+                    r#"{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"kube-system"}}"#
+                        .to_owned()
+                }
+                _ => list(""),
+            };
+            if !request.starts_with("GET") {
+                sent_body(&mut stream, request);
+            }
+            answer(&mut stream, &body);
+        }
+    });
+    format!("http://{address}")
+}
+
+fn answer(stream: &mut std::net::TcpStream, body: &str) {
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
 }
 
 // k8rs on the small cluster, with a scratch `EDITOR` that does what `script` says; `$1` is the file.

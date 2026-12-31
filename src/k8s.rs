@@ -68,7 +68,7 @@ pub use events::{
     trim_events, trim_events_keeping,
 };
 pub use failure::Loaded as KindLoaded;
-pub use failure::{ApiFailure, Failure, loaded_failure};
+pub use failure::{ApiFailure, Failure, classify, loaded_failure};
 pub(crate) use gateway::{
     Condition, Health as ConditionHealth, MAX_LISTENERS, addresses, conditions, hostnames, items,
     listener_text, parameters, parents, target_text, target_weight, text_at,

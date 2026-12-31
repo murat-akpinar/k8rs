@@ -85,10 +85,10 @@ use forward::{forward_key, stop_key};
 use guard::prompt_key;
 pub use guard::{
     Ask, MarkRequest, NamePrompt, apply_mark_change, apply_marks, connect_ops, is_protected,
-    offers_writes, ops_for,
+    offers_writes, ops_for, write_ops,
 };
 #[cfg(test)]
-pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops, write_ops};
+pub use guard::{give_ops, give_ops_at, give_ops_with, give_ops_with_log, has_ops};
 use jump::jump_key;
 pub use jump::{Jump, places};
 use login::login_again;

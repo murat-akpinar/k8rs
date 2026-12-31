@@ -282,8 +282,15 @@ fn ends_well(child: &mut Child, goes_on: impl Fn() -> bool) -> bool {
 // --- END FEATURE: login-program ---
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    // An open one, and the file that is there while it is open.
+    pub fn open_gate() -> (Arc<Gate>, PathBuf) {
+        let gate = Gate::new(false).unwrap();
+        let file = gate.0.join(OPEN);
+        (Arc::new(gate), file)
+    }
 
     fn exec_user() -> AuthInfo {
         let exec = ExecConfig {

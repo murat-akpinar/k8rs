@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -38,9 +38,10 @@ use crate::evict::{Halt, Plan, unless_quit};
 use crate::follow::rollout;
 use crate::forward::{Forward, Trouble, Tunnel};
 use crate::k8s::{
-    API_TIMEOUT, ApiFailure, ContextId, Failure, PAGE_SIZE, ShellCommand, bounded, cordoned,
-    cut_text, named_command, slim, slim_pdb, within,
+    API_TIMEOUT, ApiFailure, ContextId, Failure, PAGE_SIZE, ShellCommand, bounded, classify,
+    cordoned, cut_text, named_command, slim, slim_pdb, within,
 };
+use crate::login::Gate;
 use crate::owner::{
     Owner, PodOwner, REPLICA_SET, REPLICA_SET_GONE, REPLICA_SETS, ReplicaSets, not_allowed_or,
     owner_of, read_owner, read_version, read_versions,
@@ -655,6 +656,8 @@ pub struct Ops {
     off_current: bool,
     client: Client,
     shells: Client,
+    // Of a user with a login program; the session keeps it.
+    login: Weak<Gate>,
     audit: AuditLog,
 }
 
@@ -715,6 +718,7 @@ impl Ops {
             off_current: false,
             shells: client.clone(),
             client,
+            login: Weak::new(),
             audit,
         }
     }
@@ -736,6 +740,52 @@ impl Ops {
             shells: client,
             ..self
         }
+    }
+
+    pub fn with_login(self, login: Option<&Arc<Gate>>) -> Self {
+        Self {
+            login: login.map(Arc::downgrade).unwrap_or_default(),
+            ..self
+        }
+    }
+
+    // Of every call that can tell a refused login: then the next poll of a drain or connection of a
+    // forward does not run the login program again; only a key opens the gate. Not of the connection
+    // to a pod: its 401 may be one of the kubelet, and a forward reads the pod after it. It takes
+    // the answer and not the call: futures around the calls made a drain overflow the stack.
+    fn heard<T>(&self, answer: kube::Result<T>) -> kube::Result<T> {
+        let no_login = |err| {
+            matches!(
+                classify(err),
+                ApiFailure::LoginExpired | ApiFailure::LoginNeeded
+            )
+        };
+        if answer.as_ref().is_err_and(no_login)
+            && let Some(gate) = self.login.upgrade()
+        {
+            tokio::task::block_in_place(|| gate.close());
+        }
+        answer
+    }
+
+    // Of the open object, as JSON: a typed one would lose the fields this k8rs does not know.
+    pub async fn current_object(&self, target: &Target) -> Result<DynamicObject, String> {
+        let chosen = target.object();
+        self.read(api(&self.client, &chosen), &chosen).await
+    }
+
+    // The number a scale starts from.
+    pub async fn current_pods(&self, target: &Target) -> Result<i32, String> {
+        let object = self.current_object(target).await?;
+        Ok(i32::try_from(pods(&object.data)).unwrap_or(i32::MAX))
+    }
+
+    async fn read<K>(&self, api: Api<K>, chosen: &ObjectRef<'_>) -> Result<K, String>
+    where
+        K: Resource + Clone + DeserializeOwned + std::fmt::Debug,
+    {
+        let read = within(API_TIMEOUT, api.get(chosen.name)).await;
+        chosen_one(self.heard(read), chosen)
     }
 
     // The dry-run, after a read that says what the change will do or why it would be pointless.
@@ -780,7 +830,7 @@ impl Ops {
         tokio::task::block_in_place(|| self.audit.check())?;
         let refused = |message| ("refused", message);
         let tried = match now.map_err(refused) {
-            Ok((now, body)) => match self.replace(op, Some(&body), true).await {
+            Ok((now, body)) => match self.heard(self.replace(op, Some(&body), true).await) {
                 Ok(made) => compare(op, &now, &made).map_err(refused),
                 Err(err) => Err(("dry-run", verdict(op, Err(err)).message)),
             },
@@ -812,7 +862,7 @@ impl Ops {
     // status changes all the time, most of all while something is broken, so only the settings count.
     async fn start_of_edit(&self, op: &Op) -> Result<(Value, Value), String> {
         let chosen = op.object();
-        let now: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+        let now: DynamicObject = self.read(api(&self.client, &chosen), &chosen).await?;
         let version = now.metadata.resource_version.clone().unwrap_or_default();
         let now = to_value(&now).map_err(|err| err.to_string())?;
         let Op::Replace { from, object, .. } = op else {
@@ -897,13 +947,15 @@ impl Ops {
     async fn consequence(&self, op: &Op) -> Result<Told, String> {
         let chosen = op.object();
         let data = async || {
-            let object: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+            let object: DynamicObject = self.read(api(&self.client, &chosen), &chosen).await?;
             Ok::<Value, String>(object.data)
         };
         match op {
             Op::DeletePod { namespace, .. } => self.deletion(namespace, &chosen).await,
             Op::Cordon { cordon, .. } => {
-                let node = read(Api::<Node>::all(self.client.clone()), &chosen).await?;
+                let node = self
+                    .read(Api::<Node>::all(self.client.clone()), &chosen)
+                    .await?;
                 cordoning(&chosen.label(), *cordon, cordoned(&node))
             }
             Op::Suspend { suspend, .. } => {
@@ -917,15 +969,15 @@ impl Ops {
             Op::Drain { .. } => self.draining(op).await,
             Op::Evict { pod, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), &pod.namespace);
-                evicting(&read(pods, &chosen).await?)
+                evicting(&self.read(pods, &chosen).await?)
             }
             Op::ApproveCsr { .. } => {
                 let requests = Api::<CertificateSigningRequest>::all(self.client.clone());
-                approving(&read(requests, &chosen).await?)
+                approving(&self.read(requests, &chosen).await?)
             }
             Op::Exec { namespace, .. } | Op::PortForward { namespace, .. } => {
                 let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
-                read(pods, &chosen).await?;
+                self.read(pods, &chosen).await?;
                 Ok(Told::default())
             }
             Op::RolloutRestart { target, .. } => consequence(target, &data().await?).map(Told::of),
@@ -945,7 +997,7 @@ impl Ops {
 
     // One that is being deleted starts no Jobs any more.
     async fn cronjob(&self, chosen: &ObjectRef<'_>) -> Result<DynamicObject, String> {
-        let cronjob: DynamicObject = read(api(&self.client, chosen), chosen).await?;
+        let cronjob: DynamicObject = self.read(api(&self.client, chosen), chosen).await?;
         match cronjob.metadata.deletion_timestamp {
             Some(_) => Err(format!("{} is already being deleted.", chosen.label())),
             None => Ok(cronjob),
@@ -954,7 +1006,7 @@ impl Ops {
 
     async fn deletion(&self, namespace: &str, chosen: &ObjectRef<'_>) -> Result<Told, String> {
         let pods = Api::<Pod>::namespaced(self.client.clone(), namespace);
-        let pod = read(pods, chosen).await?;
+        let pod = self.read(pods, chosen).await?;
         let owner = match owner_of(&pod) {
             PodOwner::Known(owner) => owner,
             PodOwner::Behind(rs) => match read_owner(&self.client, &rs).await {
@@ -977,13 +1029,17 @@ impl Ops {
 
     async fn going_back(&self, target: &Target, pod: Option<&FailingPod>) -> Result<Told, String> {
         let (chosen, name) = (target.object(), target.label());
-        let deploy: DynamicObject = read(api(&self.client, &chosen), &chosen).await?;
+        let deploy: DynamicObject = self.read(api(&self.client, &chosen), &chosen).await?;
         ready(&name, &deploy)?;
         let all = read_versions(&self.client, &target.namespace).await;
-        let all = all.map_err(|err| unlisted(&chosen, "list", err))?;
+        let all = self
+            .heard(all)
+            .map_err(|err| unlisted(&chosen, "list", err))?;
         let version = choose(target, &deploy, &all, pod)?;
         let rs = read_version(&self.client, &target.namespace, version).await;
-        let rs = rs.map_err(|err| unlisted(&chosen, "get", err))?;
+        let rs = self
+            .heard(rs)
+            .map_err(|err| unlisted(&chosen, "get", err))?;
         // Renumbered or made anew since the list.
         if rs.metadata.uid.as_ref() != Some(&version.uid)
             || revision(&rs.metadata) != Some(version.revision)
@@ -1004,7 +1060,7 @@ impl Ops {
 
     async fn try_out(&self, op: &Op, undo: Option<&Value>) -> Result<Verdict> {
         tokio::task::block_in_place(|| self.audit.check())?;
-        let verdict = verdict(op, self.send(op, undo, true).await.map(drop));
+        let verdict = verdict(op, self.heard(self.send(op, undo, true).await).map(drop));
         self.record(op, &format!("dry-run: {}", verdict.message))?;
         Ok(verdict)
     }
@@ -1039,7 +1095,7 @@ impl Ops {
                 (Outcome::refused(message), line)
             }
             None => {
-                let outcome = outcome(op, self.send(op, undo, false).await);
+                let outcome = outcome(op, self.heard(self.send(op, undo, false).await));
                 let line = outcome.message.clone();
                 (outcome, line)
             }
@@ -1209,10 +1265,11 @@ impl Ops {
         let budgets = Api::<PodDisruptionBudget>::all(self.client.clone());
         let here = ListParams::default().fields(&format!("spec.nodeName={}", chosen.name));
         let (node, pods, budgets) = tokio::join!(
-            read(node, &chosen),
+            self.read(node, &chosen),
             list(pods, here, slim, API_TIMEOUT),
             list(budgets, ListParams::default(), slim_pdb, API_TIMEOUT),
         );
+        let (pods, budgets) = (self.heard(pods), self.heard(budgets));
         let node = node?;
         let pods = pods.map_err(|err| unlisted(&chosen, "list", err))?;
         let (mut budgets, unread) = match budgets {
@@ -1240,7 +1297,10 @@ impl Ops {
         let object = op.object();
         let read = api(&self.client, &object);
         let read = within(limit, read.get_metadata_opt(object.name)).await;
-        match read.map_err(|err| Astray::Unread(unread(&object, err)))? {
+        match self
+            .heard(read)
+            .map_err(|err| Astray::Unread(unread(&object, err)))?
+        {
             None => Err(Astray::Gone(gone(&object))),
             Some(now) if now.metadata.uid.as_deref() != Some(object.uid) => {
                 Err(Astray::Gone(made_anew(&object)))
@@ -1257,7 +1317,7 @@ impl Ops {
         let stays = |meta: &ObjectMeta| {
             meta.uid.as_deref() == Some(object.uid) && meta.deletion_timestamp.is_none()
         };
-        !matches!(read, Ok(Some(now)) if stays(&now.metadata))
+        !matches!(self.heard(read), Ok(Some(now)) if stays(&now.metadata))
     }
 
     // How a drain, or a shell, ended.
@@ -1669,11 +1729,7 @@ pub fn api(client: &Client, object: &ObjectRef) -> Api<DynamicObject> {
 }
 
 // The object, if it is still the one that was chosen.
-async fn read<K>(api: Api<K>, chosen: &ObjectRef<'_>) -> Result<K, String>
-where
-    K: Resource + Clone + DeserializeOwned + std::fmt::Debug,
-{
-    let read = within(API_TIMEOUT, api.get(chosen.name)).await;
+fn chosen_one<K: Resource>(read: kube::Result<K>, chosen: &ObjectRef<'_>) -> Result<K, String> {
     let object = read.map_err(|err| unread(chosen, err))?;
     if object.meta().uid.as_deref() != Some(chosen.uid) {
         return Err(made_anew(chosen));
@@ -1704,18 +1760,6 @@ where
         }
     };
     within(limit, read).await
-}
-
-// Of the open object, as JSON: a typed one would lose the fields this k8rs does not know.
-pub async fn current_object(client: &Client, target: &Target) -> Result<DynamicObject, String> {
-    let chosen = target.object();
-    read(api(client, &chosen), &chosen).await
-}
-
-// The number a scale starts from.
-pub async fn current_pods(client: &Client, target: &Target) -> Result<i32, String> {
-    let object = current_object(client, target).await?;
-    Ok(i32::try_from(pods(&object.data)).unwrap_or(i32::MAX))
 }
 
 fn made_anew(object: &ObjectRef) -> String {
@@ -2626,6 +2670,140 @@ pub mod tests {
         let lines = outcomes(&path);
         clean(&path);
         (outcome.message, lines, requests.try_iter().collect())
+    }
+
+    const NO_LOGIN: (u16, &str) = (
+        401,
+        r#"{"kind":"Status","status":"Failure","reason":"Unauthorized","message":"Unauthorized","code":401}"#,
+    );
+
+    // As a cluster in which every object is there, except that `refused` gets `answer`.
+    fn answer_but(
+        refused: &str,
+        answer: (u16, &'static str),
+        request: &str,
+    ) -> (u16, &'static str) {
+        match request {
+            _ if request.contains(refused) => answer,
+            _ if request.contains("/nodes/") => {
+                (200, r#"{"metadata":{"name":"worker-2","uid":"u-n"}}"#)
+            }
+            _ if request.contains("/pods/web-1") => THE_POD,
+            _ if request.contains("/pods?") || request.contains("/poddisruptionbudgets?") => {
+                (200, r#"{"metadata":{},"items":[]}"#)
+            }
+            _ => versions(request),
+        }
+    }
+
+    // Whether the login program may still run after `ask`.
+    fn stays_open(
+        refused: &'static str,
+        answer: (u16, &'static str),
+        ask: impl AsyncFnOnce(&Ops),
+    ) -> bool {
+        let runtime = Runtime::new().unwrap();
+        let (url, requests) = stub_with(move |request| answer_but(refused, answer, request));
+        let (gate, open) = crate::login::tests::open_gate();
+        let name: String = refused
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let path = scratch(&format!("gate-{name}-{}", answer.0));
+        let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone()))).with_login(Some(&gate));
+        runtime.block_on(ask(&ops));
+        // A read alone writes no line.
+        if path.exists() {
+            clean(&path);
+        }
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert!(
+            asked.iter().any(|r| r.contains(refused)),
+            "{refused}: {asked:?}"
+        );
+        open.exists()
+    }
+
+    #[test]
+    fn a_refused_login_closes_the_gate_wherever_it_is_met() {
+        let restart = || Op::restart(op().workload().unwrap().clone());
+        let check = async |ops: &Ops, op: Op| drop(ops.check(&op).await);
+        for refused in ["GET ", "PATCH "] {
+            let open = stays_open(refused, NO_LOGIN, async |ops| check(ops, restart()).await);
+            assert!(!open, "restart, {refused}");
+        }
+        let number = async |ops: &Ops| drop(ops.current_pods(op().workload().unwrap()).await);
+        assert!(!stays_open("GET ", NO_LOGIN, number), "number of a scale");
+        for refused in ["/replicasets?", "/replicasets/web-1"] {
+            let open = stays_open(refused, NO_LOGIN, async |ops| check(ops, undo(None)).await);
+            assert!(!open, "undo, {refused}");
+        }
+        for refused in ["/nodes/", "/pods?", "/poddisruptionbudgets?"] {
+            let open = stays_open(refused, NO_LOGIN, async |ops| {
+                drop(ops.plan(&drain()).await)
+            });
+            assert!(!open, "drain, {refused}");
+        }
+        let read = "GET /api/v1/namespaces/lab/pods/web-1 ";
+        for (name, open) in [
+            (
+                "gone",
+                stays_open(read, NO_LOGIN, async |ops| {
+                    drop(ops.is_gone(&forward()).await)
+                }),
+            ),
+            (
+                "leaving",
+                stays_open(read, NO_LOGIN, async |ops| {
+                    assert!(ops.is_leaving(&exec()).await)
+                }),
+            ),
+            (
+                "tunnel",
+                stays_open(read, NO_LOGIN, async |ops| {
+                    drop(ops.tunnel(&forward()).await)
+                }),
+            ),
+        ] {
+            assert!(!open, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_write_and_the_try_of_an_edit_that_are_refused_for_the_login_close_the_gate() {
+        let runtime = Runtime::new().unwrap();
+        let (gate, open) = crate::login::tests::open_gate();
+        for (edit, says) in [(true, "PUT "), (false, "PATCH ")] {
+            gate.open().unwrap();
+            let (url, requests) = edit_stub((200, EDITED), NO_LOGIN);
+            let path = scratch("login-write");
+            let ops = ops(&runtime, &url, AuditLog::new(Some(path.clone())));
+            let ops = ops.with_login(Some(&gate));
+            if edit {
+                let checked = runtime.block_on(ops.check(&edit_of(EDITED_TO_3))).unwrap();
+                assert!(!checked.verdict.allowed);
+            } else {
+                assert!(!runtime.block_on(ops.apply(&op())).unwrap().ok);
+            }
+            assert!(requests.try_iter().any(|r| r.starts_with(says)));
+            assert!(!open.exists(), "{says}");
+            clean(&path);
+        }
+    }
+
+    #[test]
+    fn the_gate_stays_open_when_the_login_was_not_refused() {
+        const NO_RIGHT: (u16, &str) = (
+            403,
+            r#"{"kind":"Status","status":"Failure","reason":"Forbidden","message":"no","code":403}"#,
+        );
+        let gone = async |ops: &Ops| drop(ops.is_gone(&forward()).await);
+        for answer in [NO_RIGHT, NO_NODE, NO_POD, THE_POD] {
+            assert!(stays_open("/pods/web-1", answer, gone), "{answer:?}");
+        }
+        // The kubelet may refuse the API server, which took the login.
+        let tunnel = async |ops: &Ops| drop(ops.tunnel(&forward()).await);
+        assert!(stays_open("/portforward?", NO_LOGIN, tunnel));
     }
 
     const NO_NODE: (u16, &str) = (
@@ -3593,11 +3771,8 @@ pub mod tests {
             ),
         ] {
             let (url, requests) = stub(200, body);
-            let config = kube::Config::new(url.parse().unwrap());
-            let read = runtime.block_on(async {
-                let client = Client::try_from(config).unwrap();
-                current_pods(&client, op().workload().unwrap()).await
-            });
+            let ops = ops(&runtime, &url, AuditLog::new(None));
+            let read = runtime.block_on(ops.current_pods(op().workload().unwrap()));
             assert_eq!(read, says.map_err(str::to_owned));
             let request = requests.recv().unwrap();
             assert!(request.starts_with("GET /apis/apps/v1/namespaces/lab/deployments/web"));

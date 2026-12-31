@@ -4803,15 +4803,19 @@ Order of the open boxes (main session, 2026-12-31): the added files first, becau
     - `r` after a refusal is a whole switch to the same context, also when the server begins to refuse later: an open view, the port-forwards, a drain and unlocked writes end. This changes what the box above did for `r` after a refusal; after a login that only ran out it stays. The other way was built first and taken back after the security review: with the data kept, the kubeconfig may mean another cluster or user by then, and answers of the old connection count against the new one
     - The try every 30 s without a login program goes on with the old token, because the kubeconfig may name a program by then and only a key may run one (security review). The other way: a changed token is used without `r`
 
-- [ ] A 401 of a write, a drain or a port-forward closes the gate of the login program
+- [x] A 401 of a write, a drain or a port-forward closes the gate of the login program
   - Why: only a watch or a log closes it (`take_msg`, `src/main.rs`). A write check opens it (`open_for_check`), and when the server refuses the check it stays open: then each connection to an open port-forward runs the program up to twice (`carry`, `src/forward.rs`), and a drain that waits for a pod asks about 17 times (`Run::wait`, `src/evict.rs`). Older than the box of the watches; found by its security review, read and not tried
   - Uses: `Gate::close` (`src/login.rs`), `Ops` (`src/ops.rs`), `Failure::waits_for_login`
   - Produces: with a login program, a 401 that `Ops` gets closes the gate, in one place for check, send, tunnel and drain; the next write key opens it as today
   - Acceptance: a failing test first: after a refused check, connections to an open forward and the polls of a drain do not grow the runs of the program; without a login program nothing changes
   - security-reviewer
+  - Decided by recommendation, user to review:
+    - The gate closes without the notice on screen, as decision 020 has it; the notice comes with the next failure of a watch. The other way: the notice at once, also for a single 401 while the watches are fine (code review)
+    - An answer that was on its way when a key opened the gate may close it again, and the key has to be pressed once more. The other way: a number for each opening of the gate, for a moment as long as one request (both reviews)
+  - Also: `s` and `m` open the gate too, because they read the object before the check (`open_for_key`, both reviews). The 401 of the connection to a pod does not count, as it may be one of the kubelet; a forward reads the pod after it
 
 - [ ] A watch behind a login program that fails in another way does not run it without an end
-  - Why: a 401 whose body has no `code` (some proxies) is `Other`, and a 5xx or a server that is gone while the login is over makes kube ask for the login before it connects; both go on with a wait of up to 30 s for each of 5 to 11 watches. For the first load this was dropped as one run in 30 s; for the watches it is more. Older than the box of the watches; found by its security review, read and not tried
+  - Why: a 401 whose body has no `code` (some proxies) is `Other`, and a 5xx or a server that is gone while the login is over makes kube ask for the login before it connects; both go on with a wait of up to 30 s for each of 5 to 11 watches. An open port-forward and a drain that waits have the same, and also when the program takes longer than the 10 s of a call: kube drops the login it gives, and the next connection or poll runs it again (security review of the box above, read and not tried). For the first load this was dropped as one run in 30 s; for the watches it is more. Older than the box of the watches; found by its security review, read and not tried
   - Uses: `step`, `watch_with_relist` (`src/k8s/watch.rs`), `forward` (`src/main.rs`), `ApiFailure`
   - Produces: with a login program the runs of failing watches have an end. To decide first: stop after a few failures in a row and wait for `r` (recommended), or leave it and say so here
   - Acceptance: try it live first and count the runs; then a failing test with a server that answers 503 and one that answers 401 without a `code`; without a login program the watches go on as today
