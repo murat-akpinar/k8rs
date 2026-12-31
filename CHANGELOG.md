@@ -465,6 +465,7 @@
 - Keep the check of linear time from failing on a busy machine
 - Keep the tests with a time limit from failing on a busy computer
 - Check every tab for users with different rights
+- Check that no normal state has a red mark
 
 ## 0.1.0 — 2026-12-13
 

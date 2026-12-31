@@ -1320,6 +1320,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     mod limited_rights;
+    mod normal_states;
 
     fn screen(width: u16, height: u16, app: &App) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();

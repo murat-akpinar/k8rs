@@ -5098,7 +5098,7 @@ For both helper boxes:
   - Acceptance: `docs/MAP.md` → Shared helpers has `every_view` and the users, with the line "a new tab, report or list gets its row in the table"; a record in `docs/test/` has the red and the green message for each fault, and its row in `docs/test/README.md`
   - Commit title: `test: check every tab for users with different rights`
 
-- [ ] A normal state has no red mark anywhere
+- [x] A normal state has no red mark anywhere
   - Why: 92091f9, 1498483, f366e3c, 7e18997 and 503e0b7. The healthy tests stand apart (`src/rules.rs`, `src/waste.rs`, `src/describe/tests.rs`) and none knows the objects of the others
   - Uses: `every_view` of the box above, `feed_describe` (`src/ui.rs`), `slim` and the other `slim_*`, `row_of`, `gateway_row`, `refresh_problems`, `refresh_reports`, and the captured objects in `tests/fixtures/`
   - Produces: `src/ui/tests/normal_states.rs` with `normal(kind: KindId) -> Vec<(TableRow, Option<Object>)>`, a `match` without `_`, so a new kind does not compile until it has a normal object; beside it the pods, nodes, events and report lists of the same cluster. Objects go through the converters that the watches use, with one fixed `now`
