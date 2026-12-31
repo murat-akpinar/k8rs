@@ -868,10 +868,11 @@ fn popup_block<'a>(name: impl Into<Cow<'a, str>>, keys: &'a str, t: &Theme) -> B
     view_block(name, keys, t).style(t.popup)
 }
 
-// A detail popup's text; `cut` are the rows it gives up first when it is too high.
+// A detail popup's text; `cut` are the rows it gives up first when it is too high (`fit_popup`).
 struct PopupText {
     top: Vec<Line<'static>>,
     cut: Vec<Line<'static>>,
+    place: Vec<Line<'static>>,
     end: Vec<Line<'static>>,
 }
 
@@ -923,25 +924,37 @@ fn popup_chrome(app: &App) -> u16 {
     POPUP_BORDERS + u16::try_from(keys + rule).unwrap_or(u16::MAX)
 }
 
-// The text in `room` rows: blank lines go first (always when not `roomy`), then `cut`, then the
-// last rows of `top`; a `…` row says where. `end` stays.
+// The rows of `top` that say what the popup is for: the status and the start of its meaning.
+const POPUP_HEAD: usize = 3;
+
+// The text in `room` rows: blank lines go first (always when not `roomy`), then `cut` and the
+// rows of `top` below its head, with one `…` row for both, then `place`, the `…` row and the
+// meaning. The status and `end` stay.
 fn fit_popup(text: PopupText, roomy: bool, room: usize) -> Vec<Line<'static>> {
-    let mut parts = [text.top, text.cut, text.end];
-    let total = |parts: &[Vec<Line>; 3]| parts.iter().map(Vec::len).sum::<usize>();
-    if !roomy || total(&parts) > room {
+    let mut parts = [text.top, text.cut, text.place, text.end];
+    if !roomy || parts.iter().map(Vec::len).sum::<usize>() > room {
         parts
             .iter_mut()
             .for_each(|p| p.retain(|line| line.width() > 0));
     }
-    for i in [1, 0] {
-        let over = total(&parts).saturating_sub(room);
-        let part = &mut parts[i];
-        if over > 0 && !part.is_empty() {
-            part.truncate(part.len().saturating_sub(over + 1));
-            part.push(Line::raw("    …"));
-        }
+    let [mut head, cut, mut place, end] = parts;
+    let mut middle = head.split_off(POPUP_HEAD.min(head.len()));
+    middle.extend(cut);
+    let mut over = (head.len() + middle.len() + place.len() + end.len()).saturating_sub(room);
+    if over > 0 && !middle.is_empty() {
+        let kept = middle.len().saturating_sub(over + 1);
+        over = (over + kept + 1).saturating_sub(middle.len());
+        middle.truncate(kept);
+        middle.push(Line::raw("    …"));
     }
-    parts.into_iter().flatten().take(room).collect()
+    for part in [&mut place, &mut middle] {
+        let gone = over.min(part.len());
+        part.drain(..gone);
+        over -= gone;
+    }
+    head.truncate(head.len().saturating_sub(over).max(1));
+    let rows = [head, middle, place, end].into_iter().flatten();
+    rows.take(room).collect()
 }
 
 fn draw_popup(frame: &mut Frame, area: Rect, title: String, lines: Vec<Line<'static>>, app: &App) {
@@ -4509,15 +4522,63 @@ mod tests {
             let text = PopupText {
                 top: part("t", top),
                 cut: part("c", cut),
+                place: part("p", 1),
                 end: part("e", 2),
             };
             let lines = fit_popup(text, true, room);
             lines.iter().map(|l| l.to_string().trim().into()).collect()
         };
-        assert_eq!(fit(2, 2, 6), ["t0", "t1", "c0", "c1", "e0", "e1"]);
-        assert_eq!(fit(2, 3, 6), ["t0", "t1", "c0", "…", "e0", "e1"]);
-        assert_eq!(fit(5, 3, 6), ["t0", "t1", "…", "…", "e0", "e1"]);
-        assert_eq!(fit(5, 0, 5), ["t0", "t1", "…", "e0", "e1"]);
+        assert_eq!(fit(2, 2, 7), ["t0", "t1", "c0", "c1", "p0", "e0", "e1"]);
+        assert_eq!(fit(2, 3, 7), ["t0", "t1", "c0", "…", "p0", "e0", "e1"]);
+        assert_eq!(
+            fit(5, 3, 8),
+            ["t0", "t1", "t2", "t3", "…", "p0", "e0", "e1"]
+        );
+        assert_eq!(fit(5, 3, 7), ["t0", "t1", "t2", "…", "p0", "e0", "e1"]);
+        assert_eq!(fit(5, 3, 6), ["t0", "t1", "t2", "…", "e0", "e1"]);
+        assert_eq!(fit(5, 3, 5), ["t0", "t1", "t2", "e0", "e1"]);
+        assert_eq!(fit(5, 3, 4), ["t0", "t1", "e0", "e1"]);
+        assert_eq!(fit(1, 3, 3), ["t0", "e0", "e1"]);
+    }
+
+    #[test]
+    fn the_popup_of_a_problem_keeps_its_status_and_meaning_under_three_notes() {
+        let denied = Failure {
+            kind: ApiFailure::Denied,
+            text: "forbidden".into(),
+        };
+        let mut app = on_problems();
+        app.detail = true;
+        let without = screen(80, 24, &app);
+        app.events_error = Some(denied.clone());
+        app.jobs_error = Some(denied.clone());
+        app.hpas_error = Some(denied);
+        let rows = screen(80, 24, &app);
+        let all = rows.join("\n");
+        let at = rows
+            .iter()
+            .position(|r| r.contains("  Status      × error"));
+        let at = at.unwrap_or_else(|| panic!("{all}"));
+        assert!(rows[at + 1].contains("  What it means"), "{all}");
+        assert!(
+            rows[at + 2].contains("    It crashed (exit code 1)"),
+            "{all}"
+        );
+        for kept in [
+            "Next step",
+            "$ kubectl logs api -n demo --previous",
+            "l logs",
+        ] {
+            assert!(all.contains(kept), "{kept}: {all}");
+        }
+        assert!(rows[4].contains("Note  Events are denied"), "{all}");
+        // Without notes the first row of the table stays above it.
+        assert!(without[4].contains("demo/api"), "{}", without.join("\n"));
+        assert!(
+            without[5].contains("─ Problem · demo/api"),
+            "{}",
+            without.join("\n")
+        );
     }
 
     #[test]

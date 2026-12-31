@@ -242,6 +242,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
     let block = titled_block(title(findings, area.width >= WIDE), t);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let whole = inner;
     let inner = draw_notes(frame, inner, &notes(app), 1, t);
     if !shown {
         return draw_message(frame, inner, &message(app), t);
@@ -256,7 +257,7 @@ pub(super) fn draw_problems(frame: &mut Frame, area: Rect, app: &App) {
         draw_scrollbar(frame, area, app.selected, findings.len(), t);
     }
     if let Some(f) = app.detail.then(|| findings.get(app.selected)).flatten() {
-        draw_detail(frame, inner, app, f);
+        draw_detail(frame, whole, inner.y, app, f);
     }
 }
 
@@ -365,16 +366,16 @@ fn detail_text(
         top.push(plain(format!("{DEEP}{l}"), t.text, width));
     }
     top.push(Line::default());
-    let (mut cut, mut end) = (Vec::new(), Vec::new());
+    let (mut cut, mut place, mut end) = (Vec::new(), Vec::new(), Vec::new());
     if let Some((pod, owner)) = pod {
         cut = container_lines(pod, f, width, t);
         if wide {
-            let place = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
-            let value = Span::styled(fit_text(&place, room), t.text);
-            end.push(labelled("Where", value, t));
+            let node = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
+            let value = Span::styled(fit_text(&node, room), t.text);
+            place.push(labelled("Where", value, t));
         }
         let owner = Span::styled(fit_text(&owner, room), t.text);
-        end.extend([labelled("Owner", owner, t), Line::default()]);
+        place.extend([labelled("Owner", owner, t), Line::default()]);
     }
     end.push(Line::styled(format!("{INDENT}Next step to learn"), t.muted));
     for command in &f.commands {
@@ -386,10 +387,16 @@ fn detail_text(
         top.insert(0, Line::default());
         end.push(Line::default());
     }
-    PopupText { top, cut, end }
+    PopupText {
+        top,
+        cut,
+        place,
+        end,
+    }
 }
 
-fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
+// `table` is the row where the table begins, under the notes.
+fn draw_detail(frame: &mut Frame, inner: Rect, table: u16, app: &App, f: &Finding) {
     let t = &app.theme;
     let wide = inner.width + BORDERS >= WIDE;
     let width = usize::from(inner.width.saturating_sub(BORDERS));
@@ -401,13 +408,14 @@ fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, f: &Finding) {
         width.saturating_sub(usize::from(SIDE_PADDING)),
         t,
     );
-    // The first row stays visible above the popup, as in docs/screens.md.
+    // The first row stays visible above the popup, unless the notes leave too little room
+    // (docs/screens.md).
     let chrome = popup_chrome(app);
     let room = usize::from(inner.height.saturating_sub(1 + chrome));
     let lines = fit_popup(text, true, room);
     let rows = height(&lines) + chrome;
     let area = Rect {
-        y: inner.y + 1,
+        y: (table + 1).min(inner.bottom().saturating_sub(rows)),
         height: rows,
         ..inner
     };

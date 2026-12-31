@@ -313,6 +313,7 @@ fn draw_detail(frame: &mut Frame, inner: Rect, below: u16, node: &NodeRow, app: 
     let text = PopupText {
         top: detail_lines(node, wide, usize::from(width.saturating_sub(2)), &app.theme),
         cut: Vec::new(),
+        place: Vec::new(),
         end: Vec::new(),
     };
     let chrome = popup_chrome(app);

@@ -5024,7 +5024,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] A refused shell or port-forward names the missing right
   - Finding 7
   - Acceptance (live): a Role with only `get` on `pods/exec` and `pods/portforward`
-- [ ] The popup of a pod keeps its status at 80×24
+- [x] The popup of a pod keeps its status at 80×24
   - Finding 9
   - Acceptance (live): the limited user at 80×24, on Pods and on Problems
 - [ ] Describe gives no red mark to a normal state
@@ -5035,6 +5035,8 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
   - Acceptance (live): `lab/init-crash`
 - [ ] The login tests in `tests/hand_over.rs` do not fail on a busy computer
   - Also `a_budget_that_cannot_be_read_any_more_is_not_called_full` (`src/evict.rs`): its limit of 350 ms was missed once with both suites side by side; alone 0 of 25 runs failed
+  - Also `a_stop_ends_the_wait_for_a_budget_at_once` (`src/evict.rs`): the same limit, missed twice the same way
+  - Also `the_time_to_match_grows_with_the_line_only` (`src/app/search.rs`): 66 µs grew to 12 ms once, with a load of 19 on 12 cores (three virtual machines); one suite after the other all passed under the same load
   - Seen 2026-12-31: `an_interrupt_for_the_editor_does_not_end_a_login` takes 3.4 s of its 5 s (`LIMIT`) and failed once while clippy and the unit tests ran beside it; 53 of 53 runs of it alone or six at a time passed
   - Acceptance: the suite passes three times with the unit tests beside it; no test checks less than now
 

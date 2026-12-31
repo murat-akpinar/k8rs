@@ -1234,7 +1234,7 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
 
 ### Problem detail popup
 
-`Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. A Job finding has no Container or Where section: Status, What it means and the commands (`kubectl describe job <job> -n <ns>`, `kubectl logs job/<job> -n <ns>`). The sample is `lab/oom`. At 80 columns the "Where" line is dropped.
+`Enter` opens the full explanation: severity and status, what it means, the container that failed, where it runs, and the commands to learn more (every command comes from the finding). The popup covers the table's width because the rows are long. A Job finding has no Container or Where section: Status, What it means and the commands (`kubectl describe job <job> -n <ns>`, `kubectl logs job/<job> -n <ns>`). The sample is `lab/oom`. At 80 columns the "Where" line is dropped. The first row of the table stays visible above the popup; where the notes leave too little room for both, the popup covers that row and the notes, but never the first row of the body (2026-12-31).
 
 ```text
  ⬢ k8rs │ cluster https://127.0.0.1:34263  kubernetes v1.37.0                                   kind-k8rs   ● connected
@@ -6094,7 +6094,7 @@ The pod popup gets the owner and, under a rule, the keys that work on this pod. 
 
 - Under `--read-only` and on a name clash only `l`, `d` and `y` are listed.
 - The row that names the owner appears once the owner is known.
-- At 80×24 the blank lines go. When it is still too high, the container rows are cut first, then the end of "What it means", each with a `…` row in its place; the next step and the keys always stay.
+- At 80×24 the blank lines go. When it is still too high, the container rows are cut first, then the end of "What it means", with one `…` row in their place, then Where and Owner. Only when that is not enough (a notice above the tab) the `…` row and "What it means" go too. The status, the next step and the keys always stay (2026-12-31).
 
 A pod with an owner, 120×36:
 

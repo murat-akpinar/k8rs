@@ -394,18 +394,25 @@ fn detail_text(pod: &PodRow, why: &[String], owner: &str, width: usize, t: &Them
     let place = format!("node {}{GAP}pod IP {}", pod.node, pod.ip);
     let place = Span::styled(fit_text(&place, room), t.text);
     let (cmd, why) = next_step(pod);
-    let end = vec![
+    let place = vec![
         Line::default(),
         labelled("Where", place, t),
         labelled("Owner", Span::styled(fit_text(owner, room), t.text), t),
         Line::default(),
+    ];
+    let end = vec![
         Line::styled(format!("{INDENT}Next step to learn"), t.muted),
         plain(format!("{DEEP}$ {cmd}"), t.accent, width),
         plain(format!("{DEEP}{why}"), t.muted, width),
         Line::default(),
     ];
     let cut = container_lines(pod, width, t);
-    PopupText { top, cut, end }
+    PopupText {
+        top,
+        cut,
+        place,
+        end,
+    }
 }
 
 fn draw_detail(frame: &mut Frame, inner: Rect, app: &App, pod: &PodRow) {

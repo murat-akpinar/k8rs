@@ -408,6 +408,7 @@
 - Say why pods are refused, and nothing about a pod that is not there
 - Tell a user of one namespace no more than is true
 - Name the missing right of a refused shell or port-forward
+- Keep the status of a pod in its popup at 80×24
 
 ### Maintenance
 
