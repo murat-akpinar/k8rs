@@ -114,13 +114,32 @@ pub(super) fn condition_mark(kind: &str, status: &str, (good, bad): Known) -> ch
     }
 }
 
+// A state that somebody chose or that is a normal part of scaling, though its status alone looks bad.
+fn at_rest(kind: &str, status: &str, reason: Option<&str>) -> bool {
+    matches!(
+        (kind, status, reason.unwrap_or_default()),
+        (
+            "Progressing",
+            "Unknown",
+            "DeploymentPaused" | "DeploymentResumed"
+        ) | (
+            "ScalingLimited",
+            "True",
+            "TooFewReplicas" | "ScaleUpLimit" | "ScaleDownLimit"
+        ) | ("ScalingActive", "False", "ScalingDisabled")
+    )
+}
+
 fn conditions_section(conditions: Vec<Cond>, known: Known) -> Option<Section> {
     let width = conditions.iter().map(|c| c.0.chars().count()).max()?;
     let width = width.min(MAX_KEY_COLUMN);
     let rows = conditions
         .iter()
         .map(|(kind, status, reason, message)| {
-            let mark = condition_mark(kind, status, known);
+            let mark = match condition_mark(kind, status, known) {
+                '×' if at_rest(kind, status, reason.as_deref()) => '·',
+                mark => mark,
+            };
             let detail = match (mark, message.as_deref().filter(|m| !m.is_empty())) {
                 ('×' | '·', Some(m)) => m,
                 _ => reason.as_deref().unwrap_or_default(),
@@ -316,7 +335,7 @@ const JOB_CONDITIONS: Known = (
 );
 const DEPLOYMENT_CONDITIONS: Known = (&["Available", "Progressing"], &["ReplicaFailure"]);
 
-// `ScalingLimited`: the HPA is pinned at its minimum or maximum.
+// `ScalingLimited`: the HPA is pinned at its maximum; `at_rest` has the other reasons.
 const HPA_CONDITIONS: Known = (&["AbleToScale", "ScalingActive"], &["ScalingLimited"]);
 
 fn job_conditions(conditions: Option<Vec<JobCondition>>) -> Option<Section> {

@@ -409,6 +409,7 @@
 - Tell a user of one namespace no more than is true
 - Name the missing right of a refused shell or port-forward
 - Keep the status of a pod in its popup at 80×24
+- Give no red mark to a normal state in describe
 
 ### Maintenance
 

@@ -140,3 +140,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2026-12-31 | A refused login of a write, a drain or a port-forward stops the login program | [2026-12-31-login-gate.md](2026-12-31-login-gate.md) |
 | 2026-12-31 | A refused shell or port-forward names the missing right | [2026-12-31-missing-create.md](2026-12-31-missing-create.md) |
 | 2026-12-31 | The popup of a pod keeps its status at 80×24 | [2026-12-31-popup-status.md](2026-12-31-popup-status.md) |
+| 2026-12-31 | Describe gives no red mark to a normal state | [2026-12-31-normal-state.md](2026-12-31-normal-state.md) |

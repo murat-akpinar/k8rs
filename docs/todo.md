@@ -5027,8 +5027,9 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] The popup of a pod keeps its status at 80×24
   - Finding 9
   - Acceptance (live): the limited user at 80×24, on Pods and on Problems
-- [ ] Describe gives no red mark to a normal state
+- [x] Describe gives no red mark to a normal state
   - Finding 3: a paused Deployment, an HPA at its minimum
+  - Also seen on the way: a pod that completed, an HPA whose target is scaled to zero, an HPA that scales in steps
   - Acceptance: the paused Deployment live; the HPA by a test, the cluster has no metrics
 - [ ] A crash of an init container is told as one
   - Finding 4; the texts of the mockups in `docs/screens.md`

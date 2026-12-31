@@ -1699,3 +1699,71 @@ fn a_condition_that_is_not_known_is_neither_good_nor_bad() {
         from_value(json!([{"type": "Own", "status": "True"}])).unwrap();
     assert_eq!(first(&describe_pod(&pod, &[], now())), "· Own  True");
 }
+
+#[test]
+fn a_paused_deployment_has_no_bad_mark() {
+    let shown = |status: &str, reason: &str| {
+        let conditions = json!({"conditions": [{"type": "Progressing", "status": status,
+            "reason": reason, "message": "Deployment is paused"}]});
+        let obj = from_value(workload("Deployment", json!({"paused": true}), conditions)).unwrap();
+        flat(&rows(&describe_deployment(&obj, &[], now()), "Conditions")[0].1)
+    };
+    let paused = shown("Unknown", "DeploymentPaused");
+    assert_eq!(paused, "· Progressing  Unknown · Deployment is paused");
+    assert!(shown("Unknown", "DeploymentResumed").starts_with('·'));
+    assert!(shown("Unknown", "Other").starts_with('×'));
+    assert!(shown("False", "ProgressDeadlineExceeded").starts_with('×'));
+}
+
+#[test]
+fn an_hpa_at_rest_has_no_bad_mark() {
+    let shown = |kind: &str, status: &str, reason: &str| {
+        let hpa = from_value(json!({
+            "metadata": {"name": "web", "namespace": "lab"},
+            "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "web"}, "maxReplicas": 2},
+            "status": {"desiredReplicas": 1, "conditions": [
+                {"type": kind, "status": status, "reason": reason, "message": "as it is"}]}
+        }))
+        .unwrap();
+        flat(&rows(&describe_hpa(&hpa, &[], now()), "Conditions")[0].1)
+    };
+    let least = shown("ScalingLimited", "True", "TooFewReplicas");
+    assert_eq!(least, "· ScalingLimited  True · as it is");
+    for step in ["ScaleUpLimit", "ScaleDownLimit"] {
+        assert!(shown("ScalingLimited", "True", step).starts_with('·'));
+    }
+    let off = shown("ScalingActive", "False", "ScalingDisabled");
+    assert_eq!(off, "· ScalingActive  False · as it is");
+    assert!(shown("ScalingLimited", "True", "TooManyReplicas").starts_with('×'));
+    assert!(shown("ScalingActive", "False", "FailedGetResourceMetric").starts_with('×'));
+}
+
+#[test]
+fn a_pod_that_completed_has_no_bad_mark() {
+    let shown = |phase: &str, reason: &str| {
+        let mut pod = fixture("web");
+        let status = pod.status.as_mut().unwrap();
+        status.phase = Some(phase.into());
+        status.conditions = from_value(json!([
+            {"type": "PodReadyToStartContainers", "status": "False",
+             "reason": "PodSandboxNotReady", "message": "pod sandbox is not ready"},
+            {"type": "Initialized", "status": "True", "reason": reason},
+            {"type": "Ready", "status": "False", "reason": reason},
+            {"type": "DisruptionTarget", "status": "True", "message": "evicting"}]))
+        .unwrap();
+        let d = describe_pod(&pod, &[], now());
+        let all = rows(&d, "Conditions").iter();
+        all.map(|(_, v)| flat(v).trim().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown("Succeeded", "PodCompleted"),
+        [
+            "✓ Initialized",
+            "· PodReadyToStartContainers  False · pod sandbox is not ready",
+            "· Ready  False · PodCompleted",
+            "× DisruptionTarget  evicting",
+        ]
+    );
+    assert_eq!(shown("Failed", "PodFailed")[2], "× Ready  PodFailed");
+}

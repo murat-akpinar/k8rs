@@ -411,12 +411,18 @@ const POD_CONDITIONS: Known = (
     &["DisruptionTarget", "PodResizePending"],
 );
 
-fn pod_conditions(conditions: &[PodCondition], gates: &[PodReadinessGate]) -> Section {
+fn pod_conditions(
+    conditions: &[PodCondition],
+    gates: &[PodReadinessGate],
+    completed: bool,
+) -> Section {
     let mark = |c: &PodCondition| {
         // A gate keeps the pod from being ready until it is True.
         let holds = c.status != "True" && gates.iter().any(|g| g.condition_type == c.type_);
         match condition_mark(&c.type_, &c.status, POD_CONDITIONS) {
-            '·' if holds => '×',
+            // A pod that completed is not ready any more, and need not be.
+            '×' if completed && !POD_CONDITIONS.1.contains(&c.type_.as_str()) => '·',
+            '·' if holds && !completed => '×',
             mark => mark,
         }
     };
@@ -527,7 +533,9 @@ pub fn describe_pod(pod: &Pod, events: &[Event], now: Timestamp) -> Describe {
     sections.push(containers_section(pod));
     if !conditions.is_empty() {
         let gates = pod.spec.as_ref().and_then(|s| s.readiness_gates.as_deref());
-        sections.push(pod_conditions(&conditions, gates.unwrap_or_default()));
+        let completed = status.phase.as_deref() == Some("Succeeded");
+        let gates = gates.unwrap_or_default();
+        sections.push(pod_conditions(&conditions, gates, completed));
     }
     Describe {
         title: cut_text(&format!("Pod · {}/{}", summary.namespace, summary.name)),
