@@ -159,6 +159,7 @@ Look here before writing something new. If something already does the job, don't
 | the status line above `$`, gone with the next key after it was drawn (`App.status`, `say`, `clear_status`, `saw_status`, `draw_status`); under it the progress of the last restart, undo or scale, which stays until it is over (`App.follow`); which of the two is drawn is `shown_status` | src/app/confirm.rs, src/app/follow.rs, src/ui/confirm.rs |
 | what a Deployment does with its pods when its template changes, as a sentence (`replacing`); whether it is paused (`paused`) | src/restart.rs |
 | the pods that use a ConfigMap or a claim (`pods_using`, from the names `slim` keeps), as a describe section (`used_by_section`); pods for a describe view, None when the pod list cannot say (`told_pods`) | src/k8s/used_by.rs, src/describe/workloads.rs, src/app/describe.rs |
+| the message of an event without `(combined from similar events): ` (`event_message`), for the rules | src/rules.rs |
 | the revision number of a Deployment or a ReplicaSet (`revision`) | src/undo.rs |
 | the metadata of every ReplicaSet of a namespace, page by page (`for_each_replica_set`) | src/owner.rs |
 | the pods of a Deployment, StatefulSet or DaemonSet, without a read of its ReplicaSets (`belongs_to`) | src/follow.rs |

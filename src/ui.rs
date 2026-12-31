@@ -1171,6 +1171,24 @@ const POD_HINTS: [&str; 10] = [
     "q quit",
 ];
 
+// A Job, an HPA or a workload whose pods are refused has nothing that `l`, `d` or `y` opens here.
+fn problem_hints(app: &App) -> &'static [&'static str] {
+    const ALL: &[&str] = &[
+        "l logs",
+        "d describe",
+        "y YAML",
+        DETAIL_HINT,
+        "j/k move",
+        "? help",
+        "q quit",
+    ];
+    match selected_subject(app) {
+        Some(Subject::Pod { .. }) => ALL,
+        Some(_) => &ALL[1..],
+        None => &ALL[3..],
+    }
+}
+
 fn tab_hints(app: &App) -> &'static [&'static str] {
     match app.tab {
         _ if app.help => &["? close help", "q quit"],
@@ -1199,15 +1217,7 @@ fn tab_hints(app: &App) -> &'static [&'static str] {
             "? help",
             "q quit",
         ],
-        Tab::Problems if !app.problems.findings.is_empty() => &[
-            "l logs",
-            "d describe",
-            "y YAML",
-            DETAIL_HINT,
-            "j/k move",
-            "? help",
-            "q quit",
-        ],
+        Tab::Problems if !app.problems.findings.is_empty() => problem_hints(app),
         Tab::Pods => &POD_HINTS,
         Tab::Analysis => analysis::hints(app),
         _ => &["1-6 tabs", "? help", "q quit"],
@@ -10358,6 +10368,48 @@ mod tests {
             "status": {"conditions": [{"type": "Ready", "status": "False"}]}});
         let list = KindUpdate::Listed(vec![from_value(tls).unwrap()]);
         on_certificates([pending(&[]), cert_manager(list)])
+    }
+
+    #[test]
+    fn a_problem_names_only_the_read_keys_that_work_on_it() {
+        use crate::rules::Kind;
+        let logs = "logs of the selected pod";
+        let describe = "describe · YAML";
+        for (kind, line, help) in [
+            (
+                Kind::Pod,
+                "  l logs   d describe   y YAML   ⏎ detail ",
+                [true, true],
+            ),
+            (
+                Kind::Node,
+                "  d describe   y YAML   ⏎ detail ",
+                [false, true],
+            ),
+            (
+                Kind::Job,
+                "  ⏎ detail   j/k move   ? help   q quit ",
+                [false; 2],
+            ),
+            (
+                Kind::Hpa,
+                "  ⏎ detail   j/k move   ? help   q quit ",
+                [false; 2],
+            ),
+            (
+                Kind::Workload("ReplicaSet"),
+                "  ⏎ detail   j/k move   ? help   q quit ",
+                [false; 2],
+            ),
+        ] {
+            let mut app = on_problem(kind);
+            let rows = screen(120, 36, &app);
+            assert!(rows[35].starts_with(line), "{kind:?}: {}", rows[35]);
+            app.help = true;
+            let all = screen(120, 36, &app).join("\n");
+            assert!(all.contains("On Problems"), "{all}");
+            assert_eq!([logs, describe].map(|k| all.contains(k)), help, "{kind:?}");
+        }
     }
 
     #[test]

@@ -320,7 +320,11 @@ fn tab_keys(app: &App) -> Keys {
         }
         Tab::Nodes if !app.node_filter.is_empty() => vec![CLEAR_FILTER, FILTER],
         Tab::Problems if rows => {
-            let mut keys = vec![DETAIL, CLOSE_POPUP, LOGS, DESCRIBE_YAML];
+            let subject = selected_subject(app);
+            let is_pod = matches!(subject, Some(Subject::Pod { .. }));
+            let mut keys = vec![DETAIL, CLOSE_POPUP];
+            keys.extend(is_pod.then_some(LOGS));
+            keys.extend(subject.map(|_| DESCRIBE_YAML));
             keys.extend(into_pod_key(app));
             keys.extend(offers_writes(app).then_some(WRITES_OWNER));
             keys.extend(offers_writes(app).then_some(EDIT_OWNER));

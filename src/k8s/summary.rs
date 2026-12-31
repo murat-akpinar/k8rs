@@ -136,8 +136,13 @@ fn rolling(kind: Option<&String>, limits: &[(&str, Option<&IntOrString>)]) -> Fa
     fact("Strategy", &parts.join(" · "))
 }
 
-fn pods_ready(mark: Mark, (ready, desired): (i32, i32)) -> Live {
+// `exist` leaves out a pod that failed or is being deleted.
+fn pods_ready(mark: Mark, (ready, desired): (i32, i32), exist: i32) -> Live {
     sentence(&match (mark, desired) {
+        (Mark::Error, 1) if exist == 0 => "No pod is running or starting; 1 is wanted.".into(),
+        (Mark::Error, n) if exist == 0 => {
+            format!("No pod is running or starting; {n} are wanted.")
+        }
         (Mark::None, _) => "Scaled to zero: it runs no pods.".into(),
         (Mark::Ok, 1) => "The one pod is ready.".into(),
         (Mark::Ok, n) => format!("All {n} pods are ready."),
@@ -158,8 +163,9 @@ pub(super) fn deployment(obj: &Deployment, mark: Mark, ready: (i32, i32)) -> Sum
             limits.and_then(|r| r.max_unavailable.as_ref()),
         ),
     ];
+    let exist = obj.status.as_ref().and_then(|s| s.replicas).unwrap_or(0);
     Summary {
-        sentence: pods_ready(mark, ready),
+        sentence: pods_ready(mark, ready, exist),
         facts: vec![
             gauge("Ready", ready.0, ready.1),
             images(&obj.spec.template),
@@ -171,8 +177,9 @@ pub(super) fn deployment(obj: &Deployment, mark: Mark, ready: (i32, i32)) -> Sum
 
 pub(super) fn statefulset(obj: &StatefulSet, mark: Mark, ready: (i32, i32)) -> Summary {
     let service = obj.spec.service_name.as_deref().filter(|s| !s.is_empty());
+    let exist = obj.status.as_ref().map_or(0, |s| s.replicas);
     Summary {
-        sentence: pods_ready(mark, ready),
+        sentence: pods_ready(mark, ready, exist),
         facts: vec![
             gauge("Ready", ready.0, ready.1),
             images(&obj.spec.template),
@@ -907,6 +914,21 @@ mod tests {
             ]
         );
         assert_eq!(lines::<StatefulSetRow>(replicas(1, 2))[3], "Service: db");
+    }
+
+    #[test]
+    fn a_workload_without_a_pod_does_not_speak_of_one() {
+        for (desired, want) in [
+            (1, "No pod is running or starting; 1 is wanted."),
+            (3, "No pod is running or starting; 3 are wanted."),
+        ] {
+            let mut none = replicas(0, desired);
+            // The API server leaves a zero out.
+            none["status"] = json!({"observedGeneration": 1});
+            assert_eq!(says::<DeploymentRow>(none.clone()), want);
+            none["status"] = json!({"replicas": 0});
+            assert_eq!(says::<StatefulSetRow>(none), want);
+        }
     }
 
     #[test]

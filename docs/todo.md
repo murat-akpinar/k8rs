@@ -5014,7 +5014,7 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
 - [x] `l` opens the log of the app that crashes, not of its running sidecar
   - Finding 2
   - Acceptance (live): a pod with a native sidecar and an app in `CrashLoopBackOff`
-- [ ] A row about refused pods says the cause, and nothing about a pod that does not exist
+- [x] A row about refused pods says the cause, and nothing about a pod that does not exist
   - Findings 8, 10 and 11: the lead `(combined from similar events)`, the keys `l d y` on a row without a pod, `The one pod is not ready.` with no pod
   - New texts, to `docs/screens.md`
   - Acceptance (live): a Deployment of 3 with a quota of 1 pod, and one with a ServiceAccount that does not exist

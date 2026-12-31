@@ -589,7 +589,7 @@ fn event_findings(events: &[CoreEvent], ready_now: impl Fn(&CoreEvent) -> bool) 
             let times = group
                 .iter()
                 .fold(0i32, |sum, e| sum.saturating_add(event_count(e)));
-            let message = group.last().and_then(|e| e.message.as_deref());
+            let message = group.last().and_then(|e| event_message(e));
             let probes = probe_names(&group);
             probe_finding(
                 (namespace, name),
@@ -607,12 +607,17 @@ const PROBES: [(&str, &str); 3] = [
     ("readiness", "Readiness probe "),
 ];
 
-// The kubelet starts its message with the kind of the probe.
-fn probe_of(e: &CoreEvent) -> Option<&'static str> {
-    // Put before it once many events differ only in, say, a port.
+// The message of an event without what Kubernetes puts before it once many events differ only in,
+// say, a port or the name of a pod.
+fn event_message(e: &CoreEvent) -> Option<&str> {
     const COMBINED: &str = "(combined from similar events): ";
     let message = e.message.as_deref()?;
-    let message = message.strip_prefix(COMBINED).unwrap_or(message);
+    Some(message.strip_prefix(COMBINED).unwrap_or(message))
+}
+
+// The kubelet starts its message with the kind of the probe.
+fn probe_of(e: &CoreEvent) -> Option<&'static str> {
+    let message = event_message(e)?;
     let mut all = PROBES.iter();
     all.find(|(_, lead)| message.starts_with(lead))
         .map(|(name, _)| *name)
@@ -1773,7 +1778,7 @@ mod tests {
             "{both}"
         );
         let many = why(&["(combined from similar events): Startup probe failed: a"]);
-        assert!(many.starts_with("startup probe failing (2x); "), "{many}");
+        assert_eq!(many, "startup probe failing (2x); Startup probe failed: a");
         // Not the kubelet's words.
         let other = why(&["Startupprobe"]);
         assert_eq!(other, "liveness/readiness probe failing (2x); Startupprobe");

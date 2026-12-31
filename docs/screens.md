@@ -1159,7 +1159,8 @@ Everything the rules flag, and nothing healthy, in one list. The rules are the o
   A failed pod of a Deployment (or of a ReplicaSet alone) has no row once a pod of the same Deployment runs that was created when it failed or later, also one of a newer version. A pod without a controller keeps its row until it is deleted.
 - A failed Job (a `Failed=True` condition) is an error row `× lab/broken-job  BackoffLimitExceeded · the Job failed and will not run again; <condition message>`. STATUS is the condition's own reason. Its pods get no row of their own, and Jobs never reach the Overview.
 - A workload whose pods the API server refuses (a missing service account, a quota, a policy) has no pod, so its controller's event is the row (added 2026-12-31, decision 030):
-  `× lab/web-85c8d9dcb6  FailedCreate · the ReplicaSet cannot create its pods: pods "web-85c8d9dcb6-" is forbidden: …`
+  `× lab/web-85c8d9dcb6  FailedCreate · the ReplicaSet cannot create its pods: error looking up service account lab/nobody: serviceaccount "nobody" not found`
+  What Kubernetes puts before a message once many are alike, `(combined from similar events): `, is left out, here and in the rows of a probe or a volume. So is `pods "…" is forbidden: ` before the cause: a narrow row would end there, and no such pod exists.
   Also for a StatefulSet, DaemonSet, Job and ReplicationController. The name is that of the ReplicaSet, for `kubectl describe replicaset`. The row goes when a pod of it (or of a corrected version of its Deployment) was made since, when the Job ended, or 20 minutes after the last event; so it stays that long for one that was deleted, scaled to 0 or rolled back. Like a Job it never reaches the Overview, and its popup has no Container and no Where.
 - An HPA whose `ScalingActive` condition is `False` is a warning row `◷ lab/web  FailedGetResourceMetric · metrics not available, the HPA does nothing: <condition message>`. STATUS is the condition's own reason. A reason that starts `FailedGet` and ends `Metric` reads "metrics not available, the HPA does nothing: "; any other reason (for example `InvalidSelector`) reads "the HPA is not scaling: ". `ScalingDisabled` (the target is scaled to 0) is not a problem and has no row. `AbleToScale` being `False` is the same kind of row (approved 2026-12-24 by the user): `FailedGetScale` (for example a deleted target) reads "the HPA cannot read its target, so it does nothing: ", `FailedUpdateScale` reads "the HPA cannot change its target's pod count: ", any other reason "the HPA is not scaling: ". An HPA has one row: `AbleToScale` wins, because Kubernetes leaves the old `ScalingActive` in place when it cannot read the target. The popup has no Container and no Where; its command is `kubectl describe hpa web -n lab`. HPAs never reach the Overview.
 - Sample data: kind with `seed` + `seed-extra` (13 findings: the 10 `lab` problem pods other than `unhealthy` and `bad-volume`, `broken-job`, `demo/api` and `shop/worker`).
@@ -1526,7 +1527,7 @@ A key that cannot work on the screen underneath is left out, from **Everywhere**
 |---|---|
 | Overview | no own group |
 | `On Nodes` | `Enter` open detail · `Esc` close popup / clear filter · `/` · `d · y` describe · YAML · `P` pods of this object, where it works; with a filter that hides every node only `Esc` and `/` |
-| `On Problems` | `Enter` open detail · `Esc` close popup · `l` · `d · y` describe · YAML |
+| `On Problems` | `Enter` open detail · `Esc` close popup · `d · y` describe · YAML, on a pod or a node · `l`, on a pod |
 | `On Pods` | `Enter` · `Esc` · `/` · `n` · `b` sort by restarts or age · `l` · `d · y`; only `Esc`, `/` and `n` without a row |
 | `On Resources` | `← →` previous / next kind · `Shift+← →` previous / next group · `Enter` open describe, open YAML or open the full message · `Esc` clear filter · `/` · `n` (namespaced kinds) · `d · y`, or `y` alone, where the kind has them (`Enter`, `/`, `d` and `y` not while a failure stands in place of the table) · `P` pods of this object, where it works |
 | `On Pods`, over the pods of an object | the keys of Pods without `n`; `Esc` clear filter / back |
@@ -2435,7 +2436,7 @@ One column before the first header, in the colours of the Problems tab: `✓` ok
 
 | Kind | Mark and sentence | Facts |
 |---|---|---|
-| Deployments, StatefulSets | `✓` All 2 pods are ready. (one pod: The one pod is ready.) · `◷` 1 of 2 pods is ready. (2 of 3 pods are ready.) · `×` None of the 2 pods is ready. (one pod: The one pod is not ready.) · `·` Scaled to zero: it runs no pods. | Ready (gauge), Image, Strategy, Selector; StatefulSets have Service instead of Strategy |
+| Deployments, StatefulSets | `✓` All 2 pods are ready. (one pod: The one pod is ready.) · `◷` 1 of 2 pods is ready. (2 of 3 pods are ready.) · `×` None of the 2 pods is ready. (one pod: The one pod is not ready.) · `×` No pod is running or starting; 3 are wanted. (one pod: 1 is wanted. The API server refused them, or they failed; Problems says why) · `·` Scaled to zero: it runs no pods. | Ready (gauge), Image, Strategy, Selector; StatefulSets have Service instead of Strategy |
 | DaemonSets | `✓` Ready on all 3 nodes it should run on. (one node: Ready on the one node it should run on.) · `◷` Ready on 1 of 3 nodes. · `×` Ready on none of the 3 nodes. (one node: Not ready on the one node it should run on.) · `·` No node matches it. | Ready (gauge), Image, Node selector, Strategy |
 | Jobs | `✓` Finished in 17s. · `◷` Running: 0 of 1 done. (a work queue, `parallelism` without `completions`: Running: 2 done so far., and `Done` has no gauge) · `◷` Suspended: it starts no pods. · `◷` Finishing: its pods are being stopped. · `◷` Failing: its pods are being stopped. · `×` Failed; it will not run again. | Done (gauge), Image, Started, Retries allowed |
 | CronJobs | `✓` Last started a Job 5m ago. · `·` It has not started a Job yet. · `◷` Suspended: it starts no new Jobs. | Schedule, Time zone, Running now, Image |
@@ -3828,6 +3829,8 @@ The pod log, describe and YAML views, and describe and YAML for nodes. They use 
 |---|---|---|
 | Pods | `l logs   d describe   y YAML   ⏎ detail   / filter   n namespace   j/k move   b sort   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  / filter  n namespace  ? help  q quit` |
 | Problems | `l logs   d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `l logs  d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
+| Problems, a node | `d describe   y YAML   ⏎ detail   j/k move   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  ? help  q quit` |
+| Problems, a row without a pod or node (a Job, an HPA, `FailedCreate`) | `⏎ detail   j/k move   ? help   q quit` | `⏎ detail  j/k move  ? help  q quit` |
 | Nodes | `d describe   y YAML   ⏎ detail   j/k move   / filter   P pods   ? help   q quit` | `d describe  y YAML  ⏎ detail  j/k move  / filter  P pods  ? help  q quit` |
 
 Before the first load only `? help   q quit` is named. After it, without a row (empty, or a filter that matches nothing), only the keys that work are named: `/ filter   n namespace   ? help   q quit` on Pods and `/ filter   ? help   q quit` on Nodes (user, 2026-12-29).

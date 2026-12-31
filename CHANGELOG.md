@@ -405,6 +405,7 @@
 - Ask the cluster on the screen in every line to check with
 - Keep a pasted login command from running a context name
 - Open the log of a crashing app, not of its running sidecar
+- Say why pods are refused, and nothing about a pod that is not there
 
 ### Maintenance
 

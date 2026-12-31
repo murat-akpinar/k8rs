@@ -1,7 +1,9 @@
 use k8s_openapi::api::core::v1::{ContainerStatus, Event as CoreEvent, Pod, PodStatus};
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use super::{Diagnosis, Finding, STARTING_REASONS, Severity, missing_object, pod_finding};
+use super::{
+    Diagnosis, Finding, STARTING_REASONS, Severity, event_message, missing_object, pod_finding,
+};
 use crate::k8s::{bounded, bounded_message, event_time};
 
 const ATTACH_FAILED: &str = "FailedAttachVolume";
@@ -92,7 +94,7 @@ fn split_message(message: &str) -> Option<(String, &str)> {
 }
 
 fn volume_sentence(e: &CoreEvent, node: Option<&str>) -> String {
-    let first_line = e.message.as_deref().and_then(|m| m.lines().next());
+    let first_line = event_message(e).and_then(|m| m.lines().next());
     let line = bounded_message(first_line);
     let (volume, cause) = split_message(&line).map_or_else(
         || ("a volume".to_owned(), line.as_str()),
@@ -306,6 +308,11 @@ mod tests {
                 "FailedMapVolume",
                 "MapVolume.SetUpDevice failed for volume \"raw\" : no such device",
                 "the volume raw cannot be mounted: no such device (node worker-2)",
+            ),
+            (
+                "FailedMount",
+                "(combined from similar events): the kubelet names no volume here",
+                "a volume cannot be mounted: the kubelet names no volume here (node worker-2)",
             ),
             (
                 "FailedMount",

@@ -4,7 +4,9 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{Event as CoreEvent, Pod};
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use super::{Finding, Kind, Replicas, Severity, ended_job_uids, namespace_flag, replicas_of};
+use super::{
+    Finding, Kind, Replicas, Severity, ended_job_uids, event_message, namespace_flag, replicas_of,
+};
 use crate::k8s::{bounded, bounded_message, event_time, named_command};
 use crate::owner::controller;
 
@@ -149,12 +151,21 @@ fn deployment([namespace, _, kind, name]: Workload<'_>) -> Option<Replicas<'_>> 
         .then_some((namespace, deployment, true))
 }
 
+// The name of the pod that was refused stands before the cause, and no such pod exists.
+fn without_pod(detail: &str) -> Option<&str> {
+    let (name, cause) = detail
+        .strip_prefix("pods \"")?
+        .split_once("\" is forbidden: ")?;
+    (!name.contains('"') && !cause.trim().is_empty()).then_some(cause)
+}
+
 fn finding(e: &CoreEvent) -> Option<Finding> {
     let (kind, describe) = maker(e)?;
     let name = bounded(e.involved_object.name.as_deref().unwrap_or_default());
     let namespace = e.involved_object.namespace.as_deref().map(bounded);
-    let message = bounded_message(e.message.as_deref());
+    let message = bounded_message(event_message(e));
     let detail = message.strip_prefix("Error creating: ").unwrap_or(&message);
+    let detail = without_pod(detail).unwrap_or(detail);
     let mut why = format!("the {kind} cannot create its pods");
     if !detail.is_empty() {
         why += &format!(": {detail}");
@@ -242,7 +253,7 @@ mod tests {
             (Severity::Error, Kind::Workload("ReplicaSet"))
         );
         assert_eq!(web.status, "FailedCreate");
-        let why = "the ReplicaSet cannot create its pods: pods \"web-85c8d9dcb6-\" is forbidden: \
+        let why = "the ReplicaSet cannot create its pods: \
                    error looking up service account k8rs-nocreate/nobody: serviceaccount \"nobody\" not found";
         assert_eq!(web.why, why);
     }
@@ -289,6 +300,22 @@ mod tests {
             assert!(why[0].starts_with("the StatefulSet cannot create its pods: exceeded quota"));
             assert!(!why[0].contains(['\n', '\u{1b}']), "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_combined_event_says_the_cause() {
+        let mut e = event_of("ReplicaSet");
+        e.message = Some(
+            "(combined from similar events): Error creating: pods \"web-7b-x2k4f\" is forbidden: \
+             exceeded quota: one-pod, requested: pods=1, used: pods=1, limited: pods=1"
+                .into(),
+        );
+        let p = found(std::slice::from_ref(&e), &[], &[], after(&e, 5));
+        assert_eq!(
+            p.findings[0].why,
+            "the ReplicaSet cannot create its pods: \
+             exceeded quota: one-pod, requested: pods=1, used: pods=1, limited: pods=1"
+        );
     }
 
     #[test]
