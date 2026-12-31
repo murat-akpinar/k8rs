@@ -84,6 +84,7 @@
 - Plan the decision on unknown conditions
 - Decide the six open questions of the last control
 - Record the second last control and its boxes
+- Plan phase 11
 
 ### Features
 

@@ -219,6 +219,7 @@ In a dialog `Enter` confirms and `Esc` cancels.
 - [x] Phase 8: Log time window, copy, CronJob actions
 - [x] Phase 9: Several kubeconfigs at once
 - [x] Phase 10: Clearer findings, users of one namespace, a drain that waits for a budget
+- [ ] Phase 11: Tests for users with different rights and for normal states
 
 The details are in [docs/todo.md](docs/todo.md).
 

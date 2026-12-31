@@ -5051,3 +5051,90 @@ The boxes below come from `docs/last-control-2.md`; the numbers are those of its
     - `code-review` over the phase: two findings, both fixed with a test (`all namespaces` on Resources, a rejected pod and the clock of its node). A login test that failed once led to a third fix, a late failure after `r`. `code-review` and `security-reviewer` over the fixes too
     - the screens of the phase compared with `docs/screens.md`: no difference. What was not tried again is in the record
   - Commit title: `chore: close phase 10`; no tag and no release
+
+## Phase 11: Two test helpers before v2.0.0
+
+Agreed with the user on 2026-12-31. Two kinds of mistake came back in Phase 10: a screen that is wrong for a user with few rights, and a normal state shown as a problem. Each gets one shared test helper. Test code only: no new package, no decision, no planned change of behaviour.
+
+For both helper boxes:
+- A helper is proven by putting an old fault back: change the named line by hand, run the test, see it fail for that reason, change the line back by hand. One fault at a time, never with `git checkout`, `git restore` or `git stash`. Before the commit `git diff -- src` has only test code
+- If a helper finds a real fault: a small one with a clear answer is fixed in this session as a `fix` commit of its own, before the commit of the helper, with a small test beside the code. One that needs a new text, a decision or more than one place to change becomes a box before the closure, and the case stays out of the helper with a `// TODO:` that names the box. The expected value is never changed to fit the screen
+- The older tests stay as they are
+
+- [ ] Every tab is right for users with different rights
+  - Why: f1c699a, cbb6d3a, 5c87848, db70fd6 and af980f3 were each found by hand. `namespace_user()` (`src/ui.rs`) is one user, with a state set by hand, so it cannot notice a load that ends at a 403
+  - Uses: `try_load_from_stub` (`src/k8s.rs`, made `pub(crate)`), `Failure::from_error`, and the helpers of the tests in `src/ui.rs`. From `src/app.rs`: `apply_loaded`, `apply_load_failure`, `apply_nodes`, `apply_pods`, `apply_events`, `apply_creates`, `apply_jobs`, `apply_hpas`, `refresh_problems`. From `src/app/`: `apply_kind`, `apply_reports`, `refresh_reports`
+  - Produces, in `mod tests` of `src/ui.rs`, for the next box too: `every_view(app: &mut App, answer: &mut dyn FnMut(&mut App), look: &mut dyn FnMut(&mut App))`. It goes with real keys through `1` to `4`, every report of `REPORTS` and every kind of `KINDS`; `answer` answers what the app asked for, `look` checks
+  - Produces: `src/ui/tests/limited_rights.rs` with `User { name, everywhere, in_lab }`, lists of resource names written by hand, and `may(&self, list: &str, namespace: Option<&str>) -> bool`. The paths that the stub refuses come from `may`, so load and screens cannot disagree
+  - The first state comes from the real `load`. Right after it the helper does by hand what `start_watchers` does (`src/main.rs`), since the app makes no request for these lists: `apply_nodes` for the whole cluster, then `apply_pods`, `apply_events`, `apply_creates`, `apply_jobs` and `apply_hpas` in the fallback namespace, or everywhere without one. Each gets a list or a 403, as `may` says; then `refresh_problems`. After `apply_loaded` alone, Problems stays at `Reading pods and nodes…`
+  - Only the lists of Resources and Analysis are requests. `answer` takes `app.kind_request` and `app.report_request`, asks `may` with the namespace of the request, and gives one row or a 403 with the `id` of the request, through `apply_kind` and `apply_reports`
+  - The CSRs are asked for the whole cluster whatever the namespace of the request, as in `begin_reports` (`src/main.rs`). After the reports `answer` calls `refresh_reports`, with Analysis still open: on another tab it builds no report
+  - The users; the namespace of the context is `lab`:
+    1. may list everything
+    2. ClusterRole `view` everywhere: no nodes, no cluster-wide kinds but the namespaces, no RBAC, no CSRs
+    3. `view` in `lab` only
+    4. as 3, and Deployments everywhere (f1c699a)
+    5. only pods and nodes, everywhere: every other list is refused
+    6. no pods anywhere: the first load ends in its block
+  - First compare the lists of `view` with `kubectl --context kind-k8rs describe clusterrole view`
+  - What must hold for users 1 to 5 in every view, at 80×24 and 120×36:
+    - the load gives an Overview, and the header says `● connected`
+    - a refused list is named, an allowed one is not called refused. By a table of (view, list, words) written by hand from `docs/screens.md`, checked in both directions. A block that needs several lists names the first one; Problems, Waste and Certificates have one note for each
+    - a refused list never reads as an empty one (`No … in`, `has no nodes`)
+    - title, `$` line and request name the same scope
+    - outside Resources, the `$` line has the word `-A` only for a user who may list pods everywhere, and the word `nodes` only for one who may list nodes. This is about the `$` line alone: titles, notes and blocks may name nodes. A `$` line with `auth can-i` is the exception
+    - each `Check it yourself` and every `kubectl` of the `$` line carry ` --context dev` (`off_current` is set, `raw_context` is `dev`). `Check it yourself` is read from the screen with `said`, at both sizes. The `$` line is read whole with `dollar`, for all rules about it: on the screen a long one is cut at the edge without a mark
+  - `n`, then `all namespaces`: on Pods users 3 and 4 stay in `lab`; on Resources the request of every user has no namespace, and Pods and the header of the other tabs stay as they were. Resources is walked in both scopes, all namespaces and `lab`
+  - User 6: the block names the namespace `lab` and has the `set-context` line
+  - Not covered: the refused shell and port-forward (da7d525). They are dialogs, no tab, and have tests of their own
+  - Acceptance: `cargo test --locked --bin k8rs limited_rights` passes, with no snapshot of a whole screen
+  - Acceptance: a failure names the user, the view, the size and the rule, and prints the screen
+  - Acceptance: the test fails, for the reason meant, with each of these put back, and passes after it:
+    - f1c699a: without `.filter(|_| app.tab != Tab::Resources)` (`src/app.rs`)
+    - cbb6d3a: without `.or_else(every)` (`src/app.rs`)
+    - db70fd6: `nodes_or_denied` returns the error (`src/k8s.rs`)
+    - 5c87848: without `.with_context(|| TriedIn(…))` (`src/k8s.rs`)
+    - af980f3: without `aim` in `denied_block` (`src/ui/resources.rs`)
+  - Acceptance: `docs/MAP.md` → Shared helpers has `every_view` and the users, with the line "a new tab, report or list gets its row in the table"; a record in `docs/test/` has the red and the green message for each fault, and its row in `docs/test/README.md`
+  - Commit title: `test: check every tab for users with different rights`
+
+- [ ] A normal state has no red mark anywhere
+  - Why: 92091f9, 1498483, f366e3c, 7e18997 and 503e0b7. The healthy tests stand apart (`src/rules.rs`, `src/waste.rs`, `src/describe/tests.rs`) and none knows the objects of the others
+  - Uses: `every_view` of the box above, `feed_describe` (`src/ui.rs`), `slim` and the other `slim_*`, `row_of`, `gateway_row`, `refresh_problems`, `refresh_reports`, and the captured objects in `tests/fixtures/`
+  - Produces: `src/ui/tests/normal_states.rs` with `normal(kind: KindId) -> Vec<(TableRow, Option<Object>)>`, a `match` without `_`, so a new kind does not compile until it has a normal object; beside it the pods, nodes, events and report lists of the same cluster. Objects go through the converters that the watches use, with one fixed `now`
+  - The normal cluster:
+    - pods: ready (`pods/web`), completed (`pods/migrate`), with a finished init container and a running native sidecar, ready after a slow start
+    - the events of the slow start: readiness and startup failures whose counts add up to 3 or more (`FLAP_MIN`, `src/rules.rs`), all in the hour before `now`; the readiness ones first seen after the container started and last seen within 5 minutes of that start (`NOT_READY_AFTER`). The pod is Ready and no container of it stopped since. With fewer than 3 the events are dropped anyway, and the test would not notice a broken `is_slow_start`
+    - nodes: ready (`nodes/ready`), a second ready one, a cordoned one; the kubelet at the version of the server or one minor older
+    - workloads: a Deployment that is complete, one paused, one at 0; a StatefulSet; a DaemonSet, and one that no node matches; a Job that is complete, running and suspended; a CronJob that ran, one new, one suspended; an HPA that works, one at its minimum, one held back by `ScaleUpLimit` and `ScaleDownLimit`, one whose target is at 0
+    - all other kinds: one object in its good state; a Service with pods and one without a selector; an Ingress with an address and a live backend; Gateway API objects that are accepted (the fixtures there are `Pending`)
+    - reports: a budget with room, bound claims, an issued CSR, a ready cert-manager Certificate, kubeconfig certificates with 300 days left
+  - What must hold, on one tall screen (120×200, `App.height` too, so describe is whole):
+    - no cell has the colour `theme.error` and no text has `×`: in every tab, report and kind, with each row selected once, in the popups of Pods and Nodes, and in the describe view of every object that has one
+    - Problems and "Needs attention" have no row at all, no warning either; describe of a pod has no `What it means`
+    - the name of each object was on the screen, so an empty table cannot pass
+  - Leftovers, in a test of their own: the failed try of a Job that succeeded, and a rejected pod whose replacement runs, also with the clock of its node 4 s ahead. Only Problems and "Needs attention" must be without a row. The Pods tab shows them red, and rightly: the pod did fail
+  - Left out on purpose: a pod that starts or stops and a rollout that runs (`× Ready` is true at that moment), a Service whose workload is at 0 (red in Waste and Resources, its text was decided in Phase 10), a claim that no pod uses, an HPA at its maximum, a pod without a controller in Drain safety
+  - Acceptance: `cargo test --locked --bin k8rs normal_states` passes
+  - Acceptance: the check itself sees red: with `pods/crash` in the same cluster it finds a red cell on Overview, Pods, Problems and in describe
+  - Acceptance: a failure names the view, the object, and the red text or the row that should not be there
+  - Acceptance: the tests fail, for the reason meant, with each of these put back, and pass after it:
+    - 92091f9: without the `at_rest` arm (`src/describe/workloads.rs`), then without the `completed` arm (`src/describe.rs`)
+    - 1498483: `is_slow_start` gives `false` (`src/rules.rs`). The finding is a warning, so the rule that fails is "Problems and "Needs attention" have no row", not the one about red
+    - f366e3c: `ended_job_uids` without `Complete` (`src/rules.rs`)
+    - 7e18997: `is_over` without `is_replaced` (`src/rules.rs`)
+    - 503e0b7: `is_replaced` without the `CLOCK_SKEW` part (`src/rules.rs`)
+  - Acceptance: `docs/MAP.md` → Shared helpers has the set, with the line "a normal state that was shown as a problem is added here first"; a record in `docs/test/` as in the box above, and its row in `docs/test/README.md`
+  - Commit title: `test: check that no normal state has a red mark`
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
+  - Also for this phase:
+    - outside test code, `git diff <last closure commit>..HEAD -- src` has only the changes of `fix` commits, none of a fault that was put back
+    - `Cargo.toml` and `Cargo.lock` are unchanged since the last closure
+    - both helpers pass three times in a row with `tests/hand_over.rs` beside them
+    - each `fix` commit of the phase was found by a helper, or the record says why the helper could not see it
+    - no screen is compared when no `fix` changed one; else that screen, at both sizes
+  - `docs/test/README.md`: the counts of the suites; both READMEs: Phase 11 is ticked in the roadmap
+  - The record is `docs/test/<date>-phase-11-closure.md`
+  - Commit title: `chore: close phase 11`; no tag and no release
