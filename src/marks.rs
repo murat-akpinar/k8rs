@@ -154,7 +154,8 @@ impl MarksFile {
         }
     }
 
-    // For a file that is about to be added: what was opened at its path before stays closed. The text
+    // For a file or directory that is about to be added: what was opened at its path, or under it,
+    // before stays closed. The text
     // says why it was not done, and then the file must not be added (decision 026).
     pub fn drop_exceptions(&self, path: &Path) -> Option<String> {
         let refused = |what, err| Some(self.excepted.refused(what, &err, NOT_ADDED));
@@ -163,10 +164,10 @@ impl MarksFile {
             Err(err) => return refused("read", err),
         };
         let before = lines.len();
-        // `Path` takes every spelling for the same.
+        // By whole parts of the path, whatever their spelling.
         let of_path = |line: &String| {
             line.split_once('\t')
-                .is_some_and(|(p, _)| Path::new(p) == path)
+                .is_some_and(|(p, _)| Path::new(p).starts_with(path))
         };
         lines.retain(|line| !of_path(line));
         if lines.len() == before {
@@ -634,5 +635,20 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("), so the file was not added."), "{text}");
+    }
+
+    #[test]
+    fn the_exceptions_of_every_file_under_a_directory_go_and_those_beside_it_stay() {
+        let dir = Scratch::new("drop-directory");
+        let path = dir.0.join("k8rs").join(EXCEPTIONS_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "/c/d/a\tdev\n/c/d//b\tdev\n/c/dd/a\tdev\n/c/d.a\tdev\n",
+        )
+        .unwrap();
+        assert_eq!(dir.file().drop_exceptions(Path::new("/c/d")), None);
+        let left = fs::read_to_string(&path).unwrap();
+        assert_eq!(left, "/c/d.a\tdev\n/c/dd/a\tdev\n");
     }
 }

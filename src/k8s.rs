@@ -860,12 +860,15 @@ pub struct AddedContexts {
     // As in `AddedFile`.
     pub listed: Option<PathBuf>,
     pub found_too: bool,
+    pub is_dir: bool,
 }
 
-// What the file that is to be added logs in with, or why it cannot be added. Reads files, so off the
+// What the file that is to be added logs in with, or why it cannot be added; also for a directory,
+// which logs in with nothing. Reads files, so off the
 // event loop.
 pub fn look_into(path: &Path, added: &AddedFiles) -> Result<Logins, String> {
-    look_beside(path, added, &OwnFiles::from_env().paths())
+    let own = OwnFiles::from_env();
+    look_beside(path, added, &own.paths(), own.home.as_deref())
 }
 
 // The same for a file that k8rs found: what the user has to be asked before it is used.
@@ -878,15 +881,28 @@ pub fn look_found(path: &Path) -> Result<Logins, String> {
     setup::logins_of(config).map_err(told)
 }
 
-fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Logins, String> {
+fn look_beside(
+    path: &Path,
+    added: &AddedFiles,
+    own: &[PathBuf],
+    home: Option<&Path>,
+) -> Result<Logins, String> {
     let told = |reason: String| format!("{} {reason}.", told_file(path));
+    if let found::Target::Dir(files) = found::look_at(path).map_err(told)? {
+        check_new_dir(path, added, home)?;
+        found::check_dir(path, files.map_err(told)?, list_added)?;
+        return Ok(Logins {
+            is_dir: true,
+            ..Logins::default()
+        });
+    }
     let config = setup::read_added(path).map_err(told)?;
     let listed = added.paths()?;
     let others = own
         .iter()
         .cloned()
         .chain(listed.iter().filter(|file| is_usable(file)).cloned());
-    if setup::is_one_of(path, others.collect()) {
+    if setup::is_one_of(path, others.collect(), setup::same_file_key) {
         return Err("k8rs reads this file already.".into());
     }
     check_room(listed.len())?;
@@ -894,6 +910,17 @@ fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Login
         return Err(told(NO_CONTEXTS.into()));
     }
     setup::logins_of(config).map_err(told)
+}
+
+// Nothing in it is accepted with it: each file is asked about before its first connection.
+fn check_new_dir(path: &Path, added: &AddedFiles, home: Option<&Path>) -> Result<(), String> {
+    let listed = added.paths()?;
+    let others = listed.iter().filter(|line| is_usable(line)).cloned();
+    let others = others.chain(found::kube_dir(home)).collect();
+    if setup::is_one_of(path, others, setup::real_path) {
+        return Err("k8rs looks there already.".into());
+    }
+    check_room(listed.len())
 }
 
 const NO_CONTEXTS: &str = "has no contexts";
@@ -905,8 +932,9 @@ pub fn list_all(added: Added) -> (Vec<AddedContexts>, Option<String>) {
 }
 
 fn list_beside(own: &OwnFiles, added: Added) -> (Vec<AddedContexts>, Option<String>) {
-    let added = found::with_found(added, &own.paths(), own.home.as_deref());
-    (list_added(&added.files), added.problem)
+    let (added, dirs) = found::with_found(added, &own.paths(), own.home.as_deref());
+    let listed = found::with_empty_dirs(list_added(&added.files), dirs);
+    (listed, added.problem)
 }
 
 fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
@@ -943,6 +971,7 @@ fn list_files(
             open_to_others,
             listed: file.listed.clone(),
             found_too: file.found_too,
+            is_dir: file.is_dir,
         })
     });
     listed.collect()
@@ -1055,7 +1084,11 @@ async fn first_context(own: &OwnFiles, added: &Added) -> Result<Option<ContextId
         Err(err) => return Err(err),
     }
     let mut refused = Vec::new();
-    let start = |file: &AddedFile| start_name(&setup::read_added(&file.path)?);
+    let start = |file: &AddedFile| match file.is_dir {
+        // Nobody was asked about a file in its place.
+        true => Err(setup::NO_FILE.into()),
+        false => start_name(&setup::read_added(&file.path)?),
+    };
     for (path, name) in read_each(&added.files, start) {
         let reason = match name {
             Ok(name) => {
@@ -1903,6 +1936,7 @@ pub(crate) mod tests {
             path,
             problem: None,
             found_too: false,
+            is_dir: false,
         }
     }
 
@@ -3623,7 +3657,8 @@ pub(crate) mod tests {
         }
 
         fn look(&self, path: &Path, own: &[PathBuf]) -> Result<Logins, String> {
-            look_beside(path, &AddedFiles::new(self.0.to_str(), None), own)
+            let home = Some(self.0.as_path());
+            look_beside(path, &AddedFiles::new(self.0.to_str(), None), own, home)
         }
 
         fn list(&self, lines: &str) {
@@ -3655,6 +3690,96 @@ pub(crate) mod tests {
             let told = format!("{} {why}.", kubeconfigs::told_file(&path));
             assert_eq!(dir.look(&path, &[]), Err(told));
         }
+    }
+
+    fn a_directory() -> Result<Logins, String> {
+        Ok(Logins {
+            is_dir: true,
+            ..Logins::default()
+        })
+    }
+
+    #[test]
+    fn a_directory_with_a_kubeconfig_is_taken_and_asks_nothing_yet() {
+        let dir = Adding::new("dir");
+        let poc = dir.0.join("poc");
+        std::fs::create_dir(&poc).unwrap();
+        let told = |path: &Path, why: &str| {
+            let told = kubeconfigs::told_file(path);
+            Err(format!("{told} {why}."))
+        };
+        dir.file("poc/notes", "nothing");
+        let none = "has no kubeconfig in it";
+        assert_eq!(dir.look(&poc, &[]), told(&poc, none));
+        // One that is broken, or that cannot be seen, is no kubeconfig that works.
+        let broken = dir.file("poc/broken", "clusters: [\ncontexts: s3cretvalue12345\n");
+        assert_eq!(dir.look(&poc, &[]), told(&broken, "is not valid YAML"));
+        let login = "users:\n- name: u\n  user: {exec: {command: aws}}\n";
+        dir.file("poc/eks", &format!("{ONE_CONTEXT}{login}"));
+        assert_eq!(dir.look(&poc, &[]), a_directory());
+    }
+
+    #[test]
+    fn a_directory_where_k8rs_looks_already_is_refused_under_every_spelling() {
+        let dir = Adding::new("dir-again");
+        for name in ["poc", ".kube"] {
+            std::fs::create_dir(dir.0.join(name)).unwrap();
+            dir.file(&format!("{name}/one"), ONE_CONTEXT);
+            let link = dir.0.join(format!("{name}-link"));
+            std::os::unix::fs::symlink(dir.0.join(name), link).unwrap();
+        }
+        let poc = dir.0.join("poc");
+        assert_eq!(dir.look(&poc, &[]), a_directory());
+        dir.list(&format!("{}\n", poc.display()));
+        let again = Err("k8rs looks there already.".to_owned());
+        for path in ["poc", "poc-link", ".kube", ".kube-link", "poc/../.kube"] {
+            assert_eq!(dir.look(&dir.0.join(path), &[]), again, "{path}");
+        }
+        // A file in it can still be added by itself, which is the yes to it.
+        assert_eq!(dir.look(&poc.join("one"), &[]), Ok(Logins::default()));
+    }
+
+    // Opening a pipe waits for its other end.
+    #[test]
+    fn a_link_to_a_pipe_in_a_directory_is_not_opened() {
+        let dir = Adding::new("dir-pipe");
+        let poc = dir.0.join("poc");
+        std::fs::create_dir(&poc).unwrap();
+        dir.file("poc/one", ONE_CONTEXT);
+        let pipe = dir.0.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::os::unix::fs::symlink(&pipe, poc.join("link")).unwrap();
+        let start = std::time::Instant::now();
+        assert!(dir.look(&poc, &[]).is_ok());
+        assert!(start.elapsed() < Duration::from_secs(2), "it was opened");
+    }
+
+    #[test]
+    fn a_kubeconfig_in_the_place_of_an_added_directory_runs_nothing() {
+        let dir = Adding::new("dir-to-file");
+        for user in programs(&dir) {
+            let id = asked_about(&dir, &user);
+            let file = id.file.clone().unwrap();
+            dir.list(&format!("{}/\n", file.display()));
+            for told in told_by_both(&dir, &id) {
+                let told = told.expect("in time");
+                assert!(told.contains("you were not asked about it yet"), "{told}");
+            }
+            assert!(!dir.0.join("ran").exists());
+        }
+    }
+
+    #[test]
+    fn a_full_list_takes_no_directory() {
+        let dir = Adding::new("dir-full");
+        let poc = dir.0.join("poc");
+        std::fs::create_dir(&poc).unwrap();
+        dir.file("poc/one", ONE_CONTEXT);
+        let lines: String = (0..50).map(|i| format!("/nonexistent/{i}\n")).collect();
+        dir.list(&lines);
+        let full = Err("50 files are the most k8rs remembers.".to_owned());
+        assert_eq!(dir.look(&poc, &[]), full);
     }
 
     #[test]

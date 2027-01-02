@@ -65,6 +65,7 @@ const PICK: (&str, &str) = ("Enter", "pick the highlighted name");
 const PROTECT: (&str, &str) = ("p", "protect / unprotect");
 const ADD_FILE: (&str, &str) = ("A", "add a kubeconfig file");
 const FORGET: (&str, &str) = ("D", "take the file off the list");
+const FORGET_DIR: (&str, &str) = ("D", "take the directory off the list");
 const CLOSE_POPUP: (&str, &str) = ("Esc", "close popup");
 const CLOSE_VIEW: (&str, &str) = ("Esc", "close view");
 const CLEAR_OR_CLOSE_VIEW: (&str, &str) = ("Esc", "clear search / close view");
@@ -167,12 +168,12 @@ fn open_keys(app: &App) -> Help {
         over(vec![MOVE, HELP], "In a node's pods", own)
     } else if let Some(p) = &app.contexts {
         let picks = !p.has_problem();
-        let is_added = p.names.get(p.at).is_some_and(|n| n.listed.is_some());
+        let added = p.names.get(p.at).filter(|n| n.listed.is_some());
         let protects = picks && app.marks.unread.is_none();
         let mut own: Vec<_> = picks.then_some(PICK).into_iter().collect();
         own.extend(protects.then_some(PROTECT));
         own.extend(p.can_add().then_some(ADD_FILE));
-        own.extend(is_added.then_some(FORGET));
+        own.extend(added.map(|n| if n.is_of_dir() { FORGET_DIR } else { FORGET }));
         own.push(CLOSE_POPUP);
         over(vec![MOVE, HELP], "In a picker", own)
     } else if app.log.is_some() || app.picker.is_some() {

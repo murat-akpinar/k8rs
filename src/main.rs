@@ -4197,6 +4197,7 @@ mod tests {
             open_to_others: false,
             listed: None,
             found_too: false,
+            is_dir: false,
         };
         let found = [found];
         assert!(enough(&found, None) && !enough(&found, Some("/typo.yaml")));
@@ -4446,6 +4447,7 @@ mod tests {
             open_to_others: false,
             listed: Some(path.into()),
             found_too: false,
+            is_dir: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -4601,6 +4603,35 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_is_added_only_when_the_old_exceptions_under_it_are_gone() {
+        for is_closed in [false, true] {
+            let (mut f, _) = with_new_file("add-dir", "");
+            let dir = f.dir.join("poc");
+            std::fs::create_dir(&dir).unwrap();
+            let context = "contexts:\n- name: dev\n  context: {cluster: c, user: u}\n";
+            std::fs::write(dir.join("one"), context).unwrap();
+            let exceptions = f.dir.join("k8rs/unprotected-contexts");
+            let line = format!("{}/one\tdev\n", dir.display());
+            match is_closed {
+                true => std::fs::write(&exceptions, [line.as_bytes(), b"\xff"].concat()),
+                false => std::fs::write(&exceptions, line),
+            }
+            .unwrap();
+            f.app.add_file = Some(Default::default());
+            crate::app::handle_paste(&mut f.app, dir.to_str().unwrap());
+            f.press(KeyCode::Enter);
+            take_answer(&mut f);
+            let Msg::FileAdded(_, _, error) = f.answer() else {
+                panic!("no FileAdded");
+            };
+            assert_eq!(error.is_some(), is_closed, "{error:?}");
+            // The slash: a file that stands there later was not accepted.
+            let is_listed = f.list().contains(&format!("{}/\n", dir.display()));
+            assert_eq!(is_listed, !is_closed);
+        }
+    }
+
+    #[test]
     fn a_file_with_a_program_is_not_on_the_list_before_the_second_enter() {
         for user in [
             "exec: {command: aws, args: [MadeUpArg]}",
@@ -4683,6 +4714,7 @@ mod tests {
         crate::k8s::Logins {
             programs: (1..=7).map(|n| format!("program-{n}")).collect(),
             token_files: (1..=4).map(|n| format!("/keys/file-{n}")).collect(),
+            is_dir: false,
         }
     }
 

@@ -48,9 +48,11 @@ fn pick_hint(p: &ContextPicker) -> &'static str {
 }
 
 fn forget_hint(p: &ContextPicker) -> &'static str {
-    let name = p.names.get(p.at);
-    let is_added = name.is_some_and(|n| n.listed.is_some());
-    if is_added { "D remove file" } else { NO_KEY }
+    match p.names.get(p.at) {
+        Some(name) if name.is_of_dir() => "D remove dir",
+        Some(name) if name.listed.is_some() => "D remove file",
+        _ => NO_KEY,
+    }
 }
 
 fn add_hint(p: &ContextPicker) -> &'static str {
@@ -60,7 +62,8 @@ fn add_hint(p: &ContextPicker) -> &'static str {
 // The contexts of the highlighted row's file.
 pub fn command(p: &ContextPicker) -> ShellCommand {
     let name = p.names.get(p.at);
-    let is_hidden = name.is_some_and(|n| n.is_hidden);
+    // kubectl reads no directory.
+    let is_hidden = name.is_some_and(|n| n.is_hidden || n.is_dir);
     let file = name.and_then(|n| n.id.file.as_deref());
     contexts_command(file.filter(|file| is_usable(file) && !is_hidden))
 }

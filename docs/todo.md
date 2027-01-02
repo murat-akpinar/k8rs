@@ -5272,16 +5272,16 @@ Test files for the live checks. Never `cat` them; remove them by name afterwards
   - A record in `docs/test/`; security-reviewer
   - Commit title: `feat: list the kubeconfig files found in ~/.kube`
 
-- [ ] A whole directory of kubeconfigs can be added and taken off
+- [x] A whole directory of kubeconfigs can be added and taken off
   - Why: `--cluster ~/POC/.kube` needs it (the box after the next), and `A` can take one with the same code
   - Files: `src/k8s/found.rs`, `src/k8s.rs`, `src/marks.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `docs/MAP.md`
   - Uses: `with_found`, `AddedFile.listed` and `found_too`, `Forgetting.stays`, `look_beside` (`src/k8s.rs:866`), `MarksFile::drop_exceptions` (`src/marks.rs:159`), `AddedFiles::add` and `remove`, `read_each`
   - Produces: `found_too` is also set for an added file that lies in an added directory
   - Produces: `drop_exceptions` compares with `Path::new(p).starts_with(path)`: the same as now for a file, and for a directory every file under it. One of them that was added by itself closes too, which is the safe direction
   - Produces: `with_found` looks into each line that is a directory, side by side; it is looked at again on every read, so a new file in it appears. A directory that is gone, closed or without a kubeconfig is one row with its reason
-  - Produces: `look_into` takes a directory with at least one kubeconfig and gives `Logins::default()`: each of its files is asked about before its first connection. `~/.kube` and a directory that is listed are refused
+  - Produces: `look_into` takes a directory with at least one kubeconfig and gives `Logins` without a login and with `is_dir`: each of its files is asked about before its first connection. `~/.kube` and a directory that is listed are refused
   - Produces: `D` on a row whose `listed` is a directory takes the directory off with all its rows. `drop_rows`, `hides_others` and `is_leaving` go by `listed`. It is refused while k8rs is connected through a file in it
-  - The format of `kubeconfigs` stays: a directory is a line too, and counts as one of the 50
+  - The format of `kubeconfigs` stays: a directory is a line too, and counts as one of the 50. Its line ends in `/` (security review): adding it asks nothing, so a kubeconfig that later stands in its place must not count as accepted
   - Acceptance: failing tests first:
     - two files in a directory are two rows, a third one is there at the next read; ten directories that never answer take about 2 s in all
     - `D` takes all rows of the directory and no other. A file that is added itself and lies in the directory is one row, and stays after the directory is taken off; `D` on that row takes only its own line, and it stays as a row of the directory
@@ -5380,6 +5380,12 @@ Test files for the live checks. Never `cat` them; remove them by name afterwards
   - Both READMEs and the help text name it, and say that TYPE is a guess
   - A record in `docs/test/`; security-reviewer
   - Commit title: `feat: list all clusters with --cluster-list`
+
+- [ ] The test of a stop during a wrapped editor passes on a busy computer
+  - Why: `a_stop_ends_what_a_wrapper_started_but_nothing_that_left_the_terminal` (`tests/hand_over.rs`) failed once on 2027-01-02 while reviews ran beside it, and passed alone. Likely cause, not proven: `k8rs` is stopped before `setsid` has left the terminal
+  - Files: `tests/hand_over.rs`
+  - Acceptance: make it fail on purpose first (a wait before `setsid`); then the script stops k8rs only after the other program has left, and the test passes with that wait
+  - Commit title: `test: wait for the program that leaves the terminal`
 
 - [ ] Phase closure: security and tests
   - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`

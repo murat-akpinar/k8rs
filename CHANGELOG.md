@@ -12,6 +12,7 @@
 
 - Refuse the login program of a kubeconfig nobody accepted
 - List the kubeconfig files found in ~/.kube
+- Add a directory of kubeconfigs
 
 ### Maintenance
 

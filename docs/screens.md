@@ -4014,10 +4014,10 @@ A question that is higher than the window has `j/k read to the end   esc do not 
 ╰───────────────── ⏎ pick  p unprotect  A add file  D remove dir  esc ─╯
 ```
 
-- After `D`: `✓ Forgot ~/POC/.kube. Its files are still there.` It is refused while k8rs is connected through a file in it, as for a file.
+- After `D`: `✓ Forgot ~/POC/.kube. Its files are still there.` It is refused while k8rs is connected through a file in it: `× k8rs is connected through a file of this directory. Pick a context outside of it first.`
 - On a file that k8rs found in `~/.kube`, `D` is not offered. On one that was accepted there it takes the answer back, and the row stays: `✓ Forgot ~/.kube/eks. It is still listed, because k8rs finds it there.`
-- A directory that cannot be used is one row, with its reason under the list: `× ~/POC/.kube has no kubeconfig in it.`, or one of the reasons of a file.
-- The box of `A` refuses `~/.kube` and a directory that is on the list: `k8rs looks there already.`
+- A directory that cannot be used is one row, with its reason under the list: `× ~/POC/.kube has no kubeconfig in it.`, `× ~/POC/.kube has only files that k8rs reads already.`, `× ~/POC/.kube has files that were not looked at.` (the 200 are shared out evenly), `× ~/POC/.kube is not a directory.` (a file stands there now, and nobody said yes to it), or one of the reasons of a file.
+- The box of `A` refuses `~/.kube` and a directory that is on the list: `k8rs looks there already.` It refuses one without a context in it too, with the reason of its first broken file when there is one.
 - `! Only the first 200 files of ~/.kube and the added directories are looked at.` stands under the list, for every row.
 
 **A name that several files have**, given with `--cluster` or `--context`, opens the list on the first of them. The line goes away with the next key. The own kubeconfig comes first: when it has the name, that one opens and nothing is asked.

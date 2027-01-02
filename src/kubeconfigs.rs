@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -8,8 +8,9 @@ use crate::marks::{NamesFile, reason};
 use crate::theme::user_dir;
 
 // --- START FEATURE: added-files ---
-// The kubeconfig files the user added, one absolute path per line (decision 026). Only the path is
-// kept, never anything of a file.
+// The kubeconfig files and directories the user added, one absolute path per line (decisions 026 and
+// 034). Only the path is kept, never anything of a file. A directory ends in `/`: adding it asks
+// nothing, so its line accepts no file, not even one that stands in its place later.
 const LIST_FILE: &str = "kubeconfigs";
 const MAX_FILES: usize = 50;
 pub const MAX_PATH_CHARS: usize = 400;
@@ -28,16 +29,25 @@ pub struct AddedFile {
     pub path: PathBuf,
     // Why the line itself is of no use.
     pub problem: Option<String>,
-    // The line of the list it comes from; `None` for a file that only lies in `~/.kube`.
+    // The line of the list it comes from: itself or its directory; `None` for a file that only lies
+    // in `~/.kube`.
     pub listed: Option<PathBuf>,
-    // It is on the list and lies in `~/.kube` too, so without its line it stays a row.
+    // It is on the list and lies in `~/.kube` or a directory of the list too, so without its line it
+    // stays a row.
     pub found_too: bool,
+    // The line is a directory; on a row, which then says why none of its files is one.
+    pub is_dir: bool,
 }
 
 impl AddedFile {
     // Nobody said yes to it (decision 034).
     pub fn is_found(&self) -> bool {
         self.listed.as_ref() != Some(&self.path)
+    }
+
+    // It comes from this line of the list.
+    pub fn is_of(&self, line: &Path) -> bool {
+        self.listed.as_deref() == Some(line)
     }
 }
 
@@ -75,18 +85,24 @@ impl AddedFiles {
             }
         };
         // One spelling of each path: `Path` takes `/c//a` for `/c/a`, the exceptions of `Marks` do not.
-        let lines: BTreeSet<PathBuf> = lines.iter().map(|line| one_spelling(line)).collect();
+        let mut spelled: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for line in &lines {
+            let is_dir = spelled.entry(one_spelling(line)).or_insert(true);
+            *is_dir &= says_dir(line);
+        }
+        let lines = spelled;
         let is_long = lines.len() > MAX_FILES;
         let problem =
             is_long.then(|| format!("Only the first {MAX_FILES} files of {shown} are read."));
         let mut lines = lines.into_iter();
-        let mut files: Vec<PathBuf> = lines.by_ref().take(MAX_FILES).collect();
+        let mut files: Vec<(PathBuf, bool)> = lines.by_ref().take(MAX_FILES).collect();
         // One more for `is_suspect`, which must not miss it; it is no path, so it is never read.
-        files.extend(lines.find(|path| is_no_path(path)));
-        let files = files.into_iter().map(|path| AddedFile {
+        files.extend(lines.find(|(path, _)| is_no_path(path)));
+        let files = files.into_iter().map(|(path, is_dir)| AddedFile {
             problem: problem_of(&path),
             listed: Some(path.clone()),
             found_too: false,
+            is_dir,
             path,
         });
         Added {
@@ -97,13 +113,16 @@ impl AddedFiles {
 
     // The whole list, one spelling of each path; the text says why nothing can be added to it.
     pub fn paths(&self) -> Result<BTreeSet<PathBuf>, String> {
-        let listed = self.listed();
-        listed.map_err(|err| self.list.refused("read", &err, NOT_ADDED))
+        let lines = self.list.names();
+        let lines = lines.map_err(|err| self.list.refused("read", &err, NOT_ADDED))?;
+        Ok(lines.iter().map(|line| one_spelling(line)).collect())
     }
 
-    pub fn listed(&self) -> io::Result<BTreeSet<PathBuf>> {
+    // The files that the user said yes to.
+    pub fn accepted(&self) -> io::Result<BTreeSet<PathBuf>> {
         let lines = self.list.names()?;
-        Ok(lines.iter().map(|line| one_spelling(line)).collect())
+        let files = lines.iter().filter(|line| !says_dir(line));
+        Ok(files.map(|line| one_spelling(line)).collect())
     }
 
     // The path of the list, for a sentence.
@@ -122,7 +141,8 @@ impl AddedFiles {
         if let Err(why) = check_room(listed.len()) {
             return Some(why);
         }
-        let line = path.to_str().filter(|_| is_usable(path));
+        // Without the `/` of a directory, which is no part of its length.
+        let line = path.to_str().filter(|line| is_usable(&one_spelling(line)));
         let line = line.ok_or_else(|| io::Error::other(UNUSABLE));
         let written = line.and_then(|line| {
             let mut lines = self.list.names()?;
@@ -155,6 +175,15 @@ impl AddedFiles {
 
 pub fn problem_of(path: &Path) -> Option<String> {
     (!is_usable(path)).then(|| UNUSABLE.to_owned())
+}
+
+fn says_dir(line: &str) -> bool {
+    line.ends_with('/')
+}
+
+// As `AddedFiles::add` has to write it.
+pub fn dir_line(dir: &Path) -> PathBuf {
+    dir.join("")
 }
 
 fn one_spelling(line: &str) -> PathBuf {

@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::KeyCode;
 
@@ -20,6 +20,8 @@ use crate::marks::Marks;
 
 const FILE_IN_USE: &str =
     "k8rs is connected through this file. Pick a context of another file first.";
+const DIR_IN_USE: &str =
+    "k8rs is connected through a file of this directory. Pick a context outside of it first.";
 const HIDES_OTHERS: &str = "Because of this line, others that may hold a secret are not shown. Take those off first, or edit the list by hand.";
 const UNPRINTABLE: &str = "(unprintable name)";
 const HIDDEN: &str = "A line of the list";
@@ -42,12 +44,18 @@ pub struct ContextName {
     // As in `AddedFile`.
     pub listed: Option<PathBuf>,
     pub found_too: bool,
+    pub is_dir: bool,
 }
 
 impl ContextName {
     // As `AddedFile::is_found`; the user's own kubeconfig has neither.
     fn is_found(&self) -> bool {
         self.listed != self.id.file
+    }
+
+    // `D` takes a directory off the list, not a file.
+    pub fn is_of_dir(&self) -> bool {
+        self.is_dir || (self.listed.is_some() && self.is_found())
     }
 }
 
@@ -79,7 +87,7 @@ pub enum FileRequest {
     Add(PathBuf),
 }
 
-// A file on its way off the list of added files.
+// A file or directory on its way off the list of added files.
 pub struct Forgetting {
     pub file: PathBuf,
     // What to say once it is off.
@@ -153,9 +161,10 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
         open_to_others,
         listed,
         found_too,
+        is_dir,
     } = added;
-    // What lies in `~/.kube` is no line of the list.
-    let is_suspect = is_suspect && listed.is_some();
+    // What lies in `~/.kube` or a directory is no line of the list.
+    let is_suspect = is_suspect && listed.as_ref() == Some(&path);
     let is_hidden = is_suspect && names.is_err();
     let exposed = (open_to_others && !is_hidden).then(|| {
         let file = told_file(&path);
@@ -173,6 +182,7 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
         problem,
         listed: listed.clone(),
         found_too,
+        is_dir,
     };
     let reason = match names {
         Ok(names) => {
@@ -226,6 +236,7 @@ pub fn open_contexts(
         is_hidden: false,
         listed: None,
         found_too: false,
+        is_dir: false,
     });
     let (files, list_problem) = added;
     let is_unread =
@@ -242,7 +253,8 @@ pub fn open_contexts(
     let current = names.iter().position(is_current);
     let before = app.contexts.take();
     let wanted = before.as_ref().and_then(|p| p.wanted.clone());
-    let of_wanted = |n: &ContextName| wanted.is_some() && n.id.file == wanted;
+    let of_wanted =
+        |n: &ContextName| wanted.is_some() && (n.id.file == wanted || n.listed == wanted);
     let added_at = names.iter().position(of_wanted);
     let kept = before.as_ref().and_then(|p| kept_row(p, &names));
     let kept = added_at.or(kept);
@@ -261,8 +273,8 @@ pub fn open_contexts(
 }
 
 fn is_leaving(forgetting: Option<&Forgetting>, p: &ContextPicker) -> bool {
-    let file = p.names.get(p.at).and_then(|n| n.id.file.as_ref());
-    forgetting.is_some_and(|f| file == Some(&f.file))
+    let line = p.names.get(p.at).and_then(|n| n.listed.as_ref());
+    forgetting.is_some_and(|f| line == Some(&f.file))
 }
 
 pub fn contexts_key(app: &mut App, code: KeyCode) {
@@ -311,11 +323,13 @@ fn forget_key(app: &mut App) {
     let Some(name) = p.names.get(p.at) else {
         return;
     };
-    let Some(file) = name.id.file.clone().filter(|_| name.listed.is_some()) else {
+    let Some(file) = name.listed.clone() else {
         return;
     };
+    let in_use = app.kubeconfig.as_deref();
     let refused = match () {
-        () if app.kubeconfig.as_ref() == Some(&file) => Some(FILE_IN_USE),
+        () if in_use == Some(&file) => Some(FILE_IN_USE),
+        () if in_use.and_then(Path::parent) == Some(&file) => Some(DIR_IN_USE),
         () if hides_others(p, &file) => Some(HIDES_OTHERS),
         () => None,
     };
@@ -328,6 +342,9 @@ fn forget_key(app: &mut App) {
     // Of a file that could not be read, nobody knows whether it is there.
     let told = match name.problem {
         _ if name.is_hidden => "Took the line off the list.".to_owned(),
+        _ if name.is_found() => {
+            format!("Forgot {}. Its files are still there.", told_file(&file))
+        }
         Some(_) => format!("Forgot {}.", name.shown),
         None if stays => format!(
             "Forgot {}. It is still listed, because k8rs finds it there.",
@@ -342,15 +359,15 @@ fn forget_key(app: &mut App) {
 // Without this line the next read would no longer take the others for a possible secret, and show
 // them; of a list that was cut they may stand past its end.
 fn hides_others(p: &ContextPicker, file: &PathBuf) -> bool {
-    let others = || p.names.iter().filter(|n| n.id.file.as_ref() != Some(file));
-    let still_suspect = is_suspect(others().filter_map(|n| n.id.file.as_ref()));
+    let others = || p.names.iter().filter(|n| n.listed.as_ref() != Some(file));
+    let still_suspect = is_suspect(others().filter_map(|n| n.listed.as_ref()));
     let is_cut = p.list_warning.as_deref().is_some_and(|w| w != FOUND_CUT);
     is_suspect([file].into_iter()) && !still_suspect && (is_cut || others().any(|n| n.is_hidden))
 }
 
 // The highlight goes to the next row that is left, or to the last one.
 fn drop_rows(p: &mut ContextPicker, file: &PathBuf) {
-    let is_left = |n: &ContextName| n.id.file.as_ref() != Some(file);
+    let is_left = |n: &ContextName| n.listed.as_ref() != Some(file);
     let place = |at: usize| p.names.iter().take(at).filter(|n| is_left(n)).count();
     (p.at, p.current) = (place(p.at), p.current.map(place));
     p.names.retain(is_left);
@@ -442,5 +459,152 @@ pub fn renew_view(app: &mut App) {
         Tab::Resources => ask_for_kind(app),
         Tab::Analysis => ask_for_reports(app),
         Tab::Overview | Tab::Nodes | Tab::Pods | Tab::Problems => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::handle_key;
+    use ratatui::crossterm::event::KeyEvent;
+
+    const DIR: &str = "/p/poc";
+
+    fn press(a: &mut App, code: KeyCode) {
+        handle_key(a, KeyEvent::from(code));
+    }
+
+    fn row(path: &str, listed: &str, found_too: bool) -> AddedContexts {
+        AddedContexts {
+            path: path.into(),
+            names: Ok(vec!["dev".into()]),
+            open_to_others: false,
+            listed: Some(listed.into()),
+            found_too,
+            is_dir: false,
+        }
+    }
+
+    // `one` of the directory was accepted, so it has a line of its own.
+    fn files() -> Vec<AddedContexts> {
+        vec![
+            row("/p/other", "/p/other", false),
+            row("/p/poc/broken", DIR, false),
+            row("/p/poc/one", "/p/poc/one", true),
+            row("/p/poc/two", DIR, false),
+            row("/p/poc2/one", "/p/poc2", false),
+        ]
+    }
+
+    fn read(a: &mut App, mut files: Vec<AddedContexts>) {
+        if let Some(file) = files.iter_mut().find(|f| f.path.ends_with("broken")) {
+            file.names = Err("is not valid YAML".into());
+        }
+        open_contexts(a, Ok(Default::default()), (files, None), "");
+    }
+
+    // With the highlight on the row of this file.
+    fn on(path: &str) -> App {
+        let mut a = App::default();
+        read(&mut a, files());
+        let p = a.contexts.as_mut().unwrap();
+        let of_path = |n: &ContextName| n.id.file.as_deref() == Some(Path::new(path));
+        p.at = p.names.iter().position(of_path).unwrap();
+        a
+    }
+
+    fn paths(a: &App) -> Vec<&str> {
+        let names = a.contexts.iter().flat_map(|p| &p.names);
+        names.filter_map(|n| n.id.file.as_ref()?.to_str()).collect()
+    }
+
+    fn forgets(path: &str) -> Option<FileRequest> {
+        Some(FileRequest::Forget(path.into()))
+    }
+
+    #[test]
+    fn d_on_a_file_of_a_directory_takes_the_directory_off_with_its_rows_only() {
+        for path in ["/p/poc/two", "/p/poc/broken"] {
+            let mut a = on(path);
+            press(&mut a, KeyCode::Char('D'));
+            assert_eq!(a.file_request.take(), forgets(DIR), "{path}");
+            apply_files_change(&mut a, Marks::default(), None);
+            let told = a.status.as_ref().map(|s| s.text.as_str());
+            assert_eq!(told, Some("Forgot /p/poc. Its files are still there."));
+            assert_eq!(paths(&a), ["/p/other", "/p/poc/one", "/p/poc2/one"]);
+        }
+    }
+
+    #[test]
+    fn d_on_an_accepted_file_of_a_directory_takes_only_its_own_line() {
+        let mut a = on("/p/poc/one");
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request.take(), forgets("/p/poc/one"));
+        apply_files_change(&mut a, Marks::default(), None);
+        let told = "Forgot /p/poc/one. It is still listed, because k8rs finds it there.";
+        assert_eq!(a.status.as_ref().map(|s| s.text.as_str()), Some(told));
+        assert_eq!(paths(&a).len(), 5);
+        let mut again = files();
+        again[2] = row("/p/poc/one", DIR, false);
+        read(&mut a, again);
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request.take(), forgets(DIR));
+    }
+
+    #[test]
+    fn a_directory_stays_while_k8rs_is_connected_through_a_file_in_it() {
+        let why = "k8rs is connected through a file of this directory. Pick a context outside of it first.";
+        // Also through the one with a line of its own.
+        for connected in ["/p/poc/two", "/p/poc/one"] {
+            let mut a = on("/p/poc/two");
+            a.kubeconfig = Some(connected.into());
+            press(&mut a, KeyCode::Char('D'));
+            assert!(a.file_request.is_none() && a.forgetting.is_none());
+            let note = a.contexts.as_ref().unwrap().note.as_deref();
+            assert_eq!(note, Some(why), "{connected}");
+        }
+        let mut a = on("/p/poc/two");
+        a.kubeconfig = Some("/p/poc2/one".into());
+        press(&mut a, KeyCode::Char('D'));
+        assert_eq!(a.file_request, forgets(DIR));
+    }
+
+    #[test]
+    fn enter_opens_no_file_of_a_directory_that_is_being_taken_off() {
+        let mut a = on("/p/poc/two");
+        press(&mut a, KeyCode::Char('D'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.add_file.is_none() && a.switch_request.is_none());
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.add_file.is_some(), "the next directory stays");
+    }
+
+    #[test]
+    fn a_bad_line_hides_lines_and_no_file_of_a_directory() {
+        let bad = |path: &str, listed: &str| AddedContexts {
+            names: Err("could not be read".into()),
+            ..row(path, listed, false)
+        };
+        let mut a = App::default();
+        let listed = vec![bad("/p/poc/one", DIR), bad("MadeUpKey", "MadeUpKey")];
+        open_contexts(&mut a, Ok(Default::default()), (listed, None), "");
+        let names = &a.contexts.as_ref().unwrap().names;
+        assert_eq!(names[0].shown, "/p/poc/one");
+        assert_eq!(names[1].shown, "A line of the list");
+    }
+
+    #[test]
+    fn after_adding_a_directory_the_highlight_goes_to_its_first_file() {
+        let mut a = App::default();
+        read(&mut a, vec![row("/p/other", "/p/other", false)]);
+        a.contexts.as_mut().unwrap().wanted = Some(DIR.into());
+        read(&mut a, files());
+        let p = a.contexts.as_ref().unwrap();
+        assert_eq!(
+            p.names[p.at].id.file.as_deref(),
+            Some(Path::new("/p/poc/broken"))
+        );
+        assert_eq!(p.wanted, None);
     }
 }

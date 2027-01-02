@@ -7,6 +7,7 @@ use super::App;
 use super::contexts::FileRequest;
 use super::guard::{apply_marks, type_text};
 use crate::k8s::{ContextId, Logins, typed_path};
+use crate::kubeconfigs::dir_line;
 use crate::marks::Marks;
 
 // What the user is asked, or told, about the path they typed.
@@ -227,8 +228,9 @@ pub fn apply_looked(app: &mut App, look: u64, path: &Path, result: Result<Logins
         return;
     };
     match result {
-        Ok(logins) if logins == Logins::default() => match add.connect.take() {
+        Ok(logins) if logins.is_empty() => match add.connect.take() {
             Some(id) => connect_to(app, id),
+            None if logins.is_dir => save(app, dir_line(path)),
             None => save(app, path.to_owned()),
         },
         Ok(logins) => {
@@ -295,6 +297,7 @@ mod tests {
             open_to_others: false,
             listed: Some(path.into()),
             found_too: false,
+            is_dir: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -702,6 +705,7 @@ mod tests {
             open_to_others: false,
             listed: None,
             found_too: false,
+            is_dir: false,
         }
     }
 

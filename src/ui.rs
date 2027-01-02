@@ -5114,6 +5114,7 @@ mod tests {
             open_to_others: false,
             listed: Some(path.into()),
             found_too: false,
+            is_dir: false,
         }
     }
 
@@ -11078,6 +11079,7 @@ mod tests {
             let logins = crate::k8s::Logins {
                 programs: owned(programs),
                 token_files: owned(token_files),
+                is_dir: false,
             };
             let mut app = before_connecting(AddStage::Programs(path(), logins));
             crate::app::fit_question(&mut app, 1, 1);
@@ -11139,6 +11141,41 @@ mod tests {
     }
 
     #[test]
+    fn d_on_a_row_of_an_added_directory_speaks_of_the_directory() {
+        let mut app = on_pods();
+        let listed = |file: crate::k8s::AddedContexts, is_dir| crate::k8s::AddedContexts {
+            listed: Some("/m/poc".into()),
+            is_dir,
+            ..file
+        };
+        let files = vec![
+            listed(added("/m/poc", Err("has no kubeconfig in it")), true),
+            listed(added("/m/poc/one", Ok(&["dev"])), false),
+        ];
+        let own = Ok((vec!["kind-k8rs".into()], Clashes::new()));
+        crate::app::open_contexts(&mut app, own, (files, None), "kind-k8rs");
+        for at in [1, 2] {
+            app.contexts.as_mut().unwrap().at = at;
+            for (width, height) in [(80, 24), (120, 36)] {
+                let all = screen(width, height, &app).join("\n");
+                assert!(all.contains("A add file  D remove dir  esc ─╯"), "{all}");
+                assert!(!all.contains("remove file"), "{all}");
+            }
+            app.help = true;
+            let all = screen(80, 24, &app).join("\n");
+            let row = "D                 take the directory off the list";
+            assert!(all.contains(row), "{all}");
+            app.help = false;
+        }
+        app.contexts.as_mut().unwrap().at = 1;
+        let all = screen(80, 24, &app).join("\n");
+        let why = "│  × /m/poc has no kubeconfig in it.                                   │";
+        assert!(all.contains(why), "{all}");
+        // kubectl reads no directory.
+        assert!(all.contains(" $ kubectl config get-contexts"), "{all}");
+    }
+
+    #[test]
     fn a_long_path_keeps_its_last_three_rows_and_shows_what_hides_in_it() {
         use crate::app::AddStage;
         let long = format!("/start{}end", "x".repeat(300));
@@ -11166,6 +11203,7 @@ mod tests {
             let logins = crate::k8s::Logins {
                 programs: owned(programs),
                 token_files: owned(files),
+                is_dir: false,
             };
             adding("/c/a.yaml", AddStage::Programs("/c/a.yaml".into(), logins))
         };
@@ -11205,6 +11243,7 @@ mod tests {
         let logins = crate::k8s::Logins {
             programs: vec![program.to_owned(), "aws".to_owned()],
             token_files: Vec::new(),
+            is_dir: false,
         };
         let stage = crate::app::AddStage::Programs("/c/a.yaml".into(), logins);
         adding("/c/a.yaml", stage)

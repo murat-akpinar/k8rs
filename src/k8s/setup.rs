@@ -210,7 +210,7 @@ fn refused_file(path: &Path) -> Option<String> {
     }
 }
 
-fn unreadable(err: &io::Error) -> String {
+pub(super) fn unreadable(err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::NotFound {
         NOT_THERE.into()
     } else {
@@ -223,6 +223,14 @@ fn unreadable(err: &io::Error) -> String {
 pub struct Logins {
     pub programs: Vec<String>,
     pub token_files: Vec<String>,
+    // A directory, of which nothing is accepted with it.
+    pub is_dir: bool,
+}
+
+impl Logins {
+    pub fn is_empty(&self) -> bool {
+        self.programs.is_empty() && self.token_files.is_empty()
+    }
 }
 
 const NOT_WHOLE: &str = "Type the whole path, starting with / or ~/.";
@@ -283,7 +291,7 @@ pub type Accepted = Result<BTreeSet<PathBuf>, String>;
 
 pub fn accepted_files(added: AddedFiles) -> Accepted {
     let list = added.shown().to_owned();
-    let read = move || added.listed().map_err(|err| unreadable(&err));
+    let read = move || added.accepted().map_err(|err| unreadable(&err));
     let listed = answer_within(ADDED_FILE_LIMIT, read).unwrap_or(Err(NO_ANSWER.into()));
     listed.map_err(|why| format!("{list} {why}"))
 }
@@ -305,6 +313,7 @@ pub fn logins_of(config: Kubeconfig) -> Result<Logins, String> {
     let logins = move || Logins {
         programs: login_programs(&config),
         token_files: token_files(&config),
+        is_dir: false,
     };
     answer_within(ADDED_FILE_LIMIT, logins).ok_or(NO_ANSWER.into())
 }
@@ -312,14 +321,14 @@ pub fn logins_of(config: Kubeconfig) -> Result<Logins, String> {
 // Whether `path`, which was just read, is one of `others`. One that gives no answer is on another
 // disk, so it is another file.
 // ponytail: one after the other, so a dead mount hides a second spelling of those after it.
-pub fn is_one_of(path: &Path, others: Vec<PathBuf>) -> bool {
+pub fn is_one_of(path: &Path, others: Vec<PathBuf>, key: fn(&Path) -> PathBuf) -> bool {
     if others.iter().any(|other| other == path) {
         return true;
     }
     let path = path.to_path_buf();
     let is_same = move || {
-        let key = same_file_key(&path);
-        others.iter().any(|other| same_file_key(other) == key)
+        let of_path = key(&path);
+        others.iter().any(|other| key(other) == of_path)
     };
     answer_within(ADDED_FILE_LIMIT, is_same).unwrap_or(false)
 }
@@ -352,6 +361,11 @@ pub(super) fn same_file_key(path: &Path) -> PathBuf {
     };
     let resolved = dir.canonicalize().ok().zip(path.file_name());
     resolved.map_or_else(|| path.to_path_buf(), |(dir, name)| dir.join(name))
+}
+
+// A directory is the same one behind every link.
+pub(super) fn real_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 // Like kubectl: entries that do not exist are skipped, the first file to set a value wins. What

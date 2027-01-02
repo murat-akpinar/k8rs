@@ -1456,6 +1456,7 @@ mod tests {
             open_to_others: false,
             listed: Some(path.into()),
             found_too: false,
+            is_dir: false,
         };
         (files.iter().map(file).collect(), None)
     }

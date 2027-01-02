@@ -139,6 +139,7 @@ fn question_lines(add: &AddFile, logins: &Logins, t: &Theme) -> Vec<Line<'static
     let Logins {
         programs,
         token_files,
+        ..
     } = logins;
     let starts = if programs.is_empty() { "" } else { STARTS };
     let trust = add.connect.as_ref().map_or(TRUST, |_| TRUST_FOUND);
