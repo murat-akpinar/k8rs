@@ -6,6 +6,7 @@
 
 - Say how to install the ready binary
 - Plan how k8rs finds kubeconfigs
+- Decide how kubeconfigs are found
 
 ### Maintenance
 

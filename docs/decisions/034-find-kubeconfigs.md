@@ -1,6 +1,6 @@
 # 034 - k8rs finds kubeconfig files by itself
 
-_Date: 2027-01-02 · Status: proposed · adds to 014, 020, 026, 027 and 029; supersedes the sentences of 026 listed at the end_
+_Date: 2027-01-02 · Status: accepted (user, 2027-01-02) · adds to 014, 020, 026, 027 and 029; supersedes the sentences of 026 listed at the end_
 
 ## Context
 k8rs reads `$KUBECONFIG` or `~/.kube/config`, and the files the user added by path (026). Someone whose `$KUBECONFIG` names a file without a context, and who keeps working files in `~/.kube`, sees none of them. The user asked that plain `k8rs` finds these files and lets them pick, that a directory elsewhere can be named once, and that all contexts can be listed.
@@ -20,7 +20,7 @@ k8rs reads `$KUBECONFIG` or `~/.kube/config`, and the files the user added by pa
 - A found file is an added file in all else: read alone, its contexts protected, named in every command.
 - Before the first connection through a found file that names a login program or a `tokenFile`, the question of 027 and 029 is asked. Yes puts the path on the list of added files, so it is asked once. No connection, retry or flag goes past this.
 - A file that others can read gets the warning of 026. One that others can write gets no further rule.
-- This goes beyond `.claude/rules/kubernetes.md`, which allows only files the user added inside k8rs. That rule gets a line for found files, with the user's approval.
+- This goes beyond `.claude/rules/kubernetes.md`, which allows only files the user added inside k8rs. That rule got a line for found files, approved by the user on 2027-01-02.
 
 **`--cluster`**
 - A value that starts with `/`, `~` or `.` is a path, everything else a name.

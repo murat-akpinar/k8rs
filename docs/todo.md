@@ -5170,7 +5170,7 @@ Test files for the live checks. Never `cat` them; remove them by name afterwards
     echo 'contexts: []' > "$d/empty"
     export HOME="$d/home" KUBECONFIG="$d/empty" XDG_CONFIG_HOME="$d/cfg" XDG_STATE_HOME="$d/state"
 
-- [ ] Decision 034 and the screens of found kubeconfigs
+- [x] Decision 034 and the screens of found kubeconfigs
   - Files: `docs/decisions/034-find-kubeconfigs.md` (drafted with this phase), `docs/PROJECT.md`, `docs/screens.md`
   - `docs/PROJECT.md`, v2 read scope, a new line after "Several kubeconfigs": "Find kubeconfigs: works when plain `k8rs` lists the contexts of the kubeconfig files in `~/.kube` and opens that list when there is no current context; `--cluster <path>` adds a file or a directory and it is still there after a restart; `--cluster <name>` opens a context of any of these files; no login program of a found file runs before the user was asked; and `--cluster-list` prints all contexts without a network call."
   - `docs/PROJECT.md`, "Out of v1", last point: "Several clusters side by side, a `--kubeconfig` flag (`--cluster <path>` of decision 034 remembers the path instead), and a file browser for kubeconfig files (decision 026): not planned." Also the line in Decisions

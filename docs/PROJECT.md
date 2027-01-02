@@ -37,6 +37,11 @@ These views only read; writes are under "v2 write scope". Metrics stay out: Capa
 - Several kubeconfigs: works when a file added by its path in the context picker is still there after a
   restart, `x` switches between the contexts of all files, each connection uses only its own file, and
   the `$` line reaches the same cluster when pasted.
+- Find kubeconfigs: works when plain `k8rs` lists the contexts of the kubeconfig files in `~/.kube` and
+  opens that list when there is no current context; `--cluster <path>` adds a file or a directory and it
+  is still there after a restart; `--cluster <name>` opens a context of any of these files; no login
+  program of a found file runs before the user was asked; and `--cluster-list` prints all contexts
+  without a network call.
 - Analysis: works when Drain safety, Capacity, Waste, Versions and Certificates each show a table
   that matches the kubectl command on the `$` line.
 - Find and move around: works when `/` searches an open log, describe or YAML view and never
@@ -65,8 +70,8 @@ Decisions 014 and 023. Every write asks first and is recorded in the audit log.
   calls): not planned.
 - Metrics (CPU/memory usage): needs metrics-server; later.
 - API server serving-certificate expiry: needs its own TLS handshake; later.
-- Several clusters side by side, a `--kubeconfig` flag, and a file browser for kubeconfig files
-  (decision 026): not planned.
+- Several clusters side by side, a `--kubeconfig` flag (`--cluster <path>` of decision 034 remembers the
+  path instead), and a file browser for kubeconfig files (decision 026): not planned.
 
 ## Components
 | Component | Role | Stack |
@@ -109,6 +114,7 @@ Kept under `docs/decisions/`. Current list:
 - 031-drain-waits-for-a-budget.md — a drain waits up to 5 minutes for a full budget and tries again at most 3 times; supersedes one sentence of 014 (by recommendation 2026-12-31, user to review)
 - 032-check-asks-this-cluster.md — a `Check it yourself` line names the kubeconfig and the context when the `$` line does; adds to 026 and supersedes one sentence of it (left to Claude, 2026-12-31)
 - 033-ready-binary.md — GitHub Actions adds a static Linux x86_64 binary to each release; adds to 001 (accepted 2027-01-01)
+- 034-find-kubeconfigs.md — k8rs lists the kubeconfig files in `~/.kube` and in added directories, and asks before a login program of one runs; `--cluster` and `--cluster-list`; adds to 014, 020, 026, 027 and 029, supersedes sentences of 026 (accepted 2027-01-02)
 
 ## Source material
 `tmp/reference/` holds notes from an earlier attempt (requirements, prior art from

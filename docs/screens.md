@@ -14,6 +14,8 @@
 
 **Several kubeconfigs (Phase 9) drawn and approved by the user 2026-12-30** (section "Context picker: added kubeconfig files").
 
+**Found kubeconfigs (Phase 12) drawn and approved by the user 2027-01-02** (sections "Context picker: found kubeconfig files" and "All contexts on the command line").
+
 This is the layout, wording and key contract for the k8rs TUI. `.claude/rules/tui.md` makes it binding: a screen that differs from this file is changed here first, with the user's approval. The source design is the canvas "k8rs TUI screen design" (Catppuccin, nine boards). The mockups below carry it over at 120×36 and 80×24. Their sample data comes from the local `kind-k8rs` cluster (Kubernetes v1.37.0, seeded by `scripts/cluster.sh seed`) on 2026-12-13. Certificate dates are examples: k8rs reads them from the kubeconfig, and this file was not written from one.
 
 ## What we took from others
@@ -70,6 +72,7 @@ A tab's number never changes. The final bar has six tabs:
 |---|---|
 | `● connected` (ok) | the last API call or watch event succeeded |
 | `○ not connected yet` (muted) | before the first connection attempt; only the App shell, before Phase 2 connects |
+| `○ no cluster yet` (muted) | k8rs started without a current context and no context was picked yet |
 | `◌ loading` (muted) | the first list for the current tab is still arriving |
 | `◌ reconnecting` (warn) | a watch dropped and could not reconnect at once; it is being restored and data on screen may be stale. A drop that reconnects at once is not shown |
 | `× login expired` (error) | the server refuses the login, or the login program gave none; data on screen may be stale |
@@ -144,8 +147,8 @@ One table for every read key. A key listed under a state works only there, and a
 | `b` | sort by restarts, then newest first, then by name again | Pods |
 | `P` | the pods of this object, in the Pods tab; `Esc` goes back | Nodes; Resources: Deployments, StatefulSets, DaemonSets, Jobs, Services, ServiceAccounts |
 | `x` | pick the context | everywhere except with a popup, picker, view or the filter prompt open |
-| `A` | add a kubeconfig file | the context picker, unless the list of added files cannot be read |
-| `D` | take the kubeconfig file of the highlighted row off the list; the file itself stays | the context picker, on a row of an added file |
+| `A` | add a kubeconfig file, or a directory of them | the context picker, unless the list of added files cannot be read |
+| `D` | take the kubeconfig file of the highlighted row off the list, or its directory when that was added; the file itself stays | the context picker, on a row of an added file or directory |
 | `:` | go to a kind, or to Pods or Nodes, by its name | same, once the first load is over |
 | `l` | logs of the selected pod | Pods, Problems (on a row that has a pod), and their popups; never in Resources |
 | `d` | describe | Pods, Nodes, Problems (pod and node rows), and their popups; the Resources kinds that have it (per-kind table of the Resources screen design) |
@@ -3818,6 +3821,239 @@ A `Check it yourself` line has them too, whenever the `$` line does (added 2026-
 ╰───────────────────────────────────────────── ⏎ remove   esc keep it ─╯
 ```
 
+### Context picker: found kubeconfig files
+
+For decision 034. k8rs lists the files that lie directly in `~/.kube`, and in each directory the user added, beside those of `$KUBECONFIG` and the added ones. A found file is drawn like an added one: a row per context, the path after the name, protected from the start. All files but the user's own are sorted by path, and each shows once.
+
+**At start without a current context** the list opens by itself, and k8rs is connected to nothing. The body behind it is empty, the header says `○ no cluster yet` (muted), and no `esc` is offered: `Esc` does nothing, `q` and `?` work. 120×36:
+
+```text
+ ⬢ k8rs                                                                                                ○ no cluster yet
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+
+
+
+                        ╭─ Context ────────────────────────────────────────────────────────────╮
+                        │                                                                      │
+                        │▶ ansible-test   ~/.kube/ansible-test · protected                     │
+                        │  kind-k8rs   ~/.kube/config · protected                              │
+                        │                                                                      │
+                        ╰──────────────────────────────────── ⏎ pick  p unprotect  A add file ─╯
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/.kube/ansible-test config get-contexts                                  kubectl parity
+  j/k move   ⏎ pick   p unprotect   A add file   ? help   q quit
+```
+
+80×24:
+
+```text
+ ⬢ k8rs                                                        ○ no cluster yet
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+    ╭─ Context ────────────────────────────────────────────────────────────╮
+    │                                                                      │
+    │▶ ansible-test   ~/.kube/ansible-test · protected                     │
+    │  kind-k8rs   ~/.kube/config · protected                              │
+    │                                                                      │
+    ╰──────────────────────────────────── ⏎ pick  p unprotect  A add file ─╯
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/.kube/ansible-test config get-contexts
+  j/k move  ⏎ pick  p unprotect  A add file  ? help  q quit
+```
+
+**The question before the first connection through a found file** that names a login program or a `tokenFile`. It follows the rules of the question in "Context picker: added kubeconfig files": every name is there, a long one goes on in the next row, `Enter` counts only after all of it was on the screen and after 1 s. `⏎ go on` puts the file on the list of added files and connects; `esc` goes back to the list, and a connection that is there stays. 120×36:
+
+```text
+ ⬢ k8rs                                                                                                ○ no cluster yet
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+
+
+
+
+
+
+
+                        ╭─ Before k8rs connects ───────────────────────────────────────────────╮
+                        │                                                                      │
+                        │  File     ~/.kube/eks                                                │
+                        │                                                                      │
+                        │  This file names programs that log in to its clusters:               │
+                        │    aws                                                               │
+                        │                                                                      │
+                        │  k8rs starts one when you switch to a context that needs it, as      │
+                        │  kubectl does. Go on only if you trust the file. k8rs remembers      │
+                        │  your answer.                                                        │
+                        │                                                                      │
+                        ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/.kube/eks config get-contexts                                           kubectl parity
+  ⏎ go on   esc do not connect
+```
+
+80×24:
+
+```text
+ ⬢ k8rs                                                        ○ no cluster yet
+ [1 Overview]  2 Nodes   3 Pods   4 Problems   5 Analysis   6 Resources
+────────────────────────────────────────────────────────────────────────────────
+
+
+
+    ╭─ Before k8rs connects ───────────────────────────────────────────────╮
+    │                                                                      │
+    │  File     ~/.kube/eks                                                │
+    │                                                                      │
+    │  This file names programs that log in to its clusters:               │
+    │    aws                                                               │
+    │                                                                      │
+    │  k8rs starts one when you switch to a context that needs it, as      │
+    │  kubectl does. Go on only if you trust the file. k8rs remembers      │
+    │  your answer.                                                        │
+    │                                                                      │
+    ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ $ kubectl --kubeconfig /home/me/.kube/eks config get-contexts
+  ⏎ go on  esc do not connect
+```
+
+With a token file only, and with both:
+
+```text
+╭─ Before k8rs connects ───────────────────────────────────────────────╮
+│                                                                      │
+│  File     ~/.kube/eks                                                │
+│                                                                      │
+│  This file sends what these files hold to its clusters:              │
+│    ~/.kube/eks-token                                                 │
+│                                                                      │
+│  Go on only if you trust the file. k8rs remembers your answer.       │
+│                                                                      │
+╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
+```
+
+```text
+╭─ Before k8rs connects ───────────────────────────────────────────────╮
+│                                                                      │
+│  File     ~/.kube/eks                                                │
+│                                                                      │
+│  This file sends what these files hold to its clusters:              │
+│    ~/.kube/eks-token                                                 │
+│                                                                      │
+│  This file names programs that log in to its clusters:               │
+│    aws                                                               │
+│                                                                      │
+│  k8rs starts one when you switch to a context that needs it, as      │
+│  kubectl does. Go on only if you trust the file. k8rs remembers      │
+│  your answer.                                                        │
+│                                                                      │
+╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
+```
+
+A question that is higher than the window has `j/k read to the end   esc do not connect`, then `j/k scroll   ⏎ go on   esc do not connect`.
+
+**A directory the user added.** `A` and `--cluster` take one; its files are looked at again each time. On a row of one of its files `D` takes the directory off, with all its rows:
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  kind-k8rs   current                                                 │
+│▶ dev   ~/POC/.kube/one · protected                                   │
+│  dev   ~/POC/.kube/two · protected                                   │
+│                                                                      │
+╰───────────────── ⏎ pick  p unprotect  A add file  D remove dir  esc ─╯
+```
+
+- After `D`: `✓ Forgot ~/POC/.kube. Its files are still there.` It is refused while k8rs is connected through a file in it, as for a file.
+- On a file that k8rs found in `~/.kube`, `D` is not offered. On one that was accepted there it takes the answer back, and the row stays: `✓ Forgot ~/.kube/eks. It is still listed, because k8rs finds it there.`
+- A directory that cannot be used is one row, with its reason under the list: `× ~/POC/.kube has no kubeconfig in it.`, or one of the reasons of a file.
+- The box of `A` refuses `~/.kube` and a directory that is on the list: `k8rs looks there already.`
+- `! Only the first 200 files of ~/.kube and the added directories are looked at.` stands under the list, for every row.
+
+**A name that several files have**, given with `--cluster` or `--context`, opens the list on the first of them. The line goes away with the next key. The own kubeconfig comes first: when it has the name, that one opens and nothing is asked.
+
+```text
+╭─ Context ────────────────────────────────────────────────────────────╮
+│                                                                      │
+│  kind-k8rs   ~/.kube/config · protected                              │
+│▶ dev   ~/POC/.kube/one · protected                                   │
+│  dev   ~/POC/.kube/two · protected                                   │
+│                                                                      │
+│  × dev is in 2 files. Pick one.                                      │
+│                                                                      │
+╰────────────────────── ⏎ pick  p unprotect  A add file  D remove dir ─╯
+```
+
+**A found file that names a login program or a token file and was not asked about**, for example because it was written into the file while k8rs was connected, is never used. The block `Something went wrong talking to the cluster` says so, and nothing is tried again by itself:
+
+```text
+~/.kube/eks names a login program or a token file, and you were not asked about it yet. Press x and pick it again.
+Press r to try again
+```
+
+### All contexts on the command line (`--cluster-list`)
+
+Printed to stdout, without the TUI, a network call or a login program. The columns are as wide as their longest text, whatever the width of the terminal, and there is no colour; at 80 columns the terminal wraps a long row. `*` is the context that plain `k8rs` connects to; without one no row has it.
+
+```text
+3 contexts in 2 files
+
+  NAME           TYPE         SERVER                                       FILE
+* kind-k8rs      local kind   https://127.0.0.1:34263                      ~/.kube/config
+  ansible-test   private      https://192.168.1.20:6443                    ~/.kube/ansible-test
+  shop           aws eks      https://ab.gr7.eu-west-1.eks.amazonaws.com   ~/.kube/ansible-test
+```
+
+TYPE is a guess from the address, the login program and the name. A server that may hold a password is `(not shown)`. A file that cannot be used is a line on stderr. Without any context stdout stays empty, stderr has the text of `no kubeconfig found`, and the exit code is 1.
+
 ## Logs, describe and YAML (Pods, Problems, Nodes)
 
 **Approved 2026-12-17 by the user**, as drawn.
@@ -6787,10 +7023,11 @@ $ k8rs --context prod
 k8rs: context "prod" is not in ~/.kube/config
 
   Contexts there: kind-k8rs
+  (with other files: k8rs: context "prod" is not in any kubeconfig, and the contexts of all files)
   Check yourself:  kubectl config get-contexts
 ```
 
-When there are added files, but none of them can be used, one more line says why. When the list itself cannot be read, that line says so:
+Without a current context, but with a context in any file, the list opens instead (section "Context picker: found kubeconfig files"). When there are added or found files, but none of them has a context, one more line for each kind, `Added files:` and `Found files:`, says why. When the list itself cannot be read, that line says so:
 
 ```text
 $ k8rs
@@ -6806,11 +7043,11 @@ k8rs: no kubeconfig found
 ```
 
 **Added 2026-12-31 in an unattended run, user to review:**
-- The other reasons: `has no contexts`, `has no current-context`, `has a current-context that is not in it`, those of a file in the context picker, and what `connect` says when no client can be made from the file: `could not load context 'dev': …`. The next file is then tried.
+- The other reasons: `has no contexts`, and those of a file in the context picker. A file with a context is never named here, because the list opens (decision 034).
 - An own kubeconfig that is there but has no contexts counts as none, and reads `$KUBECONFIG = /x (has no contexts)`. Without any added file its error is the one of a kubeconfig without a current-context.
 - When the list may hold a secret (a line starts with neither `/` nor `~/`), no file is named: `Added files: a line of the list (not shown, it may hold a secret)`.
 - Of a list that is too long a line of its own follows: `Only the first 50 files of ~/.config/k8rs/kubeconfigs are read.`
-- An own kubeconfig that is broken or cannot be reached (no permission, a link to a drive that is not mounted), or that stands in `$KUBECONFIG` itself, is told as before; no added file starts in its place.
+- An own kubeconfig that is broken or cannot be reached (no permission, a link to a drive that is not mounted), or that stands in `$KUBECONFIG` itself, is told as before; no list opens in its place.
 
 A kubeconfig that was put into `$KUBECONFIG` itself, instead of its path, is not repeated, because its token and key would be in the message. That is taken from a line break, a blank after a colon, a quote before one, or a name that is too long for a file:
 
