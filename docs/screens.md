@@ -4039,6 +4039,13 @@ A question that is higher than the window has `j/k read to the end   esc do not 
 Press r to try again
 ```
 
+When the list of added files cannot be read, nobody knows whether the file was accepted. It is not used either, and the sentence says why (user, 2027-01-02). A list that does not answer says `gave no answer in 2 s`:
+
+```text
+~/.config/k8rs/kubeconfigs could not be read (permission denied), so k8rs does not know whether you accepted ~/.kube/eks.
+Press r to try again
+```
+
 ### All contexts on the command line (`--cluster-list`)
 
 Printed to stdout, without the TUI, a network call or a login program. The columns are as wide as their longest text, whatever the width of the terminal, and there is no colour; at 80 columns the terminal wraps a long row. `*` is the context that plain `k8rs` connects to; without one no row has it.

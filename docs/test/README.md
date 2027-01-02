@@ -12,12 +12,12 @@ Bookmark page: what is tested, how to run it, how to take a backup before a test
 
 ## Test suites
 
-Counts of 2027-01-01.
+Counts of 2027-01-02.
 
 | Suite | Tests | What it covers | Needs |
 |---|---|---|---|
-| unit tests in `src/` | 2187 | rows, findings, keys, drawing, writes against a fake API server | nothing |
-| [`tests/hand_over.rs`](../../tests/hand_over.rs) | 62 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
+| unit tests in `src/` | 2194 | rows, findings, keys, drawing, writes against a fake API server | nothing |
+| [`tests/hand_over.rs`](../../tests/hand_over.rs) | 63 | the built k8rs in a real terminal: editor, panics, login programs | `script` (util-linux) |
 | [`tests/closed_terminal.rs`](../../tests/closed_terminal.rs) | 4 | k8rs when its stderr is closed | nothing |
 | [`tests/start.rs`](../../tests/start.rs) | 3 | start with added kubeconfig files, with `--context`, with a kubeconfig from a pipe | nothing |
 | ignored tests in `src/main.rs` | 2 | k8rs against a real cluster; one of them writes | `kind-k8rs`, seeded |
@@ -149,3 +149,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2027-01-01 | No normal state has a red mark | [2027-01-01-normal-states.md](2027-01-01-normal-states.md) |
 | 2027-01-01 | The closure of Phase 11 | [2027-01-01-phase-11-closure.md](2027-01-01-phase-11-closure.md) |
 | 2027-01-01 | Three normal states are not red any more | [2027-01-01-three-normal-states.md](2027-01-01-three-normal-states.md) |
+| 2027-01-02 | The login program of a kubeconfig that nobody accepted does not run | [2027-01-02-not-asked.md](2027-01-02-not-asked.md) |

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fmt::{self, Debug, Display, Formatter};
@@ -103,6 +103,7 @@ pub use reports::{
     certificate_api, slim_certificate, slim_csr, slim_ingress, slim_pdb, slim_pvc, slim_service,
 };
 pub use services::{ServicePods, ServiceRow, external_ip_text, matches_no_pod, service_pods};
+use setup::Accepted;
 pub(crate) use setup::tilde;
 pub use setup::{ContextId, Logins, SetupError, contexts_command, typed_path};
 pub(crate) use storage::raw_class;
@@ -1038,7 +1039,9 @@ async fn first_context(own: &OwnFiles, added: &Added) -> Result<Option<ContextId
 // Whether a client can be made from it. No login program runs: that of the chosen file does, once, in
 // `connect`.
 async fn check_client(id: &ContextId) -> Result<(), SetupError> {
-    let mut target = read_target(Some(id)).await?;
+    // Its file comes from the list.
+    let accepted = Ok(id.file.iter().cloned().collect());
+    let mut target = read_target(Some(id), &accepted).await?;
     // The rest of a login is checked: one that kube cannot use starts no program.
     let user = &mut target.config.auth_info;
     user.exec = user.exec.take().filter(|exec| exec.command.is_none());
@@ -1141,13 +1144,44 @@ fn unknown_context(read: &ReadConfig, name: String, file: Option<PathBuf>) -> Se
     }
 }
 
-async fn read_target(context: Option<&ContextId>) -> Result<Target, SetupError> {
+async fn accepted_for(context: Option<&ContextId>, added: &AddedFiles) -> Accepted {
+    if context.is_none_or(|c| c.file.is_none()) {
+        return Ok(BTreeSet::new());
+    }
+    let added = added.clone();
+    let accepted = tokio::task::spawn_blocking(|| setup::accepted_files(added));
+    let failed = |_| Err("the list of added files could not be read".into());
+    accepted.await.unwrap_or_else(failed)
+}
+
+// Asks nothing of the disk that the file names before the user said yes to it: a login program runs
+// and a token is sent to the server of the same file (decision 034).
+async fn read_accepted(file: PathBuf, accepted: &Accepted) -> Result<ReadConfig, SetupError> {
+    let path = file.clone();
+    // Waits for the disk, so not on a thread that other tasks need.
+    let read = tokio::task::spawn_blocking(|| read_added_config(path))
+        .await
+        .context("could not read the kubeconfig")??;
+    if !setup::names_login(&read.kubeconfig) {
+        return Ok(read);
+    }
+    match accepted {
+        Ok(files) if files.contains(&file) => Ok(read),
+        Ok(_) => Err(SetupError::NotAsked { file }),
+        Err(why) => Err(SetupError::NotKnown {
+            file,
+            why: why.clone(),
+        }),
+    }
+}
+
+async fn read_target(
+    context: Option<&ContextId>,
+    accepted: &Accepted,
+) -> Result<Target, SetupError> {
     let file = context.and_then(|c| c.file.clone());
     let read = match file.clone() {
-        // Waits for the disk, so not on a thread that other tasks need.
-        Some(file) => tokio::task::spawn_blocking(|| read_added_config(file))
-            .await
-            .context("could not read the kubeconfig")??,
+        Some(file) => read_accepted(file, accepted).await?,
         None => read_config()?,
     };
     let name = context.map(|c| c.name.as_str());
@@ -1240,8 +1274,12 @@ fn build_clients(target: Target) -> Result<Cluster> {
 }
 
 // Before the TUI opens: a login program may ask its questions in the terminal.
-pub async fn connect(context: Option<&ContextId>) -> Result<Cluster, SetupError> {
-    let mut target = read_target(context).await?;
+pub async fn connect(
+    context: Option<&ContextId>,
+    added: &AddedFiles,
+) -> Result<Cluster, SetupError> {
+    let accepted = accepted_for(context, added).await;
+    let mut target = read_target(context, &accepted).await?;
     let gate = login::with_terminal(&mut target.config.auth_info)?;
     let mut cluster = build_cluster(target)?;
     if let Some(gate) = &gate {
@@ -1253,8 +1291,13 @@ pub async fn connect(context: Option<&ContextId>) -> Result<Cluster, SetupError>
 
 // While the TUI is open. `waits` is called when there is a login program to wait for; kube blocks
 // on it, so that happens on a thread of its own. Dropping this ends the program.
-pub async fn reconnect(context: &ContextId, waits: impl FnOnce()) -> Result<Cluster, SetupError> {
-    let mut target = read_target(Some(context)).await?;
+pub async fn reconnect(
+    context: &ContextId,
+    added: &AddedFiles,
+    waits: impl FnOnce(),
+) -> Result<Cluster, SetupError> {
+    let accepted = accepted_for(Some(context), added).await;
+    let mut target = read_target(Some(context), &accepted).await?;
     let gate = login::without_terminal(&mut target.config.auth_info)?;
     if gate.is_some() {
         waits();
@@ -1753,7 +1796,8 @@ pub(crate) mod tests {
 
     fn target_of(context: Option<&ContextId>) -> Result<Target, SetupError> {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(read_target(context))
+        let accepted = Ok(context.and_then(|c| c.file.clone()).into_iter().collect());
+        runtime.block_on(read_target(context, &accepted))
     }
 
     // `cluster` is what the cluster entry has beside its server.
@@ -2342,7 +2386,8 @@ pub(crate) mod tests {
         setup::answer_within(Duration::from_secs(3), move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let built = runtime.block_on(async {
-                let target = read_target(Some(&context)).await?;
+                let accepted = Ok(context.file.iter().cloned().collect());
+                let target = read_target(Some(&context), &accepted).await?;
                 Ok::<_, SetupError>(build_cluster(target)?)
             });
             built.err().map(|err| err.message()).unwrap_or_default()
@@ -3641,5 +3686,138 @@ pub(crate) mod tests {
             [dir.0.join("./bin/get").display().to_string()]
         );
         assert_eq!(logins.token_files, [kubeconfigs::told_file(&token)]);
+    }
+
+    // One context whose user is `user`, in `a.yaml` of the directory.
+    fn asked_about(dir: &Adding, user: &str) -> ContextId {
+        ContextId {
+            file: Some(dir.file("a.yaml", &config_with("", user))),
+            name: "admin".into(),
+        }
+    }
+
+    // Programs that leave a file `ran`; kube runs the second one itself.
+    fn programs(dir: &Adding) -> [String; 2] {
+        let ran = dir.0.join("ran").display().to_string();
+        [
+            format!(
+                "exec: {{apiVersion: client.authentication.k8s.io/v1, command: touch, args: ['{ran}']}}"
+            ),
+            format!("auth-provider: {{name: gcp, config: {{cmd-path: touch, cmd-args: '{ran}'}}}}"),
+        ]
+    }
+
+    // What `connect` and then `reconnect` say; empty when they connect. None after 3 s each.
+    fn told_by_both(dir: &Adding, id: &ContextId) -> [Option<String>; 2] {
+        let added = AddedFiles::new(dir.0.to_str(), None);
+        [true, false].map(|is_start| {
+            let (id, added) = (id.clone(), added.clone());
+            setup::answer_within(Duration::from_secs(3), move || {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                let made = runtime.block_on(async {
+                    match is_start {
+                        true => connect(Some(&id), &added).await,
+                        false => reconnect(&id, &added, || {}).await,
+                    }
+                });
+                made.err().map(|err| err.message()).unwrap_or_default()
+            })
+        })
+    }
+
+    fn not_asked(id: &ContextId) -> [Option<String>; 2] {
+        let file = id.file.as_ref().unwrap().display();
+        let text = format!(
+            "{file} names a login program or a token file, and you were not asked about it yet. Press x and pick it again."
+        );
+        [Some(text.clone()), Some(text)]
+    }
+
+    #[test]
+    fn a_program_of_a_file_that_nobody_accepted_does_not_run() {
+        let dir = Adding::new("not-asked");
+        for user in programs(&dir) {
+            let id = asked_about(&dir, &user);
+            for list in ["", "/nonexistent/a.yaml\n"] {
+                dir.list(list);
+                assert_eq!(told_by_both(&dir, &id), not_asked(&id), "{user}");
+                assert!(!dir.0.join("ran").exists(), "it ran: {user}");
+            }
+        }
+    }
+
+    // Also of a user that the chosen context does not have: the question is about the file.
+    #[test]
+    fn a_program_that_is_written_into_the_file_later_does_not_run() {
+        let dir = Adding::new("not-asked-later");
+        let id = asked_about(&dir, "token: MadeUp");
+        let connects = [Some(String::new()), Some(String::new())];
+        assert_eq!(told_by_both(&dir, &id), connects);
+        for user in programs(&dir) {
+            asked_about(&dir, &user);
+            assert_eq!(told_by_both(&dir, &id), not_asked(&id), "{user}");
+            let other = format!("{}- name: other\n  user: {{{user}}}\n", config_with("", ""));
+            dir.file("a.yaml", &other);
+            assert_eq!(told_by_both(&dir, &id), not_asked(&id), "{other}");
+            assert!(!dir.0.join("ran").exists(), "it ran: {user}");
+        }
+    }
+
+    #[test]
+    fn a_token_file_that_nobody_accepted_is_not_opened() {
+        let dir = Adding::new("not-asked-token");
+        let id = asked_about(&dir, "tokenFile: f");
+        make_fifo(&dir.0.join("f"));
+        assert_eq!(told_by_both(&dir, &id), not_asked(&id));
+    }
+
+    #[test]
+    fn a_program_of_an_accepted_file_runs() {
+        let dir = Adding::new("accepted");
+        let id = asked_about(&dir, &programs(&dir)[1]);
+        let ran = dir.0.join("ran");
+        dir.list(&format!("{}\n", id.file.as_ref().unwrap().display()));
+        // kube takes the empty output for a token.
+        let connects = [Some(String::new()), Some(String::new())];
+        assert_eq!(told_by_both(&dir, &id), connects);
+        assert!(ran.exists(), "it did not run");
+        std::fs::remove_file(&ran).unwrap();
+    }
+
+    // Nobody knows then whether the user said yes, and `x` would show no added file.
+    #[test]
+    fn a_list_that_cannot_be_read_is_told_and_no_program_runs() {
+        let dir = Adding::new("accepted-unread");
+        let file = dir.0.join("a.yaml").display().to_string();
+        let list = dir.0.join("k8rs/kubeconfigs");
+        let told = |why: &str| {
+            let text = format!(
+                "{} {why}, so k8rs does not know whether you accepted {file}.",
+                list.display()
+            );
+            [Some(text.clone()), Some(text)]
+        };
+        for user in programs(&dir) {
+            let id = asked_about(&dir, &user);
+            std::fs::write(&list, [file.as_bytes(), b"\n\xff\n"].concat()).unwrap();
+            let said = told_by_both(&dir, &id);
+            assert_eq!(
+                said,
+                told("could not be read (stream did not contain valid UTF-8)")
+            );
+            std::fs::remove_file(&list).unwrap();
+            make_fifo(&list);
+            assert_eq!(
+                told_by_both(&dir, &id),
+                told("could not be read (not a regular file)")
+            );
+            std::fs::remove_file(&list).unwrap();
+        }
+        assert!(!dir.0.join("ran").exists());
+        // A file without a login needs no yes.
+        let plain = asked_about(&dir, "token: MadeUp");
+        std::fs::write(&list, b"\xff").unwrap();
+        let connects = [Some(String::new()), Some(String::new())];
+        assert_eq!(told_by_both(&dir, &plain), connects);
     }
 }

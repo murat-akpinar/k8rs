@@ -14,7 +14,7 @@ use kube::config::{AuthInfo, Kubeconfig, KubeconfigError};
 use super::clashes::{Clashes, KubeFile, name_clashes};
 use super::{BROKEN_KUBECONFIG, ShellCommand, bounded, hides_something, strip_control};
 use crate::audit::name_on_screen;
-use crate::kubeconfigs::{MAX_PATH_CHARS, whole_file};
+use crate::kubeconfigs::{AddedFiles, MAX_PATH_CHARS, whole_file};
 use crate::marks::reason;
 use crate::ui::fit_text;
 
@@ -31,6 +31,15 @@ pub enum SetupError {
         available: Vec<String>,
         // The added file it was looked for in, see `ContextId`.
         file: Option<PathBuf>,
+    },
+    // The file names a login that nobody was asked about (decision 034).
+    NotAsked {
+        file: PathBuf,
+    },
+    // The same, but the list of those the user said yes to could not be read.
+    NotKnown {
+        file: PathBuf,
+        why: String,
     },
     // The client could not be built, and a login program ran for it.
     AfterLogin(anyhow::Error),
@@ -262,6 +271,22 @@ pub fn login_programs(config: &Kubeconfig) -> Vec<String> {
     programs.map(|raw| name_on_screen(&raw)).collect()
 }
 
+// Whether the user has to be asked before the file is used. Nothing is looked up on the disk, where a
+// token file may be a pipe.
+pub fn names_login(config: &Kubeconfig) -> bool {
+    !login_programs(config).is_empty() || users(config).any(|user| user.token_file.is_some())
+}
+
+// The files the user said yes to, or why nobody knows them: then none counts as accepted.
+pub type Accepted = Result<BTreeSet<PathBuf>, String>;
+
+pub fn accepted_files(added: AddedFiles) -> Accepted {
+    let list = added.shown().to_owned();
+    let read = move || added.listed().map_err(|err| unreadable(&err));
+    let listed = answer_within(ADDED_FILE_LIMIT, read).unwrap_or(Err(NO_ANSWER.into()));
+    listed.map_err(|why| format!("{list} {why}"))
+}
+
 // What is in one is sent to the server that the same kubeconfig names (decision 027). A token in the
 // wrong field leads to no file, and is not shown.
 pub fn token_files(config: &Kubeconfig) -> Vec<String> {
@@ -440,6 +465,15 @@ impl SetupError {
                     contexts_command(file.as_deref())
                 )
             }
+            Self::NotAsked { file } => format!(
+                "{} names a login program or a token file, and you were not asked about it yet. \
+                 Press x and pick it again.",
+                whole_file(file)
+            ),
+            Self::NotKnown { file, why } => format!(
+                "{why}, so k8rs does not know whether you accepted {}.",
+                whole_file(file)
+            ),
             Self::AfterLogin(err) | Self::Other(err) => super::error_text(err),
         }
     }

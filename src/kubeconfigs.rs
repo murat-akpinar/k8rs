@@ -81,9 +81,18 @@ impl AddedFiles {
 
     // The whole list, one spelling of each path; the text says why nothing can be added to it.
     pub fn paths(&self) -> Result<BTreeSet<PathBuf>, String> {
-        let lines = self.list.names();
-        let lines = lines.map_err(|err| self.list.refused("read", &err, NOT_ADDED))?;
+        let listed = self.listed();
+        listed.map_err(|err| self.list.refused("read", &err, NOT_ADDED))
+    }
+
+    pub fn listed(&self) -> io::Result<BTreeSet<PathBuf>> {
+        let lines = self.list.names()?;
         Ok(lines.iter().map(|line| one_spelling(line)).collect())
+    }
+
+    // The path of the list, for a sentence.
+    pub fn shown(&self) -> &str {
+        &self.list.shown
     }
 
     // Only the path is written. It was looked into before, but another k8rs may have written since.

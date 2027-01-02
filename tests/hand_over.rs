@@ -527,9 +527,11 @@ impl Login {
 
 impl Drop for Login {
     fn drop(&mut self) {
-        for file in ["first", "second", "first.sh", "second.sh", "config"] {
+        let list = "k8rs/kubeconfigs";
+        for file in ["first", "second", "first.sh", "second.sh", "config", list] {
             let _ = std::fs::remove_file(self.dir.join(file));
         }
+        let _ = std::fs::remove_dir(self.dir.join("k8rs"));
         let _ = std::fs::remove_dir(&self.dir);
     }
 }
@@ -561,6 +563,40 @@ fn a_login_program_has_the_terminal_at_start_and_never_after_it() {
     assert_eq!(screen.exit_code(), Some(0), "q did not quit");
     let left: Vec<_> = std::fs::read_dir(&login.dir).unwrap().collect();
     assert_eq!(left.len(), 5, "a file is left behind: {left:?}");
+}
+
+// The list of added files is read again for each connection.
+#[test]
+fn a_login_program_runs_only_while_its_file_is_on_the_list() {
+    let login = Login::new("listed", TOKEN, TOKEN);
+    let dir = login.dir.join("k8rs");
+    std::fs::create_dir(&dir).expect("a directory for the list");
+    let list = dir.join("kubeconfigs");
+    let line = format!("{}\n", login.dir.join("config").display());
+    std::fs::write(&list, &line).expect("the list");
+    let mut screen = login.open(&[
+        ("KUBECONFIG", "/nonexistent/config"),
+        ("XDG_CONFIG_HOME", login.dir.to_str().expect("utf-8")),
+    ]);
+    screen.until("credentials");
+    assert!(login.settled_runs("first") > 0, "an accepted file runs it");
+    let runs = login.runs("first").len();
+    std::fs::write(&list, "").expect("the list");
+    screen.press("r");
+    // As much of the sentence as stands on one line of the screen.
+    screen.until("names a login program or a");
+    screen.until("Press r to try again");
+    // Only the header is drawn again.
+    screen.press("r");
+    screen.until("loading");
+    screen.until("× error");
+    assert_eq!(login.settled_runs("first"), runs);
+    std::fs::write(&list, &line).expect("the list");
+    screen.press("r");
+    screen.until("credentials");
+    assert!(login.runs("first").len() > runs, "accepted again");
+    screen.press("q");
+    assert_eq!(screen.exit_code(), Some(0), "q did not quit");
 }
 
 // kube panics on half a character of UTF-16.

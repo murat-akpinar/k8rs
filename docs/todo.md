@@ -5221,15 +5221,15 @@ Test files for the live checks. Never `cat` them; remove them by name afterwards
   - No red test: docs only
   - Commit title: `docs: decide how kubeconfigs are found`
 
-- [ ] A kubeconfig that nobody accepted runs no login program
+- [x] A kubeconfig that nobody accepted runs no login program
   - Why: the next box lists files that nobody added. The retry and `r` read the file again (`src/main.rs:1866`), so a question behind `Enter` alone is not enough. This comes first and alone: nothing on the screen leads to such a file yet
   - Files: `src/k8s.rs`, `src/k8s/setup.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `login_programs` (`src/k8s/setup.rs:253`), `AddedFiles::paths` (`src/kubeconfigs.rs:83`), `whole_file`, `ApiFailure::NoClient`
   - Produces, `src/k8s/setup.rs`:
     - `pub fn names_login(config: &Kubeconfig) -> bool`: a program of `login_programs`, or any user with a `tokenFile`. It does not touch the disk, so not `token_files`, which looks each file up
-    - `SetupError::NotAsked { file: PathBuf }`, with the text of the failure block in the box above
+    - `SetupError::NotAsked { file: PathBuf }`, with the text of the failure block in the box above; `NotKnown { file, why }` when the list cannot be read, which says why (user, 2027-01-02)
   - Produces, `src/k8s.rs`:
-    - `read_target(context: Option<&ContextId>, accepted: &BTreeSet<PathBuf>)`: for a context with a file that `names_login` and is not in `accepted` it returns `NotAsked`, directly after the content is read. That is before `credential_files`: `check_credential_files` opens the `tokenFile` (`src/k8s/setup.rs:196`)
+    - `read_target(context: Option<&ContextId>, accepted: &Accepted)`: for a context with a file that `names_login` and is not in `accepted` it returns `NotAsked`, directly after the content is read. That is before `credential_files`: `check_credential_files` opens the `tokenFile` (`src/k8s/setup.rs:196`)
     - `connect(context: Option<&ContextId>, added: &AddedFiles)` and `reconnect(context: &ContextId, added: &AddedFiles, waits: impl FnOnce())`: they read `added.paths()` in `spawn_blocking`, only for a context with a file. A list that cannot be read accepts nothing
     - `check_client` accepts the file it checks: that one comes from the list
   - Produces, `src/main.rs`: `Session.added: AddedFiles`, the fifth parameter of `new_session`, for `begin_connect`; `start` gives `start_marks_worker` a clone. `connect_failure` gives `NotAsked` the kind `ApiFailure::NoClient`, so the 30 s timer does not start

@@ -287,6 +287,8 @@ struct Session {
     // The context being connected to or connected: what a retry connects to.
     // `App.context` is the cleaned copy for the screen and cannot be matched by `connect`.
     target: RefCell<ContextId>,
+    // Read again for every connection: a file that is not on it runs no login program.
+    added: AddedFiles,
     runtime: Runtime,
     cluster: RefCell<Arc<Cluster>>,
     // Grows with every context switch; see `Msg`.
@@ -1834,11 +1836,12 @@ fn stop_connect(session: &Session) {
 fn begin_connect(session: &Session, context: ContextId) {
     stop_connect(session);
     let (tx, epoch) = (session.tx.clone(), session.epoch.get());
+    let added = session.added.clone();
     let handle = session.runtime.spawn(async move {
         let waits = || {
             let _ = tx.send(Msg::LoginWait(epoch));
         };
-        let result = reconnect(&context, waits).await;
+        let result = reconnect(&context, &added, waits).await;
         let _ = tx.send(Msg::Connected(epoch, Box::new(result)));
     });
     *session.connect_task.borrow_mut() = Some(handle);
@@ -1898,6 +1901,11 @@ fn connect_failure(err: SetupError) -> Failure {
     match err {
         SetupError::AfterLogin(err) => Failure::after_login(&err),
         SetupError::Other(err) => Failure::from_error(&err),
+        // Nothing changes before the user is asked, so no timer. Whole: the end says what to do.
+        SetupError::NotAsked { .. } | SetupError::NotKnown { .. } => Failure {
+            kind: k8s::ApiFailure::NoClient,
+            text: strip_control(&err.message()),
+        },
         other => {
             let message = other.message();
             // Each line on its own, and the last one whole: it is a command to paste.
@@ -2062,8 +2070,10 @@ fn new_session(
     cluster: Cluster,
     tx: mpsc::Sender<Msg>,
     marks: mpsc::Sender<MarkJob>,
+    added: AddedFiles,
 ) -> Session {
     Session {
+        added,
         target: RefCell::new(cluster.context.clone()),
         runtime,
         logins: RefCell::new(cluster.login.iter().cloned().collect()),
@@ -2109,7 +2119,7 @@ fn start(options: Options) -> Result<(), String> {
         .block_on(start_context(options.context.as_deref(), &added))
         .map_err(|err| err.message())?;
     let cluster = runtime
-        .block_on(connect(asked.as_ref()))
+        .block_on(connect(asked.as_ref(), &added))
         .map_err(|err| err.message())?;
     let colorterm = std::env::var("COLORTERM").ok();
     let saved = saved_theme_path(xdg.as_deref(), home.as_deref());
@@ -2123,8 +2133,8 @@ fn start(options: Options) -> Result<(), String> {
     app.marks = marks.read();
     connect_ops(&mut app, &cluster);
     let (tx, rx) = mpsc::channel();
-    let marks_jobs = start_marks_worker(marks, added, tx.clone());
-    let session = new_session(runtime, cluster, tx, marks_jobs);
+    let marks_jobs = start_marks_worker(marks, added.clone(), tx.clone());
+    let session = new_session(runtime, cluster, tx, marks_jobs, added);
     stop_on_signal(&session)?;
     run_in_terminal(app, session, rx)
 }
@@ -3390,6 +3400,7 @@ mod tests {
         };
         Session {
             target: RefCell::default(),
+            added: AddedFiles::new(None, None),
             runtime,
             cluster: RefCell::new(Arc::new(cluster)),
             epoch: Cell::new(0),
@@ -5329,9 +5340,10 @@ mod tests {
         let mut session = session();
         let (tx, rx) = mpsc::channel();
         session.tx = tx;
-        let real = session
-            .runtime
-            .block_on(connect(Some(&context.as_str().into())));
+        let real = session.runtime.block_on(connect(
+            Some(&context.as_str().into()),
+            &AddedFiles::new(None, None),
+        ));
         *session.cluster.borrow_mut() =
             Arc::new(real.unwrap_or_else(|e| panic!("{}", e.message())));
         let mut app = App::new(theme(Flavour::Mocha, true), "".into(), String::new());
@@ -7339,7 +7351,10 @@ mod tests {
         let (context, limited) = test_cluster_context();
         assert!(!limited, "refused: only as kind-k8rs");
         let runtime = Runtime::new().unwrap();
-        let real = runtime.block_on(connect(Some(&context.as_str().into())));
+        let real = runtime.block_on(connect(
+            Some(&context.as_str().into()),
+            &AddedFiles::new(None, None),
+        ));
         let cluster = real.unwrap_or_else(|e| panic!("{}", e.message()));
         let dir = std::env::temp_dir().join(format!("k8rs-ops-live-{}", std::process::id()));
         let path = dir.join("audit.log");
@@ -7616,6 +7631,53 @@ mod tests {
         assert!(session.follow_task.borrow().is_none());
     }
 
+    // Each try would run what nobody said yes to, so only `r` tries, and that one is refused too.
+    #[test]
+    fn a_file_that_nobody_accepted_is_tried_again_only_with_r_and_runs_nothing() {
+        let dir = std::env::temp_dir().join(format!("k8rs-not-asked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, ran) = (dir.join("eks"), dir.join("ran"));
+        let user = format!(
+            "{{auth-provider: {{name: gcp, config: {{cmd-path: touch, cmd-args: '{}'}}}}}}",
+            ran.display()
+        );
+        let text = format!(
+            "contexts:\n- name: prod\n  context: {{cluster: k, user: u}}\nclusters:\n- name: k\n  \
+             cluster: {{server: 'http://127.0.0.1:1'}}\nusers:\n- name: u\n  user: {user}\n"
+        );
+        std::fs::write(&file, text).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut session = session();
+        session.tx = tx;
+        session.added = AddedFiles::new(dir.to_str(), None);
+        let mut app = App::new(theme(Flavour::Mocha, true), "own".into(), String::new());
+        switch_context(&mut app, &session, of_file(file.to_str().unwrap(), "prod"));
+        for _ in 0..2 {
+            let answer = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(answer, Msg::Connected(..)));
+            apply_msg(&mut app, &session, answer);
+            let failure = app.failure.as_ref().expect("refused");
+            assert_eq!(failure.kind, k8s::ApiFailure::NoClient, "{}", failure.text);
+            let end = "were not asked about it yet. Press x and pick it again.";
+            assert!(failure.text.ends_with(end), "{}", failure.text);
+            assert!(!app.timer_pending && !app.loading);
+            apply_msg(&mut app, &session, Msg::Retry(session.epoch.get()));
+            settle(&mut app, &session, false);
+            assert!(!app.loading, "only `r` tries again");
+            apply_msg(
+                &mut app,
+                &session,
+                key(KeyCode::Char('r'), KeyModifiers::NONE),
+            );
+            settle(&mut app, &session, false);
+            assert!(app.loading, "`r` tries again");
+        }
+        assert!(!ran.exists());
+        stop_connect(&session);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     fn a_retry_timer_of_the_old_context_is_dropped() {
         let session = session();
@@ -7805,6 +7867,18 @@ mod tests {
         assert!(!connect_failure(unknown).text.contains('\x1b'));
         let other = SetupError::Other(anyhow::anyhow!("boom\x1b[2J"));
         assert!(!connect_failure(other).text.contains('\x1b'));
+    }
+
+    // A timer would run the login program by itself once the list can be read again.
+    #[test]
+    fn a_list_of_added_files_that_cannot_be_read_starts_no_timer() {
+        let failure = connect_failure(SetupError::NotKnown {
+            file: "/c/eks".into(),
+            why: "~/.config/k8rs/kubeconfigs gave no answer in 2 s".into(),
+        });
+        assert_eq!(failure.kind, k8s::ApiFailure::NoClient);
+        let text = "~/.config/k8rs/kubeconfigs gave no answer in 2 s, so k8rs does not know whether you accepted /c/eks.";
+        assert_eq!(failure.text, text);
     }
 
     fn gone(name: &str, available: Vec<String>) -> SetupError {

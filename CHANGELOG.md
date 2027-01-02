@@ -8,6 +8,10 @@
 - Plan how k8rs finds kubeconfigs
 - Decide how kubeconfigs are found
 
+### Features
+
+- Refuse the login program of a kubeconfig nobody accepted
+
 ### Maintenance
 
 - Build a ready Linux binary for each release
