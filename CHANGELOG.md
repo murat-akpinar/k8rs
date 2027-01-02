@@ -5,6 +5,7 @@
 ### Documentation
 
 - Say how to install the ready binary
+- Plan how k8rs finds kubeconfigs
 
 ### Maintenance
 

@@ -5157,3 +5157,237 @@ For both helper boxes:
   - `.github/workflows/release-binary.yml`: static, x86_64, with a SHA-256; started by hand for v2.0.0
   - Acceptance: the file downloaded from the release passes its SHA-256, starts on this computer and draws the TUI; both READMEs and the release text say how to install it
   - Commit titles: `chore: build a ready Linux binary for each release`, then `docs: say how to install the ready binary`
+
+## Phase 12: Find kubeconfigs by itself
+
+Asked for by the user on 2027-01-02. Their case: `$KUBECONFIG` names a file without a context, and `~/.kube` holds `config` (one context, dead cluster) and `ansible-test` (no extension, works). k8rs sees neither. Decision 034.
+
+Test files for the live checks. Never `cat` them; remove them by name afterwards, then `rmdir`:
+
+    d=$(mktemp -d); mkdir -p "$d/home/.kube/cache" "$d/poc" "$d/cfg" "$d/state"
+    kubectl config view --raw --minify --context kind-k8rs > "$d/home/.kube/ansible-test"
+    cp "$d/home/.kube/ansible-test" "$d/poc/one"; chmod 600 "$d/home/.kube/ansible-test" "$d/poc/one"
+    echo 'contexts: []' > "$d/empty"
+    export HOME="$d/home" KUBECONFIG="$d/empty" XDG_CONFIG_HOME="$d/cfg" XDG_STATE_HOME="$d/state"
+
+- [ ] Decision 034 and the screens of found kubeconfigs
+  - Files: `docs/decisions/034-find-kubeconfigs.md` (drafted with this phase), `docs/PROJECT.md`, `docs/screens.md`
+  - `docs/PROJECT.md`, v2 read scope, a new line after "Several kubeconfigs": "Find kubeconfigs: works when plain `k8rs` lists the contexts of the kubeconfig files in `~/.kube` and opens that list when there is no current context; `--cluster <path>` adds a file or a directory and it is still there after a restart; `--cluster <name>` opens a context of any of these files; no login program of a found file runs before the user was asked; and `--cluster-list` prints all contexts without a network call."
+  - `docs/PROJECT.md`, "Out of v1", last point: "Several clusters side by side, a `--kubeconfig` flag (`--cluster <path>` of decision 034 remembers the path instead), and a file browser for kubeconfig files (decision 026): not planned." Also the line in Decisions
+  - `docs/screens.md`: "Context picker: added kubeconfig files", "No kubeconfig, or an unknown context", the Keys table (`A`, `D`), and a new part for `--cluster-list`. At 120×36 and 80×24
+  - The list at start. The header says `no cluster yet` where the connection state stands, the body behind it is empty, and no `esc` is offered:
+
+        ╭─ Context ────────────────────────────────────────────────────────────╮
+        │                                                                      │
+        │▶ ansible-test   ~/.kube/ansible-test · protected                     │
+        │  kind-k8rs   ~/.kube/config · protected                              │
+        │                                                                      │
+        ╰──────────────────────────────────── ⏎ pick  p unprotect  A add file ─╯
+
+  - The question before the first connection through a found file:
+
+        ╭─ Before k8rs connects ───────────────────────────────────────────────╮
+        │                                                                      │
+        │  File     ~/.kube/eks                                                │
+        │                                                                      │
+        │  This file names programs that log in to its clusters:               │
+        │    aws                                                               │
+        │                                                                      │
+        │  k8rs starts one when you switch to a context that needs it, as      │
+        │  kubectl does. Go on only if you trust the file. k8rs remembers      │
+        │  your answer.                                                        │
+        │                                                                      │
+        ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
+
+  - The same question for a file with a `tokenFile`: the list of token files stands before the programs, with the texts of decision 027 (`src/ui/add_file.rs:18`) and the title, `File` line and keys above. One drawing with a token file only, one with both lists
+
+  - Other texts:
+    - under the list: `× dev is in 2 files. Pick one.` · `! Only the first 200 files of ~/.kube and the added directories are looked at.` · `× ~/POC/.kube has no kubeconfig in it.`
+    - key hint on a row of an added directory: `D remove dir`
+    - after `D`: `Forgot ~/POC/.kube. Its files are still there.` · `Forgot ~/.kube/eks. It is still listed, because k8rs finds it there.`
+    - refusal in the add box: `k8rs looks there already.`
+    - failure block: `~/.kube/eks names a login program or a token file, and you were not asked about it yet. Press x and pick it again.` Its last line is `Press r to try again`, because nothing is retried on its own
+  - `--cluster-list`:
+
+        3 contexts in 2 files
+
+          NAME           TYPE         SERVER                                           FILE
+        * kind-k8rs      local kind   https://127.0.0.1:34263                          ~/.kube/config
+          ansible-test   private      https://192.168.1.20:6443                        ~/.kube/ansible-test
+          shop           aws eks      https://ab.gr7.eu-west-1.eks.amazonaws.com       ~/.kube/ansible-test
+
+  - `.claude/rules/kubernetes.md` allows only files the user added. Proposed line, written only after the user approved it (git-ignored, so not in the commit): "A file that k8rs found in `~/.kube` or in a directory the user added (decision 034) is read alone in the same way; a login program or a `tokenFile` in it is used only after the user said yes."
+  - Acceptance: 034 is `accepted`; `grep -c '034-find-kubeconfigs' docs/PROJECT.md` prints 1; the screens above stand in `docs/screens.md` at both sizes, and the user approved them; the user approved the line for `.claude/rules/kubernetes.md` and it stands there
+  - No red test: docs only
+  - Commit title: `docs: decide how kubeconfigs are found`
+
+- [ ] A kubeconfig that nobody accepted runs no login program
+  - Why: the next box lists files that nobody added. The retry and `r` read the file again (`src/main.rs:1866`), so a question behind `Enter` alone is not enough. This comes first and alone: nothing on the screen leads to such a file yet
+  - Files: `src/k8s.rs`, `src/k8s/setup.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `login_programs` (`src/k8s/setup.rs:253`), `AddedFiles::paths` (`src/kubeconfigs.rs:83`), `whole_file`, `ApiFailure::NoClient`
+  - Produces, `src/k8s/setup.rs`:
+    - `pub fn names_login(config: &Kubeconfig) -> bool`: a program of `login_programs`, or any user with a `tokenFile`. It does not touch the disk, so not `token_files`, which looks each file up
+    - `SetupError::NotAsked { file: PathBuf }`, with the text of the failure block in the box above
+  - Produces, `src/k8s.rs`:
+    - `read_target(context: Option<&ContextId>, accepted: &BTreeSet<PathBuf>)`: for a context with a file that `names_login` and is not in `accepted` it returns `NotAsked`, directly after the content is read. That is before `credential_files`: `check_credential_files` opens the `tokenFile` (`src/k8s/setup.rs:196`)
+    - `connect(context: Option<&ContextId>, added: &AddedFiles)` and `reconnect(context: &ContextId, added: &AddedFiles, waits: impl FnOnce())`: they read `added.paths()` in `spawn_blocking`, only for a context with a file. A list that cannot be read accepts nothing
+    - `check_client` accepts the file it checks: that one comes from the list
+  - Produces, `src/main.rs`: `Session.added: AddedFiles`, the fifth parameter of `new_session`, for `begin_connect`; `start` gives `start_marks_worker` a clone. `connect_failure` gives `NotAsked` the kind `ApiFailure::NoClient`, so the 30 s timer does not start
+  - Acceptance: failing tests first:
+    - `connect` and `reconnect` of a file that is not on the list, with an `exec` that writes a file, give `NotAsked`, and the written file is not there; the same with `cmd-path`, and when the program is added between two tries
+    - a pipe as `tokenFile` in such a file gives `NotAsked` within 3 s
+    - with the path on the list the program runs; with a list that cannot be read it does not
+    - a file without logins, and the own kubeconfig with an `exec`, connect as before
+    - after `NotAsked`, `apply_load_failure` gives false and `timer_pending` stays false; `r` tries once, gives `NotAsked` again and runs nothing
+  - Expectation that changes: none is known; not every test that connects through `session()` was read. Tests only pass the new argument: `session()` takes `AddedFiles::new(None, None)`, `target_of` and `told_in_time` accept their own file (`src/k8s.rs:1754`, `:2337`), and the calls of `connect` at `src/main.rs:5334` and `:7342` have no file
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: refuse the login program of a kubeconfig nobody accepted`
+
+- [ ] `x` lists the contexts of the kubeconfig files in `~/.kube`
+  - Why: `kubeconfig_paths` (`src/k8s/setup.rs:305`) knows only `$KUBECONFIG` or `~/.kube/config`, so a file beside them is not seen
+  - Files: `src/k8s/found.rs` (new), `src/k8s/setup.rs`, `src/k8s.rs`, `src/kubeconfigs.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/app/add_file.rs`, `src/ui/contexts.rs`, `src/ui/add_file.rs`, `src/main.rs`, `docs/MAP.md`
+  - Uses: `SetupError::NotAsked` of the box above, `read_with_mode`, `answer_within`, `logins_of`, `same_file_key` (`src/k8s/setup.rs`), `read_each`, `list_files`, `OwnFiles` (`src/k8s.rs`), `AddedFiles::add`, `is_usable`, `whole_file` (`src/kubeconfigs.rs`), `on_files_changed` (`src/main.rs:2817`), the question of decisions 027 and 029 (`AddStage::Programs`, `saw_question`, `question_lines`)
+  - Produces, `src/kubeconfigs.rs`; `AddedContexts` and `ContextName` carry both fields too:
+    - `AddedFile.listed: Option<PathBuf>`, the line of the list it comes from: itself, later its directory, `None` for `~/.kube`. `AddedFile::is_found(&self) -> bool` is `listed != Some(path)`
+    - `AddedFile.found_too: bool`: an added file that is found at the same path as well, so it stays a row without its line
+  - Produces, `src/k8s/found.rs`, marker `found-files`:
+    - `pub(super) fn with_found(added: Added, own: &[PathBuf], home: Option<&Path>) -> Added`: adds the regular files that lie directly in `~/.kube`, all sorted by path, and sets `found_too`; at most 200 found files in all, the directory read within `answer_within`
+    - a file of `own` is left out, found or added; a found file with the same real path as one already there is left out
+    - `pub(super) fn is_kubeconfig(path: &Path, read: &Result<Kubeconfig, String>) -> bool`, for found files only: with a context yes; without one no; not valid YAML only when its text has both words `clusters` and `contexts`; no permission or no answer yes, with the reason; too large, no regular file or gone no
+  - Produces, `src/k8s.rs`: `pub fn list_all(added: Added) -> (Vec<AddedContexts>, Option<String>)`, which is `list_beside(own: &OwnFiles, added: Added)` with `OwnFiles::from_env()`, as `look_into` is to `look_beside`. `list_beside` is `with_found`, then `list_added` without what `is_kubeconfig` refuses. Tests call `list_beside`, so none reads the real `~/.kube`
+  - Produces, `src/main.rs`: `read_all_contexts` (`:2614`) calls `list_all` first, and `added_are_enough(listed: &[AddedContexts], kubeconfig: Option<&OsStr>) -> bool` counts its rows, found ones too. Else a user with only found files reads `no kubeconfig found` under a full list
+  - Produces, the question: `AddFile.connect: Option<ContextId>`; `pub fn ask_first(app: &mut App, id: ContextId)` (`src/app/add_file.rs`) opens the box at `Reading` and asks for `FileRequest::LookFound(u64, PathBuf)`, answered by `Msg::FileLooked`. Nothing to ask: `switch_request`. Else the question, and the second `Enter` saves the path with `FileRequest::Add` and then connects
+  - `Enter` on a row of a found file calls `ask_first`; on the current row only after a failed connection
+  - Found contexts are protected and their commands name the file, without new code: both go by `ContextId.file` (`src/marks.rs:49`, `src/k8s/setup.rs:84`)
+  - `D` is not offered on a row without `listed`. On a row with `found_too` it takes only the answer back: `Forgetting.stays: bool`, the text `Forgot ~/.kube/eks. It is still listed, because k8rs finds it there.`, and `apply_files_change` (`src/app/contexts.rs:322`) sets `listed` of its rows to `None` instead of `drop_rows`, so `Enter` asks at once, also before the list is read again
+  - Acceptance: failing tests first:
+    - a directory with `config`, `ansible-test`, `cache/`, a pipe, a binary file, a Deployment manifest, a broken kubeconfig and a file of 4 MiB + 1 gives the contexts of the first two and one row with a reason
+    - 201 files give the `!` line; a link to a file beside it gives one row; a file that is also in `$KUBECONFIG` or on the list gives one row; a directory in `~/.kube` is not entered
+    - a file name with U+200B is a row with its problem and is never read
+    - through `handle_key`: `Enter` on a found file with an `exec` switches nothing and shows the program; `Esc` keeps the old connection; the second `Enter` writes the path and asks for the switch; one without logins switches at once, also with 50 lines on the list
+    - through `handle_key`: `D` on an accepted file in `~/.kube` takes the path off the list; its rows, the highlight and the text above stay, also after the list is read again, and the next `Enter` asks again. `D` on an added file elsewhere still takes its rows
+    - beside `a_kubeconfig_variable_that_leads_nowhere_is_an_error_also_with_added_files` (`src/main.rs:4165`): without `$KUBECONFIG` and `~/.kube/config`, one found file gives no `×` line; a set variable that leads nowhere keeps it
+  - Expectation that changes: none is known; the tests of `added_are_enough` change only by type. A file both added and in `$KUBECONFIG` showed twice by 026; if a test pins that, name it in the summary with old and new
+  - Acceptance (live, 80×24 and 120×36): `x` shows `ansible-test` protected, `Enter` shows its pods, and what `C` copies prints the same pods in a shell
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: list the kubeconfig files found in ~/.kube`
+
+- [ ] A whole directory of kubeconfigs can be added and taken off
+  - Why: `--cluster ~/POC/.kube` needs it (the box after the next), and `A` can take one with the same code
+  - Files: `src/k8s/found.rs`, `src/k8s.rs`, `src/marks.rs`, `src/app/contexts.rs`, `src/ui/contexts.rs`, `src/ui/help.rs`, `docs/MAP.md`
+  - Uses: `with_found`, `AddedFile.listed` and `found_too`, `Forgetting.stays`, `look_beside` (`src/k8s.rs:866`), `MarksFile::drop_exceptions` (`src/marks.rs:159`), `AddedFiles::add` and `remove`, `read_each`
+  - Produces: `found_too` is also set for an added file that lies in an added directory
+  - Produces: `drop_exceptions` compares with `Path::new(p).starts_with(path)`: the same as now for a file, and for a directory every file under it. One of them that was added by itself closes too, which is the safe direction
+  - Produces: `with_found` looks into each line that is a directory, side by side; it is looked at again on every read, so a new file in it appears. A directory that is gone, closed or without a kubeconfig is one row with its reason
+  - Produces: `look_into` takes a directory with at least one kubeconfig and gives `Logins::default()`: each of its files is asked about before its first connection. `~/.kube` and a directory that is listed are refused
+  - Produces: `D` on a row whose `listed` is a directory takes the directory off with all its rows. `drop_rows`, `hides_others` and `is_leaving` go by `listed`. It is refused while k8rs is connected through a file in it
+  - The format of `kubeconfigs` stays: a directory is a line too, and counts as one of the 50
+  - Acceptance: failing tests first:
+    - two files in a directory are two rows, a third one is there at the next read; ten directories that never answer take about 2 s in all
+    - `D` takes all rows of the directory and no other. A file that is added itself and lies in the directory is one row, and stays after the directory is taken off; `D` on that row takes only its own line, and it stays as a row of the directory
+    - adding `/c/d` drops the exceptions of `/c/d/a` and `/c/d/b`, and that of `/c/dd/a` stays; when they cannot be written, the directory is not added
+  - Expectation that changes: none. A directory as a kubeconfig stays `is not a regular file` in `read_added` (`src/k8s/setup.rs:738`)
+  - Acceptance (live, 80×24 and 120×36): `A` with `$d/poc`, quit, start with `KUBECONFIG` unset and `x`: it is listed; `D`, and `$d/poc/one` still exists
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: add a directory of kubeconfigs`
+
+- [ ] k8rs opens the list at start when there is no current context
+  - Why: without a current context k8rs ends with an error or opens the first added file unasked (`first_context`, `src/k8s.rs:1011`)
+  - Files: `src/main.rs`, `src/k8s.rs`, `src/k8s/setup.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/ui.rs`, `src/ui/contexts.rs`, `src/ui/failure.rs`, `README.md`, `README_TR.md`, `docs/MAP.md`
+  - Uses: `list_beside(own, added)` in `first_context`, not `list_all`, so that no test reads the real `~/.kube`; `ask_first`, `OwnFiles::paths`, `open_contexts`, `read_all_contexts`, `switch_context`, `is_for_connect`
+  - Produces, `src/k8s.rs`:
+    - `pub enum Start { Connect(Option<ContextId>), Pick }`
+    - `start_context(flag: Option<&str>, added: &AddedFiles) -> Result<Start, SetupError>`
+    - without a name: an own kubeconfig whose current-context is in it gives `Connect(None)`; so does one from a pipe or one that cannot be reached, as today; a broken one stays an error; else `Pick` when any file has a context; else `NoKubeconfig`, with a line `Found files:` beside `Added files:`
+    - with a name (`--context`): `Connect` with that name in the own kubeconfig, as today; the next box changes this
+    - `check_client` and `start_name` go: nothing is chosen unasked any more
+  - Produces, a start without a connection: `App.no_context: bool`, gone with `reset_for_context`; `Session.connected` false, no `begin_load`; `pub fn no_cluster() -> Result<Cluster>` (`src/k8s.rs`) fills `Session.cluster`, which nothing reads before a connection (`src/main.rs:1873`). Its address is `http://127.0.0.1:0`; that nothing can listen there is an assumption to verify
+  - `Esc` does not close the list while `no_context` is set; `q` and `?` work
+  - A login program of a context picked from the list runs without the terminal, as after `x` (decision 020)
+  - Both READMEs, "Choosing a cluster": "Other files in `~/.kube` are not picked up on their own" and "k8rs starts with the first added file that works" are replaced; `A` also takes a directory, and `D` takes it off again; "Safety" and "Credentials" name found files and the question
+  - Acceptance: failing tests first:
+    - the user's case gives `Pick`; a usable current-context gives `Connect(None)` whatever is found
+    - `no_context`: `Esc` keeps the list, a pick clears it, `r` connects to nothing, no request reaches the API
+  - Expectations that change, because nothing is opened unchosen any more; the summary lists each with old and new:
+    - `src/k8s.rs:1917`, `the_own_kubeconfig_starts_when_it_has_a_context`. Old: one without a current-context gives `None` and `connect` refuses it. New: `Pick`. Its other two cases stay
+    - `src/k8s.rs:1939`, `without_an_own_context_the_first_added_file_that_can_be_used_starts`, and `:1957`, `a_null_device_is_an_own_kubeconfig_without_contexts`. Old: the first usable file starts. New: `Pick`
+    - `src/k8s.rs:2402`, `a_token_file_beside_a_login_program_does_not_hold_up_the_start`, and `:2414`, `a_pipe_in_the_first_added_file_does_not_hold_up_the_start`. Old: a file starts within 3 s. New: `Pick` within 3 s
+    - `src/k8s.rs:2033`, `when_no_added_file_can_be_used_each_is_named_with_its_reason`. Old: also files without a usable current-context are named. New: these two have contexts, so they leave the test. The message keeps the order of `added.files`, not the sorted one of `with_found`
+    - `src/k8s.rs:1989`, `an_added_file_that_no_client_can_be_made_from_does_not_stop_the_next`. Old: it is passed over. New: deleted, no file is tried at start; its check that no login program ran moves to the test of `Pick`
+  - `an_added_file_starts_without_an_own_kubeconfig` and `an_own_kubeconfig_from_a_pipe_is_left_for_the_connection` (`tests/start.rs`) keep their expectations
+  - `a_context_of_an_added_file_is_not_found_by_the_flag` (`tests/start.rs`) keeps its expectation in this box
+  - Acceptance (live, 80×24 and 120×36): plain `k8rs` opens the list and `Enter` shows the pods; `q` and `?` work before a pick
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: open the cluster list at start`
+
+- [ ] `--cluster` takes a name or a path
+  - Why: `--context` looks only in the own kubeconfig, and a file or directory elsewhere can be added only with `A`
+  - Files: `src/main.rs`, `src/k8s.rs`, `src/k8s/setup.rs`, `src/app/contexts.rs`, `src/app/add_file.rs`, `src/ui/contexts.rs`, `tests/start.rs`, `README.md`, `README_TR.md`, `docs/MAP.md`
+  - Uses: `Start` and `App.no_context` of the box above, `list_all`, `ask_first`, `SetupError::NotAsked`, `look_into`, `typed_path` (`src/k8s/setup.rs:223`), `is_one_of` (`:289`), `read_added`, `OwnFiles::paths`, `MarksFile::drop_exceptions`, `AddedFiles::add`
+  - Produces, `src/k8s.rs`: `Start::Pick { at: Option<ContextId>, note: Option<String> }`; the list opens on `at` with `note` under it
+  - Produces, `start_context` with a name, from `--context` or `--cluster`: the own kubeconfig first; else one match gives `Connect`, several give `Pick` with the note; none gives `UnknownContext` with the names of all files. An own path for which `is_for_connect` holds gives `Connect` with the name, unread: a pipe can be read only once
+  - Produces, `parse`: `--cluster <NAME|PATH>`; a value that starts with `/`, `~` or `.` is a path (`Options.path: Option<String>`, the text as typed, so `parse` stays pure), else it is the same as `--context`. Both flags together: `use only one of --context and --cluster`
+  - Produces, a path: only a value that starts with `.` goes through `std::path::absolute`, then each goes through `typed_path`, which replaces `~/`. A `~` or `~name/a` that the shell left as it is (in quotes) is refused with `Type the whole path, starting with / or ~/.`
+  - Produces, a path that k8rs reads already, compared with `is_one_of` before `look_into`: nothing is written, and the list (`Start::Pick`) opens on it:
+    - a listed or found file: its first row
+    - `~/.kube` or a listed directory: the first row whose file lies in it, else the first context of an own file in it; `~/.kube` without either is refused with `~/.kube has no kubeconfig in it.`
+    - an own file: its rows carry no file, so `read_added` gives its first context name, and that own row; without one it is refused with `has no contexts`
+  - Produces, any other path: `look_into` before the TUI; without logins it is added, with logins the question opens and only its answer adds it. Then the list stands on its first context
+  - Every refusal of a path goes to stderr with exit code 1
+  - A name that gives `NotAsked` opens the list with the question for it
+  - `--cluster <name>` gives a login program the terminal (decision 020), but only once the file was accepted: the first time the list opens with the question, and the connection after it has none
+  - Help text: `--cluster <NAME|PATH>`: `a context by name, also one of a file k8rs found; or a kubeconfig file or directory, remembered for next time`
+  - Both READMEs, "Choosing a cluster": `--cluster` is shown, and that `--context` finds the names of all files
+  - Acceptance: failing tests first:
+    - `arn:aws:eks:eu-west-1:1:cluster/dev` is a name; `./a`, `../a`, `.`, `~/a` and `/a` are paths
+    - a name in the own kubeconfig and in a found file takes the own one; in two found files it opens the list with the note, on the first
+    - `tests/start.rs`: an own kubeconfig from a pipe with `--context a` gets as far as `needs an interactive terminal`; green before the change too
+    - a path with a login program is not on the list before the answer; the same path given twice is one line
+    - `'~/a'` in quotes is `<home>/a` and not `$PWD/~/a`; `'~'` and `'~me/a'` are refused with exit code 1
+    - a second `--cluster <dir>`, `--cluster ~/.kube`, and `--cluster ~/.kube/config` both as the own and as a found file open the list on the right row, and the list file is unchanged; an empty `~/.kube` is refused with exit code 1
+  - Expectation that changes; the summary lists it with old and new:
+    - `tests/start.rs`, `a_context_of_an_added_file_is_not_found_by_the_flag`. Old: `--context fixture` ends with `context "fixture" is not in own.yaml`, and with `no kubeconfig found` without an own one. New: both get as far as `needs an interactive terminal`, and `--context nope` is refused; new name `…_is_found_by_the_flag`
+  - Acceptance (live, 80×24 and 120×36): `--cluster ansible-test` opens its pods at once; `--cluster "$d/poc"` lists `one`, also at the next start
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: open a context or add a kubeconfig with --cluster`
+
+- [ ] `--cluster-list` prints every context with where it runs
+  - Why: the user wants to see how many environments there are, and which are local, AWS and so on, without opening the TUI
+  - Files: `src/cluster_list.rs` (new), `src/k8s.rs`, `src/ui.rs`, `src/ui/undo.rs`, `src/main.rs`, `tests/start.rs`, `README.md`, `README_TR.md`, `docs/MAP.md`
+  - Uses: `list_all`, `read_each`, `read_added`, `context_of`, `server_of`, `display_server` (`src/k8s.rs`), `told_name` (`src/audit.rs`), `whole_file`, `print_answer`, `print_error`
+  - Uses, for the own rows and `*`: `read_own` and `OwnFiles` (`src/k8s.rs:945-986`), the merged kubeconfig with its paths
+  - Uses `cells` (`src/ui/undo.rs:66`): it becomes `pub` and joins the `pub use undo::{…}` of `src/ui.rs:69`
+  - Produces, `src/cluster_list.rs`, marker `cluster-list`:
+    - `pub struct Row { pub is_current: bool, pub name: String, pub kind: &'static str, pub server: String, pub file: String }`, every text cleaned already
+    - `pub fn table(rows: &[Row], files: usize) -> String`: the count line, an empty line, the table
+    - `pub fn cluster_type(name: &str, server: Option<&str>, program: Option<&str>) -> &'static str`; `program` is the login program of the context's own user, or `gcp` for that old auth provider
+  - TYPE, the first that fits; the host is compared in lower case, a suffix with its leading dot, never as a part of a word:
+    1. `.eks.amazonaws.com`: `aws eks`; `.azmk8s.io`: `azure aks`; `.k8s.ondigitalocean.com`: `digitalocean`
+    2. a program whose file name is `gke-gcloud-auth-plugin`, the old provider `gcp`, or a name that starts with `gke_`: `gcp gke`
+    3. `localhost`, a loopback address or `0.0.0.0`: `local kind` for a name `kind-…`, `local k3d` for `k3d-…`, `local minikube` for `minikube`, else `local`
+    4. a private IPv4 address or an IPv6 ULA: `local minikube` for the name `minikube`, else `private`
+    5. any other server: `remote`; no server, or one that is not shown: `-`
+  - Assumptions, none confirmed: each domain and the program name in 1 and 2; `0.0.0.0` for k3d and a private address for minikube. First check each in the provider's own documentation and write the link here; one that cannot be confirmed is left out. Look there also for the newer and the Chinese domains of EKS and AKS
+  - `*` is the context that plain `k8rs` connects to: the current-context of the merged own kubeconfig, and only when that context is in it; else there is no `*`. FILE of an own context is its file, or `$KUBECONFIG` when that names several
+  - No client and no `Config` is built, so no network call and no login program. SERVER has no user, password or query; an address that may hold a password is `(not shown)`. No colour
+  - Broken kubeconfigs and a problem of the list go to stderr, one line each. Exit code 0 with at least one context; without any 1, with the text of `no kubeconfig found` on stderr and nothing on stdout
+  - `--cluster-list` with a stray word is `unknown argument`
+  - Acceptance: failing tests first:
+    - one row per rule of TYPE; `evil-eks.amazonaws.com.example.io` and `xeks.amazonaws.com` are `remote`; `172.15.0.1` and `172.32.0.1` are `remote`, `172.16.0.1` and `172.31.255.255` are `private`; `https://[fd00::1]:6443` is `private`, `https://[::1]:6443` is `local`
+    - wide letters keep the columns aligned; a name with an escape character and U+200B is written out
+    - through the built binary: a made-up token, password and query are in neither output; an `exec` that writes a file does not run; the three exit cases; a server that listens gets no connection
+  - Acceptance (live): the count is that of `kubectl --kubeconfig <file> config get-contexts -o name | wc -l` over the files
+  - Both READMEs and the help text name it, and say that TYPE is a guess
+  - A record in `docs/test/`; security-reviewer
+  - Commit title: `feat: list all clusters with --cluster-list`
+
+- [ ] Phase closure: security and tests
+  - Same as the Phase 1 closure box, with the re-checks of "End of phase" in `CLAUDE.md`
+  - Also for this phase:
+    - `Cargo.toml` and `Cargo.lock` are unchanged since the last closure
+    - no content of a kubeconfig is kept: after a live session that added, used and removed a file and a directory, `grep -rlE 'certificate-authority-data|client-certificate-data|client-key-data|token:' "$d/cfg" "$d/state"` prints nothing, and `sha256sum` of the files is the same as before
+    - `security-reviewer` looks at three things over the whole phase: can a found file run a program or send a token file before the question, by key, flag, retry or `r`; can a file name or a context name leave its quotes or its column; can a directory hold up the start or the event loop
+    - the user's own case is tried once more as written at the top of the phase
+    - every screen of decision 034 compared with the running app at both sizes
+  - `docs/test/README.md`: the counts of the suites; both READMEs: Phase 12 is in the roadmap and ticked
+  - Commit title: `chore: close phase 12`; no tag and no release
