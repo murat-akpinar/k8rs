@@ -10,6 +10,7 @@ use super::problems::wrap;
 use super::{draw_scrollbar, height, popup_block};
 use crate::app::{AddFile, AddStage, App, CONTINUED, hard_wrap};
 use crate::k8s::{Logins, hides_something};
+use crate::kubeconfigs::whole_file;
 use crate::theme::Theme;
 
 const ABOUT: &str = "k8rs remembers only the path and reads the file each time. The file stays as it is. Its contexts start protected.";
@@ -20,20 +21,25 @@ const PROGRAMS: &str = "This file names programs that log in to its clusters:";
 const STARTS: &str =
     "k8rs starts one when you switch to a context that needs it, as kubectl does. ";
 const TRUST: &str = "Add the file only if you trust it.";
+const TRUST_FOUND: &str = "Go on only if you trust the file. k8rs remembers your answer.";
 const ITEM_INDENT: usize = 2;
 // Linux opens no path over 4096 bytes, and one byte is written out as up to 6 characters, so nothing
 // that can run is cut.
 const ITEM_CHARS: usize = 4096 * 6;
 
 pub fn hints(add: &AddFile) -> Vec<&'static str> {
+    let (yes, no) = match add.connect {
+        Some(_) => ("⏎ go on", "esc do not connect"),
+        None => ("⏎ add it", "esc do not add"),
+    };
     match add.stage {
         AddStage::Typing | AddStage::Refused(_) => vec!["⏎ add", "esc cancel"],
         AddStage::Reading(_) => vec!["esc cancel"],
-        AddStage::Programs(..) if !add.is_read() => vec!["j/k read to the end", "esc do not add"],
+        AddStage::Programs(..) if !add.is_read() => vec!["j/k read to the end", no],
         AddStage::Programs(..) if add.is_too_long() => {
-            vec!["j/k scroll", "⏎ add it", "esc do not add"]
+            vec!["j/k scroll", yes, no]
         }
-        AddStage::Programs(..) => vec!["⏎ add it", "esc do not add"],
+        AddStage::Programs(..) => vec![yes, no],
         AddStage::Saving(_) => Vec::new(),
     }
 }
@@ -62,10 +68,19 @@ fn path_lines(add: &AddFile, t: &Theme) -> Vec<Line<'static>> {
         AddStage::Saving(_) => ("", noted("◌", SAVING, t.muted, room)),
         AddStage::Typing | AddStage::Programs(..) => (CURSOR, Vec::new()),
     };
+    if let Some(file) = found_file(add, t) {
+        return parted([file, note]);
+    }
     let typed = format!("{}{cursor}", shown_typed(&add.typed));
     let path = last_rows("File", &typed, TYPED_ROWS, t);
     let parts = [paragraph(ABOUT, t.text), path, note];
     parted(parts)
+}
+
+// The whole path: nobody typed it, so a cut one could be taken for another file.
+fn found_file(add: &AddFile, t: &Theme) -> Option<Vec<Line<'static>>> {
+    let file = add.connect.as_ref()?.file.as_ref()?;
+    Some(last_rows("File", &whole_file(file), usize::MAX, t))
 }
 
 // An empty line before each part and at the end.
@@ -120,16 +135,18 @@ fn list(title: &str, items: &[String], t: &Theme) -> Vec<Line<'static>> {
     paragraph(title, t.text).into_iter().chain(rows).collect()
 }
 
-fn question_lines(logins: &Logins, t: &Theme) -> Vec<Line<'static>> {
+fn question_lines(add: &AddFile, logins: &Logins, t: &Theme) -> Vec<Line<'static>> {
     let Logins {
         programs,
         token_files,
     } = logins;
     let starts = if programs.is_empty() { "" } else { STARTS };
+    let trust = add.connect.as_ref().map_or(TRUST, |_| TRUST_FOUND);
     parted([
+        found_file(add, t).unwrap_or_default(),
         list(TOKEN_FILES, token_files, t),
         list(PROGRAMS, programs, t),
-        paragraph(&format!("{starts}{TRUST}"), t.text),
+        paragraph(&format!("{starts}{trust}"), t.text),
     ])
 }
 
@@ -139,14 +156,14 @@ pub fn question_rows(app: &App, body: Rect) -> Option<(usize, usize)> {
     let AddStage::Programs(_, logins) = &add.stage else {
         return None;
     };
-    let total = question_lines(logins, &app.theme).len();
+    let total = question_lines(add, logins, &app.theme).len();
     Some((total, usize::from(body.height.saturating_sub(BORDERS))))
 }
 
 pub fn draw_add_file(frame: &mut Frame, body: Rect, app: &App, add: &AddFile) {
     let t = &app.theme;
     let lines = match &add.stage {
-        AddStage::Programs(_, logins) => question_lines(logins, t),
+        AddStage::Programs(_, logins) => question_lines(add, logins, t),
         _ => path_lines(add, t),
     };
     let keys = hints(add).join("   ");
@@ -160,7 +177,11 @@ pub fn draw_add_file(frame: &mut Frame, body: Rect, app: &App, add: &AddFile) {
         Constraint::Length(height(&lines).saturating_add(BORDERS)),
     );
     frame.render_widget(Clear, area);
-    let block = popup_block("Add a kubeconfig file", &keys, t);
+    let title = match add.connect {
+        Some(_) => "Before k8rs connects",
+        None => "Add a kubeconfig file",
+    };
+    let block = popup_block(title, &keys, t);
     let total = lines.len();
     let shown: Vec<_> = lines.into_iter().skip(add.top()).collect();
     frame.render_widget(Paragraph::new(shown).style(t.popup).block(block), area);

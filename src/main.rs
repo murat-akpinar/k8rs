@@ -106,18 +106,19 @@ use crate::follow::{Rollout, goal_of, rollout};
 use crate::forward::{End as ForwardEnd, Forward};
 use crate::k8s::{API_TIMEOUT, Mark, bounded, bounded_message, message_text};
 use crate::k8s::{
-    Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys, ConfigMapRow,
-    ContextId, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure, GatewayKind, HpaRow,
-    IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded, LogBuffer, LogSpec,
-    Logins, NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow, RoleRow,
-    ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow, TableRow,
-    certificate_api, connect, gateway_api, gateway_row, list_added, list_contexts, load, look_into,
-    reconnect, row_of, scoped_api, slim, slim_certificate, slim_create_event, slim_csr, slim_event,
-    slim_event_saying_cut, slim_hpa, slim_ingress, slim_job, slim_node, slim_pdb, slim_policy,
-    slim_pvc, slim_service, start_context, stream_logs, watch_kind, watch_with_relist,
+    AddedContexts, Clashes, Cluster, ClusterRoleBindingRow, ClusterRoleRow, ConfigMapKeys,
+    ConfigMapRow, ContextId, CronJobRow, DaemonSetRow, DeploymentRow, EventListRow, Failure,
+    GatewayKind, HpaRow, IngressClassRow, IngressRow, JobRow, KindId, KindRow, KindUpdate, Loaded,
+    LogBuffer, LogSpec, Logins, NetworkPolicyRow, PvRow, PvcRow, ReportUpdate, RoleBindingRow,
+    RoleRow, ServiceAccountRow, ServiceRow, SetupError, Signal, StatefulSetRow, StorageClassRow,
+    TableRow, certificate_api, connect, gateway_api, gateway_row, list_all, list_contexts, load,
+    look_found, look_into, reconnect, row_of, scoped_api, slim, slim_certificate,
+    slim_create_event, slim_csr, slim_event, slim_event_saying_cut, slim_hpa, slim_ingress,
+    slim_job, slim_node, slim_pdb, slim_policy, slim_pvc, slim_service, start_context, stream_logs,
+    watch_kind, watch_with_relist,
 };
 use crate::k8s::{read_namespaces_again, read_version_again, strip_control};
-use crate::kubeconfigs::{Added, AddedFiles};
+use crate::kubeconfigs::AddedFiles;
 use crate::login::{Gate, InVain};
 use crate::marks::{Marks, MarksFile};
 use crate::ops::{Checked, Edited, Op, Ops, Target};
@@ -2534,6 +2535,7 @@ fn apply_key(app: &mut App, session: &Session, key: KeyEvent) {
 fn start_file_request(app: &mut App, session: &Session) {
     let (job, changes) = match app.file_request.take() {
         Some(FileRequest::Look(id, path)) => (MarkJob::Look(id, path), 0),
+        Some(FileRequest::LookFound(id, path)) => (MarkJob::LookFound(id, path), 0),
         Some(FileRequest::Forget(path)) => (MarkJob::Forget(path), 1),
         Some(FileRequest::Add(path)) => (MarkJob::Add(path), 1),
         None => return,
@@ -2544,9 +2546,13 @@ fn start_file_request(app: &mut App, session: &Session) {
 }
 
 // On a thread of its own: a disk that gives no answer would hold up the marks.
-fn look_at_file((id, path): (u64, PathBuf), added: AddedFiles, tx: mpsc::Sender<Msg>) {
+fn look_at_file(
+    (id, path): (u64, PathBuf),
+    tx: mpsc::Sender<Msg>,
+    look: impl FnOnce(&Path) -> Result<Logins, String> + Send + 'static,
+) {
     thread::spawn(move || {
-        let logins = look_into(&path, &added);
+        let logins = look(&path);
         let _ = tx.send(Msg::FileLooked(id, path, logins));
     });
 }
@@ -2556,6 +2562,7 @@ enum MarkJob {
     Change(MarkRequest),
     Forget(PathBuf),
     Look(u64, PathBuf),
+    LookFound(u64, PathBuf),
     Add(PathBuf),
 }
 
@@ -2580,7 +2587,12 @@ fn start_marks_worker(
                     Msg::FilesChanged(file.read(), error)
                 }
                 MarkJob::Look(id, path) => {
-                    look_at_file((id, path), added.clone(), tx.clone());
+                    let added = added.clone();
+                    look_at_file((id, path), tx.clone(), move |path| look_into(path, &added));
+                    continue;
+                }
+                MarkJob::LookFound(id, path) => {
+                    look_at_file((id, path), tx.clone(), look_found);
                     continue;
                 }
                 MarkJob::Add(path) => {
@@ -2624,14 +2636,14 @@ fn finish_marks(session: &Session, rx: &mpsc::Receiver<Msg>, limit: Duration) ->
 fn read_all_contexts() -> (OwnContexts, Listed) {
     let var = |name| std::env::var(name).ok();
     let added = AddedFiles::new(var("XDG_CONFIG_HOME").as_deref(), var("HOME").as_deref()).read();
-    let is_enough = added_are_enough(&added, std::env::var_os("KUBECONFIG").as_deref());
-    let own = own_contexts(list_contexts(), is_enough);
-    (own, (list_added(&added.files), added.problem))
+    let (listed, problem) = list_all(added);
+    let is_enough = added_are_enough(&listed, std::env::var_os("KUBECONFIG").as_deref());
+    (own_contexts(list_contexts(), is_enough), (listed, problem))
 }
 
 // A kubeconfig that is not there is then no error, unless `$KUBECONFIG` names one.
-fn added_are_enough(added: &Added, kubeconfig: Option<&OsStr>) -> bool {
-    !added.files.is_empty() && kubeconfig.is_none_or(OsStr::is_empty)
+fn added_are_enough(listed: &[AddedContexts], kubeconfig: Option<&OsStr>) -> bool {
+    !listed.is_empty() && kubeconfig.is_none_or(OsStr::is_empty)
 }
 
 fn own_contexts(read: Result<(Vec<String>, Clashes), SetupError>, is_enough: bool) -> OwnContexts {
@@ -3357,7 +3369,6 @@ mod tests {
     use crate::drain::PodRef;
     use crate::forward::tests::{comes_free, free_port, is_free};
     use crate::k8s::KindLoaded;
-    use crate::kubeconfigs::AddedFile;
     use crate::ops::tests::{clean, outcomes, scratch};
     use crate::shell::tests::{
         CONNECTS, Pod as FakePod, keys, op as shell_op, open_deaf, open_deaf_on_slow_disk,
@@ -4174,18 +4185,22 @@ mod tests {
     // The user names a file there, so its absence is worth a line.
     #[test]
     fn a_kubeconfig_variable_that_leads_nowhere_is_an_error_also_with_added_files() {
-        let some = Added {
-            files: vec![AddedFile {
-                path: "/c/a.yaml".into(),
-                problem: None,
-            }],
-            problem: None,
+        let (some, _) = listed(&["/c/a.yaml"]);
+        let enough = |files: &[AddedContexts], value: Option<&str>| {
+            added_are_enough(files, value.map(OsStr::new))
         };
-        let enough =
-            |added: &Added, value: Option<&str>| added_are_enough(added, value.map(OsStr::new));
         assert!(enough(&some, None) && enough(&some, Some("")));
         assert!(!enough(&some, Some("/typo.yaml")));
-        assert!(!enough(&Added::default(), None));
+        let found = AddedContexts {
+            path: "/h/.kube/eks".into(),
+            names: Ok(vec!["dev".into()]),
+            open_to_others: false,
+            listed: None,
+            found_too: false,
+        };
+        let found = [found];
+        assert!(enough(&found, None) && !enough(&found, Some("/typo.yaml")));
+        assert!(!enough(&[], None));
     }
 
     #[test]
@@ -4429,6 +4444,8 @@ mod tests {
             path: path.into(),
             names: Ok(vec!["dev".into()]),
             open_to_others: false,
+            listed: Some(path.into()),
+            found_too: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -4601,6 +4618,50 @@ mod tests {
             assert!(matches!(f.answer(), Msg::FileAdded(_, _, None)));
             assert!(f.list().contains(path.to_str().unwrap()));
         }
+    }
+
+    // The picker of `Forgetting` with one file more, which k8rs found.
+    fn with_found_file(name: &str, users: &str) -> (Forgetting, PathBuf) {
+        let mut f = Forgetting::new(name);
+        let path = f.dir.join("eks");
+        let text = format!("contexts:\n- name: dev\n  context: {{cluster: c, user: u}}\n{users}");
+        std::fs::write(&path, text).unwrap();
+        let (mut files, problem) = listed(&["/c/a.yaml", path.to_str().unwrap()]);
+        files[1].listed = None;
+        open_contexts(&mut f.app, Ok(Default::default()), (files, problem), "");
+        f.press(KeyCode::Char('G'));
+        (f, path)
+    }
+
+    #[test]
+    fn a_found_file_with_a_program_is_on_the_list_before_it_is_used() {
+        let users = "users:\n- name: u\n  user: {exec: {command: aws}}\n";
+        let (mut f, path) = with_found_file("found-program", users);
+        f.press(KeyCode::Enter);
+        take_answer(&mut f);
+        assert!(f.app.switch_request.is_none());
+        assert_eq!(f.list(), "/c/a.yaml\n/c/b.yaml\n");
+        let text = frame_of(&mut test_screen(80, 24), &mut f.app);
+        assert!(text.contains("│    aws "), "{text}");
+        f.app.now += k8s_openapi::jiff::SignedDuration::from_secs(1);
+        f.press(KeyCode::Enter);
+        assert_eq!(f.session.marks_pending.get(), 1, "leaving waits for it");
+        take_answer(&mut f);
+        assert!(f.list().contains(path.to_str().unwrap()), "{}", f.list());
+        let asked = f.app.switch_request.take().expect("it connects");
+        assert_eq!((asked.file, asked.name.as_str()), (Some(path), "dev"));
+    }
+
+    #[test]
+    fn a_found_file_without_logins_is_used_also_when_the_list_is_full() {
+        let (mut f, path) = with_found_file("found-plain", "");
+        let full: String = (0..50).map(|i| format!("/c/{i:02}.yaml\n")).collect();
+        std::fs::write(f.dir.join("k8rs/kubeconfigs"), &full).unwrap();
+        f.press(KeyCode::Enter);
+        take_answer(&mut f);
+        let asked = f.app.switch_request.take().expect("it connects");
+        assert_eq!(asked.file, Some(path));
+        assert_eq!(f.list(), full);
     }
 
     type TestScreen = Terminal<ratatui::backend::TestBackend>;

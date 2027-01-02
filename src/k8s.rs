@@ -41,6 +41,7 @@ mod command;
 mod config_maps;
 mod events;
 mod failure;
+mod found;
 mod gateway;
 mod hpas;
 mod ingresses;
@@ -856,12 +857,25 @@ pub struct AddedContexts {
     pub names: Result<Vec<String>, String>,
     // Other users of this computer can read the file, by its mode.
     pub open_to_others: bool,
+    // As in `AddedFile`.
+    pub listed: Option<PathBuf>,
+    pub found_too: bool,
 }
 
 // What the file that is to be added logs in with, or why it cannot be added. Reads files, so off the
 // event loop.
 pub fn look_into(path: &Path, added: &AddedFiles) -> Result<Logins, String> {
     look_beside(path, added, &OwnFiles::from_env().paths())
+}
+
+// The same for a file that k8rs found: what the user has to be asked before it is used.
+pub fn look_found(path: &Path) -> Result<Logins, String> {
+    let told = |reason: String| format!("{} {reason}.", told_file(path));
+    let config = setup::read_added(path).map_err(told)?;
+    if config.contexts.is_empty() {
+        return Err(told(NO_CONTEXTS.into()));
+    }
+    setup::logins_of(config).map_err(told)
 }
 
 fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Logins, String> {
@@ -884,9 +898,22 @@ fn look_beside(path: &Path, added: &AddedFiles, own: &[PathBuf]) -> Result<Login
 
 const NO_CONTEXTS: &str = "has no contexts";
 
-pub fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
+// The contexts of the added files and of those found beside them, and what is wrong with the list.
+// Reads files, so off the event loop.
+pub fn list_all(added: Added) -> (Vec<AddedContexts>, Option<String>) {
+    list_beside(&OwnFiles::from_env(), added)
+}
+
+fn list_beside(own: &OwnFiles, added: Added) -> (Vec<AddedContexts>, Option<String>) {
+    let added = found::with_found(added, &own.paths(), own.home.as_deref());
+    (list_added(&added.files), added.problem)
+}
+
+fn list_added(files: &[AddedFile]) -> Vec<AddedContexts> {
     list_files(files, setup::read_with_mode)
 }
+
+const READ_AT_ONCE: usize = 50;
 
 fn list_files(
     files: &[AddedFile],
@@ -897,17 +924,26 @@ fn list_files(
         let is_empty = names.is_empty();
         (!is_empty).then_some(names).ok_or(NO_CONTEXTS.into())
     };
-    let look = |path: &Path| {
-        let (config, open_to_others) = read(path);
-        Ok((config.and_then(names), open_to_others))
+    let look = |file: &AddedFile| {
+        if file.is_found() && !found::may_have_contexts(&file.path) {
+            return Ok(None);
+        }
+        let (config, open_to_others) = read(&file.path);
+        let is_shown = !file.is_found() || found::is_kubeconfig(&file.path, &config);
+        Ok(is_shown.then(|| (config.and_then(names), open_to_others)))
     };
-    let listed = read_each(files, look).into_iter().map(|(path, looked)| {
-        let (names, open_to_others) = looked.unwrap_or_else(|why| (Err(why), false));
-        AddedContexts {
+    // In parts: each file may take 4 MiB, and more once it is parsed.
+    let looked = files.chunks(READ_AT_ONCE);
+    let looked = looked.flat_map(|part| part.iter().zip(read_each(part, look)));
+    let listed = looked.filter_map(|(file, (path, looked))| {
+        let (names, open_to_others) = looked.unwrap_or_else(|why| Some((Err(why), false)))?;
+        Some(AddedContexts {
             path,
             names,
             open_to_others,
-        }
+            listed: file.listed.clone(),
+            found_too: file.found_too,
+        })
     });
     listed.collect()
 }
@@ -915,11 +951,11 @@ fn list_files(
 // What `read` gives for each file, or why there is nothing.
 fn read_each<T: Send>(
     files: &[AddedFile],
-    read: impl Fn(&Path) -> Result<T, String> + Sync,
+    read: impl Fn(&AddedFile) -> Result<T, String> + Sync,
 ) -> Vec<(PathBuf, Result<T, String>)> {
     let answer = |file: &AddedFile| match &file.problem {
         Some(problem) => Err(problem.clone()),
-        None => read(&file.path),
+        None => read(file),
     };
     let answer = &answer;
     // Side by side: the wait is that of the slowest file, not of all together.
@@ -1019,7 +1055,8 @@ async fn first_context(own: &OwnFiles, added: &Added) -> Result<Option<ContextId
         Err(err) => return Err(err),
     }
     let mut refused = Vec::new();
-    for (path, name) in read_each(&added.files, |path| start_name(&setup::read_added(path)?)) {
+    let start = |file: &AddedFile| start_name(&setup::read_added(&file.path)?);
+    for (path, name) in read_each(&added.files, start) {
         let reason = match name {
             Ok(name) => {
                 let file = Some(path.clone());
@@ -1860,9 +1897,12 @@ pub(crate) mod tests {
     }
 
     fn line(path: impl Into<PathBuf>) -> kubeconfigs::AddedFile {
+        let path = path.into();
         kubeconfigs::AddedFile {
-            path: path.into(),
+            listed: Some(path.clone()),
+            path,
             problem: None,
+            found_too: false,
         }
     }
 

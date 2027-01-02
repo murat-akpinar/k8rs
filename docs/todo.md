@@ -5243,7 +5243,7 @@ Test files for the live checks. Never `cat` them; remove them by name afterwards
   - A record in `docs/test/`; security-reviewer
   - Commit title: `feat: refuse the login program of a kubeconfig nobody accepted`
 
-- [ ] `x` lists the contexts of the kubeconfig files in `~/.kube`
+- [x] `x` lists the contexts of the kubeconfig files in `~/.kube`
   - Why: `kubeconfig_paths` (`src/k8s/setup.rs:305`) knows only `$KUBECONFIG` or `~/.kube/config`, so a file beside them is not seen
   - Files: `src/k8s/found.rs` (new), `src/k8s/setup.rs`, `src/k8s.rs`, `src/kubeconfigs.rs`, `src/app.rs`, `src/app/contexts.rs`, `src/app/add_file.rs`, `src/ui/contexts.rs`, `src/ui/add_file.rs`, `src/main.rs`, `docs/MAP.md`
   - Uses: `SetupError::NotAsked` of the box above, `read_with_mode`, `answer_within`, `logins_of`, `same_file_key` (`src/k8s/setup.rs`), `read_each`, `list_files`, `OwnFiles` (`src/k8s.rs`), `AddedFiles::add`, `is_usable`, `whole_file` (`src/kubeconfigs.rs`), `on_files_changed` (`src/main.rs:2817`), the question of decisions 027 and 029 (`AddStage::Programs`, `saw_question`, `question_lines`)

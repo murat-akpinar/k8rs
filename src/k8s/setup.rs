@@ -120,14 +120,15 @@ fn with_directory(file: &Path) -> String {
 // --- START FEATURE: added-kubeconfig ---
 // Read alone and again for every connection; nothing of it is kept (decision 026). A reason never
 // has a word of the file, nor kube's own text, which names a command for another file.
-const ADDED_FILE_LIMIT: Duration = Duration::from_secs(2);
-const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const ADDED_FILE_LIMIT: Duration = Duration::from_secs(2);
+pub(super) const ADDED_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 // Read by the group or by everybody.
 const READ_BY_OTHERS: u32 = 0o044;
 const NOT_YAML: &str = "is not valid YAML";
-const NO_ANSWER: &str = "gave no answer in 2 s";
-const NO_FILE: &str = "is not a regular file";
-const TOO_LARGE: &str = "is larger than 4 MiB";
+pub(super) const NO_ANSWER: &str = "gave no answer in 2 s";
+pub(super) const NO_FILE: &str = "is not a regular file";
+pub(super) const NOT_THERE: &str = "is not there";
+pub(super) const TOO_LARGE: &str = "is larger than 4 MiB";
 
 // A read on a dead network mount cannot be ended, so its thread is left behind.
 pub fn answer_within<T: Send + 'static>(
@@ -211,7 +212,7 @@ fn refused_file(path: &Path) -> Option<String> {
 
 fn unreadable(err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::NotFound {
-        "is not there".into()
+        NOT_THERE.into()
     } else {
         format!("could not be read ({})", reason(err))
     }
@@ -344,7 +345,7 @@ pub fn kubeconfig_paths(env: Option<&OsStr>, home: Option<&Path>) -> Vec<PathBuf
 
 // The same file under two spellings must not clash with itself. Only the directory is resolved: a
 // link in another directory finds other certificates beside it.
-fn same_file_key(path: &Path) -> PathBuf {
+pub(super) fn same_file_key(path: &Path) -> PathBuf {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),

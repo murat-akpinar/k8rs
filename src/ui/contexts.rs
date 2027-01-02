@@ -49,7 +49,7 @@ fn pick_hint(p: &ContextPicker) -> &'static str {
 
 fn forget_hint(p: &ContextPicker) -> &'static str {
     let name = p.names.get(p.at);
-    let is_added = name.is_some_and(|n| n.id.file.is_some());
+    let is_added = name.is_some_and(|n| n.listed.is_some());
     if is_added { "D remove file" } else { NO_KEY }
 }
 

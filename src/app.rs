@@ -1454,6 +1454,8 @@ mod tests {
                 .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
                 .map_err(str::to_owned),
             open_to_others: false,
+            listed: Some(path.into()),
+            found_too: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -2055,6 +2057,7 @@ mod tests {
         a.forgetting = Some(Forgetting {
             file: "/c/a.yaml".into(),
             told: "Forgot".into(),
+            stays: false,
         });
         a.file_error = Some("full".into());
         reset_for_context(&mut a, "dead".into());

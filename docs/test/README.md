@@ -150,3 +150,4 @@ Newest first. One file for each tested change: what, how, result.
 | 2027-01-01 | The closure of Phase 11 | [2027-01-01-phase-11-closure.md](2027-01-01-phase-11-closure.md) |
 | 2027-01-01 | Three normal states are not red any more | [2027-01-01-three-normal-states.md](2027-01-01-three-normal-states.md) |
 | 2027-01-02 | The login program of a kubeconfig that nobody accepted does not run | [2027-01-02-not-asked.md](2027-01-02-not-asked.md) |
+| 2027-01-02 | Kubeconfig files found in `~/.kube` | [2027-01-02-found-files.md](2027-01-02-found-files.md) |

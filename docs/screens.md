@@ -3918,8 +3918,8 @@ For decision 034. k8rs lists the files that lie directly in `~/.kube`, and in ea
                         │    aws                                                               │
                         │                                                                      │
                         │  k8rs starts one when you switch to a context that needs it, as      │
-                        │  kubectl does. Go on only if you trust the file. k8rs remembers      │
-                        │  your answer.                                                        │
+                        │  kubectl does. Go on only if you trust the file. k8rs remembers your │
+                        │  answer.                                                             │
                         │                                                                      │
                         ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
 
@@ -3953,8 +3953,8 @@ For decision 034. k8rs lists the files that lie directly in `~/.kube`, and in ea
     │    aws                                                               │
     │                                                                      │
     │  k8rs starts one when you switch to a context that needs it, as      │
-    │  kubectl does. Go on only if you trust the file. k8rs remembers      │
-    │  your answer.                                                        │
+    │  kubectl does. Go on only if you trust the file. k8rs remembers your │
+    │  answer.                                                             │
     │                                                                      │
     ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
 
@@ -3992,11 +3992,13 @@ With a token file only, and with both:
 │    aws                                                               │
 │                                                                      │
 │  k8rs starts one when you switch to a context that needs it, as      │
-│  kubectl does. Go on only if you trust the file. k8rs remembers      │
-│  your answer.                                                        │
+│  kubectl does. Go on only if you trust the file. k8rs remembers your │
+│  answer.                                                             │
 │                                                                      │
 ╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯
 ```
+
+While the file is read, and while the answer is saved, the box has the row `File` and `◌ Reading the file…` or `◌ Saving…`. When the file cannot be read or the answer cannot be saved, the list is back with the reason under it (`× ~/.kube/eks is not there.`) until the next key.
 
 A question that is higher than the window has `j/k read to the end   esc do not connect`, then `j/k scroll   ⏎ go on   esc do not connect`.
 

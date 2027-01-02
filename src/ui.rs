@@ -5085,6 +5085,7 @@ mod tests {
         app.marks = crate::marks::Marks::of(&["prod"]);
         let p = app.contexts.as_mut().unwrap();
         (p.names[1].id.file, p.at) = (Some("/c/izmir.yaml".into()), 1);
+        p.names[1].listed = p.names[1].id.file.clone();
         for (width, height) in [(80, 24), (120, 36)] {
             handle_key(&mut app, KeyEvent::from(KeyCode::Char('p')));
             let all = screen(width, height, &app).join("\n");
@@ -5111,6 +5112,8 @@ mod tests {
                 .map(|names| names.iter().map(|n| (*n).to_owned()).collect())
                 .map_err(str::to_owned),
             open_to_others: false,
+            listed: Some(path.into()),
+            found_too: false,
         }
     }
 
@@ -11048,6 +11051,91 @@ mod tests {
         let wait = "│  ◌ Saving…                                                           │";
         let border = "╰──────────────────────────────────────────────────────────────────────╯";
         at_both_sizes(&app, &[path, wait, border], "");
+    }
+
+    fn before_connecting(stage: crate::app::AddStage) -> App {
+        let mut app = with_files(None);
+        let mut add = crate::app::AddFile::at("", stage);
+        add.connect = Some(crate::k8s::ContextId {
+            file: Some("/m/.kube/eks".into()),
+            name: "dev".into(),
+        });
+        app.add_file = Some(add);
+        app
+    }
+
+    // The boxes of docs/screens.md.
+    #[test]
+    fn the_question_before_a_found_file_is_used_names_the_file_and_its_logins() {
+        use crate::app::AddStage;
+        let path = || "/m/.kube/eks".into();
+        let title = "╭─ Before k8rs connects ───────────────────────────────────────────────╮";
+        let file = "│  File     /m/.kube/eks                                               │";
+        let ends = "╰─────────────────────────────────────── ⏎ go on   esc do not connect ─╯";
+        let keys = "⏎ go on   esc do not connect";
+        let asked = |programs: &[&str], token_files: &[&str]| {
+            let owned = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+            let logins = crate::k8s::Logins {
+                programs: owned(programs),
+                token_files: owned(token_files),
+            };
+            let mut app = before_connecting(AddStage::Programs(path(), logins));
+            crate::app::fit_question(&mut app, 1, 1);
+            app
+        };
+        let program = [
+            "│  This file names programs that log in to its clusters:               │",
+            "│    aws                                                               │",
+            "│  k8rs starts one when you switch to a context that needs it, as      │",
+            "│  kubectl does. Go on only if you trust the file. k8rs remembers your │",
+            "│  answer.                                                             │",
+        ];
+        let app = asked(&["aws"], &[]);
+        at_both_sizes(&app, &[&[title, file, ends][..], &program].concat(), keys);
+        let token = [
+            "│  This file sends what these files hold to its clusters:              │",
+            "│    /m/.kube/eks-token                                                │",
+        ];
+        let app = asked(&[], &["/m/.kube/eks-token"]);
+        let trust = "│  Go on only if you trust the file. k8rs remembers your answer.       │";
+        let rows = [&[title, file, trust, ends][..], &token].concat();
+        at_both_sizes(&app, &rows, keys);
+        let app = asked(&["aws"], &["/m/.kube/eks-token"]);
+        let rows = [&[title, file, ends][..], &token, &program].concat();
+        at_both_sizes(&app, &rows, keys);
+
+        let app = before_connecting(AddStage::Reading(path()));
+        let wait = "│  ◌ Reading the file…                                                 │";
+        at_both_sizes(&app, &[title, file, wait], "esc cancel");
+        let app = before_connecting(AddStage::Saving(path()));
+        let wait = "│  ◌ Saving…                                                           │";
+        at_both_sizes(&app, &[title, file, wait], "");
+    }
+
+    #[test]
+    fn d_is_offered_only_on_a_file_of_the_list() {
+        let mut app = on_pods();
+        let found = |listed: Option<&str>, name: &str| crate::k8s::AddedContexts {
+            listed: listed.map(Into::into),
+            ..added(name, Ok(&["dev"]))
+        };
+        let files = vec![found(None, "/m/a"), found(Some("/m/b"), "/m/b")];
+        let own = Ok((vec!["kind-k8rs".into()], Clashes::new()));
+        crate::app::open_contexts(&mut app, own, (files, None), "kind-k8rs");
+        for (at, offered) in [(0, false), (1, false), (2, true)] {
+            app.contexts.as_mut().unwrap().at = at;
+            for (width, height) in [(80, 24), (120, 36)] {
+                let all = screen(width, height, &app).join("\n");
+                assert_eq!(all.contains("D remove file"), offered, "{at}\n{all}");
+                assert!(all.contains("A add file"), "{all}");
+            }
+            app.help = true;
+            let all = screen(120, 36, &app).join("\n");
+            assert_eq!(all.contains("take the file off"), offered, "{at}\n{all}");
+            app.help = false;
+        }
+        let all = screen(80, 24, &app).join("\n");
+        assert!(all.contains("dev   /m/a · protected"), "{all}");
     }
 
     #[test]

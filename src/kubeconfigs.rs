@@ -19,12 +19,26 @@ const UNUSABLE: &str = "is not a path that k8rs can use";
 // Ends the problem of a list that could not be read; of no use where nothing is listed.
 pub const NOT_ADDED: &str = "so the file was not added.";
 pub const NONE_LISTED: &str = ", so no added file is listed.";
+// Of the found files; the list itself is well.
+pub const FOUND_CUT: &str =
+    "Only the first 200 files of ~/.kube and the added directories are looked at.";
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AddedFile {
     pub path: PathBuf,
     // Why the line itself is of no use.
     pub problem: Option<String>,
+    // The line of the list it comes from; `None` for a file that only lies in `~/.kube`.
+    pub listed: Option<PathBuf>,
+    // It is on the list and lies in `~/.kube` too, so without its line it stays a row.
+    pub found_too: bool,
+}
+
+impl AddedFile {
+    // Nobody said yes to it (decision 034).
+    pub fn is_found(&self) -> bool {
+        self.listed.as_ref() != Some(&self.path)
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -70,7 +84,9 @@ impl AddedFiles {
         // One more for `is_suspect`, which must not miss it; it is no path, so it is never read.
         files.extend(lines.find(|path| is_no_path(path)));
         let files = files.into_iter().map(|path| AddedFile {
-            problem: (!is_usable(&path)).then(|| UNUSABLE.to_owned()),
+            problem: problem_of(&path),
+            listed: Some(path.clone()),
+            found_too: false,
             path,
         });
         Added {
@@ -135,6 +151,10 @@ impl AddedFiles {
         let written = self.list.write(&lines);
         written.err().map(|err| failed("written", err))
     }
+}
+
+pub fn problem_of(path: &Path) -> Option<String> {
+    (!is_usable(path)).then(|| UNUSABLE.to_owned())
 }
 
 fn one_spelling(line: &str) -> PathBuf {

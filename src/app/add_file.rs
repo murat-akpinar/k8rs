@@ -6,7 +6,7 @@ use ratatui::crossterm::event::KeyCode;
 use super::App;
 use super::contexts::FileRequest;
 use super::guard::{apply_marks, type_text};
-use crate::k8s::{Logins, typed_path};
+use crate::k8s::{ContextId, Logins, typed_path};
 use crate::marks::Marks;
 
 // What the user is asked, or told, about the path they typed.
@@ -47,6 +47,8 @@ impl Reading {
 pub struct AddFile {
     pub typed: String,
     pub stage: AddStage,
+    // The context that is waited for, when the file was found and not typed (decision 034).
+    pub connect: Option<ContextId>,
     reading: Reading,
     // Of the last look at a file; the answer to an older one does not count.
     look: u64,
@@ -130,6 +132,35 @@ pub fn add_file_key(app: &mut App, code: KeyCode) {
     }
 }
 
+// Nothing of a found file is used before the user saw what logs in with it.
+pub fn ask_first(app: &mut App, id: ContextId) {
+    let Some(path) = id.file.clone() else {
+        return;
+    };
+    app.look_ids += 1;
+    app.file_request = Some(FileRequest::LookFound(app.look_ids, path.clone()));
+    app.add_file = Some(AddFile {
+        stage: AddStage::Reading(path),
+        connect: Some(id),
+        look: app.look_ids,
+        ..AddFile::default()
+    });
+}
+
+fn connect_to(app: &mut App, id: ContextId) {
+    (app.add_file, app.contexts) = (None, None);
+    app.switch_request = Some(id);
+}
+
+// There is no path to edit, so the picker says why.
+fn back_to_picker(app: &mut App, why: String) {
+    app.add_file = None;
+    match app.contexts.as_mut() {
+        Some(p) => p.note = Some(why),
+        None => app.file_error = Some(why),
+    }
+}
+
 fn look(app: &mut App) {
     let Some(add) = app.add_file.as_mut() else {
         return;
@@ -196,11 +227,15 @@ pub fn apply_looked(app: &mut App, look: u64, path: &Path, result: Result<Logins
         return;
     };
     match result {
-        Ok(logins) if logins == Logins::default() => save(app, path.to_owned()),
+        Ok(logins) if logins == Logins::default() => match add.connect.take() {
+            Some(id) => connect_to(app, id),
+            None => save(app, path.to_owned()),
+        },
         Ok(logins) => {
             add.stage = AddStage::Programs(path.to_owned(), logins);
             add.quiet_since = None;
         }
+        Err(why) if add.connect.is_some() => back_to_picker(app, why),
         Err(why) => add.stage = AddStage::Refused(why),
     }
 }
@@ -212,7 +247,18 @@ pub fn apply_file_added(app: &mut App, path: &Path, marks: Marks, error: Option<
     let waits = |add: &&mut AddFile| matches!(&add.stage, AddStage::Saving(p) if p == path);
     let add = app.add_file.as_mut().filter(waits);
     match (add, error) {
+        (Some(add), Some(why)) if add.connect.is_some() => back_to_picker(app, why),
         (Some(add), Some(why)) => add.stage = AddStage::Refused(why),
+        (
+            Some(AddFile {
+                connect: Some(id), ..
+            }),
+            None,
+        ) => {
+            let id = id.clone();
+            app.file_error = None;
+            connect_to(app, id);
+        }
         (Some(_), None) => {
             (app.add_file, app.file_error) = (None, None);
             app.file_added_at = Some(app.now);
@@ -229,7 +275,7 @@ pub fn apply_file_added(app: &mut App, path: &Path, marks: Marks, error: Option<
 mod tests {
     use super::*;
     use crate::app::{contexts, handle_key, handle_paste, open_contexts, reset_for_context};
-    use crate::k8s::{AddedContexts, Clashes, ContextId};
+    use crate::k8s::{AddedContexts, Clashes};
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
     const PATH: &str = "/c/new.yaml";
@@ -247,6 +293,8 @@ mod tests {
             path: path.into(),
             names: Ok(vec!["dev".into(), "prod".into()]),
             open_to_others: false,
+            listed: Some(path.into()),
+            found_too: false,
         };
         (files.iter().map(file).collect(), None)
     }
@@ -643,5 +691,229 @@ mod tests {
         open_contexts(&mut a, Err("none".into()), Default::default(), "");
         press(&mut a, KeyCode::Char('A'));
         assert!(a.add_file.is_some());
+    }
+
+    const FOUND: &str = "/h/.kube/eks";
+
+    fn found(path: &str) -> AddedContexts {
+        AddedContexts {
+            path: path.into(),
+            names: Ok(vec!["dev".into()]),
+            open_to_others: false,
+            listed: None,
+            found_too: false,
+        }
+    }
+
+    fn of_found() -> ContextId {
+        ContextId {
+            file: Some(FOUND.into()),
+            name: "dev".into(),
+        }
+    }
+
+    // `own`, then the found file, with the highlight on it.
+    fn on_found(current: impl Into<ContextId>) -> App {
+        let mut a = App::default();
+        let own = Ok((vec!["own".into()], Clashes::new()));
+        open_contexts(&mut a, own, (vec![found(FOUND)], None), current);
+        press(&mut a, KeyCode::Char('G'));
+        a
+    }
+
+    fn is_look_found(request: Option<FileRequest>) -> bool {
+        matches!(request, Some(FileRequest::LookFound(_, path)) if path == Path::new(FOUND))
+    }
+
+    fn asked_about_found() -> App {
+        let mut a = on_found("own");
+        press(&mut a, KeyCode::Enter);
+        assert!(is_look_found(a.file_request.take()), "it is looked into");
+        assert!(a.switch_request.is_none(), "nothing is switched yet");
+        assert_eq!(stage(&a), &AddStage::Reading(FOUND.into()));
+        a
+    }
+
+    #[test]
+    fn a_found_file_with_a_program_is_asked_about_and_kept_before_it_is_used() {
+        let mut a = asked_about_found();
+        answer(&mut a, FOUND, Ok(logins()));
+        assert_eq!(stage(&a), &AddStage::Programs(FOUND.into(), logins()));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.switch_request.is_none() && a.file_request.is_none());
+        saw_question(&mut a, true);
+        wait(&mut a, 1000);
+        press(&mut a, KeyCode::Enter);
+        assert_eq!(a.file_request.take(), Some(FileRequest::Add(FOUND.into())));
+        assert!(a.switch_request.is_none(), "not before it is on the list");
+        apply_file_added(&mut a, Path::new(FOUND), Marks::default(), None);
+        assert_eq!(a.switch_request, Some(of_found()));
+        assert!(a.add_file.is_none() && a.contexts.is_none());
+    }
+
+    #[test]
+    fn esc_at_the_question_keeps_the_connection_that_is_there() {
+        let mut reading = asked_about_found();
+        press(&mut reading, KeyCode::Esc);
+        answer(&mut reading, FOUND, Ok(Logins::default()));
+        let mut asked = asked_about_found();
+        answer(&mut asked, FOUND, Ok(logins()));
+        press(&mut asked, KeyCode::Esc);
+        for a in [reading, asked] {
+            assert!(is_back_in_picker(&a) && a.switch_request.is_none());
+        }
+        // The box of `A` after it waits for no context.
+        let mut a = asked_about_found();
+        press(&mut a, KeyCode::Esc);
+        press(&mut a, KeyCode::Char('A'));
+        assert_eq!(a.add_file.as_ref().unwrap().connect, None);
+    }
+
+    #[test]
+    fn a_found_file_without_logins_is_used_at_once_and_not_remembered() {
+        let mut a = asked_about_found();
+        answer(&mut a, FOUND, Ok(Logins::default()));
+        assert_eq!(a.switch_request, Some(of_found()));
+        assert!(a.file_request.is_none() && a.contexts.is_none() && a.add_file.is_none());
+    }
+
+    #[test]
+    fn what_stops_a_found_file_is_told_in_the_picker() {
+        let note = |a: &App| a.contexts.as_ref().and_then(|p| p.note.clone());
+        let mut a = asked_about_found();
+        answer(&mut a, FOUND, Err("gone".into()));
+        assert!(is_back_in_picker(&a) && a.switch_request.is_none());
+        assert_eq!(note(&a).as_deref(), Some("gone"));
+        press(&mut a, KeyCode::Char('k'));
+        assert_eq!(note(&a), None);
+
+        let mut a = asked_about_found();
+        answer(&mut a, FOUND, Ok(logins()));
+        saw_question(&mut a, true);
+        wait(&mut a, 1000);
+        press(&mut a, KeyCode::Enter);
+        a.file_request = None;
+        let full = Some("full".into());
+        apply_file_added(&mut a, Path::new(FOUND), Marks::default(), full);
+        assert!(is_back_in_picker(&a) && a.switch_request.is_none());
+        assert_eq!(note(&a).as_deref(), Some("full"));
+    }
+
+    #[test]
+    fn the_current_row_of_a_found_file_asks_only_after_a_failed_connection() {
+        let mut a = on_found(of_found());
+        press(&mut a, KeyCode::Enter);
+        assert!(a.contexts.is_none() && a.file_request.is_none() && a.switch_request.is_none());
+        let mut a = on_found(of_found());
+        let why = anyhow::anyhow!("refused");
+        a.failure = Some(crate::k8s::Failure::from_error(&why));
+        press(&mut a, KeyCode::Enter);
+        assert!(is_look_found(a.file_request.take()));
+        // An accepted one is picked as before.
+        let mut a = picker();
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Enter);
+        assert!(a.switch_request.is_some() && a.file_request.is_none());
+    }
+
+    #[test]
+    fn d_on_an_accepted_file_in_kube_takes_only_the_answer_back() {
+        let accepted = || AddedContexts {
+            listed: Some(FOUND.into()),
+            found_too: true,
+            ..found(FOUND)
+        };
+        let other = AddedContexts {
+            listed: Some("/c/z.yaml".into()),
+            ..found("/c/z.yaml")
+        };
+        let read = |a: &mut App, files| {
+            let own = Ok((vec!["own".into()], Clashes::new()));
+            open_contexts(a, own, (files, None), "own");
+        };
+        let mut a = App::default();
+        read(&mut a, vec![accepted(), other]);
+        press(&mut a, KeyCode::Char('j'));
+        press(&mut a, KeyCode::Char('D'));
+        let forget = Some(FileRequest::Forget(FOUND.into()));
+        assert_eq!(a.file_request.take(), forget);
+        contexts::apply_files_change(&mut a, Marks::default(), None);
+        let told = "Forgot /h/.kube/eks. It is still listed, because k8rs finds it there.";
+        assert_eq!(a.status.as_ref().map(|s| s.text.as_str()), Some(told));
+        let rows = |a: &App| {
+            let p = a.contexts.as_ref().unwrap();
+            (p.names.len(), p.names[p.at].id.clone())
+        };
+        assert_eq!(rows(&a), (3, of_found()));
+        // `D` has nothing left to take back.
+        press(&mut a, KeyCode::Char('D'));
+        assert!(a.file_request.is_none() && a.forgetting.is_none());
+        let mut again = vec![found(FOUND)];
+        press(&mut a, KeyCode::Enter);
+        assert!(is_look_found(a.file_request.take()), "it asks at once");
+        press(&mut a, KeyCode::Esc);
+        again.push(found("/h/.kube/z"));
+        read(&mut a, again);
+        assert_eq!(rows(&a), (3, of_found()));
+        press(&mut a, KeyCode::Enter);
+        assert!(is_look_found(a.file_request.take()), "and after the read");
+    }
+
+    #[test]
+    fn an_unread_list_or_a_cut_does_not_hide_that_files_can_be_added() {
+        let open = |files, problem: &str| {
+            let mut a = App::default();
+            let own = Ok((vec!["own".into()], Clashes::new()));
+            open_contexts(&mut a, own, (files, Some(problem.to_owned())), "own");
+            let p = a.contexts.unwrap();
+            (
+                p.can_add(),
+                p.list_error.is_some(),
+                p.list_warning.is_some(),
+            )
+        };
+        let unread = "X could not be read (permission denied), so no added file is listed.";
+        let cut = "Only the first 200 files of ~/.kube and the added directories are looked at.";
+        assert_eq!(open(vec![found(FOUND)], unread), (false, true, false));
+        assert_eq!(open(vec![found(FOUND)], cut), (true, false, true));
+        assert_eq!(open(vec![], cut), (true, false, true));
+    }
+
+    // A line of a key in the list hides the lines, not what lies in `~/.kube`.
+    #[test]
+    fn a_secret_in_the_list_does_not_hide_a_found_file() {
+        let bad = |path: &str, listed: Option<&str>| AddedContexts {
+            names: Err("could not be read".into()),
+            listed: listed.map(Into::into),
+            ..found(path)
+        };
+        let files = vec![bad(FOUND, None), bad("MadeUpKey", Some("MadeUpKey"))];
+        let mut a = App::default();
+        open_contexts(&mut a, Ok(Default::default()), (files, None), "");
+        let names = &a.contexts.as_ref().unwrap().names;
+        assert_eq!(names[0].shown, FOUND);
+        assert_eq!(names[1].shown, "A line of the list");
+    }
+
+    // That the found files are cut says nothing of the list.
+    #[test]
+    fn a_bad_line_can_be_taken_off_also_when_kube_has_too_many_files() {
+        let press_d = |problem: &str| {
+            let bad = AddedContexts {
+                names: Err("is not a path that k8rs can use".into()),
+                listed: Some("MadeUpKey".into()),
+                ..found("MadeUpKey")
+            };
+            let listed = (vec![bad, found(FOUND)], Some(problem.to_owned()));
+            let mut a = App::default();
+            open_contexts(&mut a, Ok(Default::default()), listed, "");
+            press(&mut a, KeyCode::Char('D'));
+            a.file_request
+        };
+        let cut = "Only the first 200 files of ~/.kube and the added directories are looked at.";
+        let long = "Only the first 50 files of X are read.";
+        assert_eq!(press_d(cut), Some(FileRequest::Forget("MadeUpKey".into())));
+        assert_eq!(press_d(long), None);
+        assert_eq!(press_d(&format!("{long} {cut}")), None);
     }
 }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ratatui::crossterm::event::KeyCode;
 
-use super::add_file::{AddFile, is_enter_of_adding};
+use super::add_file::{AddFile, ask_first, is_enter_of_adding};
 use super::confirm::say;
 use super::describe::resume_describe;
 use super::guard::{apply_marks, mark_key};
@@ -15,7 +15,7 @@ use crate::k8s::{
     AddedContexts, Clashes, ContextId, Mark, ShellCommand, bounded, contexts_command, is_ambiguous,
     named_command,
 };
-use crate::kubeconfigs::{is_suspect, shown_file, told_file};
+use crate::kubeconfigs::{FOUND_CUT, NONE_LISTED, is_suspect, shown_file, told_file};
 use crate::marks::Marks;
 
 const FILE_IN_USE: &str =
@@ -39,6 +39,16 @@ pub struct ContextName {
     pub exposed: Option<String>,
     // Its path is shown nowhere.
     pub is_hidden: bool,
+    // As in `AddedFile`.
+    pub listed: Option<PathBuf>,
+    pub found_too: bool,
+}
+
+impl ContextName {
+    // As `AddedFile::is_found`; the user's own kubeconfig has neither.
+    fn is_found(&self) -> bool {
+        self.listed != self.id.file
+    }
 }
 
 // Names only, as read from the kubeconfigs when `x` was pressed; `error` is why the user's own could
@@ -64,6 +74,8 @@ pub enum FileRequest {
     Forget(PathBuf),
     // Reads the file to be added, and says what logs in with it.
     Look(u64, PathBuf),
+    // The same for a file that k8rs found, before the first connection through it.
+    LookFound(u64, PathBuf),
     Add(PathBuf),
 }
 
@@ -72,6 +84,8 @@ pub struct Forgetting {
     pub file: PathBuf,
     // What to say once it is off.
     pub told: String,
+    // Only the user's yes goes: k8rs finds the file there, so its rows stay.
+    pub stays: bool,
 }
 
 impl ContextPicker {
@@ -137,7 +151,11 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
         path,
         names,
         open_to_others,
+        listed,
+        found_too,
     } = added;
+    // What lies in `~/.kube` is no line of the list.
+    let is_suspect = is_suspect && listed.is_some();
     let is_hidden = is_suspect && names.is_err();
     let exposed = (open_to_others && !is_hidden).then(|| {
         let file = told_file(&path);
@@ -153,6 +171,8 @@ fn rows_of(added: AddedContexts, is_suspect: bool) -> Vec<ContextName> {
         exposed: exposed.clone(),
         is_hidden,
         problem,
+        listed: listed.clone(),
+        found_too,
     };
     let reason = match names {
         Ok(names) => {
@@ -204,9 +224,13 @@ pub fn open_contexts(
         problem: None,
         exposed: None,
         is_hidden: false,
+        listed: None,
+        found_too: false,
     });
     let (files, list_problem) = added;
-    let (list_error, list_warning) = match files.is_empty() {
+    let is_unread =
+        |text: &str| text.contains(NONE_LISTED) || (files.is_empty() && text != FOUND_CUT);
+    let (list_error, list_warning) = match list_problem.as_deref().is_some_and(is_unread) {
         true => (list_problem, None),
         false => (None, list_problem),
     };
@@ -259,13 +283,24 @@ pub fn contexts_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('A') if p.can_add() => app.add_file = Some(AddFile::default()),
         KeyCode::Char('D') => forget_key(app),
         KeyCode::Enter if is_leaving(app.forgetting.as_ref(), p) => {}
-        KeyCode::Enter => {
-            let chosen = p.names.get(p.at).filter(|_| p.current != Some(p.at));
-            app.switch_request = chosen.map(|n| n.id.clone());
-            app.contexts = None;
-        }
+        KeyCode::Enter => pick_key(app),
         _ => {}
     }
+}
+
+fn pick_key(app: &mut App) {
+    let Some(p) = app.contexts.as_ref() else {
+        return;
+    };
+    let is_current = p.current == Some(p.at);
+    let chosen = p.names.get(p.at);
+    // The current one only when it could not be reached: perhaps because nobody was asked.
+    let asked = chosen.filter(|n| n.is_found() && (!is_current || app.failure.is_some()));
+    if let Some(id) = asked.map(|n| n.id.clone()) {
+        return ask_first(app, id);
+    }
+    app.switch_request = chosen.filter(|_| !is_current).map(|n| n.id.clone());
+    app.contexts = None;
 }
 
 // Asks nothing: only the line of the list goes, the file stays as it is.
@@ -276,7 +311,7 @@ fn forget_key(app: &mut App) {
     let Some(name) = p.names.get(p.at) else {
         return;
     };
-    let Some(file) = name.id.file.clone() else {
+    let Some(file) = name.id.file.clone().filter(|_| name.listed.is_some()) else {
         return;
     };
     let refused = match () {
@@ -288,14 +323,20 @@ fn forget_key(app: &mut App) {
         p.note = Some(why.to_owned());
         return;
     }
+    // One with a problem may be no row without its line: only the next read knows.
+    let stays = name.found_too && name.problem.is_none();
     // Of a file that could not be read, nobody knows whether it is there.
     let told = match name.problem {
         _ if name.is_hidden => "Took the line off the list.".to_owned(),
         Some(_) => format!("Forgot {}.", name.shown),
+        None if stays => format!(
+            "Forgot {}. It is still listed, because k8rs finds it there.",
+            told_file(&file)
+        ),
         None => format!("Forgot {}. The file is still there.", told_file(&file)),
     };
     app.file_request = Some(FileRequest::Forget(file.clone()));
-    app.forgetting = Some(Forgetting { file, told });
+    app.forgetting = Some(Forgetting { file, told, stays });
 }
 
 // Without this line the next read would no longer take the others for a possible secret, and show
@@ -303,9 +344,8 @@ fn forget_key(app: &mut App) {
 fn hides_others(p: &ContextPicker, file: &PathBuf) -> bool {
     let others = || p.names.iter().filter(|n| n.id.file.as_ref() != Some(file));
     let still_suspect = is_suspect(others().filter_map(|n| n.id.file.as_ref()));
-    is_suspect([file].into_iter())
-        && !still_suspect
-        && (p.list_warning.is_some() || others().any(|n| n.is_hidden))
+    let is_cut = p.list_warning.as_deref().is_some_and(|w| w != FOUND_CUT);
+    is_suspect([file].into_iter()) && !still_suspect && (is_cut || others().any(|n| n.is_hidden))
 }
 
 // The highlight goes to the next row that is left, or to the last one.
@@ -317,17 +357,28 @@ fn drop_rows(p: &mut ContextPicker, file: &PathBuf) {
     p.at = p.at.min(p.names.len().saturating_sub(1));
 }
 
+// `Enter` asks again at once, also before the list is read again.
+fn unlist_rows(p: &mut ContextPicker, file: &PathBuf) {
+    let rows = p.names.iter_mut();
+    for row in rows.filter(|n| n.id.file.as_ref() == Some(file)) {
+        (row.listed, row.found_too) = (None, false);
+    }
+}
+
 // The answer to a `FileRequest`. The picker may be closed by now, so the reason of a failure waits
 // for the next one. The rows go at once: to read the contexts again may take long.
 pub fn apply_files_change(app: &mut App, marks: Marks, error: Option<String>) {
     apply_marks(app, marks);
     let done = app.forgetting.take().filter(|_| error.is_none());
     app.file_error = error;
-    let Some(Forgetting { file, told }) = done else {
+    let Some(Forgetting { file, told, stays }) = done else {
         return;
     };
     if let Some(p) = app.contexts.as_mut() {
-        drop_rows(p, &file);
+        match stays {
+            true => unlist_rows(p, &file),
+            false => drop_rows(p, &file),
+        }
     }
     say(app, Mark::Ok, &told);
 }

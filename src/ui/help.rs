@@ -167,7 +167,7 @@ fn open_keys(app: &App) -> Help {
         over(vec![MOVE, HELP], "In a node's pods", own)
     } else if let Some(p) = &app.contexts {
         let picks = !p.has_problem();
-        let is_added = p.names.get(p.at).is_some_and(|n| n.id.file.is_some());
+        let is_added = p.names.get(p.at).is_some_and(|n| n.listed.is_some());
         let protects = picks && app.marks.unread.is_none();
         let mut own: Vec<_> = picks.then_some(PICK).into_iter().collect();
         own.extend(protects.then_some(PROTECT));
